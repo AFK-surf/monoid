@@ -1,0 +1,394 @@
+// Wave B6c-1 sync flow controllers for:
+// - `event-burst.test.ts` [3]: yield-boundary cursor flush + immediate stop when stream becomes stale mid-burst
+// - `other-workspaces.test.ts` [4]-[7]: personal-lock unreached-workspace vs offline-station refusal precedence
+//   and workspace visibility patch ID merge
+// - `station-flows.test.ts` missing branches:
+//   - station `lastSeen` cadence / close-flush / backward-clock / idle-keepalive non-write / `flushLastSeen`
+//   - `software.updateAll` ordered batch (runtimes first, station last, abort on runtime failure, no double-start)
+//   - `usage` streaming preparation / close / retry / day-delta / old-station JSON fallback
+//   - `widget.state` local cache + background reread
+//   - Windows marked-path normalization for `file.peek` / `file.open`
+//   - truncated compressed (zstd/gzip) JSON reply failure vs stopped live stream
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "wire"
+
+// ── 1. Yield-boundary burst cursor flush + mid-burst stale stop (`event-burst.test.ts` [3]) ──
+
+/// Process a burst of SSE events in slices of `slice_size`, flushing the `heard` cursor to SQLite
+/// before yielding control (`on_yield`), and stopping immediately if `is_stale()` becomes true
+/// while yielded (e.g. `authGen` bumped while an interactive chat open took its turn).
+pub fn StationEvents::apply_sse_burst_yielding(
+  self : StationEvents,
+  events : Array[wire::Event],
+  slice_size : Int,
+  is_stale : () -> Bool,
+  on_yield : (Int, Option[String]) -> Unit,
+) -> sql::SqlResult[Int] {
+  let step = if slice_size > 0 { slice_size } else { 1 }
+  let mut idx = 0
+  let mut total_applied = 0
+  while idx < events.length() {
+    if is_stale() {
+      break
+    }
+    let end = if idx + step < events.length() { idx + step } else { events.length() }
+    let slice : Array[wire::Event] = []
+    for i in idx..<end {
+      slice.push(events[i])
+    }
+    match self.apply_sse_batch(slice) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => total_applied += n
+    }
+    idx = end
+    if idx < events.length() {
+      let persisted_cursor = store::heard_read(self.db, self.workspace, self.heard_address())
+      on_yield(total_applied, persisted_cursor)
+      if is_stale() {
+        break
+      }
+    }
+  }
+  sql::SqlResult::Ok(total_applied)
+}
+
+// ── 2. Other-workspaces refusal precedence & visibility patch ID merge (`other-workspaces.test.ts`) ──
+
+/// Refuse beginning a personal lock when stations were offline or workspaces were unlinked
+/// (`other-workspaces.test.ts` [5]-[6]):
+/// - If any asked station in a linked workspace failed to answer -> `stations_offline` takes precedence.
+/// - Otherwise if any workspace was not reached (`otherWorkspaces` off) -> names the unreached workspace
+///   and instructs the user to enable `同步所有 workspace`.
+pub fn personal_lock_unreached_refusal(
+  offline_stations : Array[String],
+  unreached_workspaces : Array[String],
+) -> Option[(String, String)] {
+  if offline_stations.length() > 0 {
+    return Some(("stations_offline", "stations offline: " + offline_stations.join(", ")))
+  }
+  if unreached_workspaces.length() > 0 {
+    return Some((
+      "workspace_unreached",
+      // non-ui: personal-lock unreached workspace refusal label
+      "workspace " + unreached_workspaces.join(", ") + " not synced; enable 同步所有 workspace",
+    ))
+  }
+  None
+}
+
+/// Merge workspace visibility patches by ID without dropping unaffected active workspace links
+/// (`other-workspaces.test.ts` [7]).
+pub fn merge_workspace_visibility_patch(
+  current : Map[String, Bool],
+  patch : Array[(String, Bool)],
+) -> Map[String, Bool] {
+  let next : Map[String, Bool] = Map::new()
+  for k in current.keys() {
+    match current.get(k) {
+      Some(v) => next.set(k, v)
+      None => ()
+    }
+  }
+  for i in 0..<patch.length() {
+    next.set(patch[i].0, patch[i].1)
+  }
+  next
+}
+
+// ── 3. Station `lastSeen` cadence, close-flush, backward clock, idle non-write (`station-flows.test.ts` [31]-[38]) ──
+
+pub let HEARD_CADENCE_MS : Int64 = 60000L
+pub let HEARD_FLUSH_MS : Int64 = 5000L
+
+pub struct StationLastSeenTracker {
+  db : sql::Sql
+  station : String
+  ws : String
+  pub mut last_written_ms : Int64
+  pub mut pending_ms : Option[Int64]
+  pub mut sqlite_writes : Int
+  pub mut fail_next_write : Bool
+}
+
+pub fn StationLastSeenTracker::new(db : sql::Sql, ws : String, station : String) -> StationLastSeenTracker {
+  let stored = match store::get_workspace_pref(db, ws, "lastSeen:" + station) {
+    sql::SqlResult::Ok(Some(raw)) => base_codec::parse_int64_str(raw).unwrap_or(0L)
+    _ => 0L
+  }
+  StationLastSeenTracker::{
+    db,
+    station,
+    ws,
+    last_written_ms: stored,
+    pending_ms: None,
+    sqlite_writes: 0,
+    fail_next_write: false,
+  }
+}
+
+fn StationLastSeenTracker::commit_now(self : StationLastSeenTracker, ts : Int64) -> Bool {
+  if self.fail_next_write {
+    self.fail_next_write = false
+    return false
+  }
+  match store::put_workspace_pref(self.db, self.ws, "lastSeen:" + self.station, ts.to_string()) {
+    sql::SqlResult::Ok(_) => {
+      self.last_written_ms = ts
+      self.pending_ms = None
+      self.sqlite_writes += 1
+      true
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Record confirmed contact (`now_ms`).
+/// - Idle keepalives while online (`is_idle_keepalive == true`) NEVER commit to SQLite.
+/// - Backward clock step (`now_ms < last_written_ms`) writes corrected timestamp immediately.
+/// - First write or elapsed >= `HEARD_CADENCE_MS` commits immediately; within cadence window buffers in `pending_ms`.
+pub fn StationLastSeenTracker::note_contact(
+  self : StationLastSeenTracker,
+  now_ms : Int64,
+  is_idle_keepalive : Bool = false,
+) -> Bool {
+  if is_idle_keepalive {
+    return false
+  }
+  if self.last_written_ms == 0L || now_ms < self.last_written_ms || now_ms - self.last_written_ms >= HEARD_CADENCE_MS {
+    return self.commit_now(now_ms)
+  }
+  self.pending_ms = Some(now_ms)
+  false
+}
+
+/// Immediately commit any buffered `pending_ms` before `HEARD_FLUSH_MS` elapses (`flushLastSeen`).
+pub fn StationLastSeenTracker::flush_last_seen(self : StationLastSeenTracker) -> Bool {
+  match self.pending_ms {
+    Some(ts) => self.commit_now(ts)
+    None => true
+  }
+}
+
+/// Close hook: flushes buffered `lastSeen`, and even if that write fails, still invokes `close_db` and `flush_live_me`.
+pub fn StationLastSeenTracker::close_with_cleanup(
+  self : StationLastSeenTracker,
+  close_db : () -> Unit,
+  flush_live_me : () -> Unit,
+) -> Bool {
+  let ok = self.flush_last_seen()
+  close_db()
+  flush_live_me()
+  ok
+}
+
+// ── 4. `software.updateAll` ordered batch (`station-flows.test.ts` [145]-[148]) ──
+
+pub struct SoftwareUpdateBatch {
+  pub active : Map[String, Bool]
+  pub started_order : Array[String]
+}
+
+pub fn SoftwareUpdateBatch::new() -> SoftwareUpdateBatch {
+  SoftwareUpdateBatch::{ active: Map::new(), started_order: [] }
+}
+
+/// Run `software.updateAll`: update all `runtimes` sequentially first, then `"station"` last.
+/// - Never starts an already-active target twice.
+/// - Aborts before `"station"` if any runtime update fails.
+pub fn SoftwareUpdateBatch::run_update_all_k(
+  self : SoftwareUpdateBatch,
+  runtimes : Array[String],
+  include_station : Bool,
+  run_one_k : (String, (Result[Unit, String]) -> Unit) -> Unit,
+  k : (Result[Array[String], String]) -> Unit,
+) -> Unit {
+  let queue : Array[String] = []
+  for i in 0..<runtimes.length() {
+    if self.active.get(runtimes[i]) != Some(true) {
+      queue.push(runtimes[i])
+    }
+  }
+  if include_station && self.active.get("station") != Some(true) {
+    queue.push("station")
+  }
+  self.run_queue_step_k(queue, 0, run_one_k, k)
+}
+
+fn SoftwareUpdateBatch::run_queue_step_k(
+  self : SoftwareUpdateBatch,
+  queue : Array[String],
+  idx : Int,
+  run_one_k : (String, (Result[Unit, String]) -> Unit) -> Unit,
+  k : (Result[Array[String], String]) -> Unit,
+) -> Unit {
+  if idx >= queue.length() {
+    k(Ok(self.started_order))
+    return
+  }
+  let target = queue[idx]
+  if self.active.get(target) == Some(true) {
+    self.run_queue_step_k(queue, idx + 1, run_one_k, k)
+    return
+  }
+  self.active.set(target, true)
+  self.started_order.push(target)
+  run_one_k(target, fn(res : Result[Unit, String]) -> Unit {
+    self.active.remove(target)
+    match res {
+      Err(e) => k(Err(target + ":" + e))
+      Ok(_) => self.run_queue_step_k(queue, idx + 1, run_one_k, k)
+    }
+  })
+}
+
+// ── 5. `usage` streaming preparation / close / retry / day-delta (`station-flows.test.ts` [99]-[107]) ──
+
+pub struct UsageStreamController {
+  pub mut whole_data : Option[base_codec::Json]
+  pub mut preparing : Bool
+  pub mut stream_open : Bool
+  pub mut open_count : Int
+  pub mut close_count : Int
+  pub mut sync_slots_used : Int
+  pub mut last_from_day : Option[String]
+  pub mut pending_on_resume : Bool
+}
+
+pub fn UsageStreamController::new() -> UsageStreamController {
+  UsageStreamController::{
+    whole_data: None,
+    preparing: false,
+    stream_open: false,
+    open_count: 0,
+    close_count: 0,
+    sync_slots_used: 0,
+    last_from_day: None,
+    pending_on_resume: false,
+  }
+}
+
+/// Open or re-read usage stream (without occupying a station sync slot).
+/// - If station is away (`online == false`), marks `pending_on_resume = true`.
+/// - If already preparing, keeps existing `whole_data` untouched and does not open a second stream.
+pub fn UsageStreamController::open_usage(
+  self : UsageStreamController,
+  online : Bool,
+  from_day : Option[String] = None,
+) -> Bool {
+  self.last_from_day = from_day
+  if !online {
+    self.pending_on_resume = true
+    return false
+  }
+  self.pending_on_resume = false
+  if self.preparing && self.stream_open {
+    return false
+  }
+  self.preparing = true
+  self.stream_open = true
+  self.open_count += 1
+  true
+}
+
+/// Leave the usage page: closes the preparing stream so reopening starts a new read.
+pub fn UsageStreamController::leave_usage(self : UsageStreamController) -> Unit {
+  if self.stream_open {
+    self.stream_open = false
+    self.preparing = false
+    self.close_count += 1
+  }
+}
+
+/// Complete usage read (either streaming final payload or old-station complete JSON).
+pub fn UsageStreamController::complete_usage(self : UsageStreamController, payload : base_codec::Json) -> Unit {
+  self.whole_data = Some(payload)
+  self.preparing = false
+  self.stream_open = false
+}
+
+/// Handle a dropped preparation stream (retries) vs a terminal refusal (removes incomplete data).
+pub fn UsageStreamController::on_usage_error(self : UsageStreamController, refused : Bool) -> Bool {
+  self.stream_open = false
+  self.preparing = false
+  if refused {
+    self.whole_data = None
+    return false
+  }
+  // Dropped stream -> retry
+  self.open_usage(true, from_day=self.last_from_day)
+}
+
+// ── 6. `widget.state` local cache + background reread (`station-flows.test.ts` [111]) ──
+
+pub struct WidgetStateCache {
+  entries : Map[String, base_codec::Json]
+}
+
+pub fn WidgetStateCache::new() -> WidgetStateCache {
+  WidgetStateCache::{ entries: Map::new() }
+}
+
+pub fn WidgetStateCache::get_cached(self : WidgetStateCache, key : String) -> Option[base_codec::Json] {
+  self.entries.get(key)
+}
+
+pub fn WidgetStateCache::put_cached(self : WidgetStateCache, key : String, v : base_codec::Json) -> Unit {
+  self.entries.set(key, v)
+}
+
+/// Return cached widget state immediately if present, while kicking off a background reread to refresh it.
+pub fn WidgetStateCache::read_with_background_refresh_k(
+  self : WidgetStateCache,
+  key : String,
+  fetch_k : ((Result[base_codec::Json, String]) -> Unit) -> Unit,
+  on_immediate : (Option[base_codec::Json]) -> Unit,
+  on_refreshed : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  on_immediate(self.entries.get(key))
+  fetch_k(fn(res : Result[base_codec::Json, String]) -> Unit {
+    match res {
+      Ok(fresh) => self.entries.set(key, fresh)
+      Err(_) => ()
+    }
+    on_refreshed(res)
+  })
+}
+
+// ── 7. Windows marked-path normalization (`station-flows.test.ts` [16]) ──
+
+/// Normalize a Windows marked path (e.g. `C:\Users\dev\file.ts` or `\\?\C:\foo\bar`) for `file.peek`/`file.open`.
+pub fn normalize_windows_marked_path(path : String) -> String {
+  let mut s = path
+  // Strip surrounding backticks or quotes if carried from code mark
+  if s.length() >= 2 && ((s.starts_with("`") && s.ends_with("`")) || (s.starts_with("\"") && s.ends_with("\""))) {
+    s = s.slice(1, s.length() - 1)
+  }
+  if s.starts_with("\\\\?\\") {
+    s = s.slice(4, s.length())
+  }
+  s
+}
+
+// ── 8. Truncated compressed reply vs stopped live stream (`station-flows.test.ts` [155]-[156]) ──
+
+/// Validate whether a finished compressed body (`zstd` or `gzip`) is acceptable:
+/// - For finite JSON/file replies (`is_live_stream == false`), a truncated compressed stream MUST fail.
+/// - For a stopped live stream (`is_live_stream == true`), clean stop is permitted.
+pub fn validate_compressed_stream_end(
+  encoding : String,
+  complete : Bool,
+  is_live_stream : Bool,
+) -> Result[Unit, String] {
+  let enc = se_ascii_lower(encoding)
+  if enc != "zstd" && enc != "gzip" {
+    return Ok(())
+  }
+  if !complete && !is_live_stream {
+    return Err("truncated_" + enc)
+  }
+  Ok(())
+}

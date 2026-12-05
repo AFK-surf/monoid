@@ -838,7 +838,23 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let began_wall = self.wall(rt)
   let stream_fn = self.transport.stream_k
   let ev_stream = self.event_stream
-  let mut hub_watched = false
+  let hub_watched : Array[Bool] = [false]
+  let span_closed : Array[Bool] = [false]
+  let emit_open_span = fn(status_code : Int, interrupted : Bool) -> Unit {
+    if span_closed[0] {
+      return
+    }
+    span_closed[0] = true
+    match self.woke.on_stream_span {
+      Some(cb) => cb(StreamSpanRecord::{
+        name: "GET " + admin_api_path(path),
+        status_code,
+        interrupted,
+        stream: true,
+      })
+      None => ()
+    }
+  }
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -866,7 +882,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if stream_link_uid_box[0] == 0 && cur_uid != 0 {
         stream_link_uid_box[0] = cur_uid
       }
-      if stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
+      if !hub_watched[0] && stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
         ended[0] = ENDED_REPLACED
         aborted[0] = true
         self.cancel_active_stream()
@@ -876,6 +892,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if !marked_connected {
         marked_connected = true
         opened_box[0] = true
+        emit_open_span(1, false)
         self.attempts = 0
         self.stream_numbered()
         if self.handing_over {
@@ -889,10 +906,25 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let on_conn = self.on_connected
           on_conn()
         }
+        // Start mesh healthChange watcher only when NOT via Hub (`link.ts:1043-1058`, `#10279`).
+        self.stop_health_watch()
+        if !hub_watched[0] {
+          match self.woke.mesh_health_k {
+            Some(hk) => {
+              self.woke.health_watch = Some(
+                rt.fork_quiet_named("sse-health:" + self.station, fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                  self.run_health_watch_k(hk, my_epoch, true, wk)
+                }),
+              )
+            }
+            None => ()
+          }
+        }
       }
       match parser.feed(chunk) {
         wire::FeedResult::Ok(evs) => {
-          match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=stream_link_uid_box[0]) {
+          let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
+          match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=expected_uid) {
             Ok(true) => ()
             Ok(false) | Err(_) => {
               // Immediately cancel the underlying old stream so no further chunks arrive or advance
@@ -915,14 +947,22 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     let on_done = fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Interrupted => {
+          if !opened_box[0] {
+            emit_open_span(2, true)
+          }
           let reconnect = aborted[0] && !self.paused_for_admission && self.is_admitted_for_current_auth()
           let _ = done_sig.succeed(reconnect)
           ck(effect::Exit::Interrupted)
         }
         effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
           match ex {
-            effect::Exit::Failed(e) => ended_err[0] = Some(e)
-            _ => ()
+            effect::Exit::Failed(e) => {
+              if !opened_box[0] {
+                emit_open_span(2, false)
+              }
+              ended_err[0] = Some(e)
+            }
+            _ => if !opened_box[0] { emit_open_span(1, false) }
           }
           let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
           let _ = done_sig.succeed(reconnect)
@@ -934,8 +974,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       Some(es) => match es.open_live_k {
         Some(open) => open(path, headers, on_headers, on_chunk, fn() -> Unit {
           if !aborted[0] && self.stream_epoch == my_epoch {
-            hub_watched = true
+            hub_watched[0] = true
             self.stop_idle_watch()
+            self.stop_health_watch()
           }
         }, on_done)
         None => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
@@ -949,7 +990,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.active_stream_fiber = Some(child)
     // (silent `STREAM_IDLE_MS`, it is let go and opened again: `idle`)
     self.stop_idle_watch()
-    if !hub_watched {
+    if !hub_watched[0] {
       self.woke.idle = Some(
         rt.fork_quiet_named("sse-idle:" + self.station, fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
           self.idle_wait_k(rt, began, began_wall, fn(iex : effect::Exit[Bool]) -> Unit {
@@ -976,14 +1017,22 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   }
   done_sig.wait_k(fn(wex : effect::Exit[Bool]) -> Unit {
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
+      if !opened_box[0] {
+        emit_open_span(2, true)
+      }
+      self.stop_health_watch()
       k(effect::Exit::Interrupted)
       return
     }
     self.cancel_marks_retry()
     self.stop_idle_watch()
+    self.stop_health_watch()
     self.active_stream_fiber = None
     self.active_cancel = None
     if self.stopped || effect::is_interrupted() {
+      if !opened_box[0] {
+        emit_open_span(2, true)
+      }
       self.set_state(ConnectionState::Disconnected("stopped"))
       k(effect::Exit::Interrupted)
       return
@@ -1291,6 +1340,8 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stopped = true
   self.clear_handover()
   self.drop_wait()
+  self.stop_idle_watch()
+  self.stop_health_watch()
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {

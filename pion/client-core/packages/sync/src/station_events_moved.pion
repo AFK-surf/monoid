@@ -1,0 +1,277 @@
+// `GET /moved` link-open & reconnect sync, SSE `chat-moved`, `409 chat_moved` write redirect &
+// overlay transfer, and `not_there` recovery clearing (`chat-moved.test.ts`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+/// A single moved chat mapping (`from_station`, `from_session` -> `to_station`, `to_session`, `to_thread`).
+pub struct MovedRedirect {
+  pub to_station : String
+  pub to_session : String
+  pub to_thread : Option[Int]
+  pub at : Int64
+}
+
+/// Persist a moved mapping into SQLite `moved` table and clear any `not_there` marker on the destination.
+pub fn record_chat_moved(
+  db : sql::Sql,
+  from_station : String,
+  from_session : String,
+  to_station : String,
+  to_session : String,
+  at : Int64,
+  not_there : Map[String, Bool],
+) -> sql::SqlResult[Unit] {
+  // If a chat moved back to `to_station/to_session`, clear any prior `moved` row originating there
+  // so multi-hop resolution doesn't loop, and clear any stale `not_there` on the destination.
+  let dest_key = to_station + ":" + to_session
+  not_there.remove(dest_key)
+  let burst = sql::Burst::new(db)
+  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(
+      store::sql_moved_delete(),
+      params=[base_codec::json_str(to_station), base_codec::json_str(to_session)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match b.run(
+      store::sql_moved_put(),
+      params=[
+        base_codec::json_str(from_station),
+        base_codec::json_str(from_session),
+        base_codec::json_str(to_station),
+        base_codec::json_null(),
+        base_codec::json_null(),
+        base_codec::json_int64(at),
+        base_codec::json_int(0),
+      ],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    // Remove stale origin row from `chat` if present
+    match b.run(
+      "DELETE FROM chat WHERE station = ? AND id = ?",
+      params=[base_codec::json_str(from_station), base_codec::json_str(from_session)],
+    ) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+}
+
+/// Clear `not_there` and any stale `moved` row when a chat returns to `station/session`
+/// (via a row arriving with `from`, a summary arriving, or `GET /moved` no longer listing it).
+pub fn clear_not_there_on_return(
+  db : sql::Sql,
+  station : String,
+  session : String,
+  not_there : Map[String, Bool],
+) -> sql::SqlResult[Unit] {
+  not_there.remove(station + ":" + session)
+  match db.run(
+    store::sql_moved_delete(),
+    params=[base_codec::json_str(station), base_codec::json_str(session)],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Sync `GET /moved` from `station` on link open or reconnect (`chat-moved.test.ts` [3],[20],[21]):
+/// replaces `moved` rows originating at `station` with the authoritative list from `GET /moved`
+/// (so chats that came back while the device was away have their stale `moved` & `not_there` cleared).
+pub fn sync_station_moved_k(
+  db : sql::Sql,
+  station : String,
+  transport : StationTransport,
+  not_there : Map[String, Bool],
+  k : (Result[Int, String]) -> Unit,
+) -> Unit {
+  (transport.request_k)("GET", "/moved", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
+        match base_codec::json_parse(bytes_to_str(reply.body)) {
+          base_codec::JsonParseResult::Err(_) => k(Err("invalid_json"))
+          base_codec::JsonParseResult::Ok(j) => {
+            let items = match j {
+              base_codec::Json::Arr(xs) => xs
+              base_codec::Json::Obj(_) => shared_items(j, "moved")
+              _ => []
+            }
+            let current_from : Map[String, Bool] = Map::new()
+            let burst = sql::Burst::new(db)
+            let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+              // Read prior moved sessions from this station to detect any that came back
+              let st_list = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(station)]))
+              let prior = match b.all(
+                store::sql_moved_from_stations(),
+                params=[base_codec::json_str(st_list)],
+              ) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(rs) => rs
+              }
+              let mut count = 0
+              for i in 0..<items.length() {
+                let it = items[i]
+                let from_s = j_str(it, "session", fallback=j_str(it, "fromSession"))
+                let to_st = j_str(it, "toStation", fallback=j_str(it, "station"))
+                let to_s = j_str(it, "toSession", fallback=from_s)
+                let at = j_int64(it, "at", fallback=1L)
+                if from_s.length() > 0 && to_st.length() > 0 {
+                  current_from.set(from_s, true)
+                  not_there.remove(to_st + ":" + to_s)
+                  match b.run(
+                    store::sql_moved_put(),
+                    params=[
+                      base_codec::json_str(station),
+                      base_codec::json_str(from_s),
+                      base_codec::json_str(to_st),
+                      base_codec::json_null(),
+                      base_codec::json_null(),
+                      base_codec::json_int64(at),
+                      base_codec::json_int(0),
+                    ],
+                  ) {
+                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                    sql::SqlResult::Ok(_) => count += 1
+                  }
+                }
+              }
+              for i in 0..<prior.length() {
+                let old_s = sql::col_text(prior[i], 1)
+                if current_from.get(old_s).is_none() {
+                  not_there.remove(station + ":" + old_s)
+                  match b.run(
+                    store::sql_moved_delete(),
+                    params=[base_codec::json_str(station), base_codec::json_str(old_s)],
+                  ) {
+                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                    sql::SqlResult::Ok(_) => ()
+                  }
+                }
+              }
+              sql::SqlResult::Ok(count)
+            })
+            match res {
+              sql::SqlResult::Ok(n) => k(Ok(n))
+              sql::SqlResult::Err(e) => k(Err(e.to_string()))
+            }
+          }
+        }
+      }
+      effect::Exit::Succeeded(reply) => k(Err("http_" + reply.status.to_string()))
+      effect::Exit::Failed(e) => k(Err(effect_error_text(e)))
+      effect::Exit::Interrupted => k(Err("interrupted"))
+    }
+  })
+}
+
+/// Parse a `409 chat_moved` station reply into its redirect target (`MovedRedirect`).
+pub fn parse_chat_moved_409(reply : HttpReply, fallback_session : String) -> Option[MovedRedirect] {
+  if reply.status != 409 {
+    return None
+  }
+  let j = match base_codec::json_parse(bytes_to_str(reply.body)) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  if j_str(j, "code") != "chat_moved" {
+    return None
+  }
+  let to_station = j_str(j, "station", fallback=j_str(j, "toStation"))
+  if to_station.length() == 0 {
+    return None
+  }
+  let to_session = j_str(j, "session", fallback=j_str(j, "toSession", fallback=fallback_session))
+  let to_thread = match j_opt_int64(j, "thread") {
+    Some(t) => Some(t.to_int())
+    None => None
+  }
+  let at = j_int64(j, "at", fallback=1L)
+  Some(MovedRedirect::{ to_station, to_session, to_thread, at })
+}
+
+/// Execute a chat write (`chat.send`, `pin`, `rename`, `hide`, `decision.dismiss`, `archive`) with
+/// automatic `409 chat_moved` redirect & optimistic overlay transfer to the destination station
+/// (`chat-moved.test.ts` [13]-[19]). Never fails on `409 chat_moved`; transfers overlay key and
+/// retries once on the destination station.
+pub fn write_with_moved_redirect_k(
+  db : sql::Sql,
+  overlays : Map[String, base_codec::Json],
+  not_there : Map[String, Bool],
+  transports : Map[String, StationTransport],
+  station : String,
+  session : String,
+  overlay_op : String,
+  overlay_val : base_codec::Json,
+  build_req : (String, String, Option[Int]) -> (String, String, Bytes),
+  k : (Result[(String, HttpReply), String]) -> Unit,
+  hops_left : Int = 4,
+) -> Unit {
+  let src_key = station + ":" + session + ":" + overlay_op
+  overlays.set(src_key, overlay_val)
+  let transport = match transports.get(station) {
+    Some(t) => t
+    None => {
+      overlays.remove(src_key)
+      k(Err("station_offline"))
+      return
+    }
+  }
+  let (method_name, path, body) = build_req(station, session, None)
+  (transport.request_k)(method_name, path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(reply) => {
+        match parse_chat_moved_409(reply, session) {
+          Some(redir) if hops_left > 0 => {
+            // Record moved mapping, transfer overlay from source -> destination, and retry on destination
+            let _ = record_chat_moved(db, station, session, redir.to_station, redir.to_session, redir.at, not_there)
+            overlays.remove(src_key)
+            let dst_key = redir.to_station + ":" + redir.to_session + ":" + overlay_op
+            overlays.set(dst_key, overlay_val)
+            let dst_transport = match transports.get(redir.to_station) {
+              Some(t) => t
+              None => {
+                overlays.remove(dst_key)
+                k(Err("station_offline"))
+                return
+              }
+            }
+            let (dm, dp, db_bytes) = build_req(redir.to_station, redir.to_session, redir.to_thread)
+            (dst_transport.request_k)(dm, dp, [("content-type", "application/json")], db_bytes, fn(dex : effect::Exit[HttpReply]) -> Unit {
+              overlays.remove(dst_key)
+              match dex {
+                effect::Exit::Succeeded(dreply) if dreply.status >= 200 && dreply.status < 300 => {
+                  k(Ok((redir.to_station, dreply)))
+                }
+                effect::Exit::Succeeded(dreply) => k(Err("http_" + dreply.status.to_string()))
+                effect::Exit::Failed(e) => k(Err(effect_error_text(e)))
+                effect::Exit::Interrupted => k(Err("interrupted"))
+              }
+            })
+          }
+          _ => {
+            overlays.remove(src_key)
+            if reply.status >= 200 && reply.status < 300 {
+              k(Ok((station, reply)))
+            } else {
+              k(Err("http_" + reply.status.to_string()))
+            }
+          }
+        }
+      }
+      effect::Exit::Failed(e) => {
+        overlays.remove(src_key)
+        k(Err(effect_error_text(e)))
+      }
+      effect::Exit::Interrupted => {
+        overlays.remove(src_key)
+        k(Err("interrupted"))
+      }
+    }
+  })
+}

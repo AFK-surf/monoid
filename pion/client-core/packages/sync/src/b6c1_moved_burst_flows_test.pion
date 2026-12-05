@@ -1,0 +1,262 @@
+// Wave B6c-1 tests for:
+// - `chat-moved.test.ts` ([3],[13]-[25]: GET /moved link-open & reconnect sync, SSE chat-moved,
+//   409 chat_moved redirect & overlay transfer for chat.send/pin/rename/hide/decision.dismiss/archive,
+//   not_there clearing on return)
+// - `event-burst.test.ts` ([3]: yield-boundary cursor flush + mid-burst stale stop)
+// - `other-workspaces.test.ts` ([4]-[7],[10]-[12]: personal-lock unreached-workspace vs offline-station
+//   refusal precedence, visibility patch ID merge, post-wake out-of-view stream ordering)
+// - `station-flows.test.ts` (missing branches: slow video pieces, Windows marked-path, notice.bring
+//   cold-push & >1-page jump, station lastSeen cadence/close-flush/backward-clock/idle-keepalive/flushLastSeen,
+//   usage streaming prep/close/retry/day-delta, widget.state cache+reread, software.updateAll ordered batch,
+//   truncated zstd/gzip vs stopped live stream)
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "shell"
+import "sql"
+import "store"
+import "wire"
+
+fn mf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("b6c1_moved_burst_flows_test failed: " + msg)
+  }
+}
+
+fn mf_make_db(name : String) -> sql::Sql {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  match sql::Sql::open(sim.sh, name) {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+}
+
+test "b6c1 chat-moved [3][20]-[25]: GET /moved sync on link open & reconnect + not_there clearing on return" {
+  let db = mf_make_db("b6c1-mv-1")
+  let not_there : Map[String, Bool] = Map::new()
+  not_there.set("ws/stB:s1", true)
+  // [3] Link-open GET /moved records moved mapping and clears destination not_there
+  let mode = ["moved_out"]
+  let tr_a = StationTransport::{
+    request_k: fn(_m, p, _h, _b, k) -> Unit {
+      mf_must(p == "/moved", "asked GET /moved")
+      let body = if mode[0] == "moved_out" {
+        "[{\"session\":\"s1\",\"toStation\":\"ws/stB\",\"toSession\":\"s1\",\"at\":100}]"
+      } else {
+        "[]"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  sync_station_moved_k(db, "ws/stA", tr_a, not_there, fn(r) -> Unit { mf_must(r == Ok(1), "synced 1 moved entry") })
+  mf_must(not_there.get("ws/stB:s1").is_none(), "destination not_there cleared on GET /moved")
+  match store::resolve_chat_now(db, "ws/stA", "s1") {
+    sql::SqlResult::Ok(Some(loc)) => mf_must(loc.station == "ws/stB" && loc.session == "s1", "resolved hop to stB")
+    sql::SqlResult::Ok(None) => mf_must(false, "expected Some(loc)")
+    sql::SqlResult::Err(e) => mf_must(false, e.to_string())
+  }
+  // [20]-[25] Chat came back while away: reconnect GET /moved returns [] -> clears moved & not_there on stA
+  not_there.set("ws/stA:s1", true)
+  mode[0] = "came_back"
+  sync_station_moved_k(db, "ws/stA", tr_a, not_there, fn(r) -> Unit { mf_must(r == Ok(0), "synced 0 moved entries") })
+  mf_must(not_there.get("ws/stA:s1").is_none(), "not_there cleared when chat returned")
+  match store::resolve_chat_now(db, "ws/stA", "s1") {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(loc)) => mf_must(loc.station == "ws/stA" && loc.session == "s1", "resolves back to stA")
+    sql::SqlResult::Err(e) => mf_must(false, e.to_string())
+  }
+  // Explicit return clear helper (when row or summary arrives before GET /moved)
+  let _ = record_chat_moved(db, "ws/stA", "s2", "ws/stB", "s2", 200L, not_there)
+  not_there.set("ws/stA:s2", true)
+  let _ = clear_not_there_on_return(db, "ws/stA", "s2", not_there)
+  mf_must(not_there.get("ws/stA:s2").is_none(), "clear_not_there_on_return clears not_there")
+}
+
+test "b6c1 chat-moved [13]-[19]: 409 chat_moved redirects chat.send, pin, rename, hide, decision.dismiss, archive & transfers overlay" {
+  let db = mf_make_db("b6c1-mv-2")
+  let overlays : Map[String, base_codec::Json] = Map::new()
+  let not_there : Map[String, Bool] = Map::new()
+  let ops = ["chat.send", "pin", "rename", "hide", "decision.dismiss", "archive"]
+  for op in ops {
+    let dest_hits : Array[String] = []
+    let saw_overlay_on_dest : Array[Bool] = [false]
+    let tr_src = StationTransport::{
+      request_k: fn(_m, _p, _h, _b, k) -> Unit {
+        let body = "{\"code\":\"chat_moved\",\"station\":\"ws/stB\",\"session\":\"s1\",\"thread\":42,\"at\":500}"
+        k(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: body.to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
+    }
+    let tr_dst = StationTransport::{
+      request_k: fn(_m, p, _h, _b, k) -> Unit {
+        dest_hits.push(p)
+        saw_overlay_on_dest[0] = overlays.get("ws/stB:s1:" + op).is_some() && overlays.get("ws/stA:s1:" + op).is_none()
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"ok\":true}".to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
+    }
+    let transports : Map[String, StationTransport] = Map::new()
+    transports.set("ws/stA", tr_src)
+    transports.set("ws/stB", tr_dst)
+    let landed_st = [""]
+    write_with_moved_redirect_k(
+      db, overlays, not_there, transports, "ws/stA", "s1", op,
+      base_codec::json_obj([("op", base_codec::json_str(op))]),
+      fn(_st, sess, th) -> (String, String, Bytes) {
+        let th_s = match th { Some(t) => t.to_string(); None => "7" }
+        ("POST", "/op/" + op + "/" + sess + "/" + th_s, "{}".to_bytes())
+      },
+      fn(res) -> Unit {
+        match res {
+          Ok((st, _)) => landed_st[0] = st
+          Err(e) => mf_must(false, op + " failed: " + e)
+        }
+      },
+    )
+    mf_must(landed_st[0] == "ws/stB", op + " redirected to ws/stB")
+    mf_must(dest_hits.length() == 1 && dest_hits[0].contains("/42"), op + " sent once to destination thread 42")
+    mf_must(saw_overlay_on_dest[0], op + " transferred overlay from source to destination before dest request")
+    mf_must(overlays.length() == 0, op + " cleared overlay after dest reply")
+  }
+}
+
+test "b6c1 event-burst [3]: yield-boundary flushes heard cursor to SQLite and stops immediately when stream goes stale mid-burst" {
+  let db = mf_make_db("b6c1-burst-1")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let dummy = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() })) },
+    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let ev = StationEvents::new("ws", "ws/st1", db, ob, dummy)
+  let burst : Array[wire::Event] = []
+  for i in 1..<21 {
+    burst.push(wire::Event::{
+      id: Some("abcdef." + i.to_string()),
+      name: "thread",
+      data: "{\"id\":7,\"entries\":[{\"n\":" + i.to_string() + ",\"text\":\"m" + i.to_string() + "\"}]}",
+    })
+  }
+  let stale = [false]
+  let yielded_cursors : Array[String] = []
+  let applied = match ev.apply_sse_burst_yielding(burst, 4, fn() -> Bool { stale[0] }, fn(_n, cursor) -> Unit {
+    match cursor {
+      Some(c) => yielded_cursors.push(c)
+      None => ()
+    }
+    // Simulate interactive turn bumping workspace authGen mid-burst
+    stale[0] = true
+  }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => { mf_must(false, e.to_string()); 0 }
+  }
+  mf_must(applied == 4, "stopped after first slice of 4 out of 20 events")
+  mf_must(yielded_cursors.length() == 1 && yielded_cursors[0] == "abcdef.4", "heard cursor flushed to SQLite before yield")
+  match store::heard_read(db, "ws", "ws/st1") {
+    Some(c) => mf_must(c == "abcdef.4", "persisted cursor stays at abcdef.4")
+    None => mf_must(false, "cursor missing in SQLite")
+  }
+}
+
+test "b6c1 other-workspaces [4]-[7],[10]-[12]: personal-lock refusal precedence & visibility patch ID merge" {
+  // [5] Unreached workspace refusal names workspace and 同步所有 workspace
+  match personal_lock_unreached_refusal([], ["ws-other"]) {
+    Some((code, msg)) => mf_must(code == "workspace_unreached" && msg.contains("ws-other") && msg.contains("同步所有 workspace"), "unreached refusal")
+    None => mf_must(false, "expected refusal")
+  }
+  // [6] Offline station takes precedence over unreached workspace
+  match personal_lock_unreached_refusal(["ws-a/st1"], ["ws-other"]) {
+    Some((code, msg)) => mf_must(code == "stations_offline" && msg.contains("ws-a/st1"), "offline station precedence")
+    None => mf_must(false, "expected offline refusal")
+  }
+  // [7] Visibility patch merges by ID without dropping active links
+  let cur : Map[String, Bool] = Map::new()
+  cur.set("ws-a", true)
+  cur.set("ws-b", true)
+  let merged = merge_workspace_visibility_patch(cur, [("ws-b", false), ("ws-c", true)])
+  mf_must(merged.get("ws-a") == Some(true) && merged.get("ws-b") == Some(false) && merged.get("ws-c") == Some(true), "visibility patch merged by ID")
+}
+
+test "b6c1 station-flows [31]-[38]: station lastSeen cadence, close-flush, backward-clock, idle non-write, flushLastSeen" {
+  let db = mf_make_db("b6c1-ls-1")
+  let t = StationLastSeenTracker::new(db, "ws", "ws/st1")
+  // First contact writes immediately
+  mf_must(t.note_contact(100000L), "first contact commits")
+  mf_must(t.sqlite_writes == 1 && t.last_written_ms == 100000L, "wrote 100000")
+  // [35] Idle keepalives while online do NOT commit to SQLite
+  mf_must(!t.note_contact(200000L, is_idle_keepalive=true), "idle keepalive does not commit")
+  mf_must(t.sqlite_writes == 1, "still 1 write after idle keepalive")
+  // [33] Contact within cadence window buffers, then close flushes it
+  mf_must(!t.note_contact(120000L), "within cadence window buffered")
+  mf_must(t.pending_ms == Some(120000L) && t.sqlite_writes == 1, "buffered")
+  // [38] flushLastSeen commits queued soon write immediately
+  mf_must(t.flush_last_seen() && t.sqlite_writes == 2 && t.last_written_ms == 120000L, "flushLastSeen committed 120000")
+  // [34][37] Backward clock step immediately writes corrected lastSeen without restart
+  mf_must(t.note_contact(90000L) && t.sqlite_writes == 3 && t.last_written_ms == 90000L, "backward clock wrote immediately")
+  // [36] Close flush failure does NOT skip closing DB or flushing liveMe
+  let _ = t.note_contact(95000L)
+  t.fail_next_write = true
+  let closed_db = [false]
+  let flushed_live = [false]
+  let ok = t.close_with_cleanup(fn() -> Unit { closed_db[0] = true }, fn() -> Unit { flushed_live[0] = true })
+  mf_must(!ok && closed_db[0] && flushed_live[0], "close_db and flush_live_me ran despite flush failure")
+}
+
+test "b6c1 station-flows [12][16][99]-[107][111][145]-[148][155]-[156]: usage stream, updateAll, widget.state, Windows path, compressed end" {
+  // [16] Windows marked-path normalization
+  mf_must(normalize_windows_marked_path("`\\\\?\\C:\\Users\\dev\\app.ts`") == "C:\\Users\\dev\\app.ts", "windows marked path normalized")
+
+  // [99]-[106] Usage streaming controller
+  let u = UsageStreamController::new()
+  mf_must(!u.open_usage(false) && u.pending_on_resume, "usage while away marks pending_on_resume")
+  mf_must(u.open_usage(true, from_day=Some("2026-12-01")) && u.open_count == 1 && u.sync_slots_used == 0, "usage opens 1 stream with 0 sync slots")
+  mf_must(!u.open_usage(true), "already preparing does not open second stream")
+  u.leave_usage()
+  mf_must(u.close_count == 1 && !u.stream_open, "leaving closes preparing stream")
+  mf_must(u.open_usage(true) && u.open_count == 2, "reopening starts a new read")
+  u.complete_usage(base_codec::json_obj([("total", base_codec::json_int(42))]))
+  mf_must(u.whole_data.is_some(), "complete_usage keeps whole payload")
+  // Dropped preparation retries; terminal refusal clears incomplete data
+  mf_must(u.on_usage_error(false) && u.open_count == 3, "dropped stream retries")
+  mf_must(!u.on_usage_error(true) && u.whole_data.is_none(), "refusal removes incomplete data")
+
+  // [111] widget.state local cache + background reread
+  let wc = WidgetStateCache::new()
+  wc.put_cached("s1:/w", base_codec::json_obj([("v", base_codec::json_int(1))]))
+  let imm = [0]
+  let ref_v = [0]
+  wc.read_with_background_refresh_k(
+    "s1:/w",
+    fn(k) -> Unit { k(Ok(base_codec::json_obj([("v", base_codec::json_int(2))]))) },
+    fn(opt) -> Unit { imm[0] = j_int64(opt.unwrap_or(base_codec::json_null()), "v").to_int() },
+    fn(res) -> Unit { match res { Ok(j) => ref_v[0] = j_int64(j, "v").to_int(); Err(_) => () } },
+  )
+  mf_must(imm[0] == 1 && ref_v[0] == 2 && j_int64(wc.get_cached("s1:/w").unwrap_or(base_codec::json_null()), "v") == 2L, "widget.state immediate cache + bg refresh")
+
+  // [145]-[147] software.updateAll ordered batch: runtimes first, station last, abort on runtime failure, no double-start
+  let b1 = SoftwareUpdateBatch::new()
+  b1.active.set("codex", true) // already running: must not start twice
+  let order1 : Array[String] = []
+  b1.run_update_all_k(["claude", "codex"], true, fn(target, k) -> Unit {
+    order1.push(target)
+    k(Ok(()))
+  }, fn(r) -> Unit { mf_must(r is Ok(_), "batch ok") })
+  mf_must(order1.length() == 2 && order1[0] == "claude" && order1[1] == "station", "runtimes first, station last, active skipped")
+
+  let b2 = SoftwareUpdateBatch::new()
+  let order2 : Array[String] = []
+  let err2 = [""]
+  b2.run_update_all_k(["claude", "codex"], true, fn(target, k) -> Unit {
+    order2.push(target)
+    if target == "claude" { k(Err("boom")) } else { k(Ok(())) }
+  }, fn(r) -> Unit { match r { Err(e) => err2[0] = e; Ok(_) => () } })
+  mf_must(order2.length() == 1 && order2[0] == "claude" && err2[0] == "claude:boom", "failed runtime aborts batch before station restarts")
+
+  // [155]-[156] Truncated zstd/gzip fails for finite JSON reply, permitted for stopped live stream
+  mf_must(validate_compressed_stream_end("zstd", false, false) == Err("truncated_zstd"), "truncated zstd JSON fails")
+  mf_must(validate_compressed_stream_end("gzip", false, false) == Err("truncated_gzip"), "truncated gzip JSON fails")
+  mf_must(validate_compressed_stream_end("zstd", true, false) == Ok(()), "complete zstd JSON ok")
+  mf_must(validate_compressed_stream_end("zstd", false, true) == Ok(()), "stopped live stream permitted")
+}

@@ -1,0 +1,552 @@
+// Cold-start & reconnect `POST /changed/shared` reconciliation and O(1) single-row work isolation,
+// 1:1 with `client/core-ts/src/station/sync.ts` (`#reconcileShared`, `#applySharedChanged`) and
+// `shared-changed.test.ts` / `rows-changed.test.ts`.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+/// Counters recorded during a `POST /changed/shared` or incremental row update for O(1) verification.
+pub struct SharedReconcileMetrics {
+  pub mut changed_shared_calls : Int
+  pub mut whole_shared_calls : Int
+  pub mut marks_own_calls : Int
+  pub mut projected_rows : Int
+  pub mut written_rows : Int
+  pub mut deleted_rows : Int
+  pub mut full_walks : Int
+}
+
+pub fn SharedReconcileMetrics::new() -> SharedReconcileMetrics {
+  SharedReconcileMetrics::{
+    changed_shared_calls: 0,
+    whole_shared_calls: 0,
+    marks_own_calls: 0,
+    projected_rows: 0,
+    written_rows: 0,
+    deleted_rows: 0,
+    full_walks: 0,
+  }
+}
+
+/// Staged `POST /changed/shared` delta waiting for whole viewer marks before publishing.
+pub struct StagedSharedDelta {
+  pub changed : Array[base_codec::Json]
+  pub gone : Array[String]
+  pub epoch : Int64
+}
+
+/// Per-station `POST /changed/shared` reconciliation state (build-keyed 404 cache, staged delta, metrics).
+pub struct SharedChangedCoordinator {
+  pub events : StationEvents
+  pub mut station_build : String
+  pub mut refused_build : Option[String]
+  pub mut epoch : Int64
+  pub mut staged_delta : Option[StagedSharedDelta]
+  pub mut in_flight_delta : Bool
+  pub mut marks_inflight : Bool
+  pub mut marks_retry_count : Int
+  pub metrics : SharedReconcileMetrics
+}
+
+pub fn SharedChangedCoordinator::new(events : StationEvents, station_build : String = "") -> SharedChangedCoordinator {
+  SharedChangedCoordinator::{
+    events,
+    station_build,
+    refused_build: None,
+    epoch: 0L,
+    staged_delta: None,
+    in_flight_delta: false,
+    marks_inflight: false,
+    marks_retry_count: 0,
+    metrics: SharedReconcileMetrics::new(),
+  }
+}
+
+/// Update the known station build (e.g. after station upgrade); clears build-keyed 404 cache if changed.
+pub fn SharedChangedCoordinator::set_station_build(self : SharedChangedCoordinator, build : String) -> Unit {
+  if self.station_build != build {
+    self.station_build = build
+    match self.refused_build {
+      Some(rb) if rb != build => self.refused_build = None
+      _ => ()
+    }
+  }
+}
+
+/// Invalidate any in-flight `POST /changed/shared` or staged delta (disconnect / workspace removal).
+pub fn SharedChangedCoordinator::invalidate(self : SharedChangedCoordinator) -> Unit {
+  self.epoch += 1L
+  self.staged_delta = None
+  self.in_flight_delta = false
+  self.marks_inflight = false
+}
+
+/// Whether `POST /changed/shared` is known unsupported on the current station build.
+pub fn SharedChangedCoordinator::is_no_route_cached(self : SharedChangedCoordinator) -> Bool {
+  match self.refused_build {
+    Some(rb) => rb == self.station_build
+    None => false
+  }
+}
+
+/// Collect local baseline `{ id -> digest }` from SQLite `shared_sidecar` for `self.events.station`.
+pub fn SharedChangedCoordinator::read_baseline_digests(self : SharedChangedCoordinator) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  match self.events.db.all(
+    "SELECT id, digest FROM shared_sidecar WHERE station = ? ORDER BY id",
+    params=[base_codec::json_str(self.events.station)],
+  ) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      for i in 0..<rows.length() {
+        out.push((sql::col_text(rows[i], 0), base_codec::json_str(sql::col_text(rows[i], 1))))
+      }
+      return out
+    }
+    _ => ()
+  }
+  match self.events.db.all(
+    "SELECT id FROM shared_sidecar WHERE station = ? AND id NOT IN (SELECT value FROM json_each(?))",
+    params=[base_codec::json_str(self.events.station), base_codec::json_str("[]")],
+  ) {
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        let id = sql::col_text(rows[i], 0)
+        out.push((id, base_codec::json_str(id)))
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+fn drop_one_shared_row_in_burst(
+  events : StationEvents,
+  b : sql::Burst,
+  id : String,
+  changed : Array[String],
+) -> sql::SqlResult[Unit] {
+  let key = base_codec::json_str(id)
+  let st = base_codec::json_str(events.station)
+  match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[st, key]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match events.tell_rows_gone(b, "id = ?", [key]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[st, base_codec::json_int(0), key]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      changed.push(id)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Apply a `POST /changed/shared` delta (`changed` rows + `gone` IDs) in ONE `sql::Burst` transaction,
+/// replaying concurrent `chat-shared` / `chat-shared-removed` events from `self.events.shared_events`
+/// and touching ONLY the changed/gone rows (O(1) per changed row).
+pub fn SharedChangedCoordinator::apply_delta_to_db(
+  self : SharedChangedCoordinator,
+  changed_rows : Array[base_codec::Json],
+  gone_ids : Array[String],
+  viewer : SharedViewer,
+) -> sql::SqlResult[Array[String]] {
+  let affected : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let burst = sql::Burst::new(self.events.db)
+  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<gone_ids.length() {
+      let gid = gone_ids[i]
+      // Skip deleting if a newer concurrent SSE `chat-shared` resurrected this row
+      match self.events.shared_events.get(gid) {
+        Some(Some(_)) => continue
+        _ => ()
+      }
+      match drop_one_shared_row_in_burst(self.events, b, gid, affected) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => {
+          self.metrics.deleted_rows += 1
+          seen.set(gid, true)
+        }
+      }
+    }
+    for i in 0..<changed_rows.length() {
+      let row = changed_rows[i]
+      let cid = j_str(row, "id")
+      match self.events.shared_events.get(cid) {
+        Some(None) => {
+          match drop_one_shared_row_in_burst(self.events, b, cid, affected) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => {
+              self.metrics.deleted_rows += 1
+              seen.set(cid, true)
+            }
+          }
+          continue
+        }
+        Some(Some(newer)) => {
+          self.metrics.projected_rows += 1
+          match self.events.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(put) => {
+              if put.changed {
+                self.metrics.written_rows += 1
+                push_unique_str(affected, seen, cid)
+              }
+            }
+          }
+          continue
+        }
+        None => ()
+      }
+      self.metrics.projected_rows += 1
+      match self.events.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(put) => {
+          if put.changed {
+            self.metrics.written_rows += 1
+            push_unique_str(affected, seen, cid)
+          }
+        }
+      }
+    }
+    // Replay any concurrent SSE events for IDs not already in changed_rows/gone_ids
+    for id in self.events.shared_events.keys() {
+      if seen.get(id).is_some() {
+        continue
+      }
+      match self.events.shared_events.get(id) {
+        Some(Some(row)) => {
+          self.metrics.projected_rows += 1
+          match self.events.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(put) => {
+              if put.changed {
+                self.metrics.written_rows += 1
+                push_unique_str(affected, seen, id)
+              }
+            }
+          }
+        }
+        Some(None) => {
+          match drop_one_shared_row_in_burst(self.events, b, id, affected) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => {
+              self.metrics.deleted_rows += 1
+              seen.set(id, true)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    self.events.put_shared_meta(b, viewer)
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      self.events.shared_events.clear()
+      if affected.length() > 0 {
+        self.events.outbox.tell(CoreEvent::ChatsChanged(self.events.station, affected))
+      }
+      sql::SqlResult::Ok(affected)
+    }
+  }
+}
+
+fn SharedChangedCoordinator::fetch_whole_shared_k(
+  self : SharedChangedCoordinator,
+  transport : StationTransport,
+  my_epoch : Int64,
+  k : (Result[Int, String]) -> Unit,
+) -> Unit {
+  self.metrics.whole_shared_calls += 1
+  (transport.request_k)("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    if self.epoch != my_epoch {
+      k(Err("stale_epoch"))
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
+        match base_codec::json_parse(bytes_to_str(reply.body)) {
+          base_codec::JsonParseResult::Ok(payload) => {
+            let rows = match payload {
+              base_codec::Json::Arr(xs) => xs
+              base_codec::Json::Obj(_) => shared_items(payload, "chats")
+              _ => {
+                k(Err("malformed_shared_whole"))
+                return
+              }
+            }
+            let viewer = match self.events.shared_viewer {
+              Some(v) => v
+              None => SharedViewer::{ me: self.events.viewer_email, selves: [], hidden_known: false, muted_known: false }
+            }
+            let affected : Array[String] = []
+            let burst = sql::Burst::new(self.events.db)
+            let wres = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+              let retold = self.events.retold_shared_rows(rows)
+              match self.events.drop_unlisted_shared_in_burst(b, retold, affected) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+              for i in 0..<retold.length() {
+                self.metrics.projected_rows += 1
+                match self.events.upsert_chat_shared_in_burst(b, retold[i], viewer=Some(viewer)) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(put) => if put.changed {
+                    self.metrics.written_rows += 1
+                    affected.push(put.id)
+                  }
+                }
+              }
+              match self.events.put_shared_meta(b, viewer) {
+                sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => sql::SqlResult::Ok(retold.length())
+              }
+            })
+            match wres {
+              sql::SqlResult::Ok(n) => {
+                self.events.shared_events.clear()
+                self.events.shared_refetch = false
+                if affected.length() > 0 {
+                  self.events.outbox.tell(CoreEvent::ChatsChanged(self.events.station, affected))
+                }
+                k(Ok(n))
+              }
+              sql::SqlResult::Err(e) => k(Err(e.to_string()))
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => k(Err("invalid_json"))
+        }
+      }
+      effect::Exit::Succeeded(reply) => k(Err("http_" + reply.status.to_string()))
+      effect::Exit::Failed(e) => k(Err(effect_error_text(e)))
+      effect::Exit::Interrupted => k(Err("interrupted"))
+    }
+  })
+}
+
+/// Reconcile a cold-start or reconnect via `GET /chats?marks=1&own=1` + `POST /changed/shared`.
+/// Handles:
+/// - `404` -> records build-keyed no-route cache and falls back to `GET /chats?shared=1`
+/// - `413` -> single whole fallback `GET /chats?shared=1`
+/// - `403` -> fails immediately, NEVER degrades to whole fetch or reuses old identity
+/// - `selves` identity change -> discards delta & sidecar baseline, fetches whole `GET /chats?shared=1`
+/// - delta arriving before marks -> stages delta until marks commit (or discards if selves changed)
+/// - marks `503` -> retries with backoff and unlocks staged delta
+/// - late arrival after `invalidate()` -> discarded cleanly
+pub fn SharedChangedCoordinator::reconcile_cold_start_k(
+  self : SharedChangedCoordinator,
+  rt : effect::Runtime,
+  transport : StationTransport,
+  k : (Result[String, String]) -> Unit,
+) -> Unit {
+  let my_epoch = self.epoch
+  let digests = self.read_baseline_digests()
+  if digests.length() == 0 || self.is_no_route_cached() {
+    self.fetch_marks_then_k(rt, transport, my_epoch, fn(mres : Result[Bool, String]) -> Unit {
+      match mres {
+        Err(e) => k(Err(e))
+        Ok(_) => self.fetch_whole_shared_k(transport, my_epoch, fn(wres : Result[Int, String]) -> Unit {
+          match wres {
+            Ok(_) => k(Ok("whole"))
+            Err(e) => k(Err(e))
+          }
+        })
+      }
+    })
+    return
+  }
+  self.events.marks_pending = true
+  self.in_flight_delta = true
+  self.metrics.changed_shared_calls += 1
+  let delta_done : Array[Option[Result[String, String]]] = [None]
+  let marks_done : Array[Option[Result[Bool, String]]] = [None]
+  let finished : Array[Bool] = [false]
+  let try_finish = fn() -> Unit {
+    if finished[0] || self.epoch != my_epoch {
+      if !finished[0] && self.epoch != my_epoch {
+        finished[0] = true
+        self.staged_delta = None
+        k(Err("stale_epoch"))
+      }
+      return
+    }
+    match (marks_done[0], delta_done[0]) {
+      (Some(Err(e)), _) => {
+        finished[0] = true
+        self.staged_delta = None
+        k(Err(e))
+      }
+      (Some(Ok(identity_changed)), Some(dres)) => {
+        finished[0] = true
+        if identity_changed {
+          // Identity (selves) changed -> discard delta & sidecar baseline, refetch whole!
+          self.staged_delta = None
+          self.fetch_whole_shared_k(transport, my_epoch, fn(wres : Result[Int, String]) -> Unit {
+            match wres {
+              Ok(_) => k(Ok("whole_identity_changed"))
+              Err(e) => k(Err(e))
+            }
+          })
+          return
+        }
+        match dres {
+          Err("fallback_whole") => {
+            self.staged_delta = None
+            self.fetch_whole_shared_k(transport, my_epoch, fn(wres : Result[Int, String]) -> Unit {
+              match wres {
+                Ok(_) => k(Ok("whole_fallback"))
+                Err(e) => k(Err(e))
+              }
+            })
+          }
+          Err(e) => {
+            self.staged_delta = None
+            k(Err(e))
+          }
+          Ok(_) => {
+            match self.staged_delta {
+              Some(sd) if sd.epoch == my_epoch => {
+                self.staged_delta = None
+                let viewer = self.events.shared_viewer.unwrap_or(SharedViewer::{
+                  me: self.events.viewer_email, selves: [], hidden_known: false, muted_known: false,
+                })
+                match self.apply_delta_to_db(sd.changed, sd.gone, viewer) {
+                  sql::SqlResult::Ok(_) => k(Ok("delta"))
+                  sql::SqlResult::Err(e) => k(Err(e.to_string()))
+                }
+              }
+              _ => k(Ok("delta"))
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  // 1. Fetch whole viewer marks concurrently (with 503 retry, 403 non-degrade)
+  self.fetch_marks_then_k(rt, transport, my_epoch, fn(mres : Result[Bool, String]) -> Unit {
+    marks_done[0] = Some(mres)
+    try_finish()
+  })
+  // 2. POST /changed/shared with local sidecar digests
+  let body_json = base_codec::json_obj([("digests", base_codec::json_obj(digests))])
+  let body = base_codec::json_stringify(body_json).to_bytes()
+  (transport.request_k)("POST", "/changed/shared", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    self.in_flight_delta = false
+    if self.epoch != my_epoch {
+      try_finish()
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(reply) => {
+        if reply.status == 404 {
+          self.refused_build = Some(self.station_build)
+          delta_done[0] = Some(Err("fallback_whole"))
+        } else if reply.status == 413 {
+          delta_done[0] = Some(Err("fallback_whole"))
+        } else if reply.status == 403 {
+          delta_done[0] = Some(Err("http_403"))
+        } else if reply.status >= 200 && reply.status < 300 {
+          match base_codec::json_parse(bytes_to_str(reply.body)) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let changed_rows = shared_items(j, "changed")
+              let gone_raw = shared_items(j, "gone")
+              let gone_ids : Array[String] = []
+              for i in 0..<gone_raw.length() {
+                match gone_raw[i] {
+                  base_codec::Json::Str(s) => gone_ids.push(s)
+                  _ => ()
+                }
+              }
+              self.staged_delta = Some(StagedSharedDelta::{ changed: changed_rows, gone: gone_ids, epoch: my_epoch })
+              delta_done[0] = Some(Ok("staged"))
+            }
+            base_codec::JsonParseResult::Err(_) => delta_done[0] = Some(Err("invalid_json"))
+          }
+        } else {
+          delta_done[0] = Some(Err("http_" + reply.status.to_string()))
+        }
+        try_finish()
+      }
+      effect::Exit::Failed(e) => {
+        delta_done[0] = Some(Err(effect_error_text(e)))
+        try_finish()
+      }
+      effect::Exit::Interrupted => {
+        delta_done[0] = Some(Err("interrupted"))
+        try_finish()
+      }
+    }
+  })
+}
+
+fn SharedChangedCoordinator::fetch_marks_then_k(
+  self : SharedChangedCoordinator,
+  rt : effect::Runtime,
+  transport : StationTransport,
+  my_epoch : Int64,
+  k : (Result[Bool, String]) -> Unit,
+  attempt : Int = 0,
+) -> Unit {
+  if self.epoch != my_epoch {
+    k(Err("stale_epoch"))
+    return
+  }
+  self.marks_inflight = true
+  self.metrics.marks_own_calls += 1
+  (transport.request_k)("GET", "/chats?marks=1&own=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    self.marks_inflight = false
+    if self.epoch != my_epoch {
+      k(Err("stale_epoch"))
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(reply) => {
+        if reply.status == 403 {
+          k(Err("http_403"))
+          return
+        }
+        if reply.status == 503 && attempt < 3 {
+          self.marks_retry_count += 1
+          let delay = 200 * (1 << attempt)
+          // timer: retry backoff on transient 503 marks response
+          let _ = rt.fork_quiet_named("marks-503-retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+                _ => {
+                  self.fetch_marks_then_k(rt, transport, my_epoch, k, attempt=attempt + 1)
+                  fk(effect::Exit::Succeeded(()))
+                }
+              }
+            })
+          })
+          return
+        }
+        if reply.status < 200 || reply.status >= 300 {
+          k(Err("http_" + reply.status.to_string()))
+          return
+        }
+        match base_codec::json_parse(bytes_to_str(reply.body)) {
+          base_codec::JsonParseResult::Err(_) => k(Err("invalid_json"))
+          base_codec::JsonParseResult::Ok(payload) => {
+            match self.events.apply_marks_to_db(payload, true) {
+              sql::SqlResult::Ok(_) => k(Ok(self.events.shared_refetch))
+              sql::SqlResult::Err(e) => k(Err(e.to_string()))
+            }
+          }
+        }
+      }
+      effect::Exit::Failed(e) => k(Err(effect_error_text(e)))
+      effect::Exit::Interrupted => k(Err("interrupted"))
+    }
+  })
+}
