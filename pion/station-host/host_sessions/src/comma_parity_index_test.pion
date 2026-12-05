@@ -232,8 +232,12 @@ test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/c
     // 3. Built-in wire page sends 4 tombstones + 1 active row while omitting tombstone bodies.
     let wire = if name == "stats_index" { index_stats_wire } else { fn(r : IndexRow) -> Option[base_codec::Json] { comma_task_wire(r, "cm", "") } }
     let sync = IndexSync::new(index)
+    match db.exec("CREATE TEMP VIEW " + name + " AS SELECT key, source, kind, rev, removed, CASE WHEN removed IS NOT 0 THEN abs(-9223372036854775808) ELSE json END AS json FROM main." + name) {
+      Ok(_) => (); Err(e) => panic(e.message)
+    }
     let page = match sync.next(index, IndexHeld::{ epoch: None, through: 0L }, wire, omit_tombstone_body=true) {
       Ok(Some(s)) => ad_json(s)
+      Err(e) => panic(e)
       _ => panic("page")
     }
     let rs = ad_rows(page)
@@ -241,6 +245,8 @@ test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/c
     let mut removed_count = 0
     for r in rs { if prop(r, "removed") is Bool(true) { removed_count = removed_count + 1 } }
     debug_assert(removed_count == 4, "4 tombstones and 1 active row on wire for " + name)
+
+    match db.exec("DROP VIEW temp." + name) { Ok(_) => (); Err(e) => panic(e.message) }
 
     // 4. Custom page encoder (omit_tombstone_body=false) receives the stored tombstone body (comma-tombstone-body.test.ts:61).
     let custom = fn(r : IndexRow) -> Option[base_codec::Json] {

@@ -4,7 +4,7 @@ import "base_codec"
 // - station/test/comma-adaptive-surface.test.ts
 // - station/test/comma-index-refusal.test.ts
 
-test "comma-adaptive-surface: rate_limited retries the exact same page unchanged after 1s and finishes to Idle" {
+test "comma-adaptive-surface: rate_limited retains page for 1s retry and ACK advances held for INDEX_NEXT" {
   let bridge = CommaBridge::new()
   let page1 = "{\"epoch\":\"ep1\",\"reset\":true,\"since\":0,\"through\":3,\"rows\":[{\"key\":\"k1\",\"rev\":1}]}"
   let follows = [
@@ -17,7 +17,7 @@ test "comma-adaptive-surface: rate_limited retries the exact same page unchanged
   debug_assert(follows[0].held_epoch is None && follows[0].held_through == 0L, "held not advanced on rate_limited")
   debug_assert(match follows[0].step { SendAt(at) => at == 2000L + INDEX_RATE_LIMITED_MS; _ => false }, "retry scheduled after 1s")
 
-  // 2. Subsequent ACK advances held and finishes to Idle when keeper returns empty next page.
+  // 2. Subsequent ACK advances held and enqueues INDEX_NEXT for the keeper.
   follows[0].step = IndexStep::Asked("st-2", 33000L)
   let ok_ack = base_codec::json_obj([
     ("id", base_codec::json_str("st-2")),
