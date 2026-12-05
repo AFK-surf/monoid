@@ -114,9 +114,10 @@ fn build_overview_fields(
   let (ws_id, ws_name) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
   let updates_arr : Array[base_codec::Json] = []
-  match read_cached_release(w, data) {
-    Some(rel) => updates_arr.push(rel)
-    None => ()
+  match updates_view(w, data) {
+    // (the station's and its runtimes' lines, as updates.ts `get` says them)
+    Some(Arr(lines)) => { for l in lines { updates_arr.push(l) } }
+    _ => match read_cached_release(w, data) { Some(rel) => updates_arr.push(rel); None => () }
   }
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
@@ -140,6 +141,8 @@ fn build_overview_fields(
       ("enabled", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(true))),
       ("canEdit", base_codec::json_bool(manages)),
     ])),
+    // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
+    ("disabledRuntimes", disabled_runtimes_view(cfg)),
     // (the archive policy and what its checks of the last days came to, in the shape the core takes: this host keeps no
     // checks of its own yet, so none counted; its station's managers change it: api/overview.ts `decisionsView`)
     ("automaticDecisions", base_codec::json_obj([
