@@ -277,17 +277,37 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
 
 
 _E2E_PION_FN = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))?\s+)?fn\s+(test_\w+)\s*\(", re.M)
+_PION_MAIN_FN = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))?\s+)?fn\s+main\s*\(", re.M)
 _JS_STR_LIT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`')
 _MJS_ASSERT_IMPORT = re.compile(r"""["']node:assert(?:/strict)?["']""")
 _MJS_TEST_IMPORT = re.compile(r"""["']node:test["']""")
 _MJS_ASSERT_CALL = re.compile(
     r"\bassert\.(?:ok|equal|notEqual|strictEqual|notStrictEqual|deepEqual|deepStrictEqual|notDeepEqual|notDeepStrictEqual|match|doesNotMatch|throws|rejects|doesNotThrow|doesNotReject)\s*\("
 )
-_MJS_LAUNCH_CALL = re.compile(r"\b(?:spawn|execFile)\s*\(")
+_MJS_PION_LAUNCH = re.compile(
+    r"""\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*"""
+    r"""(?!process\.execPath\b|["'](?:node|sh|bash|python3?|env)["'])"""
+    r"""(?:\w[\w.]*|["'][^"']*stillfail-station-pion[^"']*["'])\s*,\s*\[[^\]]*["']run["'][^\]]*["']--data["']"""
+)
+
+
+def _pion_main_body(code: str) -> str | None:
+    """Brace-balanced body of `fn main(...) { ... }` in comment- and string-blanked Pion code, or None."""
+    m = _PION_MAIN_FN.search(code)
+    if not m:
+        return None
+    paren = m.end() - 1
+    after = match_close(code, paren)
+    brace = code.find("{", after)
+    if brace < 0:
+        return None
+    end = match_close(code, brace)
+    return code[brace + 1:end - 1]
 
 
 def _e2e_pion_entry_names(p: Path, text: str) -> set[str]:
-    """`fn test_*` entry functions in `tests/.../*_e2e.pion` that are actually invoked by sibling `main.pion` (or self `fn main`)."""
+    """`fn test_*` entry functions in `tests/.../*_e2e.pion` that are invoked inside `fn main` of sibling `main.pion`
+    (or self `fn main`)."""
     if not (p.name.endswith("_e2e.pion") and "tests" in p.parts):
         return set()
     code = blank_strings(blank_comments(text, ts=False))
@@ -295,17 +315,17 @@ def _e2e_pion_entry_names(p: Path, text: str) -> set[str]:
     if not candidates:
         return set()
     main_file = p.parent / "main.pion"
-    if main_file.is_file():
-        main_code = blank_strings(blank_comments(read_text(main_file), ts=False))
-        return {fn for fn in candidates if re.search(r"\b" + re.escape(fn) + r"\s*\(", main_code)}
-    if re.search(r"^[ \t]*(?:pub(?:\([a-z]+\))?\s+)?fn\s+main\s*\(", code, re.M):
-        return {fn for fn in candidates if len(re.findall(r"\b" + re.escape(fn) + r"\s*\(", code)) >= 2}
-    return set()
+    host_code = blank_strings(blank_comments(read_text(main_file), ts=False)) if main_file.is_file() else code
+    main_body = _pion_main_body(host_code)
+    if not main_body:
+        return set()
+    return {fn for fn in candidates if re.search(r"\b" + re.escape(fn) + r"\s*\(", main_body)}
 
 
 def _is_standalone_mjs_e2e(pf_rel: str, p: Path) -> bool:
     """Standalone executable Pion E2E script directly under `pion/station-host/tests/*.mjs` (not `*.test.mjs` / `*_fixture.mjs`)
-    that does not use `node:test`, imports `node:assert`, runs real assertions, and spawns the Pion binary."""
+    that does not use `node:test`, imports `node:assert`, runs real assertions, and launches a Pion station binary
+    (`run --data`, never pure-Node `process.execPath`)."""
     prefix = "pion/station-host/tests/"
     if not pf_rel.startswith(prefix) or "/" in pf_rel[len(prefix):]:
         return False
@@ -315,7 +335,7 @@ def _is_standalone_mjs_e2e(pf_rel: str, p: Path) -> bool:
     if _MJS_TEST_IMPORT.search(clean) or not _MJS_ASSERT_IMPORT.search(clean):
         return False
     code_only = _JS_STR_LIT.sub('""', clean)
-    return bool(_MJS_ASSERT_CALL.search(code_only) and _MJS_LAUNCH_CALL.search(code_only))
+    return bool(_MJS_ASSERT_CALL.search(code_only) and _MJS_PION_LAUNCH.search(clean))
 
 
 def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
