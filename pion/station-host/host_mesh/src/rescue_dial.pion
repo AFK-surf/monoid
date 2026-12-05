@@ -103,14 +103,35 @@ fn Plane::rescue_target(self : Plane, ws : String, station : String, secs : Int6
   ]))
 }
 
-/// client.ts `dialRescueOnce`: the connect given at most ten seconds of the wait, the rest the answer's.
+fn rescue_read_prefix4(chunks : Array[Bytes]) -> Int64 {
+  let mut got = 0
+  let mut b0 = 0L
+  let mut b1 = 0L
+  let mut b2 = 0L
+  let mut b3 = 0L
+  for c in chunks {
+    for i in 0..<c.length() {
+      let v = (c[i].to_int() & 255).to_int64()
+      if got == 0 { b0 = v } else if got == 1 { b1 = v } else if got == 2 { b2 = v } else if got == 3 { b3 = v }
+      got += 1
+      if got == 4 { return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3 }
+    }
+  }
+  -1L
+}
+
+/// client.ts `dialRescueOnce`: the connect given at most ten seconds of the wait, the rest the answer's,
+/// strictly capped at `RESCUE_MAX_TIMEOUT_MS` (120 s) across connect + execution.
 fn Plane::rescue_dial(self : Plane, addr : base_codec::Json, frame : Bytes, timeout_ms : Int64, to : Reply, now : Int64) -> Unit {
   let id = station_common::json_str_field(addr, "id").unwrap_or("")
   if !station_cloud::is_valid_rescue_node_id(id) { to.tell(Err("invalid rescue node id")); return }
   if self.net.endpoint < 0L { to.tell_unreached("station mesh is not ready"); return }
   let exec_ms = if timeout_ms < 500L { 500L } else if timeout_ms > station_cloud::RESCUE_MAX_TIMEOUT_MS { station_cloud::RESCUE_MAX_TIMEOUT_MS } else { timeout_ms }
   let connect_ms = if exec_ms < RESCUE_CONNECT_MOST_MS { exec_ms } else { RESCUE_CONNECT_MOST_MS }
-  let d = RescueDial::{ reply: to, rescue_id: id, frame, stage: 0, conn: -1L, stream: -1L, got: [], total: 0, expected: -1, deadline: now + connect_ms, exec_ms }
+  let max_total_ms = if connect_ms + exec_ms < station_cloud::RESCUE_MAX_TIMEOUT_MS { connect_ms + exec_ms } else { station_cloud::RESCUE_MAX_TIMEOUT_MS }
+  let total_deadline = now + max_total_ms
+  let connect_deadline = if now + connect_ms < total_deadline { now + connect_ms } else { total_deadline }
+  let d = RescueDial::{ reply: to, rescue_id: id, frame, stage: 0, conn: -1L, stream: -1L, got: [], total: 0, head_len: -1, expected: -1, deadline: connect_deadline, total_deadline, exec_ms }
   self.rescue_step(d, mesh_door::direct_iroh_connect(self.net.endpoint, id, station_cloud::RESCUE_ALPN, [], strs_of(addr, "relays"), ips=strs_of(addr, "ips"), disabled_relays=strs_of(addr, "disabledRelays")))
 }
 
@@ -144,7 +165,8 @@ fn Plane::rescue_completed(self : Plane, done : host_shim::ShellDone, now : Int6
   match d.stage {
     0 => {
       d.conn = handle
-      d.deadline = now + d.exec_ms
+      let exec_deadline = now + d.exec_ms
+      d.deadline = if exec_deadline < d.total_deadline { exec_deadline } else { d.total_deadline }
       d.stage = 1
       self.rescue_step(d, mesh_door::direct_conn_open_bi(handle))
     }
@@ -155,7 +177,23 @@ fn Plane::rescue_completed(self : Plane, done : host_shim::ShellDone, now : Int6
       Some(b) => {
         d.got.push(b)
         d.total += b.length()
+        if d.head_len < 0 {
+          if d.total < 4 {
+            self.rescue_step(d, mesh_door::direct_istream_read(d.stream))
+            return true
+          }
+          let hlen64 = rescue_read_prefix4(d.got)
+          if hlen64 <= 0L || hlen64 > station_cloud::RESCUE_MAX_RESP_HEADER_BYTES.to_int64() {
+            self.rescue_end(d, Err("invalid rescue response header length: " + hlen64.to_string()))
+            return true
+          }
+          d.head_len = hlen64.to_int()
+        }
         if d.expected < 0 {
+          if d.total < 4 + d.head_len {
+            self.rescue_step(d, mesh_door::direct_istream_read(d.stream))
+            return true
+          }
           let head = station_common::bytes_concat_all(d.got)
           match station_cloud::probe_rescue_response_len(head) {
             Err(e) => { self.rescue_end(d, Err(e)); return true }

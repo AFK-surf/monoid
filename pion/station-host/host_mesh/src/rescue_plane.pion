@@ -24,8 +24,10 @@ struct RescueDial {
   mut stream : Int64
   got : Array[Bytes]
   mut total : Int
+  mut head_len : Int
   mut expected : Int
   mut deadline : Int64
+  total_deadline : Int64
   exec_ms : Int64
 }
 
@@ -35,10 +37,11 @@ pub struct RescueSide {
   // Stage-0 connect calls that timed out before answering: if a conn handle arrives late, close it.
   timed_out_connects : Map[Int64, Bool]
   mut peers : Option[station_cloud::RescuePeerCache]
+  mut trust_dirty : Bool
   mut trust_at : Int64
 }
 
-pub fn RescueSide::new() -> RescueSide { RescueSide::{ dials: Map::new(), timed_out_connects: Map::new(), peers: None, trust_at: 0L } }
+pub fn RescueSide::new() -> RescueSide { RescueSide::{ dials: Map::new(), timed_out_connects: Map::new(), peers: None, trust_dirty: false, trust_at: 0L } }
 
 // A rescue's id this station's rescue said, or none (trust.ts `readOwnRescueId`: a file of its own, not a link).
 fn rescue_file(path : String) -> Option[String] {
@@ -89,11 +92,13 @@ fn Plane::rescue_binding(self : Plane, now_ms : Int64) -> Array[(String, base_co
 // `RescueTrustSync.schedule`), at once for a station removed.
 fn Plane::rescue_trust_changed(self : Plane, now : Int64) -> Unit {
   // timer: debounce trust.json writes on bursty cloud/ways updates
+  self.rescue.trust_dirty = true
   self.rescue.trust_at = if self.client.store.removed() { now } else { now + RESCUE_TRUST_DEBOUNCE_MS }
 }
 
 fn Plane::rescue_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
-  if self.rescue.trust_at != 0L && now >= self.rescue.trust_at {
+  if self.rescue.trust_dirty && now >= self.rescue.trust_at {
+    self.rescue.trust_dirty = false
     self.rescue.trust_at = 0L
     match self.write_rescue_trust(secs) { Err(e) => self.said.push("failed to write rescue trust.json: " + e); Ok(_) => () }
   }
