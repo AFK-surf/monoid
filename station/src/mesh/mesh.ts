@@ -167,6 +167,7 @@ export const MeshLive = Layer.effectDiscard(
         const cur = activeHub;
         if (!cur) return;
         activeHub = null;
+        log.info("hub", "disconnecting from the workspace's hub", { url: cur.client.url.split("?", 1)[0] });
         cur.unsubDirectory?.();
         yield* Scope.close(cur.scope, Exit.void);
       });

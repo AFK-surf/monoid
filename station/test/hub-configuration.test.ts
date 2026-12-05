@@ -4,10 +4,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { applyState } from "../src/cloud/presence.ts";
+import { Cloud, writeState } from "../src/cloud/state.ts";
+import { PeerBus } from "../src/mesh/bus.ts";
 import { HubClient } from "../src/mesh/hub-client.ts";
 import { effectiveHubSettings, hubCursorPath, hubWorkspaces, startHub } from "../src/mesh/hub-sync.ts";
 import { HUB_PROTOCOL } from "../src/mesh/hub-protocol.ts";
 import { followMarks, StationMarks } from "../src/mesh/station-marks.ts";
+import { MeshSide } from "../src/services.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
 
 test("HubClient: dynamic tokenProvider fetches, caches, and refreshes station ML-DSA-87 JWT on workspace change or expiry", async () => {
@@ -178,6 +182,60 @@ test("HubClient: unauthorized error before welcome invalidates cached JWT for im
   assert.deepEqual(seenTokens, ["jwt-v1", "jwt-v2"]);
   assert.equal(client.connected(), true);
   client.stop();
+});
+
+test("a cloud-managed Hub survives reload and closes on admin disable without a new epoch or dial", async () => {
+  const data = mkdtempSync(join(tmpdir(), "hub-reload-"));
+  const station = "a".repeat(64);
+  const workspace = "ws-home";
+  const hub = new MockHub();
+  writeState(data, {
+    origin: "https://app.still.fail", station, workspace, workspace_name: "Home", name: "s0",
+    relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+  });
+  const cloud = new Cloud(data, false);
+  const roster = { type: "state", workspace, peers: [{ id: station, name: "s0" }] };
+  try {
+    applyState(cloud, JSON.stringify({
+      ...roster, hub: { url: "ws://127.0.0.1/v1/hub/ws", workspaces: [workspace] },
+    }));
+    await Effect.runPromise(Effect.gen(function* () {
+      const side = yield* MeshSide;
+      const peers = new PeerBus({ sleep: async () => {} });
+      peers.on("describe", async () => ({ name: "s0" }));
+      const client = yield* Effect.scoped(Effect.gen(function* () {
+        const effective = effectiveHubSettings({}, cloud, {});
+        assert.ok(effective?.cloudManaged);
+        const { client, carries } = yield* startHub(effective.settings, {
+          cloud, station, data, peers, side, cloudManaged: effective.cloudManaged, dial: hub.dial,
+          iroh: async () => { throw new Error("unexpected iroh request"); },
+          answerDirectory: async () => ({}),
+        });
+        yield* Effect.promise(() => settle(hub));
+        assert.ok(carries(workspace));
+        const { epoch, counts: { dials } } = client;
+
+        cloud.reload();
+        assert.deepEqual(effectiveHubSettings({}, cloud, {}), effective);
+        assert.ok(carries(workspace));
+
+        // When the admin disables Hub, the presence frame omits hub. Reconciliation then closes this scope.
+        applyState(cloud, JSON.stringify(roster));
+        assert.equal(effectiveHubSettings({}, cloud, {}), null);
+        assert.equal(client.epoch, epoch);
+        assert.equal(client.counts.dials, dials);
+        return client;
+      }));
+      yield* Effect.promise(() => settle(hub));
+      assert.equal(client.connected(), false);
+      assert.equal(hub.workspacesOf(station), undefined);
+      assert.equal(side.hub?.current, null);
+      assert.equal(client.counts.dials, 1);
+    }).pipe(Effect.provide(MeshSide.layer)));
+  } finally {
+    await cloud.close();
+    rmSync(data, { recursive: true, force: true });
+  }
 });
 
 test("startHub: refuses inbound ask.in for locked & non-allowlisted workspaces and fails over to P2P when Hub disconnects", async () => {

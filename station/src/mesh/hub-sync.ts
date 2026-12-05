@@ -366,6 +366,7 @@ export type HubSyncParts = {
   describe?: (ws: string) => Promise<Json>;
   /// Authoritative list of workspaces carried by this hub (defaults to `hubWorkspaces(cloud)`).
   workspaces?: () => string[];
+  cloudManaged?: boolean;
   after?: (ms: number, f: () => void) => () => void;
 };
 
@@ -403,6 +404,8 @@ export class HubSyncBridge {
       // (another station's describe is its own: nothing of this one's to bring level)
       this.mirror.listen((ws, kind) => void (kind === "describe" || this.#kick(kind, ws))),
       cloud.listen(() => {
+        // Reconciliation closes a disabled cloud Hub. Leave its connection alone until then.
+        if (this.#p.cloudManaged && cloud.state?.hub === undefined) return;
         // (a workspace joined or left, or the roster current at last: the hub told, and what it keeps read)
         this.#hub.workspacesChanged();
         this.#all();
@@ -647,7 +650,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
     const carries = (ws: string) => client.connected() && workspaces().includes(ws);
     const bridge = new HubSyncBridge(client, {
       cloud, chains: personChainsOf(cloud), ways: waysOf(cloud), marks: stationMarksOf(cloud),
-      workspaces,
+      workspaces, cloudManaged: s.cloudManaged,
       describe: async (ws) => (await peers.handle(ws, s.station, { method: "describe", workspace: ws })) as Json,
     });
     const call = wrapPeerCallWithHub(client, s.iroh, {
