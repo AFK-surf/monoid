@@ -33,6 +33,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     if (req.method === "POST" && req.url === "/v1/stations/hub/token") {
       req.resume();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        hub_url: "ws://127.0.0.1:" + server.address().port + "/hub",
         token: "peer-test-hub", expires_at: Math.floor(Date.now() / 1000) + 1200, workspaces: ["team"],
       }));
       return;
