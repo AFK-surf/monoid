@@ -1453,6 +1453,7 @@ jobs:
             --fps 60,120 \
             --include-file-substr agent_tile_test \
             --include-file-substr desk_service_test \
+            --include-file-substr files_favorite_controls_test \
             --include-file-substr files_places_test \
             --include-file-substr model_pop_test \
             --include-file-substr service_link_test \
@@ -1460,6 +1461,7 @@ jobs:
             --include-file-substr station_add_test \
             --include-file-substr station_asks_test \
             --include-file-substr station_peek_test \
+            --include-file-substr viewer_fade_words_test \
             --include-file-substr viewer_outer_test \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_pages_test motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"

@@ -377,11 +377,26 @@ def main() -> int:
         sys.stderr.write(f"FAIL: 0 tests discovered in {args.pkg_dir}\n")
         return 2
 
-    selected: list[tuple[int, str]] = []
+    eligible: list[tuple[int, str, str]] = []
     for idx, fn, name in all_tests:
-        if args.include_file_substr and not any(s in fn for s in args.include_file_substr):
-            continue
         if args.exclude_file_substr and any(s in fn for s in args.exclude_file_substr):
+            continue
+        eligible.append((idx, fn, name))
+
+    if args.include_file_substr:
+        unmatched = [
+            s for s in args.include_file_substr if not any(s in fn for _, fn, _ in eligible)
+        ]
+        if unmatched:
+            sys.stderr.write(
+                f"FAIL: --include-file-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched} "
+                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            return 2
+
+    selected: list[tuple[int, str]] = []
+    for idx, fn, name in eligible:
+        if args.include_file_substr and not any(s in fn for s in args.include_file_substr):
             continue
         selected.append((idx, name))
 
