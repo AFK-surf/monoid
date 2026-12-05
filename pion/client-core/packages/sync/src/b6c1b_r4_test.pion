@@ -555,3 +555,45 @@ test "r6 rolled-back SSE burst never delivers batch_updates" {
   ch_must(station.count("POST", "/updates") == 1, "rolled-back burst must not advance software batch")
   core.stop()
 }
+
+fn review_after_ack_items(checked : Int, state : String) -> String {
+  let station = "{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"checkedAt\":" + checked.to_string() + "}"
+  let runtime = "{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":true,\"version\":\"1.0.0\",\"latest\":\"2.0.0\",\"state\":\"" + state + "\",\"checkedAt\":" + checked.to_string() + "}"
+  "[" + station + "," + runtime + "]"
+}
+
+test "independentArrival a committed burst ending in updating cannot start the station" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let initial = review_after_ack_items(100, "idle")
+  let checked = review_after_ack_items(200, "idle")
+  let running = review_after_ack_items(200, "updating")
+  let finished = "[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"checkedAt\":200},{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":false,\"version\":\"2.0.0\",\"latest\":\"2.0.0\",\"state\":\"idle\",\"checkedAt\":200}]"
+  b6b_event(core, "overview", "{\"updates\":" + initial + "}")
+  let _ = ch_call(core, 42, "software.updateAll", b6b_params(st))
+  let _ = rt.run_ready()
+  station.answer("GET", "/overview", 200, "{\"updates\":" + initial + "}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 1, "runtime update requested")
+  station.answer("POST", "/updates", 200, running)
+  let _ = rt.run_ready()
+  let prepared = core.events.prepare_sse_chunk([
+    wire::Event::{ id: Some("1"), name: "overview-patch", data: "{\"set\":{\"updates\":" + checked + "}}" },
+    wire::Event::{ id: Some("2"), name: "overview-patch", data: "{\"set\":{\"updates\":" + running + "}}" },
+  ])
+  match core.events.apply_sse_batch(prepared, already_coalesced=true) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let _ = rt.run_ready()
+  let held = b6b_required(core.choose_overview(st))
+  ch_must(base_codec::json_stringify(held).contains("\"state\":\"updating\""), "committed runtime is updating")
+  let sent = station.count("POST", "/updates")
+  ch_must(sent == 1, "committed runtime is updating, observed " + sent.to_string() + " POSTs")
+  b6b_event(core, "overview-patch", "{\"set\":{\"updates\":" + finished + "}}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 2, "real idle completion advances to station update")
+  core.stop()
+}

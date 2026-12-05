@@ -147,24 +147,29 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
   }
 }
 
-fn ClientCore::software_batch_updates(self : ClientCore, st : String, updates : base_codec::Json) -> Unit {
+fn ClientCore::software_batch_updates(self : ClientCore, st : String, batch_updates : Array[base_codec::Json]) -> Unit {
+  if batch_updates.length() == 0 {
+    return
+  }
   let batch = match self.software_batches.get(st) { Some(b) => b; None => return }
   if !self.software_batch_stands(batch) {
     self.software_batch_stale(batch)
   } else if batch.waiting.length() > 0 {
-    self.software_batch_state(batch, updates, false)
+    self.software_batch_state(batch, batch_updates[batch_updates.length() - 1], false)
   } else if batch.in_flight_id.length() > 0 {
-    match software_item_of(updates, batch.in_flight_id) {
-      Some(item) => {
-        let state = j_str(item, "state")
-        if state == "updating" {
-          batch.saw_updating = true
-          batch.saw_done_updates = None
-        } else if (state == "idle" || state == "failed") && batch.saw_updating {
-          batch.saw_done_updates = Some(updates)
+    for updates in batch_updates {
+      match software_item_of(updates, batch.in_flight_id) {
+        Some(item) => {
+          let state = j_str(item, "state")
+          if state == "updating" {
+            batch.saw_updating = true
+            batch.saw_done_updates = None
+          } else if (state == "idle" || state == "failed") && batch.saw_updating {
+            batch.saw_done_updates = Some(updates)
+          }
         }
+        None => ()
       }
-      None => ()
     }
   }
 }

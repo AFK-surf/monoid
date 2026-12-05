@@ -244,8 +244,8 @@ fn ClientCore::wire_station_hooks(
     self.choose_overview_came(st)
     self.forms_station_changed(st)
     self.station_origin_noted(st)
-    for updates in batch_updates {
-      self.software_batch_updates(st, updates)
+    if batch_updates.length() > 0 {
+      self.software_batch_updates(st, batch_updates)
     }
     self.read_profile_pace_if_shown(st)
   })
