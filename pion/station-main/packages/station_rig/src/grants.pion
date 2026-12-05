@@ -360,7 +360,10 @@ pub fn RigGrants::grant(
   self.purge_stale_person_state(workspace, self_ws)
   let ws_grants = get_or_make_grant_bucket(self.kept, workspace)
   let prev_grant = ws_grants.get(b.request)
-  let used_at = match prev_grant { Some(was) => was.used_at_ms; None => used_at_ms.unwrap_or((self.deps.now_ms)()) }
+  let used_at = match used_at_ms {
+    Some(ts) => ts
+    None => match prev_grant { Some(was) => was.used_at_ms; None => (self.deps.now_ms)() }
+  }
   let prev_ws_person = self.kept.ws_persons.get(workspace)
   self.kept.ws_persons.set(workspace, self_ws.person)
   ws_grants.set(b.request, LiveGrant::{ signed: s, raw_json: signed_json, used_at_ms: used_at })

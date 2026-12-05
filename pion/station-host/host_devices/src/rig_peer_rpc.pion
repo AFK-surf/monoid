@@ -102,26 +102,10 @@ fn sync_local_decide_to_rig_grants(
 
 fn with_rig_request_delivered(rec : rig_use_proto::StationUseRecord) -> rig_use_proto::StationUseRecord {
   rig_use_proto::StationUseRecord::{
-    id: rec.id,
-    ws: rec.ws,
-    session: rec.session,
-    chat: rec.chat,
-    station: rec.station,
-    rig: rec.rig,
-    rig_name: rec.rig_name,
-    owner: rec.owner,
-    owner_email: rec.owner_email,
-    reason: rec.reason,
-    timeout: rec.timeout,
-    status: rec.status,
-    at: rec.at,
-    exp: rec.exp,
-    until: rec.until,
-    delivered: Some(true),
-    device: rec.device,
-    why: rec.why,
-    signed: rec.signed,
-    chain: rec.chain,
+    id: rec.id, ws: rec.ws, session: rec.session, chat: rec.chat, station: rec.station,
+    rig: rec.rig, rig_name: rec.rig_name, owner: rec.owner, owner_email: rec.owner_email,
+    reason: rec.reason, timeout: rec.timeout, status: rec.status, at: rec.at, exp: rec.exp,
+    until: rec.until, delivered: Some(true), device: rec.device, why: rec.why, signed: rec.signed, chain: rec.chain,
   }
 }
 
@@ -156,12 +140,6 @@ fn deliver_committed_local_rig_grant(
       Err(e) => return Err("failed reading rig grant usage for " + rec.id + ": " + e)
     }
   }
-  if !already_verified {
-    match rig.apply_signed_grant_with_keys(peer_station, sg, auth_keys, last_used_secs, now_secs) {
-      Ok(_) => ()
-      Err(e) => return Err("undelivered grant verify failed for " + rec.id + ": " + e)
-    }
-  }
   let is_primary_rig = match find_rig_for_workspace(rigs, rec.ws) {
     Some(primary) => primary.rig_id == rig.rig_id
     None => true
@@ -170,20 +148,53 @@ fn deliver_committed_local_rig_grant(
     if rig_mod.grants.load_failed {
       let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
       let recovered = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
-      if !recovered { return Err("rig grants file could not be loaded") }
+      if !recovered {
+        if already_verified { let _ = rig.verified_grants.remove(rec.id) }
+        return Err("rig grants file could not be loaded")
+      }
     }
     if rig_mod.grants.load_failed || rig_mod.grants.held() {
+      if already_verified { let _ = rig.verified_grants.remove(rec.id) }
       return Err("rig grants file could not be loaded")
     }
+  }
+  if !already_verified {
+    if auth_keys.length() == 0 {
+      return Err("undelivered grant verify failed for " + rec.id + ": rig has no verified personal lock chain for owner")
+    }
+    if rig.revoked_grants.get(rec.id).is_some() {
+      return Err("undelivered grant verify failed for " + rec.id + ": the grant was taken back")
+    }
+    match verify_signed_rig_grant(sg, rig.workspace, rig.rig_id, rig.owner, auth_keys, peer_station, now_secs) {
+      Ok(_) => ()
+      Err(e) => return Err("undelivered grant verify failed for " + rec.id + ": " + e)
+    }
+    if rig_grant_until_secs(VerifiedRigGrant::{ signed: sg, last_used_at_secs: last_used_secs }) <= now_secs {
+      return Err("undelivered grant verify failed for " + rec.id + ": the grant has idle-expired")
+    }
+  }
+  if is_primary_rig {
     let used_at_ms = last_used_secs * 1000L
-    if !rig_mod.grants.has_persisted_grant(rec.ws, rec.id, host_base_to_form(sg_json), used_at_ms) {
+    let sg_form = host_base_to_form(sg_json)
+    let is_runtime_dev_grant = match rec.device { Some(did) => rig.runtime_devices.contains(did); None => false }
+    if !rig_mod.grants.has_persisted_grant(rec.ws, rec.id, sg_form, used_at_ms) {
       match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, rec, peer_station, sg_json, used_at_ms, now_ms) {
         Ok(_) => ()
         Err(e) => {
-          let _ = rig.verified_grants.remove(rec.id)
+          if already_verified { let _ = rig.verified_grants.remove(rec.id) }
           return Err(e)
         }
       }
+      if !is_runtime_dev_grant && !rig_mod.grants.has_persisted_grant(rec.ws, rec.id, sg_form, used_at_ms) {
+        if already_verified { let _ = rig.verified_grants.remove(rec.id) }
+        return Err("rig grants file did not persist matching grant")
+      }
+    }
+  }
+  if !already_verified {
+    match rig.apply_signed_grant_with_keys(peer_station, sg, auth_keys, last_used_secs, now_secs) {
+      Ok(_) => ()
+      Err(e) => return Err("undelivered grant verify failed for " + rec.id + ": " + e)
     }
   }
   let delivered_rec = with_rig_request_delivered(rec)
