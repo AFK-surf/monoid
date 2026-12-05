@@ -57,6 +57,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       }
     }
   }
+  self.forget_drawn_workspace(ws)
   self.forget_chat_pages(ws + "/")
   self.drop_md_stores_for(stations)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)

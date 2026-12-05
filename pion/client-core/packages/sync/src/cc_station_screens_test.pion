@@ -64,7 +64,7 @@ test "screens: read as shown, desktop first, each said as its row shows it, told
     base_codec::json_null(),
     base_codec::json_int(0),
     base_codec::json_int(0),
-    base_codec::json_str("{\"id\":\"c-1\",\"session\":\"s-1\",\"title\":\"Build fix\"}"),
+    base_codec::json_str("{\"id\":\"c-1\",\"session\":\"s-1\",\"title\":\"Build fix\"}"), base_codec::json_null(), base_codec::json_int(0),
   ])
   let first = sc_value(sc_sub(core, 1, "screens"))
   sc_must(sc_field(first, "known") == "false" && sc_list(first, "screens").length() == 0, "nothing held yet: " + base_codec::json_stringify(first))
@@ -153,7 +153,7 @@ fn sc_put_chat(core : ClientCore, station : String, id : String, ord : Double, s
     base_codec::json_null(),
     base_codec::json_int(0),
     base_codec::json_int(0),
-    base_codec::json_str(json),
+    base_codec::json_str(json), base_codec::json_null(), base_codec::json_int(0),
   ])
 }
 

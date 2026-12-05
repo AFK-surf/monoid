@@ -286,7 +286,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         base_codec::json_num(c.ord),
       ]))
     }
-  } else if stmt == store::sql_chat_counts() {
+  } else if stmt == store::sql_chat_counts() || stmt.starts_with("SELECT * FROM (SELECT count(*),sum(c.state") {
     // (a station's count of the window's rows but those apart; nothing here runs)
     let stations = vt_stations(p)
     let mine = vt_param_int(p, 1)
@@ -294,7 +294,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     let watching = vt_param_int(p, 3)
     let apart_th = vt_param_str(p, 4)
     let apart_sess = vt_param_str(p, 5)
-    let mut n = 0
+    let counts : Map[String, Int] = Map::new()
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
       if c.archived != 0 || !stations.contains(c.station) { continue }
@@ -311,9 +311,11 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         Some(s) => if vt_in_apart(apart_sess, c.station, s) { skip = true }
         None => ()
       }
-      if !skip { n += 1 }
+      if !skip { counts.set(c.station, counts.get(c.station).unwrap_or(0) + 1) }
     }
-    rows.push(base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(0), base_codec::json_int(0)]))
+    let values : Array[base_codec::Json] = []
+    for st in stations { values.push(base_codec::json_int(counts.get(st).unwrap_or(0))); values.push(base_codec::json_int(0)) }
+    rows.push(base_codec::json_arr(values))
   } else if stmt == store::sql_chat_overlaid() {
     // (the rows read apart by their keys: `station\x01thread`, `station\x01session`)
     let keys = fn(i : Int) -> Array[String] {

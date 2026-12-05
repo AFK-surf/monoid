@@ -1,0 +1,165 @@
+// The declared window and count reads of chat-reads.ts, kept by their arguments.
+// Only committed changes of the columns each reads invalidate its result.
+import "base_codec"
+import "store"
+import "sql"
+import "i18n"
+
+struct ListReads {
+  mut body : Option[base_codec::Json]
+  mut body_key : String
+  mut expires : Int64
+  mut query : Option[store::ChatWindowQuery]
+  mut filter : store::ChatListFilter
+  mut window : Option[Array[store::ChatWindowRow]]
+  counts : Map[String, (Int, Int)]
+  told : Map[String, Option[base_codec::Json]]
+}
+
+fn ListReads::new() -> ListReads {
+  ListReads::{body: None, body_key: "", expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new()}
+}
+
+fn same_list_args(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if a[i] != b[i] { return false } }
+  true
+}
+
+fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]]) -> Unit {
+  let was = self.filter
+  let same = match self.query {
+    Some(old) => old.limit == q.limit && old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
+    same_list_args(q.stations, old.stations) && same_list_args(q.apart_threads, old.apart_threads) &&
+    same_list_args(q.apart_sessions, old.apart_sessions) && f.unread == was.unread && f.tag == was.tag &&
+    f.project == was.project && f.project_mode == was.project_mode
+    None => false
+  }
+  if !same || (match keys { Some(ks) => ks.length() == 0; None => true }) {
+    self.counts.clear()
+    self.window = None
+  } else {
+    match keys {
+      Some(dirty) => { for k in dirty {
+        if !self.told.contains(memo_key(k.0,k.1)) {
+          self.counts.remove(k.0)
+          self.window = None
+        }
+      } }
+      None => ()
+    }
+  }
+  self.query = Some(q)
+  self.filter = f
+}
+
+pub fn RowsMemo::begin_rows_told(self : RowsMemo) -> Unit { self.list.told.clear() }
+
+pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+  let list = self.list
+  let q = match list.query { Some(v) => v; None => return }
+  if !q.stations.contains(station) { return }
+  list.body = None
+  // A snapshot may contain every record. Hold only a window's worth until its next read.
+  if list.told.length() < q.limit { list.told.set(memo_key(station,id),after) }
+  match (before, after) {
+    (Some(a), Some(b)) => {
+      let differs = fn(key : String) -> Bool {
+        !base_codec::json_eq(base_codec::json_get(a,key).unwrap_or(base_codec::Json::Null),base_codec::json_get(b,key).unwrap_or(base_codec::Json::Null))
+      }
+      let f = list.filter
+      let shown = differs("mine") || differs("hidden") || is_led_subchat(a) != is_led_subchat(b) ||
+      store::has_active_watch(j_arr(a,"agents")) != store::has_active_watch(j_arr(b,"agents")) ||
+      differs("thread") || differs("session") || (f.unread && differs("unread")) ||
+      (f.project_mode != 0 && differs("project")) || (f.tag.is_some() && differs("tags"))
+      if shown || differs("pinned") || differs("pinnedAt") || differs("lastActiveAt") || differs("lastActive") || differs("ord") {
+        list.window = None
+      }
+      if shown || (store::row_state(j_arr(a,"agents")) == Some("run")) != (store::row_state(j_arr(b,"agents")) == Some("run")) || differs("running") {
+        list.counts.remove(station)
+      }
+    }
+    _ => { list.window = None; list.counts.remove(station) }
+  }
+}
+
+fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> sql::SqlResult[Array[store::ChatWindowRow]] {
+  match self.window { Some(v) => return sql::SqlResult::Ok(v); None => () }
+  match store::query_chat_window_filtered(db,q,f) {
+    sql::SqlResult::Ok(v) => { self.window = Some(v); sql::SqlResult::Ok(v) }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> sql::SqlResult[Int] {
+  let missing : Array[String] = []
+  for station in q.stations { if !self.counts.contains(station) { missing.push(station) } }
+  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let mut total = 0
+  for station in q.stations { total += self.counts.get(station).unwrap_or((0,0)).0 }
+  sql::SqlResult::Ok(total)
+}
+
+fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], memo : RowsMemo, lang : String, syncing : Option[String]) -> base_codec::Json {
+  // Station states & glyph summary
+  let station_states : Array[base_codec::Json] = []
+  let mut online_n = 0
+  let mut dim_n = 0
+  let mut working_n = 0
+  let mut running_n = 0
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    let sf : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st.address))]
+    sf.push(("state",base_codec::json_str(if st.online { "online" } else { "connecting" })))
+    if !st.online {
+      dim_n += 1
+      let off_txt = match st.offline_text {
+        Some(t) => t
+        None => i18n::tr(lang, "core-views.station.offline", args=[("name", st.name)])
+      }
+      sf.push(("offline", base_codec::json_str(off_txt)))
+      if st.updating {
+        sf.push(("updating", base_codec::json_bool(true)))
+      }
+    } else {
+      online_n += 1
+      push_opt_str(sf, "reconnecting", st.reconnecting_text)
+      if memo.list.counts.get(st.address).unwrap_or((0,0)).1 > 0 { working_n += 1 }
+      running_n += st.running
+    }
+    station_states.push(base_codec::json_obj(sf))
+  }
+
+  let glyph = base_codec::json_obj([
+    ("online", base_codec::json_int(online_n)),
+    ("dim", base_codec::json_int(dim_n)),
+    ("failing", base_codec::json_int(0)),
+    ("working", base_codec::json_int(working_n)),
+    ("running", base_codec::json_int(running_n)),
+    ("summary", base_codec::json_str(i18n::tr(lang, "core-logic.looks.online", args=[("n", online_n.to_string())]))),
+    ("label", base_codec::json_str(if running_n > 0 { i18n::tr(lang, "core-views.station.running_agents", args=[("n", running_n.to_string())]) } else { i18n::tr(lang, "core-logic.looks.none_running") })),
+  ])
+
+  let view_fields = match body { base_codec::Json::Obj(fs) => fs.copy(); _ => [] }
+  view_fields.push(("stations",base_codec::json_arr(station_states)))
+  view_fields.push(("glyph",glyph))
+  // (while what changed since the device was last with the stations is still being brought: `#chatsOf`'s `syncing`)
+  match syncing {
+    Some(s) => view_fields.push(("syncing", base_codec::json_str(s)))
+    None => ()
+  }
+  base_codec::json_obj(view_fields)
+}
+
+fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, limit : Int, day : Int64) -> String {
+  let parts = [base_codec::json_str(ws_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
+    base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int(limit),base_codec::json_int64(day)]
+  for value in [f.project,f.tag] { parts.push(match value { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }) }
+  for st in stations {
+    parts.push(base_codec::json_arr([base_codec::json_str(st.address),base_codec::json_str(st.name),base_codec::json_str(st.emoji.unwrap_or("")),base_codec::json_str(st.icon.unwrap_or(""))]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(parts))
+}

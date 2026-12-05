@@ -21,6 +21,60 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
       sql::SqlResult::Err(e) => err_resp(e.to_string())
     }
   }
+  if op == "budget.keepFile" {
+    sess.core.keep_file(sess.core.station, j_s(args, "session"), j_s(args, "name"), j_s(args, "kind"), "image/png", "AAAA")
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.snapshot" {
+    return match sess.core.events.apply_snapshot(args) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.session" { return ok_resp(base_codec::json_bool(store::session_detail_put(sess.db, sess.core.station, j_s(args, "key"), get_json(args, "value")))) }
+  if op == "budget.messagesMade" { return ok_resp(base_codec::json_int(sess.core.chat_messages_made(j_s(args, "station"), j_i(args, "thread")))) }
+  if op == "budget.catch" {
+    let core = sess.core
+    let st = core.station
+    core.rows_memo.reset_counters()
+    if j_b(args,"start") {
+      core.history_stream_resumed(st,restored=true)
+    } else {
+      let start = j_i(args,"from")
+      core.history_caught_up(st,start,true)
+      core.history_caught_up(st,start+1,true)
+    }
+    let frames : Array[base_codec::Json] = []
+    for item in core.drain_pending_wire_events() {
+      match base_codec::json_parse(item.0) { base_codec::JsonParseResult::Ok(frame) => frames.push(frame); _ => return err_resp("bad frame") }
+    }
+    return ok_resp(base_codec::json_obj([("made",base_codec::json_int(core.rows_memo.rows_made)), ("frames",base_codec::json_arr(frames))]))
+  }
+  if op == "budget.shared" {
+    return match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(args) }]) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.listTick" {
+    let keys : Array[(String, String)] = []
+    for event in sess.core.outbox.take() {
+      match event {
+        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st,id)) } }
+        _ => ()
+      }
+    }
+    let topic = match protocol::parse_topic(get_json(args,"topic")) { Some(t) => t; None => return err_resp("invalid topic") }
+    let own = sess.core.own_topic_host()
+    let host = sync::TopicHost::{ ..own, now_ms:j_i64(args,"now") }
+    sess.core.rows_memo.reset_counters()
+    return match sess.core.answer_chats_topic(1L,topic,host,changed_keys=if j_b(args,"first") { None } else { Some(keys) }) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => ok_resp(base_codec::json_obj([
+        ("value",v), ("made",base_codec::json_int(sess.core.rows_memo.rows_made)), ("keys",base_codec::json_int(keys.length())),
+      ]))
+      _ => err_resp("missing chat list")
+    }
+  }
   if op == "budget.viewWork" { return budget_view_work(args, sess) }
   if op == "budget.replay" { return budget_replay(args, sess) }
   if op == "budget.entries" {

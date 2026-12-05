@@ -434,7 +434,7 @@ test("a station shared delta and a renamed chat rebuild one visible row at three
         if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ viewWork: { total, shown, via: shared ? "sharedDelta" : "rename", ...out } }));
         assert.equal(out.keys, 1);
         assert.equal(out.made, 1);
-        assert.equal(out.read, 1);
+        assert.equal(out.read, 0);
         assert.equal(out.reused, shown - 1);
         assert.ok(out.shared <= (twoDays ? 19 : 15) && out.diffed <= 4, JSON.stringify(out));
         assert.deepEqual(out.ops, [{ path: ["days"], key: ["daysAgo"], patch: twoDays ? i % 2 : 0, ops: [
@@ -1153,4 +1153,374 @@ test("an offline native chat jumps to its locally complete latest page", async (
   } finally {
     drive.close();
   }
+});
+
+test("a cold list rebuilds its rows when an older writer removed the table or its triggers", async () => {
+  const sql = nodeSql(path.join(dir, "list-rows.sqlite"));
+  const open = () => pion.call(sql, "l5real.initPionDb", {});
+  const listed = async () => (await pion.call(sql, "l5real.kept", { topic: "chats", lang: "en" })).ok;
+  const titles = list => list.days.flatMap(day => day.items.map(it => it.title));
+  try {
+    await open();
+    sql.run("INSERT INTO chat(station,id,archived,ord,last_active,mine,made,title,json) VALUES ('ws/st','7',0,1,5,1,3,'Original',?)",
+      [JSON.stringify({ id: "7", thread: 7, title: "Original" })]);
+    assert.deepEqual(titles(await listed()), ["Original"]);
+    for (const missingTable of [true, false]) {
+      sql.exec("DROP TRIGGER chat_row_put; DROP TRIGGER chat_row_set; DROP TRIGGER chat_row_drop");
+      if (missingTable) sql.exec("DROP TABLE chat_row");
+      const expected = missingTable ? "After missing table" : "After missing triggers";
+      sql.run("UPDATE chat SET json=json_set(json,'$.title',?),title=?,made=-made", [expected, expected]);
+      if (!missingTable) assert.match(sql.all("SELECT sent FROM chat_row")[0][0], /After missing table/);
+      await open();
+      assert.deepEqual(sql.all("SELECT id FROM chat_row"), []);
+      const rebuilt = await listed();
+      assert.deepEqual(titles(rebuilt), [expected]);
+      assert.deepEqual(sql.all("SELECT id FROM chat_row"), [["7"]]);
+      assert.equal((await open()).count.writes, 0);
+      assert.deepEqual(await listed(), rebuilt);
+    }
+  } finally { sql.close(); }
+});
+
+test("opening after legacy writes derives only their rows and keeps the next open read-only", async () => {
+  const sql = nodeSql(path.join(dir, "old-writer.sqlite"));
+  const open = () => pion.call(sql, "l5real.initPionDb", {});
+  const unmade = "made IS NULL OR made NOT IN (3, -3)";
+  try {
+    await open();
+    const put = (id, archived, made, record) => sql.run(
+      "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)",
+      [id, archived, made, JSON.stringify(record)]);
+    put("unaffected", 0, -3, { title: "Current" });
+    sql.run("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0 WHERE id='unaffected'");
+    put("new", 0, null, { title: "New", tags: ["current"], agents: [{ key: "agent", process: "running", watch: { names: ["CI"] } }] });
+    put("hidden", 0, 1, { title: "Hidden", hidden: true });
+    put("archived", 1, null, { title: "Old", archived: { at: 9, by: "manual" } });
+    assert.equal(sql.all("SELECT count(*) FROM chat WHERE " + unmade)[0][0], 3);
+    const repaired = [];
+    const observed = { ...sql, all(q, params) {
+      const rows = sql.all(q, params);
+      if (/SELECT rowid, json_extract\(json, '\$\.agents'\)/.test(q)) repaired.push(...rows);
+      return rows;
+    } };
+    await pion.call(observed, "l5real.initPionDb", {});
+    assert.equal(repaired.length, 3);
+    assert.deepEqual(sql.all("SELECT id,made,title,hidden,archived_mark,state,watched FROM chat ORDER BY id"), [
+      ["archived",3,"Old",0,1,null,0], ["hidden",3,"Hidden",1,0,null,0],
+      ["new",3,"New",0,0,"run",1], ["unaffected",-3,"Current",0,0,null,0],
+    ]);
+    assert.deepEqual(sql.all("SELECT session,id FROM chat_agent"), [["agent","new"]]);
+    assert.deepEqual(sql.all("SELECT tag,state,watched FROM chat_tag"), [["current","run",1]]);
+    assert.match(sql.all("EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE " + unmade + " LIMIT 1")[0][3], /COVERING INDEX chat_unmade/);
+    const next = await open();
+    assert.equal(next.count.writes, 0);
+    assert.equal(next.count.transactions, 0);
+  } finally { sql.close(); }
+});
+
+test("ten arriving messages read only their entries at 1000 or 2000 held and 50 or 150 shown", async () => {
+  async function arriving(total, back, th) {
+    const target = { station, thread: th };
+    const entry = n => ({ ...target, n, kind: "message", authorKind: n % 2 ? "person" : "agent",
+      author: n % 2 ? email : agent, text: n % 2 ? "Next " + n : "## Step " + n + "\n\n- one\n- two", ts: String(n), at: n });
+    await rpc("budget.open", { workspace, station, email, sub: "s1" });
+    db.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,?,?)",
+      [station, th, total, JSON.stringify({ id: th, last: total })]);
+    const insert = db.raw.prepare("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)");
+    db.exec("BEGIN");
+    for (let n = 1; n <= total; n++) insert.run(station, th, n, JSON.stringify(entry(n)));
+    db.exec("COMMIT");
+    const topic = { topic: "chat", ...target, compact: true };
+    const page = id => wire({ id, subscribe: topic });
+    assert.equal((await page(201)).value.messages.length, 50);
+    for (let i = 0; i < back; i++) await wire({ id: 220 + i, call: "chat.older", params: target });
+    const shown = (await page(202)).value.messages.length;
+    assert.equal(shown, 50 + back * 50);
+    const initial = await rpc("budget.messagesMade", target);
+    let reads = 0, rowsRead = 0, statements = 0;
+    const observed = { ...db, all(q, args) {
+      const rows = db.all(q, args);
+      if (/^SELECT n, json FROM entry WHERE/i.test(q)) { reads++; rowsRead += rows.length; }
+      return rows;
+    } };
+    for (let k = 1; k <= 10; k++) {
+      const n = total + k;
+      const pushed = await pion.call(observed, "budget.entries", { ...target, last: n, entries: [entry(n)] });
+      assert.equal(pushed.ok, 1);
+      const made = await pion.call(observed, "core.wire", { msg: { id: 230 + k, subscribe: topic } });
+      assert.equal(made.ok.value.messages.at(-1).seq, n);
+      statements += pushed.count.statements + made.count.statements;
+    }
+    return { reads, rowsRead, statements, made: (await rpc("budget.messagesMade", target)) - initial };
+  }
+  const small = await arriving(1000, 0, 6501);
+  const large = await arriving(2000, 0, 6502);
+  const expanded = await arriving(1000, 2, 6503);
+  if (process.env.CORE_PERF_PRINT) console.log({ small, large, expanded });
+  assert.deepEqual(large, small);
+  assert.deepEqual(expanded, small);
+  assert.deepEqual([small.reads, small.rowsRead, small.made], [10, 10, 10]);
+});
+
+test("twenty live chat draws reuse file presence and linked and opened chats, including misses", async () => {
+  const th = 7200, key = "draw-agent", topic = { topic: "chat", station, thread: th };
+  const restart = () => rpc("budget.open", { workspace, station, email, sub: "s1" });
+  await restart();
+  const session = turns => rpc("budget.session", { key, value: { session: { key, workspace: "/w", turns, lastActiveAt: now + turns }, threads: [], turns: [] } });
+  const file = i => "draw-" + i + ".png";
+  const preview = (i, kind) => rpc("budget.keepFile", { session: key, name: file(i), kind });
+  const listed = (id, thread, extra) => ({ id, thread, session: id, title: id, agents: [], ...extra });
+  const actor = (key, process) => ({ key, process, runtime: "claude", connect: "c1", profile: "p1", model: "opus", effort: null, pending: 0, lastTurn: null });
+  const children = Array.from({ length: 10 }, (_, i) => listed("opened-draw-" + i, th + 20 + i, { agents: [actor("o" + i, i % 2 ? "cold" : "running")] }));
+  const links = Array.from({ length: 10 }, (_, i) => listed("linked-draw-" + i, th + 1 + i, { title: "Linked " + i }));
+  const parent = listed(key, th, { agents: [{ key }], opened: children.map(c => ({ session: c.id })) });
+  const summary = { id: th, last: 31, sessions: [{ session: key }], title: "Draw" };
+  db.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,31,?)", [station, th, JSON.stringify(summary)]);
+  const put = db.raw.prepare("INSERT INTO chat(station,archived,archived_mark,id,session,thread,title,json,ord) VALUES (?,?,?,?,?,?,?,?,0)");
+  for (const row of [parent, ...links, ...children]) {
+    const arch = Number(row === links[9]);
+    put.run(station, arch, arch, row.id, row.session, row.thread, row.title, JSON.stringify(row));
+  }
+  const entries = Array.from({ length: 31 }, (_, i) => ({
+    thread: th, n: i + 1, kind: "message", ts: (i + 1) + ".0", at: now + i, authorKind: "agent", author: key,
+    text: i >= 20 && i < 30 ? "See https://app.still.fail/chats/" + links[i - 20].id : "Update",
+    ...(i < 20 ? { attachments: [{ name: file(i), path: "/w/" + file(i), size: 10 }] } : {}),
+  }));
+  for (const entry of entries) db.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [station, th, entry.n, JSON.stringify(entry)]);
+  for (let i = 0; i < 19; i++) await preview(i, "thumb");
+  await session(0);
+  const counts = { kept: 0, linked: 0, opened: 0 };
+  const observed = { ...db, all(query, args) {
+    if (/\bfile_kept\b/.test(query)) counts.kept++;
+    if (/\b(?:JOIN|FROM) chat\b/i.test(query)) {
+      if (args.some(a => typeof a === "string" && a.includes("linked-draw-"))) counts.linked++;
+      if (args.some(a => typeof a === "string" && a.includes("opened-draw-"))) counts.opened++;
+    }
+    return db.all(query, args);
+  } };
+  const read = async id => (await pion.call(observed, "core.wire", { msg: { id, subscribe: topic } })).ok.value;
+  const first = await read(701);
+  const shown = value => value.messages.map(m => [m.seq, (m.attachments ?? []).map(f => [f.owner, !!f.held]), (m.chats ?? []).map(c => [c.title, c.thread, !!c.archived])]);
+  const original = shown(first);
+  assert.deepEqual(original.slice(0, 20).map(x => x[1]), entries.slice(0, 20).map((_, i) => [[key, i < 19]]));
+  assert.deepEqual(original.slice(20, 30).map(x => x[2]), links.map((r, i) => [[r.title, r.thread, i === 9]]));
+  assert.deepEqual(first.opened.map(o => o.session).sort(), children.map(c => c.id).sort());
+  assert.equal(counts.linked, 1);
+  assert.ok(counts.opened > 0 && counts.kept > 0);
+  Object.assign(counts, { kept: 0, linked: 0, opened: 0 });
+  for (let i = 1; i <= 20; i++) {
+    assert.equal(await session(i), true);
+    const view = await read(701 + i);
+    assert.deepEqual(shown(view), original);
+    assert.deepEqual(view.opened, first.opened);
+  }
+  assert.deepEqual(counts, { kept: 0, linked: 0, opened: 0 });
+  await preview(19, "poster");
+  await rpc("budget.snapshot", { chats: [{ ...links[0], title: "Renamed" }, { ...children[1], agents: [actor("o1", "running")] }] });
+  const changed = await read(722);
+  assert.deepEqual(shown(changed)[19][1], [[key, true]]);
+  assert.deepEqual(shown(changed)[20][2], [["Renamed", links[0].thread, false]]);
+  assert.equal(changed.opened.find(o => o.session === children[1].id)?.mark, "run");
+  await restart();
+  const cold = await read(723);
+  assert.deepEqual(shown(cold), shown(changed));
+  assert.deepEqual(cold.opened, changed.opened);
+});
+
+async function listFixture(label, places, per, shown) {
+  const sql = nodeSql(path.join(dir, label + ".sqlite"));
+  const call = (op, args) => pion.call(sql, op, args);
+  await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+  sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: places.map(id => ({ id, name: id })) })]);
+  const row = (i, place = places[0]) => {
+    const id = place + "-" + i;
+    return { id, thread: i + 1, session: id, title: "Chat " + i, mine: false, unread: false,
+      agents: [{ key: id, runtime: "claude", process: "cold", pending: 0 }], lastActiveAt: now - (i * places.length + places.indexOf(place)) * 60000 };
+  };
+  const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+  sql.exec("BEGIN");
+  for (const place of places) for (let i = 0; i < per; i++) {
+    const r = row(i, place);
+    put.run(workspace + "/" + place, r.id, i, r.thread, r.session, r.title, r.lastActiveAt, JSON.stringify(r));
+  }
+  sql.exec("COMMIT");
+  await call("core.wire", { msg: { id: 1, call: "chats.window", params: { scope: workspace, rows: shown } } });
+  return { sql, row, call };
+}
+
+const listTopic = { topic: "chats", scope: workspace };
+const listItems = value => value.days.flatMap(day => day.items);
+
+test("one chat changes only its own row text, indexed window and station counts", async () => {
+  const { sql, row, call } = await listFixture("changed-list", ["maple","b","c","d","e","f"], 60, 30);
+  try {
+    const first = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;
+    const ids = value => listItems(value).map(item => item.id);
+    assert.equal(ids(first).length, 30);
+    const change = async (r) => {
+      const texts = [], windows = [], counts = [];
+      const observed = { ...sql, all(q, args) {
+        const found = sql.all(q, args);
+        if (/^SELECT c.station, c.archived, c.id, c.pinned_at/.test(q)) windows.push(q);
+        if (/^SELECT count\(\*\),sum\(c.state/.test(q)) counts.push(JSON.parse(args[0]));
+        if (/\bchat(?:_row)?\b/.test(q)) for (const x of found.flat()) {
+          if (typeof x === "string" && x.length > 120) texts.push([q, x]);
+        }
+        return found;
+      } };
+      await pion.call(observed, "budget.snapshot", { chats: [r] });
+      const result = (await pion.call(observed, "budget.listTick", { topic: listTopic, now })).ok;
+      assert.equal(result.keys, 1);
+      return { ...result, texts, counts, windows };
+    };
+    const visible = { ...row(1), title: "A new title" };
+    const far = { ...row(59), title: "Changed off screen" };
+    for (const [r, made] of [[visible,1],[far,0]]) {
+      const out = await change(r);
+      assert.deepEqual(ids(out.value), ids(first));
+      if (made) assert.equal(listItems(out.value).find(item => item.id === r.id).title, r.title);
+      assert.equal(out.made, made);
+      assert.deepEqual(out.texts.map(([, raw]) => JSON.parse(raw).id), [r.id]);
+      assert.match(out.texts[0][0], /FROM chat c LEFT JOIN chat_row r .* WHERE c\.station=\? AND c\.archived=\? AND c\.id=\?$/);
+      assert.equal(out.windows.length, 0);
+    }
+    const running = { ...far, agents: [{ ...far.agents[0], process: "running" }] };
+    const busy = await change(running);
+    assert.deepEqual(busy.counts, [[station]]);
+    assert.equal(busy.windows.length, 0);
+    assert.deepEqual(ids(busy.value), ids(first));
+    const firstRow = row(0);
+    const top = await change({ ...firstRow, lastActiveAt: now + 1000 });
+    assert.ok(top.windows.length > 0);
+    assert.deepEqual(ids(top.value), ids(first));
+    const promoted = await change({ ...running, lastActiveAt: now + 2000 });
+    assert.ok(promoted.windows.length > 0);
+    assert.deepEqual(ids(promoted.value), [far.id, ...ids(first).slice(0,-1)]);
+  } finally { sql.close(); }
+});
+
+test("ten live entries and shared rows move the same chats to the top at 300 and 600", async () => {
+  async function measure(total) {
+    const { sql, row, call } = await listFixture("promoted-" + total, ["maple"], total, 50);
+    try {
+      const warm = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;
+      assert.equal(listItems(warm).length, 50);
+      let statements = 0, made = 0, value;
+      for (let k = 1; k <= 10; k++) {
+        const th = 100 + 7*k, r = row(th - 1), at = now + k*1000;
+        const entry = { thread: th, n: 2, kind: "message", authorKind: "agent", author: r.id, text: "Arrived", at };
+        const added = await call("budget.entries", { thread: th, last: 2, entries: [entry] });
+        const shared = await call("budget.shared", { ...r, lastActiveAt: at, last: { seq: 2, authorKind: "agent", text: "Arrived", createdAt: at } });
+        const tick = await call("budget.listTick", { topic: listTopic, now });
+        assert.equal(tick.ok.keys, 1);
+        value = tick.ok.value;
+        made += tick.ok.made;
+        statements += added.count.statements + shared.count.statements + tick.count.statements;
+      }
+      assert.deepEqual(listItems(value).slice(0,3).map(r => r.thread), [170,163,156]);
+      return { statements, made };
+    } finally { sql.close(); }
+  }
+  const small = await measure(300), large = await measure(600);
+  if (process.env.CORE_PERF_PRINT) console.log({ small, large });
+  assert.deepEqual(small, large);
+  assert.equal(small.made, 10);
+});
+
+test("one more archived chat counts only its station while the archive shows ten", async () => {
+  const places = ["maple","b","c","d","e","f"];
+  const { sql, row, call } = await listFixture("archive-counts", places, 4, 30);
+  try {
+    const archived = (i, place) => ({ ...row(100+i,place), archived: { at: now-i*60000, by: "manual" } });
+    const insert = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) VALUES (?,1,?,?,?,?,?,1,?,?)");
+    for (const place of places) for (let i = 0; i < 5; i++) {
+      const r = archived(i,place);
+      insert.run(workspace+"/"+place,r.id,i,r.thread,r.session,r.title,r.archived.at,JSON.stringify(r));
+    }
+    const subscribe = { topic: "archive", scope: workspace, limit: 10 };
+    const read = async (host,id) => (await pion.call(host, "core.wire", { msg: { id, subscribe } })).ok.value;
+    assert.equal((await read(sql, 10)).total, 30);
+    await call("budget.snapshot", { chats: [archived(5,"maple")] });
+    const counted = [];
+    const observed = { ...sql, all(q,args) {
+      if (/^SELECT count\(\*\) FROM chat WHERE .*archived = 1/.test(q)) counted.push(args);
+      return sql.all(q,args);
+    } };
+    assert.equal((await read(observed,11)).total, 31);
+    assert.deepEqual(counted, [[station]]);
+  } finally { sql.close(); }
+});
+
+test("a resumed stream catching up forty threads leaves six stations' list rows alone", async () => {
+  const { sql, call } = await listFixture("catching-list", ["maple","b","c","d","e","f"], 60, 30);
+  try {
+    const put = sql.raw.prepare("INSERT INTO thread(station,id,listed,last,unread,json) VALUES (?,?,1,1,1,?)");
+    for (let i = 1; i <= 40; i++) put.run(station,i,JSON.stringify({ id:i, last:1, unread:1 }));
+    const first = (await call("core.wire", { msg: { id: 41, subscribe: listTopic, keyed: true } })).ok.value;
+    assert.equal(listItems(first).length, 30);
+    assert.ok(first.more > 0);
+    const reads = [];
+    const observed = { ...sql, all(q,args) {
+      if (/\b(?:FROM|JOIN) chat(?:_row|_tag)?\b/i.test(q)) reads.push(q);
+      return sql.all(q,args);
+    } };
+    const take = (frames) => frames.filter(f => f.id === 41).flatMap(f => {
+      assert.ok(f.delta, JSON.stringify(f).slice(0,200));
+      assert.ok(f.delta.every(op => op.path[0] === "syncing"));
+      return f.delta.filter(op => op.path[0] === "syncing").map(op => op.set ?? null);
+    });
+    const started = await call("budget.catch", { start:true });
+    assert.match(take(started.ok.frames).at(-1) ?? "", /40/);
+    for (let i = 1; i < 40; i+=2) {
+      const { ok } = await pion.call(observed,"budget.catch",{ from:i });
+      const said = take(ok.frames);
+      assert.equal(said.length,2);
+      if (i < 39) assert.match(said.at(-1),new RegExp(String(39-i)));
+      else assert.equal(said.at(-1),null);
+      assert.equal(ok.made,0);
+    }
+    assert.deepEqual(reads,[]);
+  } finally { sql.close(); }
+});
+
+test("opening the chat persists only acknowledgments from the viewer across a restart", async () => {
+  const sql = nodeSql(path.join(dir, "settle-outbox.sqlite"));
+  const th = 41;
+  const open = () => pion.call(sql, "budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+  const show = async id => (await pion.call(sql, "core.wire", { msg: { id, subscribe: { topic: "chat", station, thread: th } } })).ok.value;
+  try {
+    await open();
+    sql.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,3,?)", [station, th, JSON.stringify({ id: th, last: 3 })]);
+    for (const [n, author, text] of [[1, "other@example.com", "identical"], [2, "other@example.com", "theirs"], [3, email, "identical"]]) {
+      const entry = { thread: th, n, kind: "message", authorKind: "person", author, text, ts: String(n), at: n };
+      sql.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [station, th, n, JSON.stringify(entry)]);
+    }
+    const outgoing = (id, text) => ({ id, text, after: 0, attachments: [], quotes: [], state: "sending" });
+    sql.run("INSERT INTO outbox(station,thread,json) VALUES (?,?,?)", [station, th, JSON.stringify([outgoing("mine", "identical"), outgoing("still-here", "theirs")])]);
+    const first = await show(701);
+    assert.deepEqual(first.messages.map(m => !!m.mine), [false, false, true]);
+    assert.deepEqual(first.outbox.map(m => m.id), ["still-here"]);
+    const saved = sql.raw.prepare("SELECT json FROM outbox WHERE station=? AND thread=?").get(station, th);
+    assert.deepEqual(JSON.parse(saved.json).map(m => [m.id, m.after]), [["still-here", 3]]);
+    await open();
+    assert.deepEqual((await show(702)).outbox.map(m => m.id), ["still-here"]);
+  } finally { sql.close(); }
+});
+
+test("station writes keep the rowid, derive state and watch, and alternate the current marker", async () => {
+  const { sql, call, row } = await listFixture("row-markers", ["maple"], 0, 10);
+  try {
+    for (const archived of [false, true]) {
+      const r = { ...row(archived ? 1 : 0), ...(archived ? { archived: { at: now } } : {}) };
+      const write = async agents => {
+        const result = await call("budget.snapshot", { chats: [{ ...r, agents }] });
+        assert.ok(Object.hasOwn(result, "ok"));
+        return sql.all("SELECT rowid, made, state, watched FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
+      };
+      const [id, ...first] = await write([{ key: r.id, process: "running", watch: { names: ["CI"] } }]);
+      assert.deepEqual(first, [3, "run", 1]);
+      assert.deepEqual(await write([]), [id, -3, null, 0]);
+      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 3, "run", 0]);
+    }
+  } finally { sql.close(); }
 });

@@ -3,6 +3,7 @@
 import "base_codec"
 import "sql"
 import "views"
+import "store"
 
 fn upsert_shared_mark_in_burst(
   b : sql::Burst,
@@ -299,6 +300,8 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
     Some(base_codec::Json::Arr(xs)) => Some(xs)
     _ => None
   }
+  let agents = agents_opt.unwrap_or([])
+  let state = store::row_state(agents)
   let has_agents = agents_opt.is_some()
   let has_ask_fields = base_codec::json_get(merged, "card").is_some() ||
   base_codec::json_get(merged, "decision").is_some() ||
@@ -329,12 +332,8 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
       _ => {
         let prev_tone : Option[String] = match existing { Some(r) => sql::col_opt_text(r, 5); None => None }
         let is_unread_one = match unread { Some(u) => u != 0.to_int64(); None => false }
-        let st_opt = match agents_opt {
-          Some(ags) => views::row_state(ags)
-          None => None
-        }
-        let is_failed = match st_opt { Some("failed") => true; _ => false }
-        let is_run_or_block = running != 0 || (match st_opt { Some("run") | Some("block") => true; _ => false })
+        let is_failed = match state { Some("failed") => true; _ => false }
+        let is_run_or_block = running != 0 || (match state { Some("run") | Some("block") => true; _ => false })
         if mine != 1 {
           None
         } else if is_failed {
@@ -397,6 +396,8 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
     base_codec::json_int(asks),
     base_codec::json_int(desk),
     base_codec::json_str(raw),
+    opt_str_json(state),
+    base_codec::json_int(if store::has_active_watch(agents) { 1 } else { 0 }),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(writes) => {

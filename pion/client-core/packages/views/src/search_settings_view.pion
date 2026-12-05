@@ -866,6 +866,7 @@ pub fn project_archive(
   ws_scope : String,
   briefs : Array[StationBrief],
   now_ms : Int64,
+  counts : Map[String, Int] = Map::new(),
   query : String = "",
   limit : Int = 50,
   tz_offset_ms : Int64 = 0.to_int64(),
@@ -873,6 +874,7 @@ pub fn project_archive(
 ) -> sql::SqlResult[base_codec::Json] {
   let words = split_words_ssv(query)
   let collected : Array[ArchiveRowSsv] = []
+  let mut available = 0
   let mut online_count = 0
 
   for i in 0..<briefs.length() {
@@ -880,44 +882,40 @@ pub fn project_archive(
     if station_on(b) {
       online_count += 1
     }
+    if words.length() == 0 {
+      let count = match counts.get(b.address) {
+        Some(n) => n
+        None => match db.all("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1", params=[base_codec::json_str(b.address)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => {
+            let n = if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+            counts.set(b.address, n)
+            n
+          }
+        }
+      }
+      available += count
+    }
     // Uses PRIMARY KEY (station, archived, id) prefix index — never full-table scans `chat`!
-    let sql_q = "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 1 ORDER BY last_active DESC LIMIT ?"
-    let cap = if limit > 0 { limit * 2 } else { 200 }
+    let sql_q = "SELECT id, thread, archived_at, session, title, " +
+    "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+    "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END " +
+    "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY archived_at DESC, ord, id LIMIT ?"
+    let cap = if words.length() == 0 && limit > 0 { limit } else { -1 }
     match db.all(sql_q, params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for r_i in 0..<rows.length() {
           let row = rows[r_i]
-          let cid = sql::col_text(row, 2)
-          let th = match sql::col_opt_int64(row, 3) {
-            Some(v) => Some(v.to_int())
-            None => None
-          }
-          let last_act = sql::col_int64(row, 4)
-          let doc = parse_json_or_null(sql::col_text(row, 5))
-          let title = match j_opt_str(doc, "title") {
-            Some(t) => t
-            None => cid
-          }
-          let last_text = match base_codec::json_get(doc, "last") {
-            Some(l) => j_str(l, "text")
-            None => ""
-          }
-          let arch_obj = match base_codec::json_get(doc, "archived") {
-            Some(a) => a
-            None => base_codec::json_null()
-          }
-          let arch_at = match j_opt_int64(arch_obj, "at") {
-            Some(t) => t
-            None => last_act
-          }
-          let how = if j_str(arch_obj, "by") == "auto" { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") }
+          let cid = sql::col_text(row, 0)
+          let th = match sql::col_opt_int64(row, 1) { Some(v) => Some(v.to_int()); None => None }
+          let arch_at = sql::col_int64(row, 2)
+          let session = sql::col_opt_text(row, 3).unwrap_or(cid)
+          let title = sql::col_opt_text(row, 4).unwrap_or(cid)
+          let last_text = sql::col_opt_text(row, 5).unwrap_or("")
+          let how = if sql::col_text(row, 6) == "auto" { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") }
           if words.length() > 0 && !contains_all_words_ssv(title + " " + last_text, words) {
             continue
-          }
-          let session = match j_opt_str(doc, "session") {
-            Some(s) => s
-            None => cid
           }
           collected.push(ArchiveRowSsv::{
             station: b.address,
@@ -946,8 +944,8 @@ pub fn project_archive(
     collected[j + 1] = cur
   }
 
-  let total = collected.length()
-  let shown_n = if limit > 0 && limit < total { limit } else { total }
+  let total = if words.length() == 0 { available } else { collected.length() }
+  let shown_n = if limit > 0 && limit < collected.length() { limit } else { collected.length() }
   let today_day = local_day_index(now_ms, tz_offset_ms)
   let day_labels : Array[String] = []
   let day_buckets : Map[String, Array[base_codec::Json]] = Map::new()

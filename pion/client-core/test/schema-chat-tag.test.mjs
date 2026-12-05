@@ -230,10 +230,10 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
-    ["c1", "Alpha", 1, null, 0, null, null],
-    ["c2", null, 0, null, 0, null, null],
-    ["c3", null, 0, "T", 1, 9, null],
-  ], "derived as schema.ts CHAT_COLUMNS; made left for the TypeScript core");
+    ["c1", "Alpha", 1, null, 0, null, 3],
+    ["c2", null, 0, null, 0, null, 3],
+    ["c3", null, 0, "T", 1, 9, 3],
+  ], "derived and marked current as schema.ts does");
   assert.deepEqual(tags(sql), [
     ["blue", "ws/st", "c1", "Alpha", 1],
     ["red", "ws/st", "c1", "Alpha", 1],

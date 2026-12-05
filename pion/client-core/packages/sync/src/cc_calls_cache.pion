@@ -154,6 +154,7 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
   }
   // (what the pages showing all of it read of the station is gone with it: read again as they are shown, and told now)
+  for session in sessions { self.forget_drawn_file(station, session, None) }
   let th = thread.to_int()
   self.md_ahead_cancel_chat(station, th)
   self.md_stores.clear_station(station)
