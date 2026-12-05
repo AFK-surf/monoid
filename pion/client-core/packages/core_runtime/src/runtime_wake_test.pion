@@ -91,3 +91,20 @@ test "runtime wake: a station attached but never up yet is told too" {
   send(h, sess, "{\"id\":44,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
   rw_must(rw_wake_gen(sess, st) == 1, "its stream noted the wake")
 }
+
+test "runtime wake: station-scoped wake only wakes the target station" {
+  let w_plain = wake_of(100000L, base_codec::json_obj([("away", base_codec::json_int(60000))]))
+  rw_must(w_plain.station == "", "omitted station parses empty")
+  let w_scoped = wake_of(100000L, base_codec::json_obj([("away", base_codec::json_int(60000)), ("station", base_codec::json_str("ws/st"))]))
+  rw_must(w_scoped.station == "ws/st", "station field parsed")
+
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS2 + "/" + IT_ST3
+  sess.core.attach_station_transport(st1, offline_transport(), workspace=IT_WS1)
+  sess.core.attach_station_transport(st2, offline_transport(), workspace=IT_WS2)
+  send(h, sess, "{\"id\":45,\"call\":\"client.wake\",\"params\":{\"away\":60000,\"station\":\"" + st1 + "\"}}")
+  rw_must(rw_wake_gen(sess, st1) == 1, "target station noted the wake")
+  rw_must(rw_wake_gen(sess, st2) == 0, "other station ignored the scoped wake")
+}

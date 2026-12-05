@@ -218,6 +218,7 @@ pub fn MeshStationTransport::wake(
   retry : Bool,
   away_ms : Int64,
   checks : Bool,
+  target : String = "",
 ) -> Bool {
   // (a mesh shared by every station is woken once by its owner, never once a station)
   if self.closed || self.shares_mesh() {
@@ -225,7 +226,7 @@ pub fn MeshStationTransport::wake(
   }
   match self.mesh_inst {
     Some(m) => {
-      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks)
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target)
       true
     }
     None => false

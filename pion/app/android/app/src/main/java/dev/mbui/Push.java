@@ -250,13 +250,14 @@ final class Push {
             if (workspace == null || station == null || session == null) return;
             long start = SystemClock.elapsedRealtime();
             try {
+                String target = workspace + "/" + station;
                 long hidden = MainActivity.hiddenAt();
                 if (hidden != 0) {
                     long since = Math.max(hidden, woke != 0 ? woke : hidden);
                     woke = start;
-                    ask("client.wake", new JSONObject().put("away", Math.max(0, start - since)), BRING_MS);
+                    ask("client.wake", new JSONObject().put("away", Math.max(0, start - since)).put("station", target), BRING_MS);
                 }
-                JSONObject b = new JSONObject().put("station", workspace + "/" + station).put("session", session);
+                JSONObject b = new JSONObject().put("station", target).put("session", session);
                 if (seq != null) {
                     try {
                         b.put("seq", Long.parseLong(seq));

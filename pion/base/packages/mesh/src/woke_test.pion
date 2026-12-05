@@ -285,3 +285,63 @@ test "woke: a wake-triggered dial whose caller went interrupts its dials and kee
   woke_must(woke_usable(client) == before, "no link kept after the caller went: " + woke_usable(client).to_string() + " vs " + before.to_string())
   woke_close(net, client, server)
 }
+
+test "woke: targeted wake only races the matching peer" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let _ = woke_link(net, client, peer, at_scope="ws1")
+  let _ = woke_link(net, client, peer, at_scope="ws2")
+  net.rt.advance(tick_ms * 2 + 200)
+  r1.down = true
+  let target = "ws1/" + peer
+  client.wake(away_ms=600000L, target=target)
+  woke_must(client.racing.length() == 1, "only target raced: " + client.racing.length().to_string())
+  let p1 = Place::{ link_scope: "ws1", peer: peer }
+  let p2 = Place::{ link_scope: "ws2", peer: peer }
+  woke_must(client.racing.contains(p1.map_key()), "target ws1 is racing")
+  woke_must(!client.racing.contains(p2.map_key()), "non-target ws2 is not racing")
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "woke: same-network moderate wake gives probe head start before dialling" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let old = woke_link(net, client, peer)
+  net.rt.advance(tick_ms * 2 + 200)
+
+  // Healthy link on same-network 60s wake: answers within wake_probe_head_start_ms -> 0 dials.
+  let dials_before = net.connects.length()
+  client.wake(away_ms=60000L)
+  net.rt.advance(wake_probe_head_start_ms + 100)
+  woke_must(net.connects.length() == dials_before, "healthy link kept with 0 dials: " + (net.connects.length() - dials_before).to_string())
+  match client.current(peer) {
+    Some(cur) => woke_must(cur.uid == old.uid, "same link kept")
+    None => panic("woke: link lost")
+  }
+
+  // Network change: 0ms head start -> dials immediately.
+  let dials_net = net.connects.length()
+  client.wake(network=true, away_ms=60000L)
+  net.rt.advance(10)
+  woke_must(net.connects.length() > dials_net, "network=true dials immediately")
+  net.rt.advance(probe_ms + 500)
+
+  // Blackholed link on same-network 60s wake: waits wake_probe_head_start_ms, then dials.
+  let dials_bh = net.connects.length()
+  r1.down = true
+  client.wake(away_ms=60000L)
+  net.rt.advance(50)
+  woke_must(net.connects.length() == dials_bh, "no dial yet during head-start")
+  net.rt.advance(wake_probe_head_start_ms)
+  woke_must(net.connects.length() > dials_bh, "dials right after wake_probe_head_start_ms")
+  r1.down = false
+  net.rt.advance(probe_ms + connect_timeout_ms)
+  woke_close(net, client, server)
+}
