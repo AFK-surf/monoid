@@ -50,6 +50,29 @@ fn ask_within(plane : host_mesh::PlaneInbox, ws : String, peer : String, request
   match queue.recv_timeout(ms) { Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }; _ => None }
 }
 
+// `connect.directory` asked of `peer`, `ms` at most: one whose answer is not waited for to its end keeps one of that
+// station's ordinary exchanges until it ends, so none is asked again before (None) and those slots stay for a person's
+// requests (a move's `move.open`): retries and roster changes never pile them up.
+fn MoveHandle::ask_directory(self : MoveHandle, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64) -> Option[base_codec::Json] {
+  let held = self.unanswered.lock()
+  let still = match held.get(peer) { Some(q) => match q.try_recv() { Err(_) => true; _ => false }; None => false }
+  if !still { let _ = held.remove(peer) }
+  self.unanswered.unlock()
+  if still { return None }
+  let queue = host_mesh::ReplyQueue::new(1)
+  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  match queue.recv_timeout(ms) {
+    Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }
+    Ok(None) => None
+    Err(_) => {
+      let held = self.unanswered.lock()
+      held.set(peer,queue)
+      self.unanswered.unlock()
+      None
+    }
+  }
+}
+
 // The directory's version as this station last changed it ("dirv"), and the one `peer` was last told whole.
 fn MoveHandle::dir_version(self : MoveHandle) -> Int64 { match self.get("dirv") { Num(n,_) => n.to_int64(); _ => 0L } }
 
@@ -154,7 +177,32 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
 
 // This station's directory of each workspace it shares with `peer` exchanged with it, `ms` at most each: both merged.
 // True: every page went both ways with every workspace shared with `peer`.
+// One at a time with a station (workspace.ts `#exchange`): asked while one is under way (the fence's thread and the
+// turns' at once), it waits for that one and has its word, never dialing beside it.
 fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
+  let m = self.exchanging.lock()
+  let waiting = match m.get(peer) {
+    Some(ws) => {
+      let ch : Channel[Bool] = Channel::new(1)
+      ws.push(ch)
+      m.set(peer,ws)
+      Some(ch)
+    }
+    None => { m.set(peer,[]); None }
+  }
+  self.exchanging.unlock()
+  match waiting { Some(ch) => return match ch.recv() { Some(whole) => whole; None => false }; None => () }
+  let whole = self.exchange_directory_now(w,data,plane,box,peer,ms)
+  let m = self.exchanging.lock()
+  let told = m.get(peer).unwrap_or([])
+  let _ = m.remove(peer)
+  self.exchanging.unlock()
+  for ch in told { let _ = ch.send(whole) }
+  self.exchanged(w,peer,whole)
+  whole
+}
+
+fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
   let (_,home) = here_of(plane)
   let v = self.dir_version()
   let mut whole = true
@@ -169,7 +217,7 @@ fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, p
       let (claims,next) = host_upkeep::directory_page(w,data,ws,mine,host_upkeep::PAGE_SIZE)
       let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("connect.directory")),("workspace",base_codec::json_str(ws)),("claims",base_codec::json_arr(claims))]
       if asked { request.push(("after",base_codec::json_str(theirs))) }
-      match ask_within(plane,ws,peer,base_codec::json_obj(request),ms) {
+      match self.ask_directory(plane,ws,peer,base_codec::json_obj(request),ms) {
         Some(a) => {
           // (one not merged, or a let-go it called for that failed: not had whole, and asked again)
           match self.merge_claims(w,data,plane,box,ws,prop(a,"claims"),"") { Err(e) => { io_eprintln(w,"connects: a station's connect directory not merged: " + e); whole = false; break }; Ok(_) => () }
@@ -185,7 +233,6 @@ fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, p
     }
   }
   if whole && self.dir_version() == v { self.set("told:" + peer,base_codec::json_int64(v)) }
-  self.exchanged(w,peer,whole)
   whole
 }
 

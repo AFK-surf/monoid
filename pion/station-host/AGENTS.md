@@ -377,7 +377,9 @@ whose claim lost to the directory's is let go at each merge (`directory_yields`)
 claim next time; a merge or let-go that fails fails the exchange (`exchange_directory` false) and keeps the move, and
 `settle_connect_moves` lets go, never resumes, one the directory says another holds; a station heard from is asked once a
 directory version (`tried:`), never at each request; one whose exchange failed is asked again on the turns' thread
-with a backoff (`retry:`, `retries_due`), and one never told as the rosters change (`rosters_changed`). Only an
+with a backoff (`retry:`, `retries_due`), and one never told as the rosters change (`rosters_changed`); one exchange with a station at a time, and none
+asked beside one whose answer is still coming (`ask_directory`), so they never take the ordinary exchanges a move's
+`move.open` needs. Only an
 owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
 only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
 down station's connect here under its own id, then routes the threads the stations
