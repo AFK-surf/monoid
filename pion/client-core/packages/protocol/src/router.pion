@@ -10,7 +10,8 @@ pub struct ActiveSub {
   pub topic_key : String
   pub keyed : Bool
   pub mut last_value : Option[base_codec::Json]
-  pub mut last_token : Option[String]
+  walks : DiffWork
+  mut last_source : Option[base_codec::Json]
   /// The `authGen` / `vaultGen` its `last_value` went under (`store.ts` `Entry.authGen` / `vaultGen`).
   pub mut auth_gen : Int64
   pub mut vault_gen : Int64
@@ -89,20 +90,10 @@ fn Slice1Router::gens(self : Slice1Router, topic : Topic) -> (Int64, Int64) {
 }
 
 /// Note `value` as what went to `sub` last, under the generations now.
-fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[base_codec::Json], tok : Option[String] = None) -> Unit {
-  match value {
-    Some(v) => {
-      sub.last_value = Some(v)
-      sub.last_token = match tok {
-        Some(t) => Some(t)
-        None => Some(value_token(v))
-      }
-    }
-    None => {
-      sub.last_value = None
-      sub.last_token = None
-    }
-  }
+fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[base_codec::Json]) -> Unit {
+  sub.last_value = value
+  sub.walks.lists.clear()
+  sub.last_source = value
   let (ag, vg) = self.gens(sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
@@ -145,7 +136,8 @@ pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
     match self.subs.get(self.sub_ids[i]) {
       Some(sub) => {
         sub.last_value = None
-        sub.last_token = None
+        sub.walks.lists.clear()
+        sub.last_source = None
         sub.asked = None
       }
       None => ()
@@ -221,19 +213,20 @@ pub fn Slice1Router::invalidate_kept_where(self : Slice1Router, pred : (Topic) -
   }
 }
 
-/// Clear `last_value` and `last_token` on one subscription by `id`.
+/// Clear `last_value` and `last_source` on one subscription by `id`.
 pub fn Slice1Router::invalidate_sub_cache_by_id(self : Slice1Router, id : Int64) -> Unit {
   match self.subs.get(id) {
     Some(sub) => {
       sub.last_value = None
-      sub.last_token = None
+      sub.walks.lists.clear()
+      sub.last_source = None
       sub.asked = None
     }
     None => ()
   }
 }
 
-/// Clear `last_value` and `last_token` on active subscriptions matching `pred` so boundary
+/// Clear `last_value` and `last_source` on active subscriptions matching `pred` so boundary
 /// re-anchoring emits a full fresh `Value` (or `Waiting`) under the new generation.
 pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Topic) -> Bool) -> Unit {
   for i in 0..<self.sub_ids.length() {
@@ -241,7 +234,8 @@ pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Top
       Some(sub) =>
       if pred(sub.topic) {
         sub.last_value = None
-        sub.last_token = None
+        sub.walks.lists.clear()
+        sub.last_source = None
         sub.asked = None
       }
       None => ()
@@ -766,19 +760,18 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[Core
   }
   match self.evaluate_topic_value(id, sub.topic) {
     CoreEvent::Value(_, next_val, bytes) => {
-      let next_tok = value_token(next_val)
       // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
       let (ag, vg) = self.gens(sub.topic)
       if sub.auth_gen != ag || sub.vault_gen != vg {
         sub.asked = None
-        self.note_sent(sub, Some(next_val), tok=Some(next_tok))
+        self.note_sent(sub, Some(next_val))
         return Some(CoreEvent::Value(id, next_val, bytes))
       }
       // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
       match sub.asked {
         Some((have, from_id)) => {
           sub.asked = None
-          self.note_sent(sub, Some(next_val), tok=Some(next_tok))
+          self.note_sent(sub, Some(next_val))
           return match self.first_of(sub, next_val, have, from_id) {
             Some(first) => Some(first)
             None => Some(CoreEvent::Value(id, next_val, bytes))
@@ -788,21 +781,23 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[Core
       }
       match sub.last_value {
         Some(prev_val) => {
-          match sub.last_token {
-            Some(prev_tok) => if prev_tok == next_tok { return None }
-            None => ()
-          }
           let spec = if sub.keyed { spec_for_topic(sub.topic.name) } else { None }
-          let ops = diff_keyed(prev_val, next_val, spec)
-          self.note_sent(sub, Some(next_val), tok=Some(next_tok))
+          let prior = SharedValue::{ source: sub.last_source.unwrap_or(prev_val), value: prev_val }
+          let kept = prior.next(next_val, spec, ShareWork::new())
+          sub.last_source = Some(kept.source)
+          if physical_equal(prev_val, kept.value) { return None }
+          let ops = sub.walks.changes(prev_val, kept.value, spec)
+          sub.last_value = Some(kept.value)
           if ops.length() == 0 {
             None
+          } else if sub.keyed && change_is_heavier(ops, kept.value, spec) {
+            Some(CoreEvent::Value(id, kept.value, bytes))
           } else {
             Some(CoreEvent::Delta(id, ops, None, false))
           }
         }
         None => {
-          self.note_sent(sub, Some(next_val), tok=Some(next_tok))
+          self.note_sent(sub, Some(next_val))
           Some(CoreEvent::Value(id, next_val, bytes))
         }
       }
@@ -859,7 +854,7 @@ pub fn Slice1Router::refresh_topic_with_topics(self : Slice1Router, topic_name :
   out
 }
 
-/// Force re-evaluation of an active subscription (clearing cached `last_value`/`last_token` first),
+/// Force re-evaluation of an active subscription (clearing cached `last_value`/`last_source` first),
 /// returning a fresh `Value`, `Waiting`, or `Err` paired with its `Topic` for boundary re-anchoring.
 pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Option[(Topic, CoreEvent)] {
   let sub = match self.subs.get(id) {
@@ -1287,7 +1282,8 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         topic_key: tk,
         keyed: keyed,
         last_value: None,
-        last_token: None,
+        last_source: None,
+        walks: DiffWork::new(),
         auth_gen: ag,
         vault_gen: vg,
         asked: None,

@@ -1,0 +1,52 @@
+import "base_codec"
+
+// Count the keys of an immutable list once. On its next publication the prefix
+// and suffix still have the same keys, including any duplicate outside the edit.
+struct KeyCounts {
+  mut rows : Array[base_codec::Json]
+  counts : Map[String, Int]
+  mut duplicates : Int
+}
+
+fn KeyCounts::add(self : KeyCounts, key : String, step : Int) -> Unit {
+  let n = self.counts.get(key).unwrap_or(0)
+  if step == 1 && n == 1 { self.duplicates += 1 }
+  if step == -1 && n == 2 { self.duplicates -= 1 }
+  if n + step == 0 { self.counts.remove(key) } else { self.counts.set(key, n + step) }
+}
+
+pub struct DiffWork {
+  mut lists : Map[String, KeyCounts]
+  mut next_lists : Map[String, KeyCounts]
+  pub mut same : Int
+  pub mut diffed : Int
+  pub mut indexed : Int
+}
+
+pub fn DiffWork::new() -> DiffWork {
+  DiffWork::{ lists: Map::new(), next_lists: Map::new(), same: 0, diffed: 0, indexed: 0 }
+}
+
+fn DiffWork::list(self : DiffWork, path : String, rows : Array[base_codec::Json], fields : Array[String]) -> KeyCounts {
+  match self.lists.get(path) {
+    Some(was) => if physical_equal(was.rows, rows) { return was }
+    None => ()
+  }
+  let keys = KeyCounts::{ rows: rows, counts: Map::new(), duplicates: 0 }
+  for row in rows {
+    keys.add(key_text(key_of(row, fields)), 1)
+    self.indexed += 1
+  }
+  keys
+}
+
+pub fn DiffWork::changes(self : DiffWork, old : base_codec::Json, next : base_codec::Json, spec : Option[KeyedSpec]) -> Array[base_codec::Json] {
+  self.same = 0
+  self.diffed = 0
+  self.indexed = 0
+  let ops : Array[base_codec::Json] = []
+  diff_at([], old, next, spec, ops, self, "")
+  self.lists = self.next_lists
+  self.next_lists = Map::new()
+  ops
+}

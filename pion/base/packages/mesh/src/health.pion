@@ -199,6 +199,9 @@ fn Mesh::race_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let old = race.old
+  let endpoint = self.endpoint
+  let wake_gen = self.woke.gen
+  let main_timed_out = [false]
   let before = old.control.answers
   let recovered = fn() -> Bool { race.missed && old.usable() && old.control.answers > before }
   let dialled : effect::Deferred[Option[Link]] = effect::Deferred::new()
@@ -220,7 +223,11 @@ fn Mesh::race_k(
               let _ = dialled.succeed(Some(link))
               fk(effect::Exit::Succeeded(()))
             }
-            effect::Exit::Failed(_) => {
+            effect::Exit::Failed(e) => {
+              main_timed_out[0] = match opening_timeout_of(e) {
+                Some(connected) => !connected
+                None => false
+              }
               let _ = dialled.succeed(None)
               fk(effect::Exit::Succeeded(()))
             }
@@ -284,7 +291,17 @@ fn Mesh::race_k(
       Won::Neither => "neither"
       Won::New(_) => "new"
     }
+    let pinned = match won {
+      Won::New(next) => next.pin.is_some()
+      _ => old.pin.is_some()
+    }
     own("race", SpanValue::Str(label))
+    own("pinned", SpanValue::Flag(pinned))
+    own("main_timed_out", SpanValue::Flag(main_timed_out[0]))
+    own("wake", SpanValue::Flag(race.wake))
+    if label != "old" && main_timed_out[0] && self.woke.gen == wake_gen && base_codec::json_eq(endpoint, self.endpoint) {
+      self.stuck = true
+    }
     end()
     match won {
       Won::Old => race.let_go()

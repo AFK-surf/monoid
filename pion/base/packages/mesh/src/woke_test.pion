@@ -74,6 +74,7 @@ test "woke: a short wake asks each link; one answering is kept and nothing told"
 
 test "woke: a short wake's links that do not answer are raced, the endpoint told once a wake" {
   let net = SimNet::new()
+  b6_blackhole_ready(net)
   let r1 = net.relay(sim_r1, 20)
   let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
   let peer = server.device_id()
@@ -96,6 +97,7 @@ test "woke: a short wake's links that do not answer are raced, the endpoint told
 
 test "woke: a wake-triggered race is hedged onto other pinned relays after wake_hedge_dial_ms" {
   let net = SimNet::new()
+  b6_blackhole_ready(net)
   let r1 = net.relay(sim_r1, 20)
   let _ = net.relay(sim_r2, 20)
   let _ = net.relay(woke_r3, 20)
@@ -124,8 +126,9 @@ test "woke: a wake-triggered race is hedged onto other pinned relays after wake_
   woke_close(net, client, server)
 }
 
-test "woke: a race no wake began is not hedged" {
+test "woke: a race no wake began has the longer cold grace" {
   let net = SimNet::new()
+  b6_blackhole_ready(net)
   let r1 = net.relay(sim_r1, 20)
   let _ = net.relay(sim_r2, 20)
   let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
@@ -186,6 +189,7 @@ test "woke: hedge relays go away from the suspect relay's host and /16 subnet fi
 
 test "woke: a wake during a hedge's grace leaves the hedge to the dials it begins" {
   let net = SimNet::new()
+  b6_blackhole_ready(net)
   let r1 = net.relay(sim_r1, 20)
   let _ = net.relay(sim_r2, 20)
   let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
@@ -217,6 +221,7 @@ fn woke_usable(client : Mesh) -> Int {
 
 test "woke: a wake-triggered dial whose caller went interrupts its dials and keeps nothing that comes through after" {
   let net = SimNet::new()
+  b6_blackhole_ready(net)
   let r1 = net.relay(sim_r1, 20)
   // (the hedge's relay slow: its link would come through well after the caller went)
   let _ = net.relay(sim_r2, 1000)

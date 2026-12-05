@@ -493,8 +493,7 @@ fn Mesh::steer_sleep_ms(self : Mesh, place : Place, link : Link) -> Int {
 
 /// A steer's sleep before its next tick: an idle one's long sleep cut short as the station turns active, its link
 /// closes or the mesh is woken (`#steer`'s `#steerWakes`).
-fn Mesh::steer_sleep_k(self : Mesh, place : Place, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  let wait = self.steer_sleep_ms(place, link)
+fn Mesh::steer_sleep_k(self : Mesh, place : Place, link : Link, wait : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   if wait <= tick_ms {
     effect::sleep_later_k(tick_ms, true, k)
     return

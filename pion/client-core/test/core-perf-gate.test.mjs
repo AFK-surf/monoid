@@ -19,7 +19,7 @@
 // Wall clock, RSS and what a core sends its UI are `scripts/core-perf-bench.mjs`'s (two real processes), not this.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { buildPion, nodeSql, spaced } from "./parity-b6d2-budgets-support.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -35,13 +35,6 @@ import { makeRng, slackItem } from "./slack-fuzz.mjs";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const storeDir = path.join(repoRoot, "pion/client-core/packages/store/src");
 
-function pionc() {
-  if (process.env.PIONC) return process.env.PIONC;
-  const pin = fs.readFileSync(path.join(repoRoot, "pion/app/TOOLCHAIN"), "utf8").trim();
-  const pinned = path.join(os.homedir(), ".cache/pion-ui-toolchain", pin, "bin/pionc");
-  return fs.existsSync(pinned) ? pinned : path.join(os.homedir(), ".pion/bin/pionc");
-}
-
 // ── the gaps known today (each only falls) ──
 
 /// Statements that read a table whole or sort in a temporary B-tree, by `<file>:<the statement's first 72 characters,
@@ -53,16 +46,11 @@ const KNOWN_PLAN_GAPS = {
   "cache_usage.pion:SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY s #e50a21": "SCAN entry",
   "cache_usage.pion:SELECT 'transcript', station, session, sum(length(json)) FROM transcript #a63b4e": "SCAN transcript",
   "chat_held.pion:SELECT n, json FROM entry INDEXED BY entry_person WHERE station = ?1 AND #fa30e9": "USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:DELETE FROM station WHERE kind = ? #27b4b1": "SCAN station",
-  "history_reads.pion:SELECT key FROM session WHERE station = ? AND listed = 1 ORDER BY COALES #38e6c5": "USE TEMP B-TREE FOR ORDER BY",
   "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177": "SCAN job",
   "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept",
-  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE station = ? AND #318759": "USE TEMP B-TREE FOR ORDER BY",
-  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3": "SCAN said; USE TEMP B-TREE FOR ORDER BY",
   "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
   "transcript.pion:SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.stat #7c62c1": "USE TEMP B-TREE FOR ORDER BY",
   "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN x; SCAN x; SCAN x; USE TEMP B-TREE FOR ORDER BY",
-  "transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb": "SCAN log_use",
 };
 /// (every one but `chat_tag.pion`'s fill of `chat_agent`, which runs once as the columns come, sorts as the TypeScript
 /// core's own declarations do on this database: `chat-reads.ts`' `window*` the stations' order after the index's,
@@ -71,9 +59,6 @@ const KNOWN_CHAT_PLAN_GAPS = {
   "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60": "USE TEMP B-TREE FOR ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #0efc5c": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e70658": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND +arch #28cd61": "USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND sessi #f56966": "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, title FROM chat WHERE station = ? AND +arc #c82e3e": "USE TEMP B-TREE FOR ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637": "USE TEMP B-TREE FOR ORDER BY",
   "chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6": "SCAN c",
   "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e2609d": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
@@ -159,7 +144,6 @@ function storeStatements() {
   return { whole, parts };
 }
 
-const spaced = (s) => s.replace(/\s+/g, " ").trim();
 /// `<file>:<the statement's first 72 characters, spaced> #<6 hex of its SHA-1>`: two statements alike in their first
 /// characters are two keys.
 const keyOf = (file, sql) => `${file}:${spaced(sql).slice(0, 72)} #${createHash("sha1").update(spaced(sql)).digest("hex").slice(0, 6)}`;
@@ -202,118 +186,6 @@ const KNOWN_CHAT_SCANS = ["chat_tag.pion:INSERT OR IGNORE INTO chat_agent (stati
 const ofChat = (sql) => /\b(FROM|JOIN|INTO|UPDATE)\s+(chat|chat_tag|chat_agent)\b/i.test(sql);
 
 // ── a database both cores made, and the Pion store's reads on it, counted ──
-
-function nodeSql(file) {
-  const db = new DatabaseSync(file);
-  return {
-    raw: db,
-    exec: (sql) => db.exec(sql),
-    run: (sql, params = []) => Number(db.prepare(sql).run(...params).changes ?? 0),
-    all: (sql, params = []) => {
-      const s = db.prepare(sql);
-      s.setReturnArrays(true);
-      return s.all(...params);
-    },
-    close: () => db.close(),
-  };
-}
-
-const textBytes = (v) => (typeof v === "string" ? Buffer.byteLength(v) : v instanceof Uint8Array ? v.byteLength : 0);
-const writes = (sql) => /^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(sql);
-
-/// `parity_cli`, its `sql.*` asks answered by the database of the call, each counted: statements, rows returned, bytes
-/// of text in them, statements that write, transactions begun; every statement seen kept for its plan.
-class Pion {
-  constructor(bin) {
-    this.proc = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
-    this.buf = "";
-    this.waiting = [];
-    this.sql = null;
-    this.count = null;
-    this.seen = new Map();
-    this.stderr = "";
-    this.dead = null;
-    this.closing = false;
-    this.proc.stderr.on("data", (chunk) => {
-      this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000);
-    });
-    // (a `parity_cli` that dies or cannot start fails every call waiting on it, and every later one, with what it said)
-    const die = (why) => {
-      if (this.dead) return;
-      this.dead = new Error(`parity_cli ${why}${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
-      for (const w of this.waiting.splice(0)) w.reject(this.dead);
-    };
-    this.proc.on("error", (e) => die(`failed: ${e.message}`));
-    this.proc.on("exit", (code, signal) => {
-      if (!this.closing) die(`exited (code ${code}, signal ${signal})`);
-    });
-    this.proc.stdout.setEncoding("utf8");
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk;
-      for (let nl; (nl = this.buf.indexOf("\n")) >= 0; ) {
-        const msg = JSON.parse(this.buf.slice(0, nl));
-        this.buf = this.buf.slice(nl + 1);
-        if ("sqlReq" in msg) this.#answer(msg.sqlReq);
-        else this.waiting.shift()?.resolve(msg);
-      }
-    });
-  }
-
-  #answer({ op, args }) {
-    const reply = (o) => this.proc.stdin.write(`${JSON.stringify(o)}\n`);
-    try {
-      if (op === "sql.open") return reply({ ok: { id: 1 } });
-      if (op === "sql.close") return reply({ ok: null });
-      if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
-      const c = this.count;
-      const sql = args.sql;
-      if (c) {
-        c.statements++;
-        if (/^\s*BEGIN\b/i.test(sql)) c.transactions++;
-        else if (writes(sql)) c.writes++;
-        if (!this.seen.has(sql)) this.seen.set(sql, c.op);
-        const k = spaced(sql).slice(0, 90);
-        c.by[k] = (c.by[k] ?? 0) + 1;
-      }
-      if (op === "sql.exec") return reply({ ok: (this.sql.exec(sql), null) });
-      if (op === "sql.run") return reply({ ok: this.sql.run(sql, args.params ?? []) });
-      if (op === "sql.all") {
-        const rows = this.sql.all(sql, args.params ?? []);
-        if (c) {
-          c.rows += rows.length;
-          for (const r of rows) for (const v of r) c.bytes += textBytes(v);
-        }
-        return reply({ ok: rows });
-      }
-      reply({ err: `unsupported ${op}` });
-    } catch (e) {
-      reply({ err: String(e?.message ?? e) });
-    }
-  }
-
-  /// `op` on `sql`, counted: its answer and what it asked of the database.
-  async call(sql, op, args, counted = true) {
-    this.sql = sql;
-    this.count = counted ? { op, statements: 0, rows: 0, bytes: 0, writes: 0, transactions: 0, by: {} } : null;
-    const resp = await new Promise((resolve, reject) => {
-      if (this.dead) return reject(this.dead);
-      this.waiting.push({ resolve, reject });
-      this.proc.stdin.write(`${JSON.stringify({ op, args })}\n`);
-    }).finally(() => {
-      this.sql = null;
-    });
-    const count = this.count;
-    this.count = null;
-    if ("err" in resp) throw new Error(`${op}: ${resp.err}`);
-    return { ok: resp.ok, count };
-  }
-
-  close() {
-    this.closing = true;
-    this.proc.stdin.end();
-    this.proc.kill();
-  }
-}
 
 // ── the workspace at 1× and 3× ──
 
@@ -390,9 +262,7 @@ let dir;
 let dbs;
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-perf-gate-"));
-  const bin = path.join(dir, "parity_cli");
-  execFileSync(pionc(), ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
-  pion = new Pion(bin);
+  pion = buildPion(dir);
   dbs = { 1: await workspaceDb(pion, dir, 1), 3: await workspaceDb(pion, dir, 3) };
 });
 after(() => {
@@ -541,5 +411,43 @@ test("scoped marks probe the composite key and return the same rows at 10 and 10
     assert.deepEqual(query(), small);
   } finally {
     db.close();
+  }
+});
+
+// Measure the synchronous writer at the same SQLite boundary as the page reads above.
+// Each stimulus must commit and leave the expected record in the account database.
+test("station events read in proportion to what they write at 1× and 3×", async () => {
+  const cases = [
+    ["thread", { id: 1, entries: [{ n: 2001, thread: 1, kind: "message", authorKind: "person", author: "lin@example.com", text: "新消息", at: NOW }] },
+      "SELECT json_extract(json, '$.text') FROM entry WHERE station=? AND thread=1 AND n=2001", "新消息"],
+    ["session", { key: "c-0", process: "running", turns: 2, pending: 0, lastActiveAt: NOW },
+      "SELECT turns FROM session WHERE station=? AND key='c-0'", 2],
+    ["job", { id: "budget-job", session: "c-0", state: "running", name: "compile" },
+      "SELECT json_extract(json, '$.name') FROM job WHERE station=? AND id='budget-job'", "compile"],
+    ["overview", { name: "Budget station", online: true },
+      "SELECT json_extract(json, '$.name') FROM station WHERE address=? AND kind='overview'", "Budget station"],
+  ];
+  for (const [event, data, query, expected] of cases) {
+    const samples = [];
+    for (const scale of [1, 3]) {
+      const { sql, stations } = dbs[scale];
+      const station = stations[0].address;
+      if (event === "thread") {
+        sql.run("INSERT OR REPLACE INTO thread (station,id,listed,json,last,read,unread) VALUES (?,1,1,?,2000,1999,1)", [station, JSON.stringify({ id: 1, last: 2000, read: 1999, unread: 1 })]);
+      }
+      const id = `budget-${event}`;
+      const batches = [`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`];
+      const { ok, count } = await pion.call(sql, "l5real.sseApply", { workspace: WS, station, batches });
+      assert.equal(ok.results[0].ok, true, JSON.stringify(ok));
+      assert.equal(ok.lastEventId, id);
+      assert.deepEqual(sql.all(query, [station]), [[expected]], event);
+      assert.ok(count.writes > 0 && count.transactions === 1, `${event}: ${JSON.stringify(count)}`);
+      assert.ok(count.bytes <= Math.max(8192, count.writtenBytes * 2), `${event}: ${JSON.stringify(count)}`);
+      samples.push(count);
+    }
+    const [one, three] = samples;
+    assert.equal(three.statements, one.statements, event);
+    assert.ok(three.bytes <= Math.max(8192, one.bytes) * 1.2 * Math.max(1, three.writtenBytes / Math.max(1, one.writtenBytes)), event);
+    if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ event, samples }));
   }
 });
