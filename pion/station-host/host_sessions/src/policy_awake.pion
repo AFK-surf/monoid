@@ -123,7 +123,11 @@ fn read_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[S
   ensure_archive_policy_table(db)
   let key = policy_ws_key(w, data, ws)
   let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  match db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [ws_param]) {
+  let policy_sql = match station_store::has_legacy_archive_policy(db) {
+    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
+    _ => station_store::ARCHIVE_POLICY_SQL
+  }
+  match db.first(policy_sql, [ws_param]) {
     Ok(Some(row)) => {
       let raw = text_column(row, "policy")
       match base_codec::json_parse(raw) {
