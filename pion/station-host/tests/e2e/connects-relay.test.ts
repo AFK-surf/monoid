@@ -78,6 +78,11 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
   s["/open-apis/im/v1/chats"] = () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } });
   s["/open-apis/im/v1/chats/oc_flat"] = () => ({ code: 0, data: { chat_mode: "group", group_message_type: "chat" } });
   s["/open-apis/im/v1/chats/oc_topic"] = () => ({ code: 0, data: { chat_mode: "topic" } });
+  let noCodeCalls = 0;
+  s["/open-apis/im/v1/chats/oc_nocode"] = () => {
+    noCodeCalls++;
+    return noCodeCalls === 1 ? { data: { chat_mode: "group" } } : { code: 0, data: { chat_mode: "topic" } };
+  };
   let feishuMsgN = 0;
   s["/open-apis/im/v1/messages"] = (a) => {
     if (a.method === "GET") {
@@ -198,10 +203,17 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     assert.equal(twice.json.error, "this chat's agent is in that thread already");
     assert.equal((await ask(owner, "POST", `/threads/${thread}/relay`, { link: "https://other.slack.com/archives/C2/p1700000000000150" })).status, 400);
 
-    // Feishu flat normal group: relay records current conversation, and a follow-up message without parent/root reaches the original agent.
-    const fc = await ask(owner, "POST", "/feishu/connects", { feishu: { appId: "cli_abc", appSecret: "good" }, bind: { runtime: "claude", profile: "p" } });
+    // Feishu flat normal group (threads: false, directThreads: true): relay records current conversation, and a follow-up message without parent/root reaches the original agent.
+    const fc = await ask(owner, "POST", "/feishu/connects", { feishu: { appId: "cli_abc", appSecret: "good", directThreads: true }, bind: { runtime: "claude", profile: "p" } });
     assert.equal(fc.status, 200, fc.text);
     await given("Feishu worker connected to mock WS", () => feishuSockets.length >= 1, station.err);
+    const sendFeishuWs = (sock: any, seq: bigint, msg: Record<string, unknown>) => {
+      const payload = Buffer.from(JSON.stringify({
+        header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
+        event: { sender: { sender_id: { open_id: "ou_human" } }, message: msg },
+      }));
+      sock.send(encodeFeishuFrame({ seqId: seq, logId: seq, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload }));
+    };
     const feiRelayed = await ask(owner, "POST", `/threads/${thread}/relay`, { connect: "fei-bot", channel: "oc_flat", note: "take over" });
     assert.equal(feiRelayed.status, 200, feiRelayed.text);
     assert.equal(feiRelayed.json.to, "oc_flat/om_open1");
@@ -209,29 +221,63 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     const feiThreadsFile = JSON.parse(readFileSync(join(a.data, "feishu-threads.json"), "utf8"));
     assert.equal(feiThreadsFile["fei-bot"]?.chats?.["oc_flat"], "om_open1");
     const promptsBeforeFollowup = readdirSync(out).filter((f) => f.startsWith("prompt-")).length;
-    const inboundPayload = Buffer.from(JSON.stringify({
-      header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
-      event: {
-        sender: { sender_id: { open_id: "ou_human" } },
-        message: { chat_id: "oc_flat", message_id: "om_next_flat", chat_type: "group", content: JSON.stringify({ text: "follow up in flat group" }) },
-      },
-    }));
-    feishuSockets[0]!.send(encodeFeishuFrame({ seqId: 1n, logId: 1n, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload: inboundPayload }));
+    sendFeishuWs(feishuSockets[0]!, 1n, { chat_id: "oc_flat", message_id: "om_next_flat", chat_type: "group", content: JSON.stringify({ text: "follow up in flat group" }) });
     await given("flat group follow-up message routed to relayed thread and agent", () => {
       const es = rows("SELECT text FROM entries WHERE thread = ?", feiThreadId);
       return es.some((r: any) => String(r.text).includes("follow up in flat group")) &&
         readdirSync(out).filter((f) => f.startsWith("prompt-")).length > promptsBeforeFollowup;
     }, station.err);
     // Quoting an older message (root_id/parent_id set, no thread_id) in a flat group still routes to the relayed conversation.
-    const flatQuotePayload = Buffer.from(JSON.stringify({
-      header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
-      event: {
-        sender: { sender_id: { open_id: "ou_human" } },
-        message: { chat_id: "oc_flat", message_id: "om_quote_flat", root_id: "om_old_before_relay", parent_id: "om_old_before_relay", chat_type: "group", content: JSON.stringify({ text: "quoted old msg in flat group" }) },
-      },
-    }));
-    feishuSockets[0]!.send(encodeFeishuFrame({ seqId: 2n, logId: 2n, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload: flatQuotePayload }));
+    sendFeishuWs(feishuSockets[0]!, 2n, { chat_id: "oc_flat", message_id: "om_quote_flat", root_id: "om_old_before_relay", parent_id: "om_old_before_relay", chat_type: "group", content: JSON.stringify({ text: "quoted old msg in flat group" }) });
     await given("flat group quote-reply still routes to relayed thread", () => rows("SELECT text FROM entries WHERE thread = ?", feiThreadId).some((r: any) => String(r.text).includes("quoted old msg in flat group")), station.err);
+
+    // @bot /new in a relayed flat group starts a NEW session and updates chats[oc_flat], rather than routing to original agent.
+    sendFeishuWs(feishuSockets[0]!, 10n, {
+      chat_id: "oc_flat", message_id: "om_new_cmd", chat_type: "group",
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" } }],
+      content: JSON.stringify({ text: "@_user_1 /new" }),
+    });
+    await given("@bot /new starts new session in flat group", () => rows("SELECT key FROM sessions WHERE key = 'fei-bot:oc_flat:om_new_cmd'").length === 1, station.err);
+    assert.equal(JSON.parse(readFileSync(join(a.data, "feishu-threads.json"), "utf8"))["fei-bot"]?.chats?.["oc_flat"], "om_new_cmd");
+    sendFeishuWs(feishuSockets[0]!, 11n, { chat_id: "oc_flat", message_id: "om_after_new", chat_type: "group", content: JSON.stringify({ text: "after new session" }) });
+    await given("post-/new message routes to new session, not old relayed session", () => {
+      const r = rows("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id JOIN entries e ON e.thread = t.id WHERE e.ts = 'om_after_new'");
+      return r.length === 1 && r[0].session === "fei-bot:oc_flat:om_new_cmd";
+    }, station.err);
+
+    // @someone_else (not bot open_id) in an uninitialized flat group must NOT create current or start a session.
+    sendFeishuWs(feishuSockets[0]!, 12n, {
+      chat_id: "oc_other_at", message_id: "om_other1", chat_type: "group",
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_someone_else" } }],
+      content: JSON.stringify({ text: "@_user_1 hello" }),
+    });
+    // p2p on fei-bot (threads: false, directThreads: true): each p2p message opens its own distinct session.
+    sendFeishuWs(feishuSockets[0]!, 13n, { chat_id: "oc_dm", message_id: "om_dm1", chat_type: "p2p", content: JSON.stringify({ text: "first dm" }) });
+    sendFeishuWs(feishuSockets[0]!, 14n, { chat_id: "oc_dm", message_id: "om_dm2", chat_type: "p2p", content: JSON.stringify({ text: "second dm" }) });
+    await given("p2p with directThreads:true creates distinct sessions", () =>
+      rows("SELECT key FROM sessions WHERE key IN ('fei-bot:oc_dm:om_dm1', 'fei-bot:oc_dm:om_dm2')").length === 2, station.err);
+    assert.equal(JSON.parse(readFileSync(join(a.data, "feishu-threads.json"), "utf8"))["fei-bot"]?.chats?.["oc_other_at"], undefined, "@other must not persist current");
+    assert.equal(rows("SELECT key FROM sessions WHERE key LIKE 'fei-bot:oc_other_at:%'").length, 0, "@other must not create a session");
+
+    // Reverse config (threads: true, directThreads: false): p2p messages stay in one session!
+    const fcRev = await ask(owner, "POST", "/feishu/connects", { feishu: { appId: "cli_rev", appSecret: "good", threads: true, directThreads: false }, bind: { runtime: "claude", profile: "p" } });
+    assert.equal(fcRev.status, 200, fcRev.text);
+    const revId = fcRev.json.id as string;
+    await given("second Feishu worker connected to mock WS", () => feishuSockets.length >= 2, station.err);
+    sendFeishuWs(feishuSockets[1]!, 20n, { chat_id: "oc_dm_rev", message_id: "om_rev1", chat_type: "p2p", content: JSON.stringify({ text: "rev dm 1" }) });
+    await given("first rev p2p session created", () => rows("SELECT key FROM sessions WHERE key = ?", `${revId}:oc_dm_rev:om_rev1`).length === 1, station.err);
+    sendFeishuWs(feishuSockets[1]!, 21n, { chat_id: "oc_dm_rev", message_id: "om_rev2", chat_type: "p2p", content: JSON.stringify({ text: "rev dm 2" }) });
+    await given("second rev p2p message routes to the SAME session", () => {
+      const r = rows("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id JOIN entries e ON e.thread = t.id WHERE e.ts = 'om_rev2'");
+      return r.length === 1 && r[0].session === `${revId}:oc_dm_rev:om_rev1`;
+    }, station.err);
+
+    // Missing `code` in GET /open-apis/im/v1/chats/oc_nocode must NOT be cached; next message re-fetches and caches `code: 0`.
+    sendFeishuWs(feishuSockets[1]!, 22n, { chat_id: "oc_nocode", message_id: "om_nc1", thread_id: "omt_nc1", root_id: "om_nc_root", chat_type: "group", mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" } }], content: JSON.stringify({ text: "@_user_1 first nocode" }) });
+    await given("first nocode query executed", () => noCodeCalls >= 1, station.err);
+    sendFeishuWs(feishuSockets[1]!, 23n, { chat_id: "oc_nocode", message_id: "om_nc2", thread_id: "omt_nc1", root_id: "om_nc_root", chat_type: "group", mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" } }], content: JSON.stringify({ text: "@_user_1 second nocode" }) });
+    await given("missing-code response was not cached; second call gets code:0 topic and routes to omt_nc1", () =>
+      noCodeCalls >= 2 && rows("SELECT key FROM sessions WHERE key = ?", `${revId}:oc_nocode:omt_nc1`).length === 1, station.err);
 
     // Relaying FROM an existing Feishu topic (`omt_`): resolves root message and replies with reply_in_thread: true (never `/messages/omt_.../reply`).
     const topicDb = new DatabaseSync(join(a.data, "stillfail.db"));

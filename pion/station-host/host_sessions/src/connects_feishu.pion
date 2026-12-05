@@ -48,6 +48,7 @@ fn save_feishu_app(w : World, job : MemberConnects, asker : Asker, input : base_
   let fields : Array[(String,base_codec::Json)] = [("appId",app_id),("appSecret",secret),("domain",base_codec::json_str(domain))]
   if registration != "" { fields.push(("registration",base_codec::json_str(registration))) }
   if prop(f,"threads") is Bool(true) { fields.push(("threads",base_codec::json_bool(true))) }
+  if prop(f,"directThreads") is Bool(true) { fields.push(("directThreads",base_codec::json_bool(true))) }
   match identity {
     Some(i) => {
       fields.push(("botName",prop(i,"botName")))

@@ -21,6 +21,8 @@ pub struct LiveConnectConfig {
   pub feishu_app_secret : String
   pub feishu_domain : String
   pub feishu_threads : Bool
+  pub feishu_direct_threads : Bool
+  pub feishu_bot_open_id : String
   pub comma_server : String
   pub comma_token : String
   pub comma_product : String
@@ -146,6 +148,8 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       feishu_app_secret: j_str(feishu, "appSecret"),
       feishu_domain: j_str(feishu, "domain"),
       feishu_threads: j_bool(feishu, "threads", false),
+      feishu_direct_threads: j_bool(feishu, "directThreads", false),
+      feishu_bot_open_id: j_str(feishu, "botOpenId").trim(),
       comma_server: j_str(comma, "server").trim(),
       comma_token: j_str(comma, "token").trim(),
       comma_product: j_str(comma, "product").trim(),

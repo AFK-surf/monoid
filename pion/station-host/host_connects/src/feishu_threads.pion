@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_native"
+import "station_common"
 
 // Node's `<data>/feishu-threads.json` (`station/src/feishu/threads.ts`): for each Feishu connect, the current
 // conversation root of each flat chat (`chats[chatId] = messageId`) and the root message of each topic/thread
@@ -80,8 +81,22 @@ pub fn feishu_chat_is_topic(info : base_codec::Json) -> Bool {
   j_str(info, "group_message_type") == "thread" || j_str(info, "chat_mode") == "topic"
 }
 
+// Strictly validate a Feishu OpenAPI chat-info JSON body: requires explicit numeric `code == 0` AND object `data`.
+pub fn feishu_parse_chat_info_ok(body : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(body) {
+    Ok(cj) => match base_codec::json_get(cj, "code") {
+      Some(Num(n, _)) if n == 0.0 => match base_codec::json_get(cj, "data") {
+        Some(Obj(fs)) => Some(base_codec::json_obj(fs))
+        _ => None
+      }
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
 // Lookup/cache whether `chat_id` is a Feishu topic group: caches ONLY successful API answers (`Some(info)`),
-// never caching transient API/network errors (`None`).
+// never caching transient API/network errors or missing/non-zero `code` (`None`).
 pub fn feishu_chat_topic_cached(
   cache : Map[String, Bool],
   chat_id : String,
@@ -101,13 +116,57 @@ pub fn feishu_chat_topic_cached(
   }
 }
 
-// Resolve inbound Feishu message thread_ts 1:1 with `pion/station-main/packages/station_connects/src/feishu.pion:1353`
-// and Node `station/src/feishu/surface.ts:329-344`:
-// - Topic group (`is_topic_group == true` with `omt_` topic id): keyed by `omt_` topic id, recording root message.
-// - Normal group with thread mode (`thread_mode == true`): replies inside a thread carry `msg_thread_id` and route to
-//   `root_id` (else `mid`); a quote-reply outside a thread has no `msg_thread_id` and starts a new thread (`mid`).
-// - Flat normal group (`thread_mode == false`): always routes to the chat's current conversation (`chats[chat_id]`),
-//   even when quoting an older message (`root_id`/`parent_id` set without `msg_thread_id`).
+// 1:1 with `pion/station-main/packages/station_connects/src/feishu.pion:767-789` & `station/src/feishu/parse.ts:41,135-139`.
+pub fn feishu_is_new_session_command(s : String) -> Bool {
+  let t = station_common::ascii_lower(s.trim())
+  t == "新会话" || t == "新对话" || t == "new session" || t == "/new"
+}
+
+fn feishu_strip_at_tokens(s : String) -> String {
+  let raw = s.to_bytes()
+  let sb = StringBuilder()
+  let mut i = 0
+  let n = raw.length()
+  while i < n {
+    let b = raw[i].to_int() & 0xFF
+    if b == 64 {
+      i = i + 1
+      while i < n {
+        let c = raw[i].to_int() & 0xFF
+        if c == 32 || c == 9 || c == 10 || c == 13 { break }
+        i = i + 1
+      }
+    } else {
+      sb.write_byte(raw[i])
+      i = i + 1
+    }
+  }
+  sb.to_string().trim()
+}
+
+// Compute `(addressed, fresh)` 1:1 with `station_connects/src/feishu.pion:1030-1049` and `station/src/feishu/parse.ts:135-139`:
+// only a mention whose `id.open_id == bot_open_id` (or `chat_type == "p2p"`) counts as `addressed`,
+// and `fresh` triggers only when `addressed` and the message text (with mention placeholders/tokens stripped) is `/new` / `新会话` / `新对话` / `new session`.
+pub fn feishu_parse_addressed_and_fresh(msg : base_codec::Json, bot_open_id : String, raw_text : String) -> (Bool, Bool) {
+  let p2p = j_str(msg, "chat_type") == "p2p"
+  let mentions = match base_codec::json_get(msg, "mentions") { Some(Arr(ms)) => ms; _ => [] }
+  let mut mentioned_bot = false
+  for m in mentions {
+    let oid = j_str(base_codec::json_get(m, "id").unwrap_or(base_codec::json_null()), "open_id")
+    if bot_open_id != "" && oid == bot_open_id { mentioned_bot = true }
+  }
+  let addressed = mentioned_bot || p2p
+  let mut bare = raw_text
+  for m in mentions {
+    let key = j_str(m, "key")
+    if key != "" { bare = bare.replace(key, "") }
+  }
+  let fresh = addressed && feishu_is_new_session_command(feishu_strip_at_tokens(bare))
+  (addressed, fresh)
+}
+
+// Resolve inbound Feishu message thread_ts 1:1 with `pion/station-main/packages/station_connects/src/feishu.pion:1353-1406`
+// and Node `station/src/feishu/surface.ts:329-344`.
 pub fn feishu_inbound_thread_ts(
   data : String,
   connect : String,
@@ -115,25 +174,40 @@ pub fn feishu_inbound_thread_ts(
   mid : String,
   msg_thread_id : String,
   root_id : String,
+  p2p : Bool,
   is_topic_group : Bool,
   thread_mode : Bool,
-  is_mention : Bool,
+  direct_threads : Bool,
+  addressed : Bool,
+  fresh : Bool,
 ) -> String {
-  if is_topic_group && msg_thread_id.starts_with("omt_") {
+  if msg_thread_id != "" && !p2p && is_topic_group {
     let root = if root_id != "" { root_id } else { mid }
     let _ = feishu_threads_heard_topic(data, connect, msg_thread_id, root)
     return msg_thread_id
   }
-  if thread_mode {
+  let use_threads = if p2p { direct_threads } else { thread_mode }
+  if use_threads {
     let ts = if msg_thread_id != "" { if root_id != "" { root_id } else { mid } } else { mid }
-    if msg_thread_id != "" || is_mention { let _ = feishu_threads_heard_topic(data, connect, ts, ts) }
+    if msg_thread_id != "" || addressed { let _ = feishu_threads_heard_topic(data, connect, ts, ts) }
     return ts
   }
   match feishu_threads_current(data, connect, chat_id) {
-    Some(cur) => cur
     None => {
-      if is_mention { let _ = feishu_threads_begin(data, connect, chat_id, mid) }
+      if addressed { let _ = feishu_threads_begin(data, connect, chat_id, mid) }
       mid
+    }
+    Some(cur) => {
+      if fresh {
+        if addressed {
+          let _ = feishu_threads_begin(data, connect, chat_id, mid)
+          mid
+        } else {
+          cur
+        }
+      } else {
+        cur
+      }
     }
   }
 }
