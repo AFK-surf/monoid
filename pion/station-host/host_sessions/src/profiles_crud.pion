@@ -15,7 +15,7 @@ import "sql_db"
 // - `PUT /profiles/priorities` (non-negative int or null, owned only, P1-2 & P2-2)
 // - `GET /profiles/pace` (v1/v2 + sinceRev + workspace filter on WaitPool, P1-5)
 // - `GET /profiles/:p/fusion` (profile fusion status)
-// - `GET /profiles/:p/login`, `DELETE /profiles/:p/login`, `POST /profiles/:p/login-browser` (P1-6)
+// - `GET /profiles/:p/login`, `DELETE /profiles/:p/login` (P1-6)
 
 fn is_hex64_lower(s : String) -> Bool {
   if s.length() != 64 { return false }
@@ -95,32 +95,38 @@ fn apply_borrowed_pause(existing : base_codec::Json, enabled : Bool) -> base_cod
   base_codec::json_obj(out)
 }
 
-fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json) -> host_http::Reply {
-  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return said_json(404, "unknown profile " + id) }
-  let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return said_json(400, "invalid JSON") }
-  let body_j = base_codec::json_obj(body)
-  // P1-1: Validate enabled / workspaces / withheld and enforce manager-only permission.
+// P1-1 & P1-4: Shared manager-only + mutual-exclusion validator for enabled/workspaces/withheld across POST & PUT.
+fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh::Viewer) -> Option[host_http::Reply] {
   let has_enabled = base_codec::json_get(body_j, "enabled").is_some()
   let has_workspaces = base_codec::json_get(body_j, "workspaces").is_some()
   let has_withheld = base_codec::json_get(body_j, "withheld").is_some()
   if has_enabled && !(base_codec::json_get(body_j, "enabled") is Some(Bool(_))) {
-    return said_json(400, "enabled must be a boolean")
+    return Some(said_json(400, "enabled must be a boolean"))
   }
   if has_workspaces && has_withheld {
-    return said_json(400, "cannot specify both withheld and workspaces")
+    return Some(said_json(400, "cannot specify both withheld and workspaces"))
   }
-  if (has_workspaces || has_withheld) && !ask.viewer.manages() {
-    return said_json(403, "only the workspace's owners and admins can change profile workspaces")
+  if (has_workspaces || has_withheld) && !viewer.manages() {
+    return Some(said_json(403, "only the workspace's owners and admins can change profile workspaces"))
   }
-  if has_enabled && !ask.viewer.manages() {
-    return said_json(403, "only the workspace's owners and admins can enable or disable a profile")
+  if has_enabled && !viewer.manages() {
+    return Some(said_json(403, "only the workspace's owners and admins can enable or disable a profile"))
   }
   if has_workspaces && !valid_ws_list_or_null(prop(body_j, "workspaces")) {
-    return said_json(400, "workspaces must be workspace ids")
+    return Some(said_json(400, "workspaces must be workspace ids"))
   }
   if has_withheld && !valid_ws_list_or_null(prop(body_j, "withheld")) {
-    return said_json(400, "withheld must be workspace ids")
+    return Some(said_json(400, "withheld must be workspace ids"))
   }
+  None
+}
+
+fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json) -> host_http::Reply {
+  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return said_json(404, "unknown profile " + id) }
+  let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return said_json(400, "invalid JSON") }
+  let body_j = base_codec::json_obj(body)
+  match validate_profile_manager_fields(body_j, ask.viewer) { Some(r) => return r; None => () }
+  let has_enabled = base_codec::json_get(body_j, "enabled").is_some()
   if has_enabled && prop(existing, "machine") is Bool(true) {
     return said_json(400, "a machine login cannot be paused here")
   }
@@ -327,6 +333,8 @@ fn ProfileDoor::crud_route(
     ("POST", 2) if parts[1] == "profiles" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return Some(Some(said_json(400, "invalid JSON"))) }
+      // P1-4: Enforce manager-only check on enabled/workspaces/withheld at creation time too.
+      match validate_profile_manager_fields(body, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
       let (rt, kind, label, _) = match validate_keyed_profile_input(body) {
         Ok(x) => x
         Err(e) => return Some(Some(said_json(400, e)))
@@ -346,6 +354,10 @@ fn ProfileDoor::crud_route(
     }
     ("POST", 3) if parts[1] == "profiles" && parts[2] == "machine" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
+      match base_codec::json_parse(ask.body) {
+        Ok(Obj(fs)) => match validate_profile_manager_fields(base_codec::json_obj(fs), ask.viewer) { Some(r) => return Some(Some(r)); None => () }
+        _ => ()
+      }
       let (rt, m) = match admin_post_machine_profile_validate(w, self.data, ask.body, machine_logins) {
         Ok(x) => x
         Err(r) => return Some(Some(r))
@@ -380,31 +392,33 @@ fn ProfileDoor::crud_route(
     ("GET", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "login" => {
       let id = http::url_decode(parts[2].replace("+", "%2B"))
       if config_profile(w, self.data, id).is_none() { return Some(Some(said_json(404, "unknown profile " + id))) }
-      let job_j = match self.logins.pending.get(id) { Some(pl) => profile_login_job_json(pl); None => base_codec::json_null() }
+      // P1-2: Never expose login URL/userCode to read-only viewers or other workspaces.
+      let job_j = if ask.viewer.read_only() {
+        base_codec::json_null()
+      } else {
+        match self.logins.pending.get(id) {
+          Some(pl) if pl.workspace != "" && pl.workspace == ask.viewer.workspace => profile_login_job_json(pl)
+          _ => base_codec::json_null()
+        }
+      }
       return Some(Some(reply(200, base_codec::json_stringify(base_codec::json_obj([("job", job_j)])))))
     }
     ("DELETE", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "login" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
       if config_profile(w, self.data, id).is_none() { return Some(Some(said_json(404, "unknown profile " + id))) }
-      if self.logins.pending.contains(id) {
-        let _ = self.logins.drop_login(id)
-        self.logins.dirty = true
-        publish()
+      match self.logins.pending.get(id) {
+        Some(pl) => {
+          if pl.workspace == "" || pl.workspace != ask.viewer.workspace {
+            return Some(Some(said_json(403, "cannot cancel a login started by another workspace")))
+          }
+          let _ = self.logins.drop_login(id)
+          self.logins.dirty = true
+          publish()
+        }
+        None => ()
       }
       return Some(Some(reply(200, "{\"job\":null}")))
-    }
-    ("POST", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "login-browser" => {
-      if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only"))) }
-      let id = http::url_decode(parts[2].replace("+", "%2B"))
-      if config_profile(w, self.data, id).is_none() { return Some(Some(said_json(404, "unknown profile " + id))) }
-      let url = match self.logins.pending.get(id) {
-        Some(pl) => match pl.url { Some(u) if u != "" => u; _ => return Some(Some(said_json(409, "no sign-in page to open yet"))) }
-        None => return Some(Some(said_json(409, "no sign-in page to open yet")))
-      }
-      let svc = match connects { Some(c) => c; None => return Some(Some(said_json(409, "station browser is not available"))) }
-      let job = ProfileLoginBrowserJob::{ connects: svc, url: url, ask: ask }
-      return if self.pool.submit(Job::ProfileLoginBrowser(job)) { Some(None) } else { Some(Some(said_json(503, "the station's browser is busy"))) }
     }
     ("POST", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "move" => {
       if !ask.viewer.manages() { return Some(Some(said_json(403, "only the workspace's owners and admins share a profile"))) }

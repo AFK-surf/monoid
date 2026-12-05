@@ -146,7 +146,6 @@ enum Job {
   MemberHost(MemberHostJob)
   ProfileCreate(ProfileCreateJob)
   MemberMachineProfile(MemberMachineProfileJob)
-  ProfileLoginBrowser(ProfileLoginBrowserJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -351,7 +350,6 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MemberHost(job)) => job.run(w)
           Some(ProfileCreate(job)) => job.run(w)
           Some(MemberMachineProfile(job)) => job.run(w)
-          Some(ProfileLoginBrowser(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -424,7 +422,6 @@ fn refuse_wait_job(job : Job) -> Unit {
     MemberHost(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     ProfileCreate(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberMachineProfile(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    ProfileLoginBrowser(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 

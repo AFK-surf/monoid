@@ -31,6 +31,16 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   debug_assert(base_codec::json_get(prop(unpaused, "share"), "hostOff") is Some(Bool(true)), "hostOff stays true")
   debug_assert(base_codec::json_get(unpaused, "enabled") is Some(Bool(false)), "enabled stays false while hostOff")
 
+  // P1-1 R3: keyed / Vertex profiles omitting `runtime` infer runtime from access.kind; `env` still requires runtime.
+  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-ant-1"))]))])) {
+    Ok((rt, kind, _, _)) => debug_assert(rt == "claude" && kind == "anthropic-api", "inferred claude for anthropic-api")
+    Err(e) => panic("anthropic-api without runtime should succeed: " + e)
+  }
+  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("vertex"))]))])) {
+    Ok((rt, kind, label, _)) => debug_assert(rt == "claude" && kind == "api-provider" && label == "vertex", "vertex without runtime succeeds")
+    Err(e) => panic("vertex without runtime should succeed: " + e)
+  }
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_err(), "env without runtime rejected")
   // P1-3: keyed profile validation rejects missing key, wrong runtime/kind combo, bad protocol/endpoint.
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api"))]))])).is_err(), "missing key rejected")
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("k"))]))])).is_err(), "anthropic-api on codex rejected")

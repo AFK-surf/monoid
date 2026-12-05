@@ -1,5 +1,5 @@
 // Real-process E2E for Track Parity-6B Slice 2:
-// - 11 remaining /profiles/* member routes (CRUD, priorities, machine, pace, fusion, login GET/DELETE, login-browser, move)
+// - 10 remaining /profiles/* member routes (CRUD, priorities, machine, pace, fusion, login GET/DELETE, move)
 // - 6 residual local-admin -> member door routes (GET /host, POST /jobs/:p/stop, GET /search, POST /station/restart, POST /station/cloud-origin, GET /skills)
 // - Strict read-only (403), non-manager (403), and cross-workspace isolation
 import assert from "node:assert/strict";
@@ -48,14 +48,17 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
       return { status: r.status, body: r.body, json: (() => { try { return JSON.parse(r.body); } catch { return null; } })() };
     };
 
-    // 1. Remaining /profiles/* member routes (P1-1..P1-6, P2-2)
+    // 1. Remaining /profiles/* member routes (P1-1..P1-5, P2-2, P2-3)
     assert.equal((await call(viewer, "POST", "/profiles", { runtime: "claude", name: "x", access: { kind: "env" } })).status, 403);
-    // P1-3: missing key for anthropic-api rejected 400; valid env profile created 200.
-    assert.equal((await call(owner, "POST", "/profiles", { runtime: "claude", name: "Bad", access: { kind: "anthropic-api" } })).status, 400);
+    // P1-4 R3: non-manager cannot set enabled/withheld/workspaces on POST /profiles (403).
+    assert.equal((await call(member, "POST", "/profiles", { runtime: "claude", name: "No", withheld: ["w2"], access: { kind: "env" } })).status, 403, "non-manager POST /profiles with withheld 403");
+    assert.equal((await call(member, "POST", "/profiles", { runtime: "claude", name: "No", enabled: false, access: { kind: "env" } })).status, 403, "non-manager POST /profiles with enabled 403");
+    // P1-1 & P1-3: missing key for anthropic-api rejected 400; valid env profile created 200 with {id, overview} (P2-2).
+    assert.equal((await call(owner, "POST", "/profiles", { access: { kind: "anthropic-api" } })).status, 400);
     const created = await call(owner, "POST", "/profiles", { runtime: "claude", name: "Keyed Team", access: { kind: "env" } });
     assert.equal(created.status, 200, created.body);
     const pid = created.json.id as string;
-    assert.ok(pid, created.body);
+    assert.ok(pid && created.json.overview && Array.isArray(created.json.overview.profiles), `expected {id, overview}: ${created.body}`);
 
     // P1-1: regular writable member cannot toggle enabled/workspaces/withheld (403); both workspaces+withheld rejected 400.
     assert.equal((await call(viewer, "PUT", `/profiles/${pid}`, { name: "No" })).status, 403);
@@ -95,16 +98,17 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     assert.equal(fusion.json.fusion, null);
     assert.equal((await call(owner, "GET", "/profiles/no-such/fusion")).status, 404);
 
-    // P1-6: Active subscription profile login lifecycle: POST /login -> GET /login (active job) -> POST /login-browser -> DELETE /login -> GET /login (null).
+    // P1-2 & P1-3 R3: Active subscription profile login lifecycle + full read-only/cross-workspace isolation!
     const loginStart = await call(owner, "POST", "/profiles/subp/login");
     assert.equal(loginStart.status, 200, loginStart.body);
     assert.ok(loginStart.json.job && loginStart.json.job.runtime === "claude", loginStart.body);
     const loginGetActive = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginGetActive.status, 200, loginGetActive.body);
     assert.ok(loginGetActive.json.job && loginGetActive.json.job.runtime === "claude", `expected active login job: ${loginGetActive.body}`);
-    assert.equal((await call(viewer, "POST", "/profiles/subp/login-browser")).status, 403);
-    const loginBr = await call(owner, "POST", "/profiles/subp/login-browser");
-    assert.ok(loginBr.status === 200 || loginBr.status === 409 || loginBr.status === 503, loginBr.body);
+    // Read-only viewer and cross-workspace w2Owner must NOT see the active login job, and w2Owner must get 403 on DELETE!
+    assert.equal((await call(viewer, "GET", "/profiles/subp/login")).json.job, null, "read-only viewer must not see active login");
+    assert.equal((await call(w2Owner, "GET", "/profiles/subp/login")).json.job, null, "cross-workspace viewer must not see w1 login");
+    assert.equal((await call(w2Owner, "DELETE", "/profiles/subp/login")).status, 403, "cross-workspace DELETE login must 403");
     assert.equal((await call(viewer, "DELETE", "/profiles/subp/login")).status, 403);
     assert.equal((await call(owner, "DELETE", "/profiles/subp/login")).status, 200);
     const loginAfterDel = await call(owner, "GET", "/profiles/subp/login");
