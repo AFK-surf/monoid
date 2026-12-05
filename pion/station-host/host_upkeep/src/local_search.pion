@@ -181,12 +181,36 @@ fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : A
 // Take bounded preparation steps for each dirty index so search_scope_meta
 // finishes promptly without monopolizing the actor.
 pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {
+  run_local_search_with(
+    db,
+    data,
+    stop,
+    viewer,
+    raw,
+    fn(p : String) -> Result[String, String] { fs_read(w, p) },
+    fn(v : UpkeepViewer, words : Array[String], limit : Int, t : host_runtime::CancelToken, deadline : Int64) -> Result[Option[base_codec::Json], String] {
+      search_files_group(w, data, v, words, limit, t, deadline)
+    },
+    fn(msg : String) -> Unit { io_eprintln(w, msg) },
+  )
+}
+
+pub fn run_local_search_with(
+  db : sql_db::Db,
+  data : String,
+  stop : host_runtime::CancelToken,
+  viewer : UpkeepViewer,
+  raw : String,
+  read_file : (String) -> Result[String, String],
+  files_group : (UpkeepViewer, Array[String], Int, host_runtime::CancelToken, Int64) -> Result[Option[base_codec::Json], String],
+  log_err : (String) -> Unit,
+) -> Result[String, String] {
   let ask = upkeep_routes_wire::SearchQuery::from_json(raw)?
   if ask.query.trim() == "" { return Err("search requires a query") }
   let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let archived : Option[Bool] = match base_codec::json_get(raw_json, "archived") { Some(Bool(b)) => Some(b); _ => None }
   let offset = match base_codec::json_get(raw_json, "offset") { Some(Num(d, _)) if d > 0.0 => d.to_int(); _ => 0 }
-  let cloud = match fs_read(w, data + "/mesh/cloud.json") {
+  let cloud = match read_file(data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
@@ -196,7 +220,7 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
   let flags = AtomicInt::new(0)
   let catalog = SearchCatalog::{
     files: Some(fn(v : UpkeepViewer, words : Array[String], limit : Int, t : host_runtime::CancelToken) -> Result[Option[base_codec::Json], String] {
-      search_files_group(w, data, v, words, limit, t, deadline)
+      files_group(v, words, limit, t, deadline)
     }),
     index_pending: fn(scope_pending : Bool, list_pending : Bool) -> Unit {
       flags.store(flags.load() | (if scope_pending { 1 } else { 0 }) | (if list_pending { 2 } else { 0 }))
@@ -217,7 +241,7 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
     for _ in 0..<64 {
       if host_shim::now_ms() >= deadline { still_pending = true; break }
       match builders_index::search_scope_step(db, turn) {
-        Err(e) => { io_eprintln(w,"search index: "+index_error(e)); still_pending = true; break }
+        Err(e) => { log_err("search index: "+index_error(e)); still_pending = true; break }
         Ok((done, next_turn)) => {
           turn = next_turn
           if done { break }
@@ -229,10 +253,11 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
   if (pending & 2) != 0 {
     if host_shim::now_ms() >= deadline { still_pending = true } else {
       match builders_index::session_list_step(db) {
-        Err(e) => { io_eprintln(w,"search session list: "+index_error(e)); still_pending = true }
+        Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
         Ok(true) => match builders_index::session_list_audit(db) {
-          Err(e) => { io_eprintln(w,"search session list: "+index_error(e)); still_pending = true }
-          Ok(_) => ()
+          Err(e) => { log_err("search session list: "+index_error(e)); still_pending = true }
+          Ok(true) => ()
+          Ok(false) => { still_pending = true }
         }
         Ok(false) => { still_pending = true }
       }
