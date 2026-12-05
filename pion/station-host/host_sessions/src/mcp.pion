@@ -74,6 +74,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     _ => return Some(failure(base_codec::json_null(),-32600,"invalid request"))
   }
   let id = match req.id { Some(v) => v; None => return Some(reply(202,"")) }
+  // (a CMFT `mcp_only` session is told none of the host's chat tools, and its own servers' tools beside: cmft_state.pion)
+  let isolated = cmft_host_isolated(db,session)
   let params = req.params.unwrap_or(base_codec::json_obj([]))
   let result = match req.method {
     "ping" => base_codec::json_obj([])
@@ -86,16 +88,25 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       ])
     }
     "tools/list" => {
-      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some())
+      let visible : Array[station_tools::ToolDecl] = []
+      for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some()) {
+        if !(isolated && station_tools::host_chat_tools().contains(d.name)) { visible.push(d) }
+      }
+      let cmft_tools = owner.cmft.tools(session)
       match owner.mcp {
         // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
         Some(m) => {
-          if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done) { return None }
+          if cmft_tools.length() == 0 && m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done) { return None }
           for d in m.managed.exposed() { visible.push(d) }
         }
         None => ()
       }
-      listed_tools(visible, runtime)
+      let listed = listed_tools(visible, runtime)
+      if cmft_tools.length() > 0 {
+        let tools : Array[base_codec::Json] = match base_codec::json_get(listed, "tools") { Some(Arr(xs)) => xs; _ => [] }
+        for it__ in cmft_tools { let (_, _, _, decl) = it__; tools.push(decl) }
+        base_codec::json_obj([("tools", base_codec::json_arr(tools))])
+      } else { listed }
     }
     "tools/call" => match ToolCall::from_json_value(params) {
       Err(e) => return Some(failure(id,-32602,e))
@@ -127,6 +138,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
+        if isolated && station_tools::host_chat_tools().contains(call_name) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
+        if owner.cmft.has_tool(session,call_name) && !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
+        match cmft_call(db, owner, session, base_codec::json_stringify(id), call_name, call_args, done) { Some(Some(r)) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:r}.to_json())); Some(None) => return None; None => () }
         let decl = match find_tool_decl(call_name) {
           Some(d) => d
           None => match owner.mcp {
@@ -139,8 +153,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         }
         let coerced = station_tools::typed_args(call_args, decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
-        // (no CMFT `/v1/connect` sessions on this host yet: none is host-isolated)
-        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:false}
+        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:isolated}
         match station_tools::check_call_guard(ctx,call_name,false,coerced) {
           Some(why) => text_result(why,true)
           None => match call_name {

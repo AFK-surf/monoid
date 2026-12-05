@@ -343,13 +343,13 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 25
+            pass: 26
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
               pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/vault-plain.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
               pion/station-host/tests/e2e/xshare-workspaces.test.ts
-              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/rescue.test.ts
+              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/rescue.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts
               station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves
             pass: 28

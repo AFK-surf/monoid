@@ -173,6 +173,17 @@ another, or of the login before, is dropped by its ticket and the login's genera
 used up or usable again raises its share's version (host_upkeep `share_status.pion`) so every copy asks its host again
 at once.
 
+Cue's CMFT v2 over a Comma connect's `/v1/connect` socket (station/src/comma/cmft.ts) is host_sessions' `cmft_*.pion`,
+advertised (`cmft_v2`, `session_scoped_mcp`) where the connect is in scope: `cmft.dispatch` makes or converges a
+session `channel:c:<connect>:<thread>` on the connect's bind (a Worker's `workerBind`) under Cue's overrides, its
+target's fingerprint kept in `meta_json` as Node writes it, and puts Cue's message in with what Cue said of the session
+(`cloud_channel_sessions`, `cloud_channel_inbound`, by its id once) in one write. An `mcp_only` session is host-isolated
+(its owner's instructions alone, none of the host's chat tools). Its own MCP servers, only on the connect's origin, are
+spoken to over Streamable HTTP on the connect pool (`cmft_mcp.pion`: a legacy SSE server is refused with the reason),
+its turn held until they answer or five seconds pass, each call carrying the turn's `source_message_ids`. Its turn's
+`cmft.draft` and `cmft.usage` go over the connect's socket (host_connects `comma_notices.pion`: a usage report the
+socket could not take is kept, 256 at most, and sent again first).
+
 Comma's copy of the workspace (station/src/comma/stats.ts, peer.ts) is host_sessions' index keeper
 (`comma_indexes.pion`, its own thread): the Stats and Task indexes in `<data>/comma-indexes/<sha256 of the workspace>.db`
 with Node's tables, meta keys and prune trigger (`comma_index_db.pion`, so a hand-over between the engines keeps Comma's

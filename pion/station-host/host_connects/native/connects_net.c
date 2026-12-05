@@ -73,6 +73,30 @@ char *hc_http_request(const char *method, const char *url, const char *headers_n
                               out_status, out_len, out_etag, out_etag_cap);
 }
 
+// A request as hc_http_request makes it, its response's header lines ("name: value\n") kept in `out_head` (cut at
+// `out_head_cap`): MCP servers say a session's id and their body's type there.
+char *hc_http_request_head(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
+                           int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_head,
+                           int32_t out_head_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_head && out_head_cap > 0) out_head[0] = '\0';
+  if (!url || !url[0]) return NULL;
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd, .most = 16 * 1024 * 1024,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  if (ok && out_head && out_head_cap > 1 && rs.head) {
+    size_t n = rs.head_len < (size_t)out_head_cap - 1 ? rs.head_len : (size_t)out_head_cap - 1;
+    memcpy(out_head, rs.head, n);
+    out_head[n] = '\0';
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
 static void part_name(hn_buf *b, const char *name, const char *filename) {
   hn_puts(b, "Content-Disposition: form-data; name=\"");
   hn_puts(b, name);

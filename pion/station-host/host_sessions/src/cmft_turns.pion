@@ -1,0 +1,222 @@
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_connects"
+
+// What a CMFT v2 session's turn tells Comma as it runs (comma/cmft.ts `onTurnStarted`, `onLiveMessage`, `onTurnEnded`):
+// `cmft.draft` (`working` with the main agent's text as it streams, a second apart at most, or the tool it runs; repeated
+// every two minutes so Comma keeps it live; `idle` at its end) and, at its end, `cmft.usage` (the tokens it spent, its
+// model the one it spent most on), sent over its connect's socket (host_connects comma_notices.pion). A turn is the
+// session's run from not running to running and back (`sessions.running`), its nudges within it.
+
+let CMFT_DRAFT_THROTTLE_MS : Int64 = 1000L
+let CMFT_DRAFT_HEARTBEAT_MS : Int64 = 120000L
+let CMFT_DRAFT_MOST_CHARS : Int = 1024
+
+struct CmftUsage {
+  mut input : Int64
+  mut output : Int64
+  mut cache_read : Int64
+  mut cache_write : Int64
+  mut cache_write_long : Int64
+}
+
+struct CmftTurn {
+  seq : Int64
+  key : String
+  thread_key : String
+  connect_id : String
+  project_id : String
+  agent_id : String
+  cft_session_id : String
+  role : String
+  conversation_id : String
+  runtime : String
+  model : String
+  started_at : Int64
+  after_at : Int64
+  after_rowid : Int64
+  base : CmftUsage
+  buckets : Map[String, (String, Bool, Int64)]
+  mut tool_calls : Int
+  mut preview : String
+  mut last_draft_ms : Int64
+  mut last_sent : String
+  suppress : Bool
+  text_steps : Array[String]
+  tool_steps : Array[(String, String)]
+  mut heartbeat_at : Int64
+}
+
+// The session's usage as `usage_totals` keeps it (`readSessionUsage`): its totals, and each (runtime, model, Fast)'s tokens.
+fn cmft_read_usage(db : sql_db::Db, key : String) -> (CmftUsage, Map[String, (String, Bool, Int64)]) {
+  let u = CmftUsage::{ input: 0L, output: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L }
+  let buckets : Map[String, (String, Bool, Int64)] = Map::new()
+  let rows = db.all("SELECT runtime, NULLIF(model, '') AS model, fast, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session = ?1 AND calls > 0 ORDER BY runtime, model, fast", [base_codec::json_str(key)]).unwrap_or([])
+  for r in rows {
+    let long = row_int(r, "cache_write_long")
+    let (i, o, cr, cw) = (row_int(r, "input"), row_int(r, "output"), row_int(r, "cache_read"), row_int(r, "cache_write"))
+    u.input = u.input + i
+    u.output = u.output + o
+    u.cache_read = u.cache_read + cr
+    u.cache_write = u.cache_write + cw + long
+    u.cache_write_long = u.cache_write_long + long
+    let fast = row_int(r, "fast") != 0L
+    let model = text_column(r, "model")
+    buckets.set(text_column(r, "runtime") + "\u{0}" + model + "\u{0}" + (if fast { "1" } else { "0" }), (model, fast, i + o + cr + cw + long))
+  }
+  (u, buckets)
+}
+
+fn max64(a : Int64, b : Int64) -> Int64 { if a > b { a } else { b } }
+fn delta64(end : Int64, start : Int64) -> Int64 { if end > start { end - start } else { 0L } }
+
+fn CmftState::notify(self : CmftState, owner : TurnOwner, connect_id : String, method : String, params : base_codec::Json) -> Unit {
+  let _ = owner.comma_bridge.send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify(method, base_codec::json_stringify(params)))
+}
+
+fn CmftState::draft(self : CmftState, owner : TurnOwner, t : CmftTurn, status : String, preview : String, at : Int64, step : Option[(String, String)]) -> Unit {
+  if t.suppress { return }
+  let (name, id) = step.unwrap_or(("", ""))
+  self.notify(owner, t.connect_id, "cmft.draft", station_connects::build_cmft_draft_payload(station_connects::CmftDraftUpdate::{
+    thread_key: t.thread_key, chat_key: t.key, project_id: t.project_id, agent_id: t.agent_id, cft_session_id: t.cft_session_id,
+    conversation_id: t.conversation_id, status, preview, at_ms: at, step_name: name, step_id: id,
+  }))
+}
+
+/// `onTurnStarted`: session `key` began running (its turn of `kind`).
+fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Unit {
+  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || owner.cmft.turns.contains(key) { return }
+  let cc = match cmft_session_row(db, key) { Some(r) if text_column(r, "transport") == "connect" && text_column(r, "connect_id") != "" => r; _ => return }
+  let meta = match base_codec::json_parse(text_column(cc, "meta_json")) { Ok(m) => m; Err(_) => base_codec::json_obj([]) }
+  let now = clock_now_ms(w)
+  let latest = match db.first("SELECT started_at, kind FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
+  let started = match latest { Some(r) if row_int(r, "started_at") > 0L => row_int(r, "started_at"); _ => now }
+  let kind = match latest { Some(r) => text_column(r, "kind"); None => "" }
+  let (cur, buckets) = cmft_read_usage(db, key)
+  match owner.cmft.reported.get(key) {
+    Some(p) => { cur.input = max64(cur.input, p.input); cur.output = max64(cur.output, p.output); cur.cache_read = max64(cur.cache_read, p.cache_read); cur.cache_write = max64(cur.cache_write, p.cache_write); cur.cache_write_long = max64(cur.cache_write_long, p.cache_write_long) }
+    None => ()
+  }
+  // (deliveries this turn took are strictly after the last before it began: all of them its `source_message_ids`)
+  let (after_at, after_rowid) = match db.first("SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL AND delivered_at < ?2 ORDER BY delivered_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(started)]) {
+    Ok(Some(r)) => (row_int(r, "delivered_at"), row_int(r, "rid"))
+    _ => (0L, 0L)
+  }
+  owner.cmft.seq = owner.cmft.seq + 1L
+  let t = CmftTurn::{
+    seq: owner.cmft.seq, key, thread_key: { let tk = text_column(cc, "thread_key"); if tk != "" { tk } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } },
+    connect_id: text_column(cc, "connect_id"), project_id: field(meta, "project_id").trim(), agent_id: field(meta, "agent_id").trim(),
+    cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
+    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
+    tool_calls: 0, preview: "", last_draft_ms: 0L, last_sent: "", suppress: kind == "title" || kind == "nudge", text_steps: [], tool_steps: [],
+    heartbeat_at: clock_monotonic_us() / 1000L + CMFT_DRAFT_HEARTBEAT_MS,
+  }
+  owner.cmft.turns.set(key, t)
+  owner.cmft.draft(owner, t, "working", "", now, None)
+}
+
+/// `onLiveMessage`: a step of session `key`'s turn (`{type:"step",event}`).
+fn CmftState::live(self : CmftState, owner : TurnOwner, key : String, payload : String, now : Int64) -> Unit {
+  let t = match self.turns.get(key) { Some(t) if !t.suppress => t; _ => return }
+  let ev = match base_codec::json_parse(payload) { Ok(m) if field(m, "type") == "step" => prop(m, "event"); _ => return }
+  let id = field(ev, "id")
+  let sub = prop(ev, "subagent") is Bool(true)
+  match field(ev, "kind") {
+    "start" => {
+      if field(ev, "step") == "text" && !sub { t.text_steps.push(id) }
+      let tool = field(ev, "tool")
+      if field(ev, "step") == "tool" && !sub && tool != "" {
+        let servers = match self.servers.get(key) { Some(m) => m.keys(); None => [] }
+        for s in servers { let p = s + "__"; if tool.starts_with(p) || tool.contains("__" + p) || tool.contains("." + p) { return } }
+        t.tool_steps.push((id, tool))
+        self.draft(owner, t, "working", "", now, Some((tool, id)))
+      }
+    }
+    "end" => {
+      let texts : Array[String] = []
+      for x in t.text_steps { if x != id { texts.push(x) } }
+      t.text_steps.clear(); for x in texts { t.text_steps.push(x) }
+      let before = t.tool_steps.length()
+      let tools : Array[(String, String)] = []
+      for x in t.tool_steps { if x.0 != id { tools.push(x) } }
+      t.tool_steps.clear(); for x in tools { t.tool_steps.push(x) }
+      if before != tools.length() && tools.length() == 0 { self.draft(owner, t, "working", "", now, None) }
+    }
+    "delta" if field(ev, "field") == "text" && field(ev, "text") != "" => {
+      if !t.text_steps.contains(id) { return }
+      let combined = t.preview + field(ev, "text")
+      t.preview = if combined.length() > CMFT_DRAFT_MOST_CHARS { combined.slice(combined.length() - CMFT_DRAFT_MOST_CHARS, combined.length()) } else { combined }
+      if t.last_draft_ms == 0L || now - t.last_draft_ms >= CMFT_DRAFT_THROTTLE_MS {
+        t.last_draft_ms = now
+        t.last_sent = t.preview
+        self.draft(owner, t, "working", t.preview, now, None)
+      }
+    }
+    _ => ()
+  }
+}
+
+/// `onTurnEnded` for each turn whose session stopped running, and the heartbeat of each still under way.
+fn cmft_turns_tick(w : World, db : sql_db::Db, owner : TurnOwner, now_mono : Int64) -> Unit {
+  if owner.cmft.turns.length() == 0 { return }
+  let now = clock_now_ms(w)
+  for key in owner.cmft.turns.keys() {
+    let t = owner.cmft.turns[key]
+    let running = match db.first("SELECT running, runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => Some(r); _ => None }
+    match running {
+      Some(r) if row_int(r, "running") != 0L => {
+        if now_mono >= t.heartbeat_at {
+          t.heartbeat_at = now_mono + CMFT_DRAFT_HEARTBEAT_MS
+          let n = t.tool_steps.length()
+          if n > 0 { let (id, tool) = t.tool_steps[n - 1]; owner.cmft.draft(owner, t, "working", "", now, Some((tool, id))) } else { owner.cmft.draft(owner, t, "working", t.last_sent, now, None) }
+        }
+        continue
+      }
+      _ => ()
+    }
+    let _ = owner.cmft.turns.remove(key)
+    if t.preview != "" && t.preview != t.last_sent { owner.cmft.draft(owner, t, "working", t.preview, now, None) }
+    owner.cmft.draft(owner, t, "idle", "", now, None)
+    let (end, end_buckets) = cmft_read_usage(db, key)
+    let prev = owner.cmft.reported.get(key)
+    let reported = CmftUsage::{
+      input: max64(match prev { Some(p) => p.input; None => 0L }, end.input), output: max64(match prev { Some(p) => p.output; None => 0L }, end.output),
+      cache_read: max64(match prev { Some(p) => p.cache_read; None => 0L }, end.cache_read), cache_write: max64(match prev { Some(p) => p.cache_write; None => 0L }, end.cache_write),
+      cache_write_long: max64(match prev { Some(p) => p.cache_write_long; None => 0L }, end.cache_write_long),
+    }
+    owner.cmft.reported.set(key, reported)
+    // (the turn's model: the one it spent most on)
+    let mut most_model = ""
+    let mut most_fast = false
+    let mut most_tokens = 0L
+    for b in end_buckets.keys() {
+      let (model, fast, tokens) = end_buckets[b]
+      let added = tokens - (match t.buckets.get(b) { Some((_, _, had)) => had; None => 0L })
+      if added > most_tokens && model != "" { most_model = model; most_fast = fast; most_tokens = added }
+    }
+    let row_rt = match running { Some(r) => text_column(r, "runtime"); None => "" }
+    let row_model = match running { Some(r) => text_column(r, "model"); None => "" }
+    owner.cmft.notify(owner, t.connect_id, "cmft.usage", station_connects::build_cmft_usage_payload(station_connects::CmftTurnUsage::{
+      id: t.key + ":" + t.seq.to_string() + ":" + now.to_string(), thread_key: t.thread_key, chat_key: t.key, project_id: t.project_id,
+      agent_id: t.agent_id, cft_session_id: t.cft_session_id, role: t.role, runtime: if row_rt != "" { row_rt } else { t.runtime },
+      model: if most_model != "" { most_model } else if row_model != "" { row_model } else { t.model },
+      input_tokens: delta64(end.input, t.base.input), output_tokens: delta64(end.output, t.base.output),
+      cache_read_tokens: delta64(end.cache_read, t.base.cache_read), cache_write_tokens: delta64(end.cache_write, t.base.cache_write),
+      cache_write_1h_tokens: delta64(end.cache_write_long, t.base.cache_write_long), fast: most_fast,
+      duration_ms: delta64(now, t.started_at), tool_calls: t.tool_calls, at_ms: now,
+    }))
+  }
+}
+
+/// How long until a turn's heartbeat is due (-1: none under way).
+fn cmft_turns_delay(owner : TurnOwner, now_mono : Int64) -> Int64 {
+  let mut best = -1L
+  for key in owner.cmft.turns.keys() {
+    let t = owner.cmft.turns[key]
+    if t.suppress { continue }
+    let d = delta64(t.heartbeat_at, now_mono)
+    if best < 0L || d < best { best = d }
+  }
+  best
+}

@@ -120,7 +120,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   for batch in batches {
     let row = batch.session
     let key = text_column(row,"key")
-    if owner.rooms.held(key) { continue }
+    if owner.rooms.held(key) || !cmft_ready(w,db,owner,key,clock_monotonic_us()/1000L) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion; after

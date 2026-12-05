@@ -51,6 +51,8 @@ pub enum CommaRpcKind {
   RouterReadFile(String, String, Int64, String, Int64)
   // (connect_ws, task_ref, text, key, requester, close_card, expected_card_seq, requester_email)
   RouterSay(String, String, String, String, String, Bool, Option[Int64], String)
+  // (connect_ws, server, params_json): a CMFT v2 `cmft.dispatch` (comma/cmft.ts `dispatch`)
+  CmftDispatch(String, String, String)
 }
 
 pub struct CommaInboundRpc {
@@ -73,6 +75,8 @@ pub enum CommaOutboundCmd {
   DownloadFile(String, String, String, Int64, Option[String], Int, Int64, String, Channel[Result[Unit, String]])
   PushMetadata
   Disconnect(String)
+  // (method, params_json): a notification (`cmft.usage`, `cmft.draft`; surface.ts `sendNotification`)
+  Notify(String, String)
 }
 
 pub struct CommaBridge {
@@ -328,6 +332,11 @@ fn build_metadata_frame(
   if base_codec::json_get(caps_info, "stats_index") is Some(Num(_, _)) {
     cfields.push(("stats_index", base_codec::json_int(1)))
     cfields.push(("task_index", base_codec::json_int(1)))
+  }
+  // (CMFT v2 where the sessions say it is served and the connect is in scope: surface.ts `capabilities`)
+  if base_codec::json_get(caps_info, "cmft_v2") is Some(Num(_, _)) {
+    cfields.push(("cmft_v2", base_codec::json_int(1)))
+    cfields.push(("session_scoped_mcp", base_codec::json_int(1)))
   }
   cfields.push(("task_say_cas", base_codec::json_int(1)))
   cfields.push(("task_read_file", base_codec::json_int(1)))
@@ -693,6 +702,11 @@ fn handle_comma_request(
     let say_key = j_str(params, "key").trim()
     let close_card = j_bool(params, "close_card", false)
     enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::RouterSay(eff_ws, task_ref, said, say_key, who, close_card, expected_card_seq, req_email), "the workspace changed while writing")
+    return
+  }
+
+  if method == "cmft.dispatch" {
+    enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::CmftDispatch(eff_ws, cfg.comma_server, base_codec::json_stringify(params)), "the workspace changed while dispatching")
     return
   }
 

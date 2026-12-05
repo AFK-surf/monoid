@@ -95,6 +95,8 @@ struct TurnOwner {
   // People's names as their credentials say them, by email (admin.ts `names`): what a member's reads show of who wrote.
   names : Map[String,String]
   opener : Option[(String,String,String,String) -> Unit]
+  // CMFT v2 sessions' own MCP servers and turns under way (cmft_state.pion).
+  cmft : CmftState
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -156,6 +158,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
+  cmft_turn_started(w,db,owner,key,row)
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   prior.push(profile_id)
