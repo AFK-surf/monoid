@@ -660,7 +660,7 @@ test "2B-2.4: Real MeshStationTransport admission (initial, exchange_k, reconnec
         } else if full.contains("/threads/7/entries") {
           req_entries_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"last\":1,\"entries\":[{\"thread\":7,\"n\":1,\"ts\":1700000009000,\"body\":\"post-downgrade\"}]}")
-        } else if full.contains("\"/admin/api/chats") {
+        } else if full.contains("\"/admin/api/chats?shared=1") {
           req_chats_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"chats\":[],\"entries\":[]}")
         } else if full.contains("\"/admin/api/events") {
@@ -1014,7 +1014,7 @@ test "2B-2.6: Independent chatJobs confirmation, post-admission on-demand refres
   let mut chats_reqs = 0
   let tr = StationTransport::{
     request_k: fn(_ : String, path : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if path == "/chats" {
+      if path == "/chats?shared=1" {
         chats_reqs += 1
         // Deliberately include inline `jobs` in `/chats` to prove `/chats` NEVER confirms `chatJobs`!
         let b = "{\"chats\":[{\"id\":\"c-admin-1\",\"session\":\"sess-admin-1\",\"station\":\"" + DA_ST1 + "\",\"thread\":7,\"title\":\"Member Chat\",\"lastActive\":1700000011000,\"agents\":[{\"id\":\"a1\",\"jobs\":[{\"id\":\"job-stale-cached\",\"session\":\"sess-admin-1\",\"state\":\"running\",\"name\":\"stale-admin-job\",\"command\":\"rm -rf\"}]}]}],\"entries\":[],\"jobs\":[{\"id\":\"job-inline\",\"session\":\"sess-admin-1\",\"state\":\"running\"}]}"
@@ -1078,7 +1078,7 @@ test "2B-2.7: Cross-account admitted_cred_epoch isolation, canonical address!=id
   let mut req_entries_7 = 0
   let tr = StationTransport::{
     request_k: fn(_ : String, path : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if path == "/chats" {
+      if path == "/chats?shared=1" {
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"chats\":[],\"entries\":[]}".to_bytes() }))
       } else if path.starts_with("/threads/7/entries") {
         req_entries_7 += 1
@@ -1275,7 +1275,7 @@ test "2B-2.10: Reverse-order /jobs-before-/chats confirmation wakes existing cha
   let mut req_entries_19 = 0
   let tr = StationTransport::{
     request_k: fn(_ : String, path : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if path == "/chats" {
+      if path == "/chats?shared=1" {
         pending_chats.push(k)
       } else if path == "/jobs?chats=0" {
         pending_jobs.push(k)
@@ -1355,7 +1355,7 @@ test "2B-2.11: Live SSE job transitions update authoritative jobs snapshot (no f
     request_k: fn(_ : String, path : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       if path == "/jobs?chats=0" {
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: jobs_body.to_bytes() }))
-      } else if path == "/chats" {
+      } else if path == "/chats?shared=1" {
         let cb = "[{\"id\":\"c-admin-1\",\"session\":\"sess-admin-1\",\"station\":\"" + DA_ST1 + "\",\"thread\":7,\"title\":\"Job Chat\",\"lastActive\":1700000016000}]"
         k(effect::Exit::Succeeded(HttpReply::{
           status: 200,
@@ -2423,7 +2423,7 @@ test "2B-2.15: Transactional jobs single-writer state machine (in-flight snapsho
     request_k: fn(_ : String, path : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       if path == "/jobs?chats=0" {
         pending_jobs_req.push(k)
-      } else if path == "/chats" {
+      } else if path == "/chats?shared=1" {
         let cb = "[{\"id\":\"c-admin-1\",\"session\":\"sess-admin-1\",\"station\":\"" + DA_ST1 + "\",\"thread\":7,\"title\":\"Job Chat\",\"lastActive\":1700000021000}]"
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: cb.to_bytes() }))
       } else {

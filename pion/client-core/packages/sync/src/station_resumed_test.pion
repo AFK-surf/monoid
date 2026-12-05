@@ -42,7 +42,7 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
       }
       let body = if p.starts_with("/chats?marks=1") {
         "{\"reads\":{},\"pins\":{},\"quoted\":{}}"
-      } else if p.starts_with("/chats") || p == "/threads" || p == "/sessions" {
+      } else if p.starts_with("/chats?shared=1") || p == "/threads" || p == "/sessions" {
         "[]"
       } else {
         "{}"
@@ -157,7 +157,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   (s0.on_headers)([("content-type", "text/event-stream")])
   (s0.on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(st, "GET /chats") == 1, "initial GET /chats: " + st.seen.join(" | "))
+  rs_must(rs_count(st, "GET /chats?shared=1") == 1, "initial GET /chats: " + st.seen.join(" | "))
   rs_must(rs_count(st, "GET /threads") == 1, "initial GET /threads: " + st.seen.join(" | "))
   rs_must(rs_count(st, "GET /sessions") == 1, "initial GET /sessions: " + st.seen.join(" | "))
   rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.1"), "heard persisted after initial snapshot")
@@ -170,13 +170,13 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(st.streams.length() == 2, "second stream opened")
   let s1 = st.streams[1]
   rs_must(s1.path.contains("since=abcdef.1"), "second stream sends since=abcdef.1: " + s1.path)
-  let chats_before = rs_count(st, "GET /chats")
+  let chats_before = rs_count(st, "GET /chats?shared=1")
   let threads_before = rs_count(st, "GET /threads")
   let sessions_before = rs_count(st, "GET /sessions")
   (s1.on_headers)([("stillfail-resumed", "1")])
   (s1.on_chunk)("id: abcdef.2\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(st, "GET /chats") == chats_before, "resumed reconnect skipped GET /chats")
+  rs_must(rs_count(st, "GET /chats?shared=1") == chats_before, "resumed reconnect skipped GET /chats")
   rs_must(rs_count(st, "GET /threads") == threads_before, "resumed reconnect skipped GET /threads")
   rs_must(rs_count(st, "GET /sessions") == sessions_before, "resumed reconnect skipped GET /sessions")
   rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.2"), "heard cursor preserved and advanced to abcdef.2")
@@ -184,7 +184,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   // 3. `event: missed` on that resumed stream still forces full afresh refresh.
   (s1.on_chunk)("event: missed\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(st, "GET /chats") == chats_before + 1, "missed re-fetched GET /chats")
+  rs_must(rs_count(st, "GET /chats?shared=1") == chats_before + 1, "missed re-fetched GET /chats")
   rs_must(rs_count(st, "GET /threads") == threads_before + 1, "missed re-fetched GET /threads")
   rs_must(rs_count(st, "GET /sessions") == sessions_before + 1, "missed re-fetched GET /sessions")
   (s1.on_chunk)("id: abcdef.3\nevent: overview\ndata: {}\n\n".to_bytes())
@@ -205,7 +205,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   (sr.on_chunk)(": keepalive\n\n".to_bytes())
   let _ = rt.run_ready()
   rs_must(!core2.events.heard_restored(), "restored flag cleared after resumed stream open")
-  rs_must(rs_count(st2, "GET /chats") == 0, "cold resumed skipped GET /chats")
+  rs_must(rs_count(st2, "GET /chats?shared=1") == 0, "cold resumed skipped GET /chats")
   rs_must(rs_count(st2, "GET /threads") == 0, "cold resumed skipped GET /threads")
   rs_must(rs_count(st2, "GET /sessions") == 0, "cold resumed skipped GET /sessions")
   rs_must(rs_count_prefix(st2, "GET /chats?marks=1") >= 1, "cold resumed refreshed viewer marks")
@@ -235,13 +235,13 @@ test "station resumed: owed list from failed snapshot forces full refresh even w
   rt.advance(3000)
   let _ = rt.run_ready()
   rs_must(st.streams.length() == 2, "reconnected")
-  let chats_before = rs_count(st, "GET /chats")
+  let chats_before = rs_count(st, "GET /chats?shared=1")
   let threads_before = rs_count(st, "GET /threads")
   let s1 = st.streams[1]
   (s1.on_headers)([("stillfail-resumed", "1")])
   (s1.on_chunk)(": ok\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(rs_count(st, "GET /chats") == chats_before + 1, "owed list forced GET /chats")
+  rs_must(rs_count(st, "GET /chats?shared=1") == chats_before + 1, "owed list forced GET /chats")
   rs_must(rs_count(st, "GET /threads") == threads_before + 1, "owed list forced GET /threads")
   rs_must(!core.events.heard_needs_refresh(), "owed list cleared once refresh succeeded")
   core.stop()

@@ -553,9 +553,9 @@ pub fn project_chat(
   // (`given`: the entries a picture of the chat is drawn of, `views.ts` `listed`: nothing of the page's own in them)
   let raw_entries = match given {
     Some(g) => g
-    None => match store::open_chat(md_store, thread, now_ms, rows=rows, at=at) {
+    None => match store::read_chat_entries(md_store, thread, now_ms, rows=rows, at=at) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v.raw_entries
+      sql::SqlResult::Ok(v) => v
     }
   }
   // 2. Read thread metadata, outbox, and changing overlays (all pure SELECTs, 0 writes).

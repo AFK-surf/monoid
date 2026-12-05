@@ -288,7 +288,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
   } else if stmt == store::sql_chat_counts() {
     // (a station's count of the window's rows but those apart; nothing here runs)
-    let st = vt_param_str(p, 0)
+    let stations = vt_stations(p)
     let mine = vt_param_int(p, 1)
     let hidden = vt_param_int(p, 2)
     let watching = vt_param_int(p, 3)
@@ -297,7 +297,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     let mut n = 0
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
-      if c.archived != 0 || c.station != st { continue }
+      if c.archived != 0 || !stations.contains(c.station) { continue }
       if mine != 0 && c.mine != 1 { continue }
       if hidden != 2 && c.hidden != hidden { continue }
       if c.led != 0 { continue }
@@ -386,19 +386,21 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         ]))
       }
     }
-  } else if stmt == "SELECT json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?" {
-    let st = vt_param_str(p, 0)
-    let arch = vt_param_int(p, 1)
-    let cid = vt_param_str(p, 2)
-    for i in 0..<self.chats.length() {
-      let c = self.chats[i]
-      if c.station == st && c.archived == arch && c.id == cid {
-        let u_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
-        rows.push(base_codec::json_arr([
-          base_codec::json_str(c.json),
-          u_j,
-        ]))
-        break
+  } else if stmt == store::sql_chat_window_payloads() {
+    let keys = vt_array(parse_json_or_null(vt_param_str(p, 0)))
+    for key in keys {
+      let parts = vt_array(key)
+      let st = vt_param_str(parts, 0)
+      let arch = vt_param_int(parts, 1)
+      let cid = vt_param_str(parts, 2)
+      for c in self.chats {
+        if c.station == st && c.archived == arch && c.id == cid {
+          let unread = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
+          rows.push(base_codec::json_arr([
+            base_codec::json_str(c.station), base_codec::json_str(c.id), base_codec::json_str(c.json), unread,
+          ]))
+          break
+        }
       }
     }
   } else if stmt == store::sql_chat_by_key() {
@@ -454,13 +456,13 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         None => ()
       }
     }
-  } else if stmt == store::sql_moved_from() {
-    let st = vt_param_str(p, 0)
-    let prefix = st + "\u{01}"
-    for i in 0..<self.moved_keys.length() {
-      let mk = self.moved_keys[i]
-      if mk.starts_with(prefix) && self.moved.get(mk).is_some() {
-        rows.push(base_codec::json_arr([base_codec::json_str(mk.slice(prefix.length(), mk.length()))]))
+  } else if stmt == store::sql_moved_from_stations() {
+    for st in vt_stations(p) {
+      let prefix = st + "\u{01}"
+      for mk in self.moved_keys {
+        if mk.starts_with(prefix) && self.moved.get(mk).is_some() {
+          rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(mk.slice(prefix.length(), mk.length()))]))
+        }
       }
     }
   } else if stmt == store::sql_moved_put() {
@@ -491,27 +493,27 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
     self.chats.clear()
     for i in 0..<kept.length() { self.chats.push(kept[i]) }
-  } else if stmt == store::sql_pending_by_station() {
-    let st = vt_param_str(p, 0)
+  } else if stmt == store::sql_pending_by_station() || stmt == store::sql_pending_by_stations() {
+    let stations = if stmt == store::sql_pending_by_stations() { vt_stations(p) } else { [vt_param_str(p, 0)] }
     for i in 0..<self.pending.length() {
       let (pk, pst, pj) = self.pending[i]
-      if pst == st {
+      if stations.contains(pst) {
         rows.push(base_codec::json_arr([base_codec::json_str(pk), base_codec::json_str(pst), base_codec::json_str(pj)]))
       }
     }
-  } else if stmt == store::sql_changing_by_station() {
-    let st = vt_param_str(p, 0)
+  } else if stmt == store::sql_changing_by_station() || stmt == store::sql_changing_by_stations() {
+    let stations = if stmt == store::sql_changing_by_stations() { vt_stations(p) } else { [vt_param_str(p, 0)] }
     for i in 0..<self.changing.length() {
       let (cst, cid, cj) = self.changing[i]
-      if cst == st {
+      if stations.contains(cst) {
         rows.push(base_codec::json_arr([base_codec::json_str(cst), base_codec::json_int(cid), base_codec::json_str(cj)]))
       }
     }
-  } else if stmt == store::sql_draft_by_station() {
-    let st = vt_param_str(p, 0)
+  } else if stmt == store::sql_draft_by_station() || stmt == store::sql_draft_by_stations() {
+    let stations = if stmt == store::sql_draft_by_stations() { vt_stations(p) } else { [vt_param_str(p, 0)] }
     for i in 0..<self.draft_keys.length() {
       let (dst, dch) = self.draft_keys[i]
-      if dst == st {
+      if stations.contains(dst) {
         match self.drafts.get(dst + "\u{01}" + dch) {
           Some(dj) => rows.push(base_codec::json_arr([base_codec::json_str(dst), base_codec::json_str(dch), base_codec::json_str(dj)]))
           None => ()
@@ -1149,4 +1151,22 @@ test "project_chat: a message from before cards, with top-level options only, as
   let dec = match base_codec::json_get(m, "decision") { Some(d) => d; None => panic("a decision") }
   assert(!j_bool(dec, "resolved"))
   assert(j_bool(m, "asked"))
+}
+
+fn vt_stations(p : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for v in vt_array(parse_json_or_null(vt_param_str(p, 0))) {
+    match v {
+      base_codec::Json::Str(station) => out.push(station)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn vt_array(v : base_codec::Json) -> Array[base_codec::Json] {
+  match v {
+    base_codec::Json::Arr(items) => items
+    _ => []
+  }
 }

@@ -797,7 +797,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           start_admitted_box[0] = sadm
           start_acct_box[0] = self.current_account_epoch()
           let req_fn = self.transport.request_k
-          req_fn("GET", "/chats", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+          req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
             if self.transport_epoch != enqueue_epoch {
               fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
               return

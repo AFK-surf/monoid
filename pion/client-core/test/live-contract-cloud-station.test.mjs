@@ -594,7 +594,7 @@ class Loopback {
       return;
     }
     if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
-    if (method === "GET" && p === "/chats") return this.#json(res, 200, { chats: [{ id: "chat-1", session: "s-1", thread: 1, title: "Contract chat", lastActiveAt: 1700000000000, unread: false, mine: true }] }, headers);
+    if (method === "GET" && p === "/chats" && url.searchParams.get("shared") === "1") return this.#json(res, 200, { chats: [{ id: "chat-1", session: "s-1", thread: 1, title: "Contract chat", lastActiveAt: 1700000000000, unread: false, mine: true }] }, headers);
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
@@ -833,7 +833,7 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     assert.equal(connect.ok?.connecting, true, JSON.stringify(connect));
     // its stream, then what a stream opening reads: the chats and the lock (`GET /lock?after=`)
     await station.heard((e) => e.method === "GET" && e.path === "/events");
-    await station.heard((e) => e.method === "GET" && e.path === "/chats");
+    await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as

@@ -382,40 +382,6 @@ fn marks_fingerprint(
   }
 }
 
-/// Read `json` and SQL `unread` column for `(station, archived, id)` (matches `client/core-ts/src/db/chats.ts`).
-/// Falls back to `store::get_chat_by_key` when a minimal in-memory test double only implements `sql_chat_by_key`.
-fn get_chat_json_and_unread(
-  db : sql::Sql,
-  station : String,
-  archived : Int,
-  id : String,
-) -> sql::SqlResult[Option[(String, Option[Int])]] {
-  match db.all(
-    "SELECT json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?",
-    params=[
-      base_codec::json_str(station),
-      base_codec::json_int(archived),
-      base_codec::json_str(id),
-    ],
-  ) {
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let u = match sql::col_opt_int64(rows[0], 1) {
-          Some(v) => Some(v.to_int())
-          None => None
-        }
-        return sql::SqlResult::Ok(Some((sql::col_text(rows[0], 0), u)))
-      }
-    }
-    sql::SqlResult::Err(_) => ()
-  }
-  match store::get_chat_by_key(db, station, archived, id) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(rec)) => sql::SqlResult::Ok(Some((rec.json, None)))
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
-  }
-}
-
 /// Project one raw chat record JSON + overlays + viewer marks into a conformed `ListedChat`.
 /// Strips detail-only fields (such as `watch`, `swipeAsk`, `decision`, `slackUrl`, etc.).
 fn build_listed_chat(
@@ -894,47 +860,60 @@ pub fn project_chats(
   let apart_threads : Array[String] = []
   let changed_sessions : Array[String] = []
   let moved_set : Map[String, Bool] = Map::new()
-  let pending_by_station : Array[(StationBrief, Array[store::PendingRow])] = []
+  let pending_by_station : Map[String, Array[store::PendingRow]] = Map::new()
   let draft_set : Map[String, Bool] = Map::new()
   let changing_id_map : Map[String, Map[String, ChatChangeOverlay]] = Map::new()
   let changing_th_map : Map[String, Map[Int, ChatChangeOverlay]] = Map::new()
 
-  for i in 0..<stations.length() {
-    let st = stations[i]
-    let moved_sessions = match store::list_moved_from(db, st.address) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(ms) => ms
+  let moved = match store::list_moved_from_stations(db, station_addrs) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  for pair in moved {
+    let (station, session) = pair
+    let k = memo_key(station, session)
+    apart_sessions.push(k)
+    moved_set.set(k, true)
+  }
+  let pending = match store::list_pending_for_stations(db, station_addrs) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  for row in pending {
+    let at = pending_by_station.get(row.station).unwrap_or([])
+    at.push(row)
+    pending_by_station.set(row.station, at)
+  }
+  let drafts = match store::list_drafts_for_stations(db, station_addrs) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  for row in drafts {
+    let dj = parse_json_or_null(row.json)
+    if j_str(dj, "text").length() > 0 || j_arr(dj, "attachments").length() > 0 {
+      draft_set.set(memo_key(row.station, row.chat), true)
     }
-    for j in 0..<moved_sessions.length() {
-      let s = moved_sessions[j]
-      apart_sessions.push(st.address + "\u{01}" + s)
-      moved_set.set(st.address + "\u{01}" + s, true)
-    }
-    let pend = match store::list_pending_for_station(db, st.address) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(ps) => ps
-    }
-    pending_by_station.push((st, pend))
-    let drafts = match store::list_drafts_for_station(db, st.address) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(ds) => ds
-    }
-    for j in 0..<drafts.length() {
-      let dj = parse_json_or_null(drafts[j].json)
-      let txt = j_str(dj, "text")
-      if txt.length() > 0 || j_arr(dj, "attachments").length() > 0 {
-        draft_set.set(st.address + "\u{01}" + drafts[j].chat, true)
-      }
-    }
-    let chs = match store::list_changing_for_station(db, st.address) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(cs) => cs
+  }
+  let changing = match store::list_changing_for_stations(db, station_addrs) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  let changing_by_station : Map[String, Array[store::ChangingRow]] = Map::new()
+  for row in changing {
+    let at = changing_by_station.get(row.station).unwrap_or([])
+    at.push(row)
+    changing_by_station.set(row.station, at)
+  }
+  for station in station_addrs {
+    let chs = match changing_by_station.get(station) {
+      Some(rows) => rows
+      None => continue
     }
     let (cid_m, cth_m) = collect_changing_overlays(chs)
-    changing_id_map.set(st.address, cid_m)
-    changing_th_map.set(st.address, cth_m)
-    // (the rows changed from here read apart by their keys, as `local.ts` `overlaid` names them: `#window`)
-    changing_apart(st.address, chs, apart_threads, changed_sessions)
+    changing_id_map.set(station, cid_m)
+    changing_th_map.set(station, cth_m)
+    // Read changed rows apart from the window by their keys (`local.ts` `overlaid`).
+    changing_apart(station, chs, apart_threads, changed_sessions)
   }
   for i in 0..<changed_sessions.length() {
     apart_sessions.push(changed_sessions[i])
@@ -987,71 +966,67 @@ pub fn project_chats(
       }
     }
   }
-  let mut total = 0
+  let mut total = match store::query_chat_count(db, wq, store_filter) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
   let totals : Map[String, GroupCounts] = Map::new()
-  for i in 0..<station_addrs.length() {
-    match store::query_chat_count(db, station_addrs[i], wq, store_filter) {
+  if filter.group_by_project {
+    match store::query_chat_group_sums(db, wq, store_filter) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(c) => total += c.n
-    }
-    if filter.group_by_project {
-      match store::query_chat_group_sums(db, station_addrs[i], wq, store_filter) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(sums) => group_totals_add_sums(totals, sums)
-      }
+      sql::SqlResult::Ok(sums) => group_totals_add_sums(totals, sums)
     }
   }
 
   let projected : Array[ProjectedItem] = []
   let seen_client_keys : Map[String, Bool] = Map::new()
 
-  let read_rows : Map[String, Bool] = Map::new()
-  for ci in 0..<cands.length() {
-    let (wr, apart) = cands[ci]
-    if read_rows.get(memo_key(wr.station, wr.id)).is_some() {
+  let selected : Array[(store::ChatWindowRow, Bool, String)] = []
+  let seen_rows : Map[String, Bool] = Map::new()
+  let read_rows : Array[store::ChatWindowRow] = []
+  let payloads : Map[String, (String, Option[Int])] = Map::new()
+  for cand in cands {
+    let (wr, apart) = cand
+    let dk = memo_key(wr.station, wr.id)
+    if seen_rows.get(dk).is_some() {
       continue
     }
-    read_rows.set(memo_key(wr.station, wr.id), true)
+    seen_rows.set(dk, true)
+    let pin = match wr.pinned_at {
+      Some(i) => i.to_string()
+      None => "-"
+    }
+    let idx_fp = wr.archived.to_string() + "|" + pin + "|" + wr.last_active.to_string() + "|" + wr.ord.to_string()
+    selected.push((wr, apart, idx_fp))
+    // Without explicit dirty keys, read current JSON and unread even if the index fields match.
+    let mk = scoped_memo_key(workspace, wr.station, wr.id)
+    match memo.rows.get(mk) {
+      Some(prev) if use_explicit_dirty && dirty_set.get(dk).is_none() && prev.index_fp == idx_fp && !whole_changed =>
+      payloads.set(dk, (prev.raw_json, prev.db_unread))
+      _ => read_rows.push(wr)
+    }
+  }
+  match store::query_chat_window_payloads(db, read_rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      memo.json_reads += read_rows.length()
+      for row in rows {
+        let (station, id, raw, unread) = row
+        payloads.set(memo_key(station, id), (raw, unread))
+      }
+    }
+  }
+  for item in selected {
+    let (wr, apart, idx_fp) = item
     let st_brief = match station_map.get(wr.station) {
       Some(b) => b
       None => continue
     }
-    let dk = memo_key(wr.station, wr.id)
     let mk = scoped_memo_key(workspace, wr.station, wr.id)
-    let pin_str = match wr.pinned_at {
-      Some(p) => p.to_string()
-      None => "-"
+    let (raw_json_str, db_unread) = match payloads.get(memo_key(wr.station, wr.id)) {
+      Some(pair) => pair
+      None => continue
     }
-    let idx_fp = wr.archived.to_string() + "|" + pin_str + "|" + wr.last_active.to_string() + "|" + wr.ord.to_string()
-    let is_dirty = dirty_set.get(dk).is_some()
-
-    // Reuse cached raw_json only when caller supplied explicit dirty keys, key is not dirty,
-    // index metadata did not change, and whole-view context did not change. When `changed_keys`
-    // is `None`, always read current row JSON + SQL `unread` so in-place title/state/unread edits
-    // without a `last_active` bump are never missed (Red-Team Gate #8).
-    let (raw_json_str, db_unread) = match memo.rows.get(mk) {
-      Some(prev) => {
-        if use_explicit_dirty && !is_dirty && prev.index_fp == idx_fp && !whole_changed {
-          (prev.raw_json, prev.db_unread)
-        } else {
-          memo.json_reads += 1
-          match get_chat_json_and_unread(db, wr.station, wr.archived, wr.id) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(Some(pair)) => pair
-            sql::SqlResult::Ok(None) => continue
-          }
-        }
-      }
-      None => {
-        memo.json_reads += 1
-        match get_chat_json_and_unread(db, wr.station, wr.archived, wr.id) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(pair)) => pair
-          sql::SqlResult::Ok(None) => continue
-        }
-      }
-    }
-
     let raw = parse_json_or_null(raw_json_str)
     let session = match j_opt_str(raw, "session") {
       Some(s) => s
@@ -1199,8 +1174,8 @@ pub fn project_chats(
 
   // Merge pending local new-chat placeholders (deduplicated against confirmed station rows by clientKey), those the
   // filter keeps (`#chatsMade`'s `asked`, made as any row: of no project, no tag and read), counted as they show.
-  for i in 0..<pending_by_station.length() {
-    let (st_brief, pends) = pending_by_station[i]
+  for st_brief in stations {
+    let pends = pending_by_station.get(st_brief.address).unwrap_or([])
     for j in 0..<pends.length() {
       let pr = pends[j]
       if seen_client_keys.get(st_brief.address + "\u{01}" + pr.key).is_some() {

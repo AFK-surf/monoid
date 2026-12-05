@@ -28,15 +28,12 @@ pub struct ChatOpenView {
   pub last_opened : Option[Int64]
 }
 
-/// Open `thread` on `store.station`: reads entries, preloads Markdown trees in one statement,
-/// reads `last_opened`, and buffers `note_opened` (zero SQL writes before returning).
-pub fn open_chat(
+fn chat_window(
   store : MdStore,
   thread : Int,
-  now : Int64,
-  rows : Int = 30,
-  at : Option[Int] = None,
-) -> sql::SqlResult[ChatOpenView] {
+  rows : Int,
+  at : Option[Int],
+) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)])] {
   let station = base_codec::json_str(store.station)
   let id = base_codec::json_int(thread)
   let read = match at {
@@ -57,36 +54,54 @@ pub fn open_chat(
       base_codec::json_int(window_read_most(rows)),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(back) => {
-        let rev : Array[Array[base_codec::Json]] = []
-        let mut i = back.length() - 1
-        while i >= 0 {
-          rev.push(back[i])
-          i -= 1
-        }
-        rev
-      }
+      sql::SqlResult::Ok(back) => back
     }
   }
   let all : Array[Entry] = []
   let all_raw : Array[(Int, base_codec::Json)] = []
-  for i in 0..<read.length() {
-    let r = read[i]
-    let n_val = sql::col_int(r, 0)
+  let mut shown = 0
+  let mut weight = 0
+  for r in read {
+    let n = sql::col_int(r, 0)
     let parsed = match base_codec::json_parse(sql::col_text(r, 1)) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
     }
-    all.push(Entry::of_json(n_val, parsed))
-    all_raw.push((n_val, parsed))
+    let entry = Entry::of_json(n, parsed)
+    all.push(entry)
+    all_raw.push((n, parsed))
+    // The end query is newest first. Stop decoding as soon as the visible window is full.
+    if at.is_none() && entry.shown() {
+      shown += 1
+      weight += entry_min_rows(entry)
+      if first_shown_reached(rows, shown, weight) {
+        break
+      }
+    }
   }
-  let (from, to) = first_shown_window(all, rows, at=at)
   let entries : Array[Entry] = []
   let raw_entries : Array[(Int, base_codec::Json)] = []
-  for i in from..<to {
-    entries.push(all[i])
-    raw_entries.push(all_raw[i])
+  match at {
+    None => {
+      let mut i = all.length() - 1
+      while i >= 0 {
+        entries.push(all[i])
+        raw_entries.push(all_raw[i])
+        i -= 1
+      }
+    }
+    Some(_) => {
+      let (from, to) = first_shown_window(all, rows, at=at)
+      for i in from..<to {
+        entries.push(all[i])
+        raw_entries.push(all_raw[i])
+      }
+    }
   }
+  sql::SqlResult::Ok((entries, raw_entries))
+}
+
+fn preload_chat_markdown(store : MdStore, entries : Array[Entry]) -> Array[String] {
   let keyed : Map[String, String] = Map::new()
   let keys : Array[String] = []
   for i in 0..<entries.length() {
@@ -102,6 +117,41 @@ pub fn open_chat(
     }
   }
   store.preload(keys)
+  keys
+}
+
+/// Open the entries a chat topic renders. The renderer reads the preloaded Markdown as it builds the value.
+pub fn read_chat_entries(
+  store : MdStore,
+  thread : Int,
+  now : Int64,
+  rows : Int = 30,
+  at : Option[Int] = None,
+) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+  match chat_window(store, thread, rows, at) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((entries, raw_entries)) => {
+      let _ = preload_chat_markdown(store, entries)
+      store.note_opened("entry", thread.to_string(), now)
+      sql::SqlResult::Ok(raw_entries)
+    }
+  }
+}
+
+/// Open `thread` on `store.station`: reads entries, preloads Markdown trees in one statement,
+/// reads `last_opened`, and buffers `note_opened` (zero SQL writes before returning).
+pub fn open_chat(
+  store : MdStore,
+  thread : Int,
+  now : Int64,
+  rows : Int = 30,
+  at : Option[Int] = None,
+) -> sql::SqlResult[ChatOpenView] {
+  let (entries, raw_entries) = match chat_window(store, thread, rows, at) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
+  }
+  let keys = preload_chat_markdown(store, entries)
   let trees : Map[String, String] = Map::new()
   let tree_keys : Array[String] = []
   let unread : Array[String] = []

@@ -1177,5 +1177,6 @@ export function migrate(sql: Sql): boolean {
     }
     version++;
   }
+  sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
   return true;
 }
