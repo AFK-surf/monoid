@@ -200,6 +200,12 @@ fn http_multipart_upload(
   Ok((status, text))
 }
 
+// A file's bytes sent to `url` as a form's `file` (beside its `file_type` and `file_name`), as Slack's file methods take
+// them: its status and answer.
+pub fn http_upload_file(url : String, auth_header : String, file_name : String, file_path : String, timeout_ms : Int) -> Result[(Int, String), String] {
+  http_multipart_upload(url, auth_header, "auto", file_name, file_path, timeout_ms)
+}
+
 fn cstr_to_string(p : Ptr) -> String {
   if ptr_is_null(p) { return "" }
   let bs = bytes_from_ptr(p, 255)
@@ -317,11 +323,13 @@ pub fn slack_auth_team_id(w : World, data : String, connect_id : String, want_ws
   }
 }
 
-fn slack_base_url(w : World) -> String {
+// Where Slack's Web API is: $STILLFAIL_SLACK_API (a stand-in), else Slack itself (web.ts `apiBase`).
+pub fn slack_base_url(w : World) -> String {
   trim_trailing_slash(env_get(w, "STILLFAIL_SLACK_API").unwrap_or("https://slack.com/api"))
 }
 
-fn feishu_base_url(w : World, domain : String) -> String {
+// Feishu's open API of `domain` (`feishu`, `lark`), or the stand-in $STILLFAIL_FEISHU_API names (web.ts `openBase`).
+pub fn feishu_base_url(w : World, domain : String) -> String {
   match env_get(w, "STILLFAIL_FEISHU_API") {
     Some(s) if s.trim() != "" => trim_trailing_slash(s)
     _ => if http::ascii_lower(domain) == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }

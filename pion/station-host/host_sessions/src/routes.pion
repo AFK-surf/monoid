@@ -54,6 +54,8 @@ pub enum Command {
   PostMachineProfile(String)
   // `/git-identities` on the station's own door: its method, query and body.
   GitIdentities(String, String, String)
+  // A connects' route of the station's own door (connects_door.pion): method, path under /admin-api, query, language, body.
+  Connects(String, String, String, String, String)
 }
 
 pub enum Request {
@@ -97,11 +99,15 @@ pub enum Request {
   Moved(String)
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
+  // What a connects' route came to (connects_door.pion), answered by the actor.
+  ConnectsDone(ConnectsDone)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
   // Those paused to run again as config.json says.
   ConnectsResume
+  // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
+  ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
@@ -270,6 +276,39 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let ws = req.params.get("ws")
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetOverview(ws), done) })
     }))
+    // (the connects' routes as a member's: connects_door.pion)
+    let connects_route = fn(method : String) -> host_http::Route {
+      host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let path = req.path.slice(10,req.path.length())
+        let lang = req.head.header("stillfail-lang").unwrap_or("")
+        let q = req.query
+        host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Connects(method, path, q, lang, text), done) })
+      })
+    }
+    routes.add("POST","/admin-api/connects",connects_route("POST"))
+    routes.pattern("POST","/admin-api/connects/:id/session",connects_route("POST"))
+    routes.pattern("POST","/admin-api/connects/:id/reconnect",connects_route("POST"))
+    routes.pattern("POST","/admin-api/connects/:id/move",connects_route("POST"))
+    routes.pattern("GET","/admin-api/connects/:id/slack-app",connects_route("GET"))
+    routes.pattern("PUT","/admin-api/connects/:id/slack-app",connects_route("PUT"))
+    routes.pattern("POST","/admin-api/connects/:id/slack-app",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/apps",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/installs",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/config-tokens",connects_route("POST"))
+    routes.get("/admin-api/slack/people",connects_route("GET"))
+    routes.get("/admin-api/slack/create-app-url",connects_route("GET"))
+    routes.pattern("DELETE","/admin-api/slack/apps/:id",connects_route("DELETE"))
+    routes.pattern("DELETE","/admin-api/slack/config-tokens/:id",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/me/slack/:id",connects_route("PUT"))
+    routes.pattern("DELETE","/admin-api/me/slack/:id",connects_route("DELETE"))
+    routes.add("POST","/admin-api/feishu/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/feishu/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/feishu/registrations",connects_route("POST"))
+    routes.pattern("DELETE","/admin-api/feishu/registrations/:id",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/feishu/connects/:id/secret",connects_route("PUT"))
+    routes.add("POST","/admin-api/comma/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/group/connects",connects_route("POST"))
     routes.pattern("PUT","/admin-api/connects/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutConnect(id, text), done) })

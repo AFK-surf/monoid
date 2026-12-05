@@ -59,6 +59,7 @@ fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) ->
 
 fn run_slack_worker(
   w : World,
+  data : String,
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
@@ -82,9 +83,9 @@ fn run_slack_worker(
       15000,
     )
     if host_runtime::cancelled(stop) { break }
-    let (team_id, bot_uid) = match auth_res {
+    let (team_id, team_name, bot_uid, auth_user) = match auth_res {
       Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-        Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "user_id"))
+        Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"))
         _ => {
           let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test failed"))
           sleep_cancellable(w, stop, backoff)
@@ -99,6 +100,8 @@ fn run_slack_worker(
         continue
       }
     }
+    sync_slack_identity(w, stop, data, cfg.id, base, cfg.slack_bot_token, team_id, team_name, bot_uid, auth_user, on_change)
+    if host_runtime::cancelled(stop) { break }
     // 2. apps.connections.open with appToken
     let open_res = http_request_cancel(
       w,
@@ -386,6 +389,11 @@ pub enum ConnectsCtl {
   Pause(String,String)
   // Those paused run again as config.json says.
   Resume
+  // This one paused runs again as config.json says, the others staying paused.
+  ResumeOne(String)
+  // This connect connected again as config.json says now (its worker ended, then started anew: its tokens read again,
+  // routes/connects.ts `reconnect`); one paused stays so.
+  Reconnect(String)
 }
 
 // How long a paused connect's worker is waited for to end (its socket closed, nothing more taken).
@@ -576,6 +584,22 @@ pub fn start_live_connects(
           held.clear()
           let _ = reload(false)
         }
+        Some(ResumeOne(id)) => if !host_runtime::cancelled(stop) && held.contains(id) {
+          let _ = held.remove(id)
+          let _ = kept.remove(id)
+          let _ = reload(false)
+        }
+        Some(Reconnect(id)) => if !host_runtime::cancelled(stop) && !held.contains(id) {
+          match kept.get(id) {
+            Some(wk) => {
+              host_runtime::cancel(wk.stop)
+              match wk.ended { Some(ch) => { let _ = ch.recv_timeout(PAUSE_WAIT_MS) }; None => () }
+              let _ = kept.remove(id)
+            }
+            None => ()
+          }
+          let _ = reload(false)
+        }
         Some(Pause(ids, token)) => {
           let mut all = true
           for id in ids.split("\n") {
@@ -689,7 +713,7 @@ fn run_connects(
         let h = handle.clone()
         let c = cfg
         spawn(s, fn() -> Unit {
-          if slack { run_slack_worker(w, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, move c, move h, inbound, on_change, own) }
+          if slack { run_slack_worker(w, data, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, move c, move h, inbound, on_change, own) }
           let _ = done.send(true)
         })
       }

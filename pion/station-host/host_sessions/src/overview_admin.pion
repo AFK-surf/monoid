@@ -118,6 +118,8 @@ fn build_overview_fields(
     Some(rel) => updates_arr.push(rel)
     None => ()
   }
+  let by = match viewer { Some(v) => v.email; None => "local" }
+  let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(); None => [] }
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   base_codec::json_obj([
@@ -167,9 +169,12 @@ fn build_overview_fields(
     }),
     ("updates", base_codec::json_arr(updates_arr)),
     ("processes", base_codec::json_arr([])),
-    // (the Slack people and teams of the viewer this host knows: none yet)
+    // (the Slack people of the viewer this host knows: none yet; the apps they made waiting for a connect and the Slack
+    // workspaces they make apps in, slack/index.ts `slackOverview`; their Feishu scans, feishu/module.ts)
     ("slackUsers", base_codec::json_arr([])),
-    ("slackTeams", base_codec::json_arr([])),
+    ("slackTeams", slack_teams),
+    ("slackApps", slack_apps),
+    ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr([])),
