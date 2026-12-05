@@ -26,6 +26,44 @@ pub fn cloud_origin() -> String {
 }
 
 ///|
+/// The test-channel flag reported by the core's `prefs.testChannel` (covers desktop, Android, and Web `app.youdid.wtf`).
+pub fn set_test_channel(said : Option[Bool]) -> Unit {
+  test_channel_told.v = said
+}
+
+///|
+/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `MBUI_BETA=1`.
+pub fn is_test_channel() -> Bool {
+  match test_channel_told.v {
+    Some(b) => b
+    Option::None => ui::env("MBUI_BETA") == "1"
+  }
+}
+
+///|
+/// Platform- and channel-adaptive primary action (i18n key, args, destination URL) for the monoid migration dialog.
+pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : String) -> (String, Array[(String, String)], String) {
+  let suffix = if test_channel { "-beta" } else { "" }
+  let app_name = if test_channel { "monoid.zone" } else { "monoid" }
+  match platform {
+    4 => {
+      let host = if test_channel { "app.monoid.zone" } else { "app.monoid.build" }
+      ("web-main.monoidHint.actionOpenWeb", [("host", host)], "https://" + host)
+    }
+    0 => ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/mac" + suffix)
+    2 => ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/android" + suffix)
+    3 => {
+      let win_feed = if update_feed == "win-arm64" { "win-arm64" } else { "win" }
+      ("web-main.monoidHint.actionDownload", [("name", app_name)], "https://app.monoid.build/releases/latest/" + win_feed + suffix)
+    }
+    _ => {
+      let host = if test_channel { "monoid.zone" } else { "monoid.build" }
+      ("web-main.monoidHint.actionSite", [("host", host)], "https://" + host + "/")
+    }
+  }
+}
+
+///|
 /// The cloud's address for links this build gives out: on the test channel's own app (youdid.wtf, monoid.zone:
 /// MBUI_BETA=1 and MBUI_OWN=1), its own host so opening a link opens the test app.
 pub fn link_origin() -> String {

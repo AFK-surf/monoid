@@ -151,10 +151,23 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
 
 ///|
 test "monoid migration hint card appears on Small and Large with zero new audit faults, opens guide dialog, and dismisses via close button" {
-  for win in [(390.0, 844.0, 2, "下载 monoid", "https://app.monoid.build/releases/latest/android"), (1280.0, 800.0, 0, "下载 monoid", "https://app.monoid.build/releases/latest/mac"), (1280.0, 800.0, 4, "打开 app.monoid.build", "https://app.monoid.build"), (390.0, 844.0, 1, "前往 monoid.build", "https://monoid.build/")] {
-    let (w, h, platform, action_label, expected_url) = win
-    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    let base = wide_tester([], mode="home", w=w, h=h, platform=platform)
+  for win in [
+    (390.0, 844.0, 2, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/android"),
+    (1280.0, 800.0, 0, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/mac"),
+    (1280.0, 800.0, 3, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/win"),
+    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid", "https://app.monoid.build/releases/latest/win-arm64"),
+    (1280.0, 800.0, 4, "home-monoid-hint-stable", [], "打开 app.monoid.build", "https://app.monoid.build"),
+    (390.0, 844.0, 1, "home-monoid-hint-stable", [], "前往 monoid.build", "https://monoid.build/"),
+    (390.0, 844.0, 2, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/android-beta"),
+    (1280.0, 800.0, 0, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/mac-beta"),
+    (1280.0, 800.0, 3, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-beta"),
+    (1280.0, 800.0, 3, "home-monoid-hint", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-arm64-beta"),
+    (1280.0, 800.0, 4, "home-monoid-hint", [], "打开 app.monoid.zone", "https://app.monoid.zone"),
+    (390.0, 844.0, 1, "home-monoid-hint", [], "前往 monoid.zone", "https://monoid.zone/"),
+  ] {
+    let (w, h, platform, mode, env, action_label, expected_url) = win
+    let at = "\{mbt_compat::double_to_string(w)} platform \{platform} \{mode}"
+    let base = wide_tester([], mode="home", w=w, h=h, platform=platform, env=env)
     base.run_for(ui::move_most_ms)
     let known = base.audit()
     let added = fn(faults : Array[String]) {
@@ -163,7 +176,7 @@ test "monoid migration hint card appears on Small and Large with zero new audit 
       })
     }
 
-    let t = wide_tester([], mode="home-monoid-hint", w=w, h=h, platform=platform)
+    let t = wide_tester([], mode=mode, w=w, h=h, platform=platform, env=env)
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_44 = t.query(.Button, label="迁移至 monoid") is Some(_); let __mbt_aa_45 : String = at; if !(__mbt_aa_44) { panic("assertion failed at stale_build_wbtest.mbt:162: " + __mbt_aa_45) } }
     { let __mbt_aa_46 = t.find("密钥与授权已在 monoid，在新客户端用当前设备批准一次即可。点击查看指引。") is Some(_); let __mbt_aa_47 : String = at; if !(__mbt_aa_46) { panic("assertion failed at stale_build_wbtest.mbt:163: " + __mbt_aa_47) } }

@@ -81,6 +81,38 @@ function Uninstall([bool] $purge) {
     $pids = ($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
     [Console]::Error.WriteLine("stillfail uninstall: some processes did not exit in time: $pids")
   }
+  # Also stop session/terminal/model/job runners owned by this station before deleting `run`, otherwise orphan
+  # stillfail-runner processes keep holding their exclusive Windows named pipes (causing os error 5 on reinstall).
+  $runDir = (Join-Path $full 'run') + '\'
+  $appDir = $app + '\'
+  $runnerDirs = @((Join-Path $full 'run\runners'), (Join-Path $full 'run\terminals'), (Join-Path $full 'run\model-runners'))
+  $runners = {
+    Get-CimInstance Win32_Process | Where-Object {
+      if ($_.Name -notlike 'stillfail-runner*.exe') { return $false }
+      $cmd = if ($_.CommandLine) { $_.CommandLine } else { '' }
+      $sep = $cmd.IndexOf(' -- ')
+      $head = if ($sep -ge 0) { $cmd.Substring(0, $sep) } else { $cmd }
+      $m = [regex]::Match($head, '(?:^|\s)--dir(?:\s+|=)(?:"([^"]+)"|(\S+))')
+      if ($m.Success) {
+        $val = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }).TrimEnd('\', '/')
+        foreach ($d in $runnerDirs) {
+          if ($val.Equals($d.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        return $false
+      }
+      return [bool]($_.ExecutablePath -and ($_.ExecutablePath.StartsWith($runDir, [StringComparison]::OrdinalIgnoreCase) -or $_.ExecutablePath.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase)))
+    }
+  }
+  # Route taskkill stderr inside cmd.exe so Windows PowerShell 5.1 under $ErrorActionPreference='Stop' never aborts on an already-exited PID.
+  & $runners | ForEach-Object { & cmd.exe /c "taskkill.exe /PID $($_.ProcessId) /T /F >nul 2>&1" }
+  $rDeadline = (Get-Date).AddSeconds(5)
+  while ((& $runners) -and (Get-Date) -lt $rDeadline) { Start-Sleep -Milliseconds 250 }
+  $rLeft = @(& $runners)
+  if ($rLeft.Count -gt 0) {
+    $rpids = ($rLeft | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+    [Console]::Error.WriteLine("stillfail uninstall: some runner processes did not exit in time: $rpids")
+  }
+  if ($left.Count -gt 0 -or $rLeft.Count -gt 0) { exit 1 }
   # its command (install.ps1's WriteCmd): where it runs this release
   $cmd = Join-Path $bin "$product.cmd"
   if (Test-Path -LiteralPath $cmd) {
