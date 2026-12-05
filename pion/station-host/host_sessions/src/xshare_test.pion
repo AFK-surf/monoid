@@ -366,5 +366,16 @@ test "xshare R4: roster_of rolls back on save failure, ignores stale legacy gues
   }
   debug_assert(!x.state.chat_guest_has("c1", "w-ext", "st-new"), "new roster rolled back on save failure")
   debug_assert(x.state.chat_guest_has("c1", "w-ext", "st-good"), "previous roster restored on save failure")
+
+  // P2-2: trust() failure rolls back in-memory hosts completely (both new host and overwritten host).
+  let trust_key = "w1/st-host/w-ext"
+  x.state.hosts.set(trust_key, Host::{ workspace: "w-ext", name: "OldName", station_name: "OldSt", as_ws: "w1" })
+  debug_assert(x.trust("w-ext", "NewName", "st-host", "NewSt", "w1").is_err(), "trust returns Err on save failure")
+  match x.state.hosts.get(trust_key) {
+    Some(h) => debug_assert(h.name == "OldName" && h.station_name == "OldSt", "existing trusted host restored on save failure")
+    None => panic("existing trusted host lost on save failure")
+  }
+  debug_assert(x.trust("w-other", "Other", "st-new-host", "NewHost", "w1").is_err(), "new trust returns Err on save failure")
+  debug_assert(x.state.hosts.get("w1/st-new-host/w-other").is_none(), "new trusted host rolled back on save failure")
   x.db.close()
 }

@@ -255,11 +255,24 @@ fn XShares::add(self : XShares, chat : String, target : (String, String, base_co
 fn XShares::trust(self : XShares, workspace : String, name : String, station : String, station_name : String, as_ws : String) -> Result[Unit, String] {
   if as_ws == "" || !self.world.member(as_ws) { return Err("this station is in no workspace") }
   if !xs_is_id(workspace) || workspace == as_ws || !xs_is_id(station) { return Err("workspace and station are another workspace's") }
-  for kh in self.state.hosts_of(station, as_ws, Some(workspace), self.home()) { let (k, _) = kh; self.state.hosts.remove(k) }
+  let key = as_ws + "/" + station + "/" + workspace
+  let prev_hosts = self.state.hosts_of(station, as_ws, Some(workspace), self.home())
+  let prev_key = self.state.hosts.get(key)
+  for kh in prev_hosts { let (k, _) = kh; self.state.hosts.remove(k) }
   let n = xs_text(base_codec::json_str(name), 80)
-  self.state.hosts.set(as_ws + "/" + station + "/" + workspace, Host::{ workspace: workspace, name: if n == "" { workspace } else { n }, station_name: xs_text(base_codec::json_str(station_name), 80), as_ws: as_ws })
-  let _ = self.listed.remove(as_ws + "/" + station + "/" + workspace)
-  self.save_strict()?
+  self.state.hosts.set(key, Host::{ workspace: workspace, name: if n == "" { workspace } else { n }, station_name: xs_text(base_codec::json_str(station_name), 80), as_ws: as_ws })
+  match self.save_strict() {
+    Ok(_) => ()
+    Err(e) => {
+      match prev_key {
+        Some(h) => self.state.hosts.set(key, h)
+        None => self.state.hosts.remove(key)
+      }
+      for kh in prev_hosts { let (k, h) = kh; self.state.hosts.set(k, h) }
+      return Err(e)
+    }
+  }
+  let _ = self.listed.remove(key)
   self.sync_reach()
   self.reconcile()
   Ok(())

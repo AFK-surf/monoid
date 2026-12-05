@@ -174,6 +174,8 @@ export class ChatShares {
   private pending = new Map<string, number>();
   /// Chats currently mid-`share()` (awaiting `writeState()` before `setChatShare`), so concurrent `reconcile()` never prunes them.
   private sharing = new Map<string, number>();
+  /// Per-chat serialization tail for `share()` / `add()` so concurrent updates and stops on the same chat never interleave.
+  private shareQueue = new Map<string, Promise<void>>();
   private closed = false;
 
   constructor(deps: XshareDeps) {
@@ -1187,9 +1189,24 @@ export class ChatShares {
 
   // ── the pages ──
 
+  private serializeChat<T>(chat: string, run: () => Promise<T>): Promise<T> {
+    const prev = this.shareQueue.get(chat) ?? Promise.resolve();
+    const next = prev.then(run, run);
+    const tail = next.then(() => undefined, () => undefined);
+    this.shareQueue.set(chat, tail);
+    void tail.finally(() => {
+      if (this.shareQueue.get(chat) === tail) this.shareQueue.delete(chat);
+    });
+    return next;
+  }
+
   /// Shares chat `chat` (by the session key its link names) with workspaces `to` (none: no longer), as `by`.
   /// `thread`: the one chat it gives (Store.shareThread); none named, the one chat that goes by `chat`, else refused.
-  async share(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
+  share(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
+    return this.serializeChat(chat, () => this.shareNow(chat, to, write, by, thread));
+  }
+
+  private async shareNow(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
     const chats = to.length === 0 || thread !== null ? [] : this.deps.store.shareCandidates(chat);
     if (to.length > 0 && thread === null && chats.length !== 1) throw new Error("say which chat is shared: more than one, or none, goes by its key");
     if (thread === null && chats.length === 1) thread = chats[0]!.id;
@@ -1273,15 +1290,17 @@ export class ChatShares {
   /// Shares chat `chat` (its chat `thread`) with workspace `target` too, as it is shared otherwise: with whom and whether
   /// to write as its share kept with that very chat says, never as a page guessed it (a share kept with another chat of
   /// the key, or none live, gives it nothing to go on: the chat is then shared with `target` alone, to read).
-  async add(chat: string, target: Target, by: string, thread: number): Promise<Shown | null> {
-    const now = this.deps.store.chatShare(chat);
-    const same = now !== null && now.thread === thread;
-    const state = this.readState();
-    const to: Target[] = same
-      ? now.to.map((t) => ({ workspace: t.workspace, name: t.name, stations: Object.entries(this.chatGuestStations(state, chat, t.workspace)?.stations ?? {}).map(([id, name]) => ({ id, name })) }))
-      : [];
-    if (!to.some((t) => t.workspace === target.workspace)) to.push(target);
-    return this.share(chat, to, same ? now.write : false, by, thread);
+  add(chat: string, target: Target, by: string, thread: number): Promise<Shown | null> {
+    return this.serializeChat(chat, () => {
+      const now = this.deps.store.chatShare(chat);
+      const same = now !== null && now.thread === thread;
+      const state = this.readState();
+      const to: Target[] = same
+        ? now.to.map((t) => ({ workspace: t.workspace, name: t.name, stations: Object.entries(this.chatGuestStations(state, chat, t.workspace)?.stations ?? {}).map(([id, name]) => ({ id, name })) }))
+        : [];
+      if (!to.some((t) => t.workspace === target.workspace)) to.push(target);
+      return this.shareNow(chat, to, same ? now.write : false, by, thread);
+    });
   }
 
   /// A member of workspace `as` of this station's (absent: the home one) says it takes chats from `station`, of

@@ -1503,3 +1503,60 @@ test("mutating share/rosterOf propagate state.json write errors, rollback memory
   );
   await x.close();
 });
+
+test("overlapping share update and stop on the same chat serialize cleanly without reviving SQLite", async () => {
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-xshare-serial-"));
+  const shares = new Shares();
+  const x = new ChatShares({
+    data: dir,
+    store: shares as any,
+    cloud: w1.cloudFor(X),
+    ask: async () => ({ ok: true }),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: (r) => {
+      const m = String(r.method ?? "");
+      if (m === "session.read") return [String((r.args as any)?.chat ?? "")];
+      return [String(r.to ?? "")];
+    },
+    inbox: async () => ({ ok: true }),
+  });
+
+  await x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: P, name: "laptop" }] }], false, "lin@example.com");
+
+  // Gate the first writeState() inside the update so a stop arrives while the update is mid-write.
+  const origWrite = (x as any).writeState.bind(x);
+  let releaseFirstWrite!: () => void;
+  let firstWriteStarted!: () => void;
+  const started = new Promise<void>((r) => { firstWriteStarted = r; });
+  const gate = new Promise<void>((r) => { releaseFirstWrite = r; });
+  let gated = false;
+  (x as any).writeState = () => {
+    const p = origWrite();
+    if (!gated) {
+      gated = true;
+      firstWriteStarted();
+      return gate.then(() => p);
+    }
+    return p;
+  };
+
+  const updateP = x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: Q, name: "other" }] }], true, "lin@example.com");
+  await started;
+  const stopP = x.share("chatA", [], false, "lin@example.com");
+  releaseFirstWrite();
+
+  await Promise.all([updateP, stopP]);
+  // Stop ran strictly after update: SQLite has no share and per-chat guests are cleared.
+  assert.equal(shares.chatShare("chatA"), null);
+  await assert.rejects(
+    x.outside(Q, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+  await assert.rejects(
+    x.outside(P, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+  await x.close();
+});
