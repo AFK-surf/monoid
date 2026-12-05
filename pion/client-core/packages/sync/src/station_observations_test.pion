@@ -24,7 +24,7 @@ test "memory kept: host, link figures, machine logins and transfers show again b
 
   let stopped = HeldStation::new()
   let again = ops_core(rt, db, stopped)
-  dp_must(present::cj_text(again.host_reading(st).unwrap_or(base_codec::json_null()), "identity") == Some("studio"), "host from disk")
+  dp_must(present::cj_text(again.host_value(st).unwrap_or(base_codec::json_null()), "identity") == Some("studio"), "host from disk")
   let link = dp_value(dp_sub(again, 31, "net", params))
   dp_must(dp_s(present::cj_at(link, "rttMs")) == "40", "last reachability: " + dp_s(link))
   let logins = dp_value(dp_sub(again, 32, "machineLogins", params))

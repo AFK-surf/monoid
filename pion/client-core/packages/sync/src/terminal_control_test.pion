@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "i18n"
 import "store"
 
 fn tc_open(core : ClientCore, id : Int, target : String, more : String) -> Unit {
@@ -205,4 +206,30 @@ test "terminals closes the live socket on authGen movement and releases a cancel
   live.give(sx_frame(2, "late output"))
   rt.advance(500)
   sx_must(frame_of(ops_frames(core), 21).is_none() && sx.opens.length() == 2, "no progress and no reopen after authorization moved")
+}
+
+test "terminals clamps a viewer's initial and reconnect control flags and uses terminal denial text" {
+  let rt = effect::Runtime::new()
+  let sx = SxStation::new()
+  let core = tc_core(rt, sx, FileStation::new())
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"role\":\"viewer\",\"members\":[],\"stations\":[{\"id\":\"st1\"}]}")
+  tc_open(core, 80, "t1", ",\"control\":true,\"taken\":true")
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1 && sx.opens[0].more == "{\"terminal\":{\"cols\":80,\"rows\":24,\"control\":false}}", "a viewer opens read-only")
+  let first = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  tc_state(first, true)
+  first.end()
+  rt.advance(500)
+  sx_must(sx.opens.length() == 2 && sx.opens[1].more == sx.opens[0].more, "the reconnect stays read-only")
+  let _ = core.handle_wire("{\"id\":80,\"cancel\":true}")
+  let _ = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  tc_open(core, 81, "new", ",\"control\":true")
+  let _ = rt.run_ready()
+  let denied = sx_of(sx_said(core), 81)
+  sx_must(denied.length() > 1 && denied[1].0.contains("\"phase\":\"denied\"") &&
+    denied[1].0.contains(i18n::tr(core.lang, "core-views.terminal.denied")) && sx.opens.length() == 2, "terminal-specific refusal on trying to create one")
+  core.stop()
 }
