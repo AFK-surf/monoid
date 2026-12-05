@@ -571,6 +571,19 @@ pub fn JobsCtx::jobs_called_k(
     }, k)
     return
   }
+  // The in-process host adopted running processes before opening the queue.
+  if method == "resumeQueue" {
+    self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      self.start_next_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => lk(effect::Exit::Succeeded(base_codec::json_null()))
+          effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
+        }
+      })
+    }, k)
+    return
+  }
   if method == "relaunch" {
     self.relaunch_k(k)
     return

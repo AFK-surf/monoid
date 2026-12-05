@@ -1,0 +1,63 @@
+import "base_codec"
+import "sql_db"
+
+fn read_peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let thread = peer_thread(db,cloud,ws,reference)?
+  let tid = sql_db::row_val(thread,"id")
+  let members = db.all("SELECT s.key,s.runtime,s.model FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) ORDER BY m.joined_at,m.rowid",[
+    tid,base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws),
+  ])?
+  if tool == "session_history" {
+    let target = text_column(thread,"home")
+    if target == "" && members.length() != 1 { return Err(reject("give the session key of one agent in the conversation")) }
+    let session = if target != "" { target } else { text_column(members[0],"key") }
+    return peer_turn_history(db,session,args)
+  }
+  if tool != "chat_read" { return Err(reject("cannot read with "+tool)) }
+  let keys : Array[String] = []
+  for member in members { keys.push(text_column(member,"key")) }
+  let address = text_column(thread,"channel")+"/"+text_column(thread,"thread_ts")
+  let link = if keys.length() > 0 { peer_chat_link(cloud,ws,keys[0]) } else { "" }
+  let limit = number_arg(args,"limit",1,200,30)
+  let max_chars = number_arg(args,"max_chars",100,4000,1500)
+  let before = match prop(args,"before") { Str(v) => v; Num(_,raw) => raw; _ => "" }
+  let rows = db.all("SELECT * FROM (SELECT n,ts,author,text,attachments,at FROM entries WHERE thread=?1 AND kind='message' AND (?2='' OR ts<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[
+    tid,base_codec::json_str(before),base_codec::json_int(limit),
+  ])?
+  let files : Array[base_codec::Json] = []
+  let lines = ["Conversation "+address+(if link == "" { "" } else { " ("+link+")" })+"; its agents: "+(if keys.length() == 0 { "none" } else { keys.join(", ") })+"."]
+  for row in rows {
+    let text = text_column(row,"text")
+    lines.push(text_column(row,"ts")+" "+text_column(row,"author")+" "+(if text.length() <= max_chars { text } else { text.slice(0,max_chars)+"…" }))
+    match base_codec::json_parse(text_column(row,"attachments")) {
+      Ok(Arr(items)) => {
+        for item in items {
+          let path = field(item,"path")
+          let size = prop(item,"size")
+          if path == "" || !(size is Num(_,_)) { continue }
+          files.push(base_codec::json_obj([("path",base_codec::json_str(path)),("name",prop(item,"name")),("size",size)]))
+          lines.push("- "+path+" ("+base_codec::json_stringify(size)+" bytes)")
+        }
+      }
+      _ => ()
+    }
+  }
+  if rows.length()==0 { lines.push("(no messages)") }
+  Ok(base_codec::json_obj([("text",base_codec::json_str(lines.join("\n"))),("files",base_codec::json_arr(files))]))
+}
+
+fn peer_turn_history(db : sql_db::Db, key : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let limit = number_arg(args,"limit",1,200,40)
+  let rows = db.all("SELECT kind, started_at, outcome, detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT ?2",[base_codec::json_str(key),base_codec::json_int(limit)])?
+  if rows.length() == 0 { return Ok(peer_text("Session "+key+" has no execution history yet.")) }
+  let lines = ["Session "+key+"."]
+  let max_chars = number_arg(args,"max_chars",100,4000,1500)
+  let mut i = rows.length() - 1
+  while i >= 0 {
+    let row = rows[i]
+    let detail = text_column(row,"detail")
+    lines.push(text_column(row,"kind")+" "+text_column(row,"outcome")+" "+(if detail.length() > max_chars { detail.slice(0,max_chars)+"…" } else { detail }))
+    i -= 1
+  }
+  Ok(peer_text(lines.join("\n")))
+}

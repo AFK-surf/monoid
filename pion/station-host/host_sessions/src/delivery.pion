@@ -60,11 +60,11 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
   }
 }
 
-fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null()) -> Result[base_codec::Json,sql_db::SqlError] {
   let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",base_codec::json_null())])
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
-  let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7) RETURNING n",
-    [thread,sql_db::int64_to_json(count),base_codec::json_str(station_store::format_message_ts(now,count)),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata))])?
+  let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING n",
+    [thread,sql_db::int64_to_json(count),base_codec::json_str(station_store::format_message_ts(now,count)),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
   match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
 }
 
@@ -107,21 +107,28 @@ fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::Pe
   let text = field(request,"text").trim()
   let target = field(request,"to")
   let from = field(request,"session")
-  if text == "" || target == "" || from == "" { return Err("a message needs to, session and text") }
+  peer_delivery_workspace(request,req.workspace)?
+  let files = prop(request,"files")
+  if (text == "" && values(files).length() == 0) || target == "" || from == "" { return Err("a message needs to, session and text or files") }
   let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let result = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
-    let row = match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
+    let row = match t.first("SELECT th.id,th.channel,th.thread_ts,th.hidden_by,s.archived_by,s.workspace,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
       Some(r) => r
       None => return Err(reject("no session " + target + " on this station (it may have been deleted)"))
     }
     if text_column(row,"hidden_by") == "manual" || text_column(row,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
     let tid = sql_db::row_val(row,"id")
-    let targets = recipients(t,tid,None)?
-    for key in targets { can_accept_letter(t,key)? }
-    let n = append_letter(t,tid,req.peer + "/" + from,"From " + title + " (" + from + ")\n\n" + text,"in",title,clock_now_ms(w))?
+    let targets : Array[String] = []
+    for member in t.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3",[tid,base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
+      let key = text_column(member,"key")
+      can_accept_letter(t,key)?
+      targets.push(key)
+    }
+    let attachments = peer_claim_files(data,req.peer,from,target,req.workspace,text_column(row,"workspace"),files)?
+    let n = append_letter(t,tid,req.peer+"/"+from,"From "+title+" ("+from+")\n\n"+text,"in",title,clock_now_ms(w),attachments=attachments)?
     for key in targets { let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])? }
-    Ok(base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"title"))),("title",base_codec::json_str(text_column(row,"title")))]))
+    Ok(base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"channel")+"/"+text_column(row,"thread_ts"))),("title",base_codec::json_str(text_column(row,"title")))]))
   })
   db.close()
   match result { Ok(v) => Ok(v); Err(e) => Err(e.message) }

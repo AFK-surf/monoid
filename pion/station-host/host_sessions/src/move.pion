@@ -215,8 +215,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       } else if method.starts_with("connect.") {
         match connect_answer(w,data,plane,box,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "session.read" {
-        let (_,home) = here_of(plane)
-        match read_for_peer(data,home,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+        match read_for_peer(w,data,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "session.message" {
         let (_,home) = here_of(plane)
         match letter_from_peer(w,data,home,req) { Ok(v) => { req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); changed([]) }; Err(e) => req.answer(Err(e)) }

@@ -264,7 +264,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         match ev {
           None => ()
           Some(Sys(id, _)) if id == MESH_WAKE => {
-            remoting.drain(w, s, engine, owner)
+            remoting.drain(w, s, engine, owner, waits)
             owner.borrow.renew(owner)
             owner.borrow.homes_made(w,data)
             // (a copy placed anew: shown as it is now, and what its host knows of its account asked again)

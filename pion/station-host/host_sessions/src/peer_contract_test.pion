@@ -1,0 +1,38 @@
+import "base_codec"
+import "host_mesh"
+import "station_jobs"
+import "station_store"
+
+test "queued jobs keep their slot and launch time through the shared store" {
+  let request = station_store::JobRecord::{
+    id:"remote_fixture",session_key:"remote:fixture",name:"test",command:"true",cwd:".",port:None,token:"",
+    state:"running",pgid:None,exit_code:None,started_at:1000L,ended_at:None,restarts:0L,log:"",
+    watch:false,queued:Some(1L),screen:Some(0L),size:None,small:Some(1L),ran_at:None,
+  }
+  let queued = stored_job(request)
+  debug_assert(queued.queued && queued.small && queued.ran_at.is_none(),"a waiting small keeps its flags")
+  let running = stored_job(station_store::JobRecord::{..request,pgid:Some(23L),ran_at:Some(1500L)})
+  debug_assert(!running.queued && running.small,"a PID takes precedence over an old queued flag")
+  let started = saved_job(running)
+  debug_assert(started.queued == Some(0L) && started.small == Some(1L) && started.ran_at == Some(1500L),"the start persists its flags and timestamp")
+  let ended = saved_job(station_jobs::JobRecord::{..queued,state:station_jobs::JobState::Exited})
+  debug_assert(ended.queued == Some(0L) && ended.small == Some(1L),"an ended job loses its queue flag")
+}
+
+test "skill files use an exact name before a case folded Markdown name" {
+  let files = ["SKILL.md","Machine.md","machine.md"]
+  debug_assert(pick_skill_file(files,"machine.md") == Some("machine.md"),"exact case")
+  debug_assert(pick_skill_file(files,"MACHINE") == Some("Machine.md"),"case folded with extension")
+  debug_assert(pick_skill_file(files,"missing").is_none(),"missing file")
+}
+
+test "describe takes a complete load snapshot and only the requested workspace's sandboxes" {
+  let plane = host_mesh::PlaneInbox::new()
+  let load = base_codec::json_obj([("cpus",base_codec::json_int(4))])
+  let boxes = base_codec::json_obj([("joined",base_codec::json_arr([base_codec::json_obj([("name",base_codec::json_str("colab-t4"))])]))])
+  plane.set_host_description(load,true,false,boxes,"critical")
+  debug_assert(plane.host_disk_low() && plane.host_pressure() == Some("critical"),"disk and memory pressure")
+  debug_assert(number_arg(plane.host_load(),"cpus",0,100,0) == 4,"published CPU sample")
+  debug_assert(plane.host_sandboxes("home").length() == 0,"home has no loaned credentials")
+  debug_assert(field(plane.host_sandboxes("joined")[0],"name") == "colab-t4","the configured workspace sees its pool")
+}

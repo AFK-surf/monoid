@@ -391,10 +391,11 @@ struct PeerTransport {
   // The data directory, under which spooled bytes are written ("": none are).
   mut data : String
   rig_ips : Map[String, Array[String]]
+  relay_sample : RelaySample
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new()}
 }
 
 fn PeerTransport::busy(self : PeerTransport) -> Int {
@@ -479,6 +480,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   if net.endpoint>=0L && net.accepting==0L && net.busy()<MAX_EXCHANGES {
     net.accepting=self.issue(mesh_door::direct_iroh_accept(net.endpoint))
   }
+  self.relay_sample_tick(now)
   self.active_tick(now)
   self.forwards_tick(now)
   self.members_tick(now,clock_now_ms(w)/1000L)
@@ -610,8 +612,9 @@ fn Plane::lookup(self : Plane,wanted : Option[String],name : String,answer : Rep
   let text=match directory(store,self.client.key.id,wanted,name,secs,version=self.version) { Ok(v) => v; Err(e) => { deliver(answer,Err(e)); return } }
   let row=decoded(text)
   let id=station_common::json_str_field(row,"id").unwrap_or("")
-  if id=="" || id==self.client.key.id { deliver(answer,Ok(PeerAnswer::of(row,None))); return }
   let ws=wanted.unwrap_or(store.home().unwrap_or(""))
+  if id=="" { deliver(answer,Ok(PeerAnswer::of(row,None))); return }
+  if id==self.client.key.id { deliver(answer,Ok(PeerAnswer::of(described_station(row,self.described(ws)),None))); return }
   let request=base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws))])
   self.ask(Some(ws),id,request,None,Some(text),answer,now,secs,allow_rig=true)
 }
@@ -646,7 +649,7 @@ fn Plane::serve(self : Plane,methods : Array[String],describe : base_codec::Json
 }
 
 // What `describe` answers (jobs/remote.ts `describe`): this station's version and what its parts serve.
-fn Plane::described(self : Plane) -> base_codec::Json {
+fn Plane::described(self : Plane, workspace : String) -> base_codec::Json {
   let fields=[("protocol",base_codec::json_int(1)),("version",base_codec::json_str(self.version)),("tasks",base_codec::json_bool(false))]
   let out=base_codec::json_obj(fields)
   match out {
@@ -654,6 +657,7 @@ fn Plane::described(self : Plane) -> base_codec::Json {
       for s in self.net.sinks {
         match s.describe { Obj(more) => { for kv in more { let (k,v)=kv; base_codec::json_obj_set(slots,k,v) } }; _ => () }
       }
+      self.inbox.add_host_description(slots,workspace)
     }
     _ => ()
   }
@@ -730,7 +734,7 @@ fn hex_of(s : String) -> String {
 }
 
 fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
-  self.peer_completed(d,now,secs) || self.relay_completed(d,now) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
+  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now) || self.relay_completed(d,now) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
 }
 
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
@@ -948,12 +952,7 @@ fn Plane::answer_head(self : Plane,q : Exchange,head : base_codec::Json,secs : I
   match q.listed {
     None => self.end_exchange(q,Ok(PeerAnswer::of(answer,bytes)))
     Some(text) => match (answer,base_codec::json_parse(text)) {
-      (Obj(_),Ok(Obj(fields))) => {
-        for key in ["version","tasks"] {
-          match base_codec::json_get(answer,key) { Some(Str(s)) if key=="version" => base_codec::json_obj_set(fields,key,base_codec::json_str(s)); Some(Bool(b)) if key=="tasks" => base_codec::json_obj_set(fields,key,base_codec::json_bool(b)); _ => () }
-        }
-        self.end_exchange(q,Ok(PeerAnswer::of(base_codec::json_obj(fields),None)))
-      }
+      (Obj(_),Ok(row)) => self.end_exchange(q,Ok(PeerAnswer::of(described_station(row,answer),None)))
       _ => self.end_exchange(q,Err("peer refused describe"))
     }
   }
@@ -982,7 +981,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   q.workspace=env.workspace
   q.allow_lock_off=allow_off
   if method=="describe" && !env.has_bytes {
-    self.reply(q,station_mesh::encode_peer_answer_ok(self.described(),false,true),None)
+    self.reply(q,station_mesh::encode_peer_answer_ok(self.described(env.workspace),false,true),None)
     return
   }
   if !env.has_bytes {

@@ -178,6 +178,8 @@ pub struct PlaneInbox {
   stop_ch : Channel[Channel[Bool]]
   stopping : AtomicInt
   reservations : Mutex[ReservedPorts]
+  host_description : Mutex[String]
+  relay_load : Mutex[String]
 }
 
 // The station's own loopback ports: other stations' programs never reach them through this one.
@@ -207,7 +209,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new())} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),relay_load:Mutex::new("null")} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.

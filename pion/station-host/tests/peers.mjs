@@ -26,7 +26,7 @@ async function until(check) {
   throw reason;
 }
 
-test("station_list describes an admitted peer over QUIC and loses it after shutdown", async () => {
+test("peers serve chats, skills, search, load and queued tasks over QUIC", async () => {
   const root = await mkdtemp(join(tmpdir(), "n3-peer-"));
   const server = createServer((_req, res) => {
     res.statusCode = 404;
@@ -50,7 +50,16 @@ test("station_list describes an admitted peer over QUIC and loses it after shutd
       await once(socket, "close");
       await writeFile(join(dir, "BUILD"), build);
       await mkdir(join(dir, "homes/local"), { recursive: true });
-      await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+      const profiles = [{ id: "local", runtime: "claude", home: "homes/local" }];
+      if (name === "beta") {
+        profiles.push({ id: "colab", access: { kind: "service", service: "colab" }, home: "homes/colab" });
+        await mkdir(join(dir, "homes/colab"), { recursive: true });
+        await writeFile(join(dir, "homes/colab/colab-auth.json"), "{}");
+        await mkdir(join(dir, "agent/skills/peer-contract"), { recursive: true });
+        await writeFile(join(dir, "agent/skills/peer-contract/SKILL.md"), "---\nname: peer-contract\ndescription: Peer test\n---\nSample peer skill\n");
+        await writeFile(join(dir, "agent/skills/peer-contract/reference.md"), "Sample reference file\n");
+      }
+      await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta" }));
       peers.push({ id, name, ips: [addr], dir });
     }
     const rows = peers.map(({ id, name, ips }) => ({ id, name, ips }));
@@ -61,8 +70,7 @@ test("station_list describes an admitted peer over QUIC and loses it after shutd
       ws.send(JSON.stringify({ type: "state", ...place(peer) }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
-    for (const p of peers) {
-      await writeFile(join(p.dir, "mesh/cloud.json"), JSON.stringify({ origin, station: p.id, ...place(p) }));
+    const boot = async (p) => {
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
         env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: p.ips[0] },
         stdio: ["ignore", "ignore", "inherit"],
@@ -72,10 +80,14 @@ test("station_list describes an admitted peer over QUIC and loses it after shutd
       p.ended.then(() => live.delete(p));
       p.port = await until(async () => JSON.parse(await readFile(join(p.dir, "run/mcp.json"))).port);
       await until(async () => assert.equal(JSON.parse(await readFile(join(p.dir, "run/presence.json"))).online, true));
+    };
+    for (const p of peers) {
+      await writeFile(join(p.dir, "mesh/cloud.json"), JSON.stringify({ origin, station: p.id, ...place(p) }));
+      await boot(p);
     }
     const [alpha, beta] = peers;
-    async function request(path, body, token) {
-      const reply = await fetch("http://127.0.0.1:" + alpha.port + path, {
+    async function request(path, body, token, host = alpha) {
+      const reply = await fetch("http://127.0.0.1:" + host.port + path, {
         method: "POST", signal: AbortSignal.timeout(8000),
         headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
         body: JSON.stringify(body),
@@ -84,24 +96,116 @@ test("station_list describes an admitted peer over QUIC and loses it after shutd
       return reply.json();
     }
     await request("/admin-api/sessions", { title: "Peer test", runtime: "claude", profile: "local" });
+    await request("/admin-api/sessions", { title: "Remote contract chat", runtime: "claude", profile: "local" }, null, beta);
+    const betaDb = new DatabaseSync(join(beta.dir, "stillfail.db"), { timeout: 5000 });
+    let betaChat;
+    try {
+      betaChat = betaDb.prepare("SELECT key,token FROM sessions WHERE title=?").get("Remote contract chat");
+      const thread = betaDb.prepare("SELECT id FROM threads WHERE home=?").get(betaChat.key).id;
+      betaDb.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?,1,'1.000000','message','person','lin@example.com','Peer message marker',1)").run(thread);
+      betaDb.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:other','ember','chat:other','Private other workspace','claude','local',?,'isolated-token',1,1,'other')").run(beta.dir);
+      betaDb.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at,home) VALUES('chat','CHAT','9.000000','Private other workspace',1,'chat:other')").run();
+    } finally { betaDb.close(); }
     const db = new DatabaseSync(join(alpha.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let token;
     try { ({ token } = db.prepare("SELECT token FROM sessions LIMIT 1").get()); } finally { db.close(); }
-    const describe = async () => (await request("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1,
-      params: { name: "station_list", arguments: { station: "beta" } } }, token)).result;
+    const mcp = async (name, args) => {
+      const response = await request("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1,
+        params: { name, arguments: args } }, token);
+      assert.ok(response.result, JSON.stringify(response));
+      return response.result;
+    };
+    const call = async (name, args) => {
+      const result = await mcp(name, args);
+      assert.ok(!result.isError, result.content[0].text);
+      return result.content[0].text;
+    };
+    const describe = () => mcp("station_list", { station: "beta" });
     await until(async () => {
       const result = await describe();
       assert.ok(!result.isError, result.content[0].text);
       const station = JSON.parse(result.content[0].text);
       assert.equal(station.id, beta.id);
       assert.equal(station.version, "0.1.42");
+      assert.equal(station.acceptAutoChats, true);
+      assert.ok(station.load.checkedAt > 0);
+      assert.ok(station.load.cpus > 0);
+      assert.ok(station.load.memory.totalBytes > 0);
+      assert.ok(station.load.disk.freeBytes > 0);
+      assert.deepEqual(station.sandboxes.find((box) => box.name === "colab-t4"),
+        { name: "colab-t4", kind: "colab", gpu: "T4", accounts: 1 });
     });
+    const directory = JSON.parse(await call("station_list", {}));
+    assert.ok(directory.stations.find((row) => row.id === beta.id).load.checkedAt > 0);
+    const colabId = `sandbox:${beta.id}:colab-t4`;
+    assert.equal(directory.stations.find((row) => row.id === colabId).accounts, 1);
+    assert.equal(JSON.parse(await call("station_list", { station: colabId })).gpu, "T4");
+    const list = await call("chat_list", { station: "beta", compact: true });
+    assert.match(list, /CHAT\/[^ ]+ "Remote contract chat" \[unclassified\]/);
+    assert.doesNotMatch(list, /Private other workspace/);
+    assert.match(await call("search", { station: "beta", query: "Remote contract chat", kinds: ["chat"] }), /Remote contract chat/);
+    assert.match(await call("skill_read", { station: "beta", name: "peer-contract" }), /Sample peer skill/);
+    assert.match(await call("skill_read", { station: "beta", name: "peer-contract", file: "REFERENCE" }), /Sample reference file/);
+    const betaLink = `${origin}/o/team/${beta.id}/${encodeURIComponent(betaChat.key)}`;
+    assert.match(await call("chat_read", { chat: betaLink }), /Peer message marker/);
+    const otherLink = `${origin}/o/team/${beta.id}/chat%3Aother`;
+    assert.equal((await mcp("chat_read", { chat: otherLink })).isError, true);
+    assert.equal((await mcp("chat_archive", { chat: otherLink })).isError, true);
+    assert.match(await call("chat_archive", { chat: betaLink }), /^Archived /);
+    assert.match(await call("chat_archive", { chat: betaLink }), /^Already archived/);
+
+    const fifo = join(beta.dir, "normal-task");
+    execFileSync("mkfifo", [fifo]);
+    const task = (args) => call("station_task", { station: "beta", ...args }).then(JSON.parse);
+    const normal = await task({ action: "run", key: "blocked-normal", name: "Normal task", command: `cat "${fifo}"` });
+    assert.equal(normal.job.state, "running");
+    assert.ok(normal.job.pgid > 0);
+    const smallFifo = join(beta.dir, "small-task");
+    execFileSync("mkfifo", [smallFifo]);
+    const small = await task({ action: "run", key: "canary-small", name: "Small task", command: `cat "${smallFifo}"`, small: true });
+    assert.notEqual(small.job.queued, true);
     await until(async () => {
-      const { result } = await request("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 2,
-        params: { name: "search", arguments: { query: "Peer test", kinds: ["chat"] } } }, token);
-      assert.ok(!result.isError, result.content[0].text);
-      assert.match(result.content[0].text, /Peer test/);
+      const running = await task({ action: "get", key: "canary-small" });
+      assert.ok(running.job.pgid > 0);
     });
+    const waiting = await task({ action: "run", key: "second-small", name: "Queued small task", command: "printf 'second small task ran\\n'", small: true });
+    assert.equal(waiting.job.queued, true);
+    assert.equal(waiting.queue.why, "small");
+    assert.equal(waiting.queue.place, 1);
+    assert.ok(waiting.queue.load.checkedAt > 0);
+    const persisted = new DatabaseSync(join(beta.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const row = persisted.prepare("SELECT state, queued, screen, small, pgid, ran_at FROM jobs WHERE id=?").get(waiting.job.id);
+      assert.equal(row.state, "running");
+      assert.equal(row.queued, 1);
+      assert.equal(row.small, 1);
+      assert.equal(row.pgid, null);
+      assert.equal(row.ran_at, null);
+    } finally { persisted.close(); }
+    beta.child.kill("SIGTERM");
+    assert.deepEqual(await beta.ended, [0, null]);
+    await boot(beta);
+    await until(async () => {
+      assert.equal((await task({ action: "get", key: "second-small" })).job.queued, true);
+      assert.ok((await task({ action: "get", key: "canary-small" })).job.pgid > 0);
+    });
+    await writeFile(smallFifo, "");
+    await until(async () => {
+      const result = await task({ action: "get", key: "second-small" });
+      assert.equal(result.job.state, "exited");
+      assert.equal(result.job.exitCode, 0);
+    });
+    const complete = new DatabaseSync(join(beta.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const row = complete.prepare("SELECT state, queued, screen, small, ran_at, started_at FROM jobs WHERE id=?").get(waiting.job.id);
+      assert.equal(row.state, "exited");
+      assert.equal(row.queued, 0);
+      assert.equal(row.small, 1);
+      assert.equal(row.screen, 0);
+      assert.equal(row.ran_at, row.started_at);
+      assert.ok(row.ran_at > 0);
+    } finally { complete.close(); }
+    await writeFile(fifo,"");
     beta.child.kill("SIGTERM");
     assert.deepEqual(await beta.ended, [0, null]);
     assert.equal((await describe()).isError, true);

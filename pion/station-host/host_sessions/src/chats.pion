@@ -107,21 +107,17 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, count :
 
 // What another station's session reads of a chat here (sessions/others.ts `forPeer`), in the workspace its request was
 // admitted in.
-fn read_for_peer(data : String, home : String, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
+fn read_for_peer(w : World, data : String, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
   let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("not a read") }
+  let _ = peer_workspace(req,request)?
   let args = prop(request,"args")
-  if field(request,"tool") != "chat_read" { return Err("cannot read with " + field(request,"tool")) }
   let name = field(args,"chat").trim()
   if name == "" { return Err("chat is required") }
-  let limit = match prop(args,"limit") { Num(n,_) if n >= 1.0 && n <= 200.0 => n.to_int(); _ => 30 }
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let r = match db.first("SELECT t.id FROM sessions s JOIN threads t ON t.home=s.key WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 ORDER BY t.id DESC LIMIT 1",[base_codec::json_str(name),base_codec::json_str(home),base_codec::json_str(req.workspace)]) {
-    Ok(Some(row)) => match thread_lines(db,sql_db::row_val(row,"id"),field(args,"before"),base_codec::json_int(limit)) { Ok(t) => Ok(base_codec::json_obj([("text",base_codec::json_str(t)),("files",base_codec::json_arr([]))])); Err(e) => Err(e.message) }
-    Ok(None) => Err("unknown chat")
-    Err(e) => Err(e.message)
-  }
+  let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let result = read_peer_thread(db,cloud,req.workspace,name,field(request,"tool"),args)
   db.close()
-  r
+  match result { Ok(v) => Ok(v); Err(e) => Err(e.message) }
 }
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {

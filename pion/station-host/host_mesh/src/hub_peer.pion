@@ -119,7 +119,7 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
     self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe"], after == 0L))
-    self.hub_state_put(ws, "describe", self.client.key.id, self.described())
+    self.hub_state_put(ws, "describe", self.client.key.id, self.described(ws))
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
   }
@@ -251,7 +251,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     return
   }
   if method == "describe" {
-    self.hub_peer_reply(work, Ok(PeerAnswer::of(self.described(), None)), secs)
+    self.hub_peer_reply(work, Ok(PeerAnswer::of(self.described(ws), None)), secs)
     return
   }
   match self.handle_peer_lock_rpc(ws, request, now, secs) {

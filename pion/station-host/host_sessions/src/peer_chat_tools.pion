@@ -1,0 +1,121 @@
+import "base_codec"
+import "host_mesh"
+import "readops_core"
+import "sql_db"
+import "station_common"
+
+fn remote_chat_reference(given : String, own : String) -> Option[(String,String)] {
+  let path = given.trim().split("?")[0].split("/o/")
+  if path.length() != 2 { return None }
+  let parts = path[1].split("/")
+  if parts.length() != 3 { return None }
+  let ws = readops_core::percent_decode_lossy(parts[0])
+  let station = readops_core::percent_decode_lossy(parts[1])
+  if station == "" || station == own { None } else { Some((ws,station)) }
+}
+
+fn text_from_peer(answer : host_mesh::PeerAnswer) -> Result[String,String] {
+  match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return text") }
+}
+
+fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_codec::Json) -> Result[String,String] {
+  let ws = call.workspace.unwrap_or(home.unwrap_or(""))
+  if ws == "" { return Err("workspace required") }
+  let cloud = disk_json(w,call.data+"/mesh/cloud.json")?
+  if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args) }
+  let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
+  let request_ws = Some(ws)
+  if call.name == "search" {
+    let station = workspace_station(call.plane,request_ws,field(args,"station"))?
+    if station == "" { return Err("choose another station by its name or id") }
+    let ask = base_codec::json_obj([
+      ("method",base_codec::json_str("search.query")),("query",prop(args,"query")),("kinds",prop(args,"kinds")),("limit",prop(args,"limit")),
+    ])
+    let found = plane.ask(request_ws,station,ask,None)?
+    return Ok(format_search_mcp(field(args,"query"),found.result))
+  }
+  let chat = field(args,"chat")
+  let (where,station) = match remote_chat_reference(chat,field(cloud,"station")) { Some(v) => v; None => return Err("give the link to a chat on another station") }
+  if where != ws { return Err("that chat is not shared with your workspace") }
+  let method = match call.name { "chat_archive" => "session.archive"; "chat_configure" => "session.configure"; _ => "session.read" }
+  let fields : Array[(String,base_codec::Json)] = [
+    ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),
+  ]
+  if method == "session.read" {
+    fields.push(("tool",base_codec::json_str(call.name)))
+    fields.push(("args",args))
+  }
+  if method == "session.configure" {
+    let change : Array[(String,base_codec::Json)] = []
+    for key in ["runtime","model","effort","profile","profiles","fast","speed","context","repick"] {
+      match base_codec::json_get(args,key) { Some(v) => change.push((key,v)); None => () }
+    }
+    if change.length() > 0 { fields.push(("change",base_codec::json_obj(change))) }
+    if field(args,"for") != "" { fields.push(("lead",base_codec::json_obj([("mode",prop(args,"for")),("parent",base_codec::json_str(call.session))]))) }
+  }
+  text_from_peer(plane.ask(request_ws,station,base_codec::json_obj(fields),None)?)
+}
+
+fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+  let named = field(args,"station").trim()
+  let ws_opt = Some(ws)
+  if named == "" { return own_chat_listing(call.data,cloud,ws,args) }
+  let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
+  let request = base_codec::json_obj([
+    ("method",base_codec::json_str("session.list")),("session",base_codec::json_str(call.session)),("args",args),
+  ])
+  if station_common::ascii_lower(named) != "all" {
+    let id = workspace_station(call.plane,ws_opt,named)?
+    if id == "" { return own_chat_listing(call.data,cloud,ws,args) }
+    return remote_chat_list_text(plane.ask(ws_opt,id,request,None)?,args)
+  }
+  let directory = match base_codec::json_parse(plane.list(ws_opt,"")?) { Ok(v) => v; Err(e) => return Err(e) }
+  let own = field(cloud,"station")
+  let requests = host_mesh::ReplyQueue::new(0)
+  let stations : Array[String] = []
+  let lines : Array[String] = []
+  let mut pending = 0
+  for station in values(prop(directory,"stations")) {
+    let id = field(station,"id")
+    if id == "" || id.starts_with("sandbox:") || ["tasks","rig"].contains(field(station,"mode")) { continue }
+    let name = optional(field(station,"name")).unwrap_or(id)
+    let token = stations.length().to_int64()
+    stations.push(name)
+    let to = host_mesh::Reply::{queue:requests,token:token,wake:0L}
+    if id == own {
+      match own_chat_listing(call.data,cloud,ws,args) { Ok(v) => lines.push(v); Err(e) => lines.push("Not listed: "+e) }
+    } else {
+      lines.push("Not listed: station did not answer")
+      let _ = plane.ask_to(ws_opt,id,request,None,to)
+      pending += 1
+    }
+  }
+  let deadline = clock_monotonic_us()/1000L+20000L
+  for _ in 0..<pending {
+    let left = deadline-clock_monotonic_us()/1000L
+    if left <= 0L { break }
+    match requests.recv_timeout(left) {
+      Ok(Some(rep)) => {
+        let result = match rep.result { Ok(v) => remote_chat_list_text(v,args); Err(e) => Err(e) }
+        lines[rep.token.to_int()] = match result { Ok(v) => v; Err(e) => "Not listed: "+e }
+      }
+      _ => break
+    }
+  }
+  let sections : Array[String] = []
+  for i in 0..<stations.length() { sections.push("## "+stations[i]+"\n"+lines[i]) }
+  Ok(sections.join("\n\n"))
+}
+
+fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let result = peer_chat_list(db,cloud,ws,args)
+  db.close()
+  Ok(field(result?,"text"))
+}
+
+fn remote_chat_list_text(response : host_mesh::PeerAnswer, args : base_codec::Json) -> Result[String,String] {
+  let filtered = prop(args,"compact") is Bool(true) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0)>0
+  if filtered && !(prop(response.json(),"filtered") is Bool(true)) { return Err("station does not support project, offset and compact filters") }
+  text_from_peer(response)
+}

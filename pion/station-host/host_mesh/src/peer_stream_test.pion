@@ -179,6 +179,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     spool_budget: budget.unwrap_or(SpoolBudget::new()),
     data: spool_root(root),
     rig_ips: Map::new(),
+    relay_sample: RelaySample::new(),
   }
   Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),

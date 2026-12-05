@@ -600,7 +600,18 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
     None => Some("unsupported peer request")
     Some(s) if s.spooled.contains(method) && self.net.data != "" => {
       // (a sync's packed pieces are PACKED at most, dirsync.ts: as the bytes kept in memory are)
-      let max_b = if method == "file.put" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else { SPOOL_MOST }
+      let max_b = if method == "file.put" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
+        let size = station_common::json_strict_int64_field(env.request,"size").unwrap_or(-1L)
+        let from = station_common::json_str_field(env.request,"session").unwrap_or("")
+        let to = station_common::json_str_field(env.request,"to").unwrap_or("")
+        let to_ws = station_common::json_str_field(env.request,"toWorkspace").unwrap_or("")
+        let caller = station_common::json_str_field(env.request,"as").unwrap_or("")
+        if size < 0L || size > 52428800L { return Some("file limit exceeded") }
+        if from == "" || to == "" || to_ws != env.workspace || (caller != "" && caller != env.workspace) {
+          return Some("the file needs a sender and a destination in this workspace")
+        }
+        size
+      } else { SPOOL_MOST }
       if method == "file.put" {
         match base_codec::json_get(env.request, "size") {
           Some(Num(n, _)) => {
