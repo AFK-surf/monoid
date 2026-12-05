@@ -80,7 +80,7 @@ fn ClientCore::publish_listed(self : ClientCore, st : String, th : Int, entries 
   let host = self.own_topic_host()
   match views::project_chat(
     self.db,
-    store::MdStore::new(self.db, st),
+    self.md_store_for(st),
     st,
     th,
     host.viewer_email,

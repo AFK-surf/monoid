@@ -164,6 +164,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_places.clear()
   self.chat_place_order.clear()
   self.chat_sub_snapshots.clear()
+  self.chat_sub_targets.clear()
   self.chat_row_dest_ws.clear()
   let gathered = self.marks_wanted.keys()
   for i in 0..<gathered.length() {
@@ -231,7 +232,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_workloads_pending.clear()
   self.station_workloads_seq.clear()
   self.doing.clear()
-  self.md_store.clear()
+  self.clear_all_md_stores()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })
 }
@@ -263,7 +264,7 @@ pub fn ClientCore::rebind_default_station(
   let prev_selves = self.events.viewer_selves
   self.workspace = eff_ws
   self.station = eff_st
-  self.md_store.set_station(eff_st)
+  self.md_stores.set_default_station(eff_st)
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws
   let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
@@ -353,7 +354,8 @@ pub fn ClientCore::switch_account_db(
 
   // Atomically switch every DB holder to `new_db`.
   self.db = new_db
-  self.md_store.switch_db(new_db)
+  self.clear_all_md_stores()
+  self.md_stores.switch_db(new_db)
   self.router.switch_db(new_db)
   self.events.switch_db(new_db)
   self.local_outbox.switch_db(new_db)
@@ -435,7 +437,8 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.extra_sync.clear()
 
   self.db = new_mem_db
-  self.md_store.switch_db(new_mem_db)
+  self.clear_all_md_stores()
+  self.md_stores.switch_db(new_mem_db)
   self.router.switch_db(new_mem_db)
   self.events.switch_db(new_mem_db)
   self.local_outbox.switch_db(new_mem_db)

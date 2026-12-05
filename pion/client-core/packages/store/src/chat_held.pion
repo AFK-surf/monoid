@@ -74,6 +74,24 @@ pub fn log_span(db : sql::Sql, table : String, station : String, thread : Int) -
   }
 }
 
+/// Highest locally held sequence number for `(station, thread)` (`0` when empty), hitting the
+/// composite primary key `(station, thread, n)` in O(log N) with zero `count(*)` scan.
+pub fn log_max_n(db : sql::Sql, table : String, station : String, thread : Int) -> sql::SqlResult[Int] {
+  let q = if table == "letter" {
+    "SELECT n FROM letter WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  } else {
+    "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  }
+  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+      sql::SqlResult::Ok(0)
+    } else {
+      sql::SqlResult::Ok(sql::col_int(rows[0], 0))
+    }
+  }
+}
+
 /// Puts a log's items (their own `n`), each as it came; one already held written anew.
 pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
   let q = if table == "letter" {
