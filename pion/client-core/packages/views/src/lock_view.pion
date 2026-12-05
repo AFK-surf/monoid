@@ -1248,7 +1248,15 @@ pub fn project_safe_mode(
             ("sub", base_codec::json_str(d.sub)),
             ("kind", base_codec::json_str(d.kind)),
             ("label", base_codec::json_str(d.label)),
-            ("current", base_codec::json_bool(d.id == inp.device_id)),
+            ("signs", base_codec::json_bool(d.sign_key.is_some())),
+            ("older", base_codec::json_bool(false)),
+            ("mine", base_codec::json_bool(d.id == inp.device_id)),
+            ("renewSoon", base_codec::json_bool(false)),
+            ("recent", base_codec::json_bool(false)),
+            ("removable", base_codec::json_bool(false)),
+            ("nameText", base_codec::json_str(d.label)),
+            ("fullText", base_codec::json_str(d.label)),
+            ("metaText", base_codec::json_str("")),
             ("own", base_codec::json_bool(d.own)),
           ]
           match d.sign_key {
@@ -1269,12 +1277,14 @@ pub fn project_safe_mode(
         let groups : Array[base_codec::Json] = []
         if apps.length() > 0 {
           groups.push(base_codec::json_obj([
+            ("appText", base_codec::json_str("app")),
             ("kind", base_codec::json_str("app")),
             ("devices", base_codec::json_arr(apps)),
           ]))
         }
         if webs.length() > 0 {
           groups.push(base_codec::json_obj([
+            ("appText", base_codec::json_str("web")),
             ("kind", base_codec::json_str("web")),
             ("devices", base_codec::json_arr(webs)),
           ]))

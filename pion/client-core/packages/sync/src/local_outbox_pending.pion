@@ -369,8 +369,10 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
       }
       if !still_queued {
         self.resolved_pending.set(op.client_key, op)
-      }
-      if op.queue.length() > 0 {
+        if op.queue.length() > 0 {
+          self.flush_pending_queue(rt, op)
+        }
+      } else if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else {
         let _ = self.keep_pending(op)

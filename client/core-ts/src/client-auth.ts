@@ -66,6 +66,11 @@ export class ClientAuthTracker {
         for (const [k, v] of Object.entries(auth.vaults!)) {
           if (typeof v === "number" && v > (this.#vaults.get(k) ?? 0)) this.#vaults.set(k, v);
         }
+        if (typeof auth.vaultsAll === "object" && auth.vaultsAll !== null) {
+          for (const [k, v] of Object.entries(auth.vaultsAll)) {
+            if (typeof v === "number" && v > (this.#vaultsAll.get(k) ?? 0)) this.#vaultsAll.set(k, v);
+          }
+        }
       } else {
         this.#global = snapGlobal;
         this.#vaultGlobal = snapVaultGlobal;
@@ -77,6 +82,11 @@ export class ClientAuthTracker {
         this.#vaultsAll.clear();
         for (const [k, v] of Object.entries(auth.vaults!)) {
           if (typeof v === "number") this.#vaults.set(k, v);
+        }
+        if (typeof auth.vaultsAll === "object" && auth.vaultsAll !== null) {
+          for (const [k, v] of Object.entries(auth.vaultsAll)) {
+            if (typeof v === "number") this.#vaultsAll.set(k, v);
+          }
         }
       }
       if (this.#waiters.length > 0) {
@@ -96,9 +106,8 @@ export class ClientAuthTracker {
       }
       if (typeof auth.dependentVaultGens === "object" && auth.dependentVaultGens !== null) {
         for (const [dep, vg] of Object.entries(auth.dependentVaultGens)) {
-          if (typeof vg === "number") {
-            if (vg > (this.#vaults.get(dep) ?? 0)) this.#vaults.set(dep, vg);
-            if (vg > (this.#vaultsAll.get(dep) ?? 0)) this.#vaultsAll.set(dep, vg);
+          if (typeof vg === "number" && vg > (this.#vaults.get(dep) ?? 0)) {
+            this.#vaults.set(dep, vg);
           }
         }
       }
@@ -115,9 +124,8 @@ export class ClientAuthTracker {
       if (auth.vaultGen > (this.#vaults.get(auth.workspace) ?? 0)) this.#vaults.set(auth.workspace, auth.vaultGen);
       if (Array.isArray(auth.dependentWorkspaces)) {
         for (const dep of auth.dependentWorkspaces) {
-          if (typeof dep === "string") {
-            if (auth.vaultGen > (this.#vaults.get(dep) ?? 0)) this.#vaults.set(dep, auth.vaultGen);
-            if (auth.vaultGen > (this.#vaultsAll.get(dep) ?? 0)) this.#vaultsAll.set(dep, auth.vaultGen);
+          if (typeof dep === "string" && auth.vaultGen > (this.#vaults.get(dep) ?? 0)) {
+            this.#vaults.set(dep, auth.vaultGen);
           }
         }
       }

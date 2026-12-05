@@ -364,10 +364,9 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
         return
       }
     }
-    let bound_key = "bound:" + fence.sub
-    self.lock_writes.keeping.set(bound_key, true)
+    self.bound_enter(fence.sub)
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      self.lock_writes.keeping.remove(bound_key)
+      self.bound_leave(fence.sub)
       (host.release)(handle)
       k(r)
     }

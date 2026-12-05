@@ -657,13 +657,17 @@ export class Device {
   }
   async signIn(): Promise<{ workspace: string; station: string }> {
     await this.call("client.device", this.#about());
-    // (the dev cloud's sign-in: one over the account's requests a minute is a finding, not tried again)
-    const r = await fetch(`${origin}/__dev/account?user=${this.user}`);
-    const text = await r.text();
-    if (!r.ok) throw new SignInFailed(`${this.name} dev sign-in: ${r.status} ${text.slice(0, 200)}`);
-    const account = JSON.parse(text);
-    this.tokenTail = String(account.access ?? "").slice(-6);
-    await this.call("migrate", { accounts: [account] });
+    if (process.env.STILLFAIL_CORE === "pion") {
+      await this.call("dev.signIn", { user: this.user });
+    } else {
+      // (the dev cloud's sign-in: one over the account's requests a minute is a finding, not tried again)
+      const r = await fetch(`${origin}/__dev/account?user=${this.user}`);
+      const text = await r.text();
+      if (!r.ok) throw new SignInFailed(`${this.name} dev sign-in: ${r.status} ${text.slice(0, 200)}`);
+      const account = JSON.parse(text);
+      this.tokenTail = String(account.access ?? "").slice(-6);
+      await this.call("migrate", { accounts: [account] });
+    }
     const accounts = await this.until({ topic: "accounts" }, (v) => (Array.isArray(v) && v.length > 0 ? v : undefined));
     this.sub = accounts[0].sub;
     const workspace = await this.until({ topic: "workspaces" }, (v) => {

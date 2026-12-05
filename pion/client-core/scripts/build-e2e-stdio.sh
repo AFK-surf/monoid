@@ -18,9 +18,27 @@ fi
 OUT_BIN="$1"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 
-PION_RT_DIR="${PION_RT_DIR:-${PION_RT_SRC:-}}"
-if [ -z "${PIONC:-}" ] || [ -z "${PION_RT_DIR:-}" ]; then
+if [ -n "${PION_RT_SRC:-}" ] && [ -f "$PION_RT_SRC" ]; then
+  PION_RT_FILE="$PION_RT_SRC"
+  PION_RT_DIR="$(dirname -- "$PION_RT_SRC")"
+elif [ -n "${PION_RT_DIR:-}" ]; then
+  PION_RT_FILE="$PION_RT_DIR/pion_rt.c"
+elif [ -n "${PION_RT_SRC:-}" ] && [ -d "$PION_RT_SRC" ]; then
+  PION_RT_DIR="$PION_RT_SRC"
+  PION_RT_FILE="$PION_RT_SRC/pion_rt.c"
+else
+  PION_RT_DIR=""
+  PION_RT_FILE=""
+fi
+if [ -z "${PIONC:-}" ] || [ -z "$PION_RT_FILE" ] || [ ! -f "$PION_RT_FILE" ]; then
   eval "$(PION_TOOLCHAIN_FILE="$ROOT/pion/app/TOOLCHAIN" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)"
+  if [ -n "${PION_RT_SRC:-}" ] && [ -f "$PION_RT_SRC" ]; then
+    PION_RT_FILE="$PION_RT_SRC"
+    PION_RT_DIR="$(dirname -- "$PION_RT_SRC")"
+  else
+    PION_RT_DIR="${PION_RT_DIR:-$PION_RT_SRC}"
+    PION_RT_FILE="$PION_RT_DIR/pion_rt.c"
+  fi
 fi
 
 UNAME_S="$(uname -s)"
@@ -77,13 +95,13 @@ HOST_INC="-I$ROOT/client/hermes-host -I$ROOT/pion/app/native"
 STRICT="-Wall -Wextra -Werror"
 
 # shellcheck disable=SC2086
-cc -O2 -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$BUILD_DIR/pion_rt.o"
+cc -O2 -I"$PION_RT_DIR" -c "$PION_RT_FILE" -o "$BUILD_DIR/pion_rt.o"
 # shellcheck disable=SC2086
 cc -O2 $STRICT -c "$ROOT/pion/base/packages/shell/native/shell_pion.c" -o "$BUILD_DIR/shell_pion.o"
 # shellcheck disable=SC2086
 cc -O2 $STRICT $HOST_INC -I"$PION_RT_DIR" -c "$ROOT/pion/client-core/packages/core_abi/native/core_pion.c" -o "$BUILD_DIR/core_pion.o"
 # shellcheck disable=SC2086
-cc -O2 $STRICT $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" -o "$BUILD_DIR/core_runtime_bridge.o"
+cc -O2 $STRICT -DPION_CORE_E2E_HOOKS $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" -o "$BUILD_DIR/core_runtime_bridge.o"
 # shellcheck disable=SC2086
 cc -O2 $STRICT $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_e2e.c" -o "$BUILD_DIR/core_secure_e2e.o"
 # shellcheck disable=SC2086

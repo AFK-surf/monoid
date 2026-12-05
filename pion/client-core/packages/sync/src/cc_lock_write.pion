@@ -62,8 +62,10 @@ struct LockWrites {
   // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
   moving : Map[String, Bool]
   // in-flight `bindPerson` / `keepToPerson` dedup sets (`views/lock.ts` `binding`, `keeping`)
+  // and per-person `withBound` active refcounts (`bound_by`)
   binding : Map[String, Bool]
   keeping : Map[String, Bool]
+  bound_by : Map[String, Int]
   // the stations that did not answer a read of the locks in time, by `ws/id`, until they answer one (`answersOf`'s
   // `silentOf`): not waited on again meanwhile; the core's, as the TypeScript core keeps it, never the account's
   silent : Map[String, Bool]
@@ -106,6 +108,7 @@ fn LockWrites::new() -> LockWrites {
     moving: Map::new(),
     binding: Map::new(),
     keeping: Map::new(),
+    bound_by: Map::new(),
     silent: Map::new(),
     seen_reads: Map::new(),
     seen_of: Map::new(),
@@ -142,6 +145,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.moving.clear()
   self.binding.clear()
   self.keeping.clear()
+  self.bound_by.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting

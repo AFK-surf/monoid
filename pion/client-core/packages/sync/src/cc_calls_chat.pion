@@ -47,7 +47,10 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
   let (target_st, th) = match store::resolve_chat_now_by_thread(self.db, raw_st, raw_th) {
-    sql::SqlResult::Ok(Some(loc)) => (loc.station, match loc.thread { Some(t) => t; None => raw_th })
+    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+      Some(t) => (loc.station, t)
+      None => (raw_st, raw_th)
+    }
     _ => (raw_st, raw_th)
   }
   if !self.can_read_station(target_st) {
@@ -157,7 +160,10 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
   let (target_st, th) = match store::resolve_chat_now_by_thread(self.db, raw_st, raw_th) {
-    sql::SqlResult::Ok(Some(loc)) => (loc.station, match loc.thread { Some(t) => t; None => raw_th })
+    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+      Some(t) => (loc.station, t)
+      None => (raw_st, raw_th)
+    }
     _ => (raw_st, raw_th)
   }
   if !self.can_read_station(target_st) {
@@ -271,7 +277,10 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
   let (target_st, th) = match store::resolve_chat_now_by_thread(self.db, raw_st, raw_th) {
-    sql::SqlResult::Ok(Some(loc)) => (loc.station, match loc.thread { Some(t) => t; None => raw_th })
+    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+      Some(t) => (loc.station, t)
+      None => (raw_st, raw_th)
+    }
     _ => (raw_st, raw_th)
   }
   if !self.can_read_station(target_st) {

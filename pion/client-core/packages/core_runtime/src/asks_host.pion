@@ -127,9 +127,14 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
   })
 }
 
-/// `accounts.ts` `migrate` of one account beside the one mounted: written to `<dir>/accounts` under the coordinator, the
-/// runtime's accounts taken from what was written, the `accounts` topic told, answered `null`.
-fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, stored : views::StoredAccount) -> Unit {
+/// `accounts.ts` `migrate` of one account: written to `<dir>/accounts` under the coordinator, the runtime's accounts
+/// taken from what was written, and the `accounts` topic told. Calls `k` with `Ok(())` or `Err((code, message))`.
+fn dev_migrate_one_k(
+  sess : RuntimeSession,
+  req_login_gen : Int64,
+  stored : views::StoredAccount,
+  k : (Result[Unit, (String, String)]) -> Unit,
+) -> Unit {
   let lang = sess_lang(sess)
   sess.refresh_coord.migrate_account_cas_k(
     // (what a 401 refused, of any account, left out before the new tokens are held against what is kept, so it is
@@ -153,7 +158,11 @@ fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, store
     sync::generate_ulid(pion_core_wall_now_ms(), sess.sh.random(16)),
     fn(r : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
       match r {
-        Err(msg) => emit_call_err(id, if msg == "login_expired" { "login_expired" } else { "storage_error" }, if msg == "login_expired" { i18n::tr(lang, "core-logic.accounts.login.expired") } else { msg })
+        Err(msg) => {
+          let code = if msg == "login_expired" { "login_expired" } else { "storage_error" }
+          let text = if msg == "login_expired" { i18n::tr(lang, "core-logic.accounts.login.expired") } else { msg }
+          k(Err((code, text)))
+        }
         Ok((list, sessions)) => {
           sync_mem_accounts_from_list(sess, list, sessions)
           persist_accounts_doc(sess.db, sess.core)
@@ -174,15 +183,25 @@ fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, store
             }
           }
           emit_topic_refresh(sess, "accounts")
-          emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+          k(Ok(()))
         }
       }
-      let _ = drain_and_emit(sess)
     },
     pre_write_check=Some(fn() -> Result[Unit, String] {
       if sess.login_gen != req_login_gen { Err("login_expired") } else { Ok(()) }
     }),
   )
+}
+
+/// `accounts.ts` `migrate` of one account beside the one mounted: answered `null`.
+fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, stored : views::StoredAccount) -> Unit {
+  dev_migrate_one_k(sess, req_login_gen, stored, fn(r : Result[Unit, (String, String)]) -> Unit {
+    match r {
+      Err((code, msg)) => emit_call_err(id, code, msg)
+      Ok(_) => emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+    }
+    let _ = drain_and_emit(sess)
+  })
 }
 
 /// An account as `accounts.ts` `migrate` takes one, else none.
@@ -211,50 +230,87 @@ fn dev_account_of(item : base_codec::Json) -> Option[views::StoredAccount] {
   }
 }
 
-/// `migrate { accounts: [...] }`: migrate one or more accounts into `<dir>/accounts` (used by `client/core-ts/e2e`
-/// dev sign-in and account migration), mounting the first if none is mounted yet.
+/// `migrate { accounts: string | array | null }`: import legacy unverified accounts into `<dir>/accounts`
+/// (`client/core-ts/src/accounts.ts:342-393`). Never calls `finish_verified_auth_complete_k` (unverified RPC input);
+/// if no account is mounted yet after the batch lands, mounts the first via `switch_mounted_account_k` so Cloud
+/// verifies the token on `/v1/me`.
 fn handle_migrate_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  let lang = sess_lang(sess)
   let req_login_gen = sess.login_gen
-  let origin = match sess.cloud {
-    Some(c) => if c.origin().length() > 0 { c.origin() } else { sess.origin }
-    None => sess.origin
-  }
-  let items : Array[views::StoredAccount] = []
-  match base_codec::json_get(params, "accounts") {
-    Some(base_codec::Json::Arr(arr)) => {
-      for i in 0..<arr.length() {
-        match dev_account_of(arr[i]) {
-          Some(a) => items.push(a)
-          None => ()
-        }
+  let raw_opt = match base_codec::json_get(params, "accounts") {
+    None => {
+      emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+      return
+    }
+    Some(base_codec::Json::Null) => {
+      emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+      return
+    }
+    Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
+      Ok(j) => Some(j)
+      Err(_) => {
+        emit_call_err(id, "invalid_params", i18n::tr(lang, "core-logic.accounts.invalid_json"))
+        return
       }
     }
-    _ => ()
+    Some(j) => Some(j)
+  }
+  let arr = match raw_opt {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => {
+      emit_call_err(id, "invalid_params", i18n::tr(lang, "core-logic.accounts.not_array"))
+      return
+    }
+  }
+  let items : Array[views::StoredAccount] = []
+  for i in 0..<arr.length() {
+    match dev_account_of(arr[i]) {
+      Some(a) => items.push(a)
+      None => ()
+    }
   }
   if items.length() == 0 {
     emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
     return
   }
-  let first = items[0]
   let _ = sess.core.rt.fork_quiet_named("migrate", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if sess.core.db_account_sub.is_some() {
-      dev_migrate_k(sess, id, req_login_gen, first)
-      fk(effect::Exit::Succeeded(()))
+    migrate_batch_k(sess, id, req_login_gen, items, 0, fn() -> Unit { fk(effect::Exit::Succeeded(())) })
+  })
+}
+
+fn migrate_batch_k(
+  sess : RuntimeSession,
+  id : Int64,
+  req_login_gen : Int64,
+  items : Array[views::StoredAccount],
+  idx : Int,
+  done : () -> Unit,
+) -> Unit {
+  if idx >= items.length() {
+    if sess.core.db_account_sub.is_none() && sess.accounts.length() > 0 {
+      switch_mounted_account_k(sess, sess.accounts[0], fn(mr : Result[Unit, (String, String)]) -> Unit {
+        match mr {
+          Err((code, msg)) => emit_call_err(id, code, msg)
+          Ok(_) => emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+        }
+        let _ = drain_and_emit(sess)
+        done()
+      })
     } else {
-      finish_verified_auth_complete_k(
-        sess,
-        id,
-        req_login_gen,
-        origin,
-        first,
-        sync::generate_ulid(pion_core_wall_now_ms(), sess.sh.random(16)),
-        "",
-        fn() -> Unit {
-          let _ = drain_and_emit(sess)
-          fk(effect::Exit::Succeeded(()))
-        },
-        answer_null=true,
-      )
+      emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+      let _ = drain_and_emit(sess)
+      done()
+    }
+    return
+  }
+  dev_migrate_one_k(sess, req_login_gen, items[idx], fn(r : Result[Unit, (String, String)]) -> Unit {
+    match r {
+      Err((code, msg)) => {
+        emit_call_err(id, code, msg)
+        let _ = drain_and_emit(sess)
+        done()
+      }
+      Ok(_) => migrate_batch_k(sess, id, req_login_gen, items, idx + 1, done)
     }
   })
 }

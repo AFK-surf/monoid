@@ -130,8 +130,10 @@ fn ClientCore::apply_lock_chain_for_workspace(
 
   let c = native_lock_crypto()
   let kept_hashes : Map[String, Bool] = Map::new()
+  let prev_active_hashes : Array[String] = []
   for i in 0..<cur_kept_entries.length() {
     let h = lock_entry_hash(cur_kept_entries[i], c)
+    prev_active_hashes.push(h)
     if h.length() > 0 {
       kept_hashes.set(h, true)
     }
@@ -178,7 +180,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
             Err(msg) => return Err(msg)
           }
         }
-        return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now)
+        match verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now) {
+          Ok(v) => {
+            self.moved_by_self_soon(target_ws)
+            return Ok(v)
+          }
+          Err(e) => return Err(e)
+        }
       }
       None => {
         let msg = "no valid lock entries"
@@ -413,23 +421,38 @@ fn ClientCore::apply_lock_chain_for_workspace(
           true
         }
         // (the exact move this holding made, and the entries it put on the chain: a write of one of them stands
-        // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on)
+        // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on.
+        // `person_only` requires the previous active chain to be a strict prefix of the new active chain and
+        // every appended suffix entry to have kind `"person"`, so any fork flip rejects stale write fences.)
         let newly : Array[String] = []
-        let mut all_person = true
         for i in 0..<v.chain.hashes.length() {
           if kept_hashes.get(v.chain.hashes[i]).is_none() {
             newly.push(v.chain.hashes[i])
-            if i < v.chain.entries.length() {
-              match form::json_field(Some(v.chain.entries[i]), "kind") {
-                Some(form::Json::Str(k)) => if k != "person" { all_person = false }
-                _ => all_person = false
-              }
-            } else {
-              all_person = false
+          }
+        }
+        let mut strict_prefix = prev_active_hashes.length() > 0 && prev_active_hashes.length() < v.chain.hashes.length()
+        if strict_prefix {
+          for i in 0..<prev_active_hashes.length() {
+            if prev_active_hashes[i].length() == 0 || prev_active_hashes[i] != v.chain.hashes[i] {
+              strict_prefix = false
+              break
             }
           }
         }
-        let person_only = newly.length() > 0 && all_person && prev_safe == next_safe && prev_trusted == next_trusted
+        let mut suffix_all_person = strict_prefix
+        if suffix_all_person {
+          for i in prev_active_hashes.length()..<v.chain.hashes.length() {
+            if i < v.chain.entries.length() {
+              match form::json_field(Some(v.chain.entries[i]), "kind") {
+                Some(form::Json::Str(k)) => if k != "person" { suffix_all_person = false }
+                _ => suffix_all_person = false
+              }
+            } else {
+              suffix_all_person = false
+            }
+          }
+        }
+        let person_only = suffix_all_person && prev_safe == next_safe && prev_trusted == next_trusted
         self.lock_auth_moved(target_ws, prev_safe, next_safe, prev_trusted, next_trusted, sec_changed, newly, person_only=person_only)
       }
       self.outbox.tell(CoreEvent::LockUpdated(

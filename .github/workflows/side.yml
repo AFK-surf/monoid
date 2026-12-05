@@ -82,9 +82,6 @@ jobs:
       - uses: ./.github/actions/moonbit
       - uses: ./.github/actions/natives
         with: { harness: 'true' }
-      - if: endsWith(matrix.part, '-pion')
-        uses: ./.github/actions/pion-ui
-        with: { slot: side-pion-core, token: "${{ secrets.PION_TOKEN }}" }
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       # (the simulators' pictures as the tests took them, kept when one fails: a tap on the Duo's inner panel that opened
       # nothing for a minute could not be told from its log alone, 41636490524)
@@ -118,9 +115,6 @@ jobs:
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
         with: { harness: 'true' }
-      - if: endsWith(matrix.part, '-pion')
-        uses: ./.github/actions/pion-ui
-        with: { slot: side-pion-core, token: "${{ secrets.PION_TOKEN }}" }
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       - name: side (station-pion)
         run: sh scripts/side.sh station-pion
@@ -135,9 +129,6 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { harness: 'true' }
-      - if: endsWith(matrix.part, '-pion')
-        uses: ./.github/actions/pion-ui
-        with: { slot: side-pion-core, token: "${{ secrets.PION_TOKEN }}" }
       # (the .debs kept in the cache: fetched bare from Ubuntu's mirror they took the job past its 5 minutes, 44303560210)
       - uses: ./.github/actions/apt
         with:

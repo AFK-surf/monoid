@@ -547,7 +547,8 @@ fn StationEvents::apply_one_sse_event(
       None => return sql::SqlResult::Ok(0)
     }
     let to_opt : Option[store::MovedTo] = match base_codec::json_get(payload, "station") {
-      Some(base_codec::Json::Null) | None => None
+      Some(base_codec::Json::Null) => None
+      None => return sql::SqlResult::Ok(0)
       Some(base_codec::Json::Str(dest_id)) =>
       if dest_id.length() == 0 || dest_id.contains("/") {
         return sql::SqlResult::Ok(0)
