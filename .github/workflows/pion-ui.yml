@@ -1074,6 +1074,7 @@ jobs:
             --include-file-substr menu_node_beside \
             --include-file-substr panel_live_motion \
             --include-file-substr panel_steps_motion \
+            --include-file progress_node_wbtest_test.pion \
             --include-file-substr switch_node_wbtest \
             --chunk-size 4 --jobs 4
           echo "Phase pion/ui motion judge (60+120fps): $(( $(date +%s) - T0 ))s"
@@ -1463,13 +1464,17 @@ jobs:
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 \
+            --include-file about_test.pion \
             --include-file-substr agent_tile_test \
             --include-file-substr desk_service_test \
             --include-file-substr files_favorite_controls_test \
+            --include-file files_favorite_motion_test.pion \
             --include-file-substr files_places_test \
+            --include-file history_fixes_test.pion \
             --include-file-substr model_pop_test \
             --include-file-substr service_link_test \
             --include-file-substr service_panels_test \
+            --include-file service_test.pion \
             --include-file-substr station_add_test \
             --include-file-substr station_asks_test \
             --include-file-substr station_peek_test \
