@@ -3,7 +3,7 @@
 // quiet. Three stations here, H (the connect's, `cl`, added there), S and T, over a transport of the test's that can
 // stop a station or cut one off. The claim vectors are the Pion host's too (host_upkeep tests/contract connect_directory).
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +11,7 @@ import { PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { WorkspaceConnects, fingerprint } from "../src/connects/workspace.ts";
 import { ConnectDirectory, type ConnectClaim, claimHashOf, claimIn, compareClaims, nextClaimEpoch, sealed } from "../src/connects/directory.ts";
 import { connectEdits } from "../src/api/routes/connects.ts";
+import { ConfigFile } from "../src/ops/config.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import type { ChatSurface } from "../src/sessions/chat.ts";
 import { Rig, message } from "./hub-fakes.ts";
@@ -524,5 +525,73 @@ test("the directory and a takeover's threads come a page at a time: a claim on a
   h.restart();
   await h.connects.fence();
   assert.ok(!holds(h, "cl") && !holds(h, "c4") && holds(h, "c1"), "both let go, the others kept: " + h.rig.raw.connects.map((c: Json) => c.id).join(","));
+  await close();
+});
+
+// ── review R2 ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a takeover written through the station's own config.json: one whose write fails changes nothing in memory, starts nothing, claims nothing; asked again it goes, and a start after agrees", { skip: process.getuid?.() === 0 ? "root writes into a read-only directory" : false }, async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  h.up = false;
+  // (S's config.json a real file in a directory of its own, written as the station writes it)
+  const dir = mkdtempSync(join(tmpdir(), "cfg-"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify(s.rig.raw));
+  const file = new ConfigFile(dir);
+  let told = 0;
+  file.listen(() => void told++);
+  (s.connects as Json).d.config = file;
+  chmodSync(dir, 0o500);
+  try {
+    await assert.rejects(s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null));
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal((file.raw().connects ?? []).some((c: Json) => c?.id === `cl@${H}`), false, "not in memory");
+  assert.equal(told, 0, "no one told: no connection started");
+  assert.deepEqual([claimOf(s)?.holder, claimOf(s)?.epoch], [H, 1], "nothing claimed");
+  const done = await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  assert.equal(done.epoch, 2);
+  assert.equal(told, 1, "told once, as it was on disk");
+  const again = new ConfigFile(dir);
+  assert.equal(again.raw().connects.find((c: Json) => c?.id === `cl@${H}`)?.epoch, 2, "on disk");
+  await s.connects.filesWritten();
+  s.restart();
+  (s.connects as Json).d.config = again;
+  await s.connects.refreshDirectory();
+  assert.deepEqual([claimOf(s)?.holder, claimOf(s)?.epoch], [S, 2], "directory and config.json agree after a start");
+  await close();
+});
+
+test("H's move to S answered lost, S's on to T done: S saying it holds it not settles nothing until H has S's whole directory; then H lets it go", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    const a = await handle(ws, from, request);
+    if (request?.method === "connect.take") (h.cut.add(S).add(T), (() => { throw new Error("station unreachable"); })());
+    return a;
+  };
+  await assert.rejects(h.connects.move("cl", S, "ws"));
+  s.bus.handle = handle;
+  h.up = false;
+  await s.connects.move(`cl@${H}`, T, "ws");
+  // (S answers `connect.holds` at once, its directory not in time: neither H's asking nor S's telling)
+  let release!: () => void;
+  const until = new Promise<void>((r) => (release = r));
+  s.hold = { method: "connect.directory", until };
+  h.hold = { method: "connect.directory", until };
+  h.restart();
+  h.cut.clear();
+  await h.connects.settleMoving();
+  assert.ok(holds(h, "cl") && h.connects.isMoving("cl"), "kept stopped, its move under way: not run beside T");
+  release();
+  s.hold = undefined;
+  h.hold = undefined;
+  await quiet();
+  await h.connects.settleMoving();
+  assert.ok(!holds(h, "cl") && !h.connects.isMoving("cl"), "T's claim had: let go");
   await close();
 });

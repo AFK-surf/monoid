@@ -280,7 +280,13 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   }
   host_upkeep::connect_move(w,b,"B","w1","f1@A","C",Map::new(),Some(host_upkeep::connect_fingerprint(w,b,"f1@A")),to_t,tell,["A","B","C"])?
   debug_assert(connects_of(w,c).contains("f1@A") && !connects_of(w,b).contains("f1@A") && dir_epoch(w,c,"w1") == "f1@A C 6","T holds it a term on: " + dir_epoch(w,c,"w1"))
-  // (H back: S says it holds it not, but T's claim, heard as H exchanges directories, lets it go first)
+  // (H back: S says it holds it not; with S's directory not had whole, that settles nothing (review R2 · 2))
+  let holds_b = fn(_ : String, _ : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+    match host_upkeep::connect_holds(w,b,"B","w1","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+  }
+  let _ = host_upkeep::settle_connect_moves(w,a,"A","",holds_b,tell,fn(_ : String) -> Array[String] { ["A","B","C"] },whole=Some(fn(_ : String) -> Bool { false }))
+  debug_assert(connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 1,"not settled on a part of S's directory: kept stopped, never run beside T")
+  // (T's claim, heard as H exchanges directories whole, lets it go first)
   let (won,yields) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")),"",full)?
   debug_assert(won.length() == 1 && yields.length() == 1,"T's claim wins on H, and H yields")
   debug_assert(host_upkeep::connect_yield(w,a,"f1",yields[0].1)?,"let go")
@@ -363,6 +369,37 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_new",true),base_codec::json_null(),down) { Err(_) => (); Ok(_) => return Err("config.json unwritten: refused") }
   debug_assert(dir_epoch(w,b,"w1") == held,"the directory as it was: " + dir_epoch(w,b,"w1"))
   fs_write(w,b + "/config.json",cfg)?
+  // (review R2 · 3: 3,000 connects, a third of them removed, gone through a page of 500 at a time, in order, in well under a fence)
+  let big = b + "-big"
+  station_dir(w,big,false)?
+  match base_codec::json_parse(CONNECT) {
+    Ok(e) => {
+      let many : Array[base_codec::Json] = []
+      for n in 0..<3000 {
+        let made = host_upkeep::claim_of_entry(e,"c" + (100000 + n).to_string(),"A","w1","A",1L)
+        many.push(made)
+      }
+      let _ = host_upkeep::directory_merge(w,big,many)?
+      let gone : Array[base_codec::Json] = []
+      for n in 0..<1000 { gone.push(host_upkeep::claim_of_entry(e,"c" + (100000 + n * 3).to_string(),"A","w1","A",2L)) }
+      let _ = host_upkeep::directory_merge(w,big,gone)?
+    }
+    Err(e) => return Err(e)
+  }
+  let started = clock_monotonic_us()
+  let mut cursor = ""
+  let mut seen = 0
+  let mut pages = 0
+  let mut last = ""
+  while true {
+    let (page,next) = host_upkeep::directory_page(w,big,"w1",cursor,500)
+    for x in page { let k = jstr(jget(x,"known"),"id"); debug_assert(k > last,"in order"); last = k; seen = seen + 1 }
+    pages = pages + 1
+    if next == "" { break }
+    cursor = next
+  }
+  let took = (clock_monotonic_us() - started) / 1000L
+  debug_assert(seen == 3000 && pages == 6 && took < 1000L,"3,000 in 6 pages, in " + took.to_string() + " ms")
   // (none of the directory says a secret)
   let file = match fs_read(w,b + "/connects-directory.json") { Ok(t) => t; Err(e) => return Err(e) }
   debug_assert(!file.contains("\"sec\"") && !file.contains("appSecret"),"no secret in the directory")

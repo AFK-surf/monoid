@@ -102,13 +102,16 @@ pub fn directory_merge(w : World, data : String, claims : Array[base_codec::Json
 
 fn directory_merge_now(w : World, data : String, claims : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
   let kept = claims_kept(w,data)
+  // (each connect's place in the file by its key: one look a claim)
+  let at_of : Map[String,Int] = Map::new()
+  for i in 0..<kept.length() { at_of.set(claim_key(kept[i]),i) }
   let won : Array[base_codec::Json] = []
   for c in claims {
     let k = claim_key(c)
-    let mut at = -1
-    for i in 0..<kept.length() { if claim_key(kept[i]) == k { at = i } }
-    if at < 0 { kept.push(c); won.push(c) }
-    else if compare_claims(c,kept[at]) > 0 { kept[at] = c; won.push(c) }
+    match at_of.get(k) {
+      None => { at_of.set(k,kept.length()); kept.push(c); won.push(c) }
+      Some(at) => if compare_claims(c,kept[at]) > 0 { kept[at] = c; won.push(c) }
+    }
   }
   if won.length() > 0 { write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")? }
   Ok(won)
@@ -126,18 +129,13 @@ fn claim_cursor(c : base_codec::Json) -> String { jstr(jget(c,"known"),"origin")
 // A page of the directory of `ws` by `(origin, id)` after cursor `after` ("": from the start), `size` at most: its
 // claims, and where the next begins ("": none).
 pub fn directory_page(w : World, data : String, ws : String, after : String, size : Int) -> (Array[base_codec::Json],String) {
-  let left : Array[base_codec::Json] = []
-  for c in directory_of(w,data,ws) { if claim_cursor(c) > after { left.push(c) } }
-  // (in cursor order: the least left taken each time)
-  let taken : Array[Bool] = []
-  for _ in left { taken.push(false) }
+  // (in cursor order: one claim a connect, so its cursor is its key; sorted once, O(n log n))
+  let by : Map[String,base_codec::Json] = Map::new()
+  let keys : Array[String] = []
+  for c in directory_of(w,data,ws) { let k = claim_cursor(c); if k > after && !by.contains(k) { by.set(k,c); keys.push(k) } }
+  keys.sort()
   let all : Array[base_codec::Json] = []
-  for _ in left {
-    let mut at = -1
-    for i in 0..<left.length() { if !taken[i] && (at < 0 || claim_cursor(left[i]) < claim_cursor(left[at])) { at = i } }
-    taken[at] = true
-    all.push(left[at])
-  }
+  for k in keys { match by.get(k) { Some(c) => all.push(c); None => () } }
   let n = if size < 1 { 1 } else { size }
   if all.length() <= n { return (all,"") }
   let page : Array[base_codec::Json] = []

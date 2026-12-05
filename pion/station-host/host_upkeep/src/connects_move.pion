@@ -362,7 +362,9 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // `settleMoving`): it does, the move ends here as it would have (what of its end a stop cut short done again); it does
 // not, it never moved; not answered, kept.
 // True: one was settled (gone, or here again to run).
-pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String]) -> Bool {
+// `whole`: whether the directory of the station a move went to came whole just now (connect_directory.pion): one that
+// says it holds it not settles nothing until it did, since it may have moved it on to a third station (H→S lost, S→T).
+pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None) -> Bool {
   let mut went = false
   for m in moves_kept(w,data,peer) {
     let entry = match entry_of(w,data,m.id) { Ok(Some(e)) => e; Ok(None) => base_codec::json_obj([]); Err(_) => continue }
@@ -373,7 +375,11 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
       match handed_off(w,data,here,m,tell,others(m.ws),threads_taken) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
-    } else { done_moving(w,data,m.id); went = true }
+    } else {
+      match whole { Some(f) if !f(m.to) => continue; _ => () }
+      done_moving(w,data,m.id)
+      went = true
+    }
   }
   went
 }

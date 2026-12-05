@@ -432,8 +432,8 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
   // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
   // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
   self.refresh_directory(w,data,plane,box)
-  if only != "" { self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
-  settle_connects(w,data,plane,box,only)
+  if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
+  settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) })
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }

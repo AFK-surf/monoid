@@ -39,7 +39,8 @@ export type WorkspaceConnectsDeps = {
   data: string;
   hub: () => Hub;
   store: StoreT;
-  config: { raw(): Json; updateSoon(f: (raw: Json) => void): Promise<unknown>; listen?(f: () => void): () => void };
+  /// `updateDurable`: an edit in memory and told only once on disk (ops/config.ts), what a takeover writes by.
+  config: { raw(): Json; updateSoon(f: (raw: Json) => void): Promise<unknown>; updateDurable?(f: (raw: Json) => void): Promise<unknown>; listen?(f: () => void): () => void };
   /// This station's id, and its home workspace.
   here: () => string;
   home: () => string | null;
@@ -121,7 +122,8 @@ export class WorkspaceConnects {
   /// Each station's version of this one's directory it was last told whole (`#exchange`): heard from again after a
   /// change, it is told again.
   readonly #told = new Map<string, number>();
-  readonly #exchanging = new Set<string>();
+  /// Each station's exchange under way: one asked again meanwhile waits for it (whether it went whole).
+  readonly #exchanging = new Map<string, Promise<boolean>>();
   /// The ids of config.json's connects as the directory was last brought in line with it (null: not yet): one not there
   /// then is one added since (`#refresh`).
   #localIds: Set<string> | null = null;
@@ -206,7 +208,7 @@ export class WorkspaceConnects {
     d.bus.heard?.((peer) => {
       if (this.moving.size > 0) void this.settleMoving(peer);
       // (one not told this station's directory as it stands now: the two exchanged, what either missed meanwhile merged)
-      if (this.#told.get(peer) !== this.directory.version && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) void this.#exchange(peer).catch(() => {});
+      if (this.#told.get(peer) !== this.directory.version && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) void this.#exchange(peer).catch(() => false);
     });
     // Claims another station made or took (connects/directory.ts): merged, and one that takes a connect of this
     // station's from it yielded to.
@@ -622,7 +624,12 @@ export class WorkspaceConnects {
         } else {
           // (not there: unless the directory says a third station holds it since (it was taken, and moved on from there,
           // its answer here lost), in which case it was let go here; else it never moved)
-          await this.#bounded(this.#exchange(m.to), this.d.probeMs ?? PROBE_MS);
+          // (only once the whole directory came: a part of it, or none in time, may lack the claim that says so)
+          const whole = await this.#bounded(this.#exchange(m.to), this.d.probeMs ?? PROBE_MS);
+          if (whole?.ok !== true) {
+            log.info("connects", "a connect's move under way not settled yet: the directory of the station it went to not had whole", { connect: m.id, to: m.to });
+            continue;
+          }
           if (!this.moving.has(m.id)) continue;
           this.handing.delete(m.id);
           await this.doneMoving(m.id);
@@ -1360,35 +1367,43 @@ export class WorkspaceConnects {
   }
 
   /// This station's directory of each workspace it shares with `peer` exchanged with it: both merged.
-  async #exchange(peer: string): Promise<void> {
-    if (this.#exchanging.has(peer)) return;
-    this.#exchanging.add(peer);
+  async #exchange(peer: string): Promise<boolean> {
+    const under = this.#exchanging.get(peer);
+    if (under !== undefined) return under;
+    const work = this.#exchangeNow(peer);
+    this.#exchanging.set(peer, work);
     try {
-      let whole = true;
-      const v = this.directory.version;
-      for (const ws of this.#workspaces()) {
-        if (!this.#full(ws, peer)) continue;
-        // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
-        let mine = "";
-        let theirs: string | null = null;
-        let pages = 0;
-        for (;;) {
-          const page = this.#page(ws, mine);
-          const a = await this.d.bus.ask(peer, { method: DIRECTORY, workspace: ws, claims: page.claims, ...(theirs !== null ? { after: theirs } : {}) });
-          await this.#mergeFrom(ws, a?.claims);
-          theirs = typeof a?.nextCursor === "string" ? a.nextCursor : PAST_ALL;
-          mine = page.nextCursor ?? PAST_ALL;
-          if (mine === PAST_ALL && theirs === PAST_ALL) break;
-          if (++pages >= PAGES_MOST) {
-            whole = false;
-            break;
-          }
+      return await work;
+    } finally {
+      if (this.#exchanging.get(peer) === work) this.#exchanging.delete(peer);
+    }
+  }
+
+  /// Whether every page went both ways with every workspace shared with `peer` (false: one failed, or too many).
+  async #exchangeNow(peer: string): Promise<boolean> {
+    let whole = true;
+    const v = this.directory.version;
+    for (const ws of this.#workspaces()) {
+      if (!this.#full(ws, peer)) continue;
+      // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
+      let mine = "";
+      let theirs: string | null = null;
+      let pages = 0;
+      for (;;) {
+        const page = this.#page(ws, mine);
+        const a = await this.d.bus.ask(peer, { method: DIRECTORY, workspace: ws, claims: page.claims, ...(theirs !== null ? { after: theirs } : {}) });
+        await this.#mergeFrom(ws, a?.claims);
+        theirs = typeof a?.nextCursor === "string" ? a.nextCursor : PAST_ALL;
+        mine = page.nextCursor ?? PAST_ALL;
+        if (mine === PAST_ALL && theirs === PAST_ALL) break;
+        if (++pages >= PAGES_MOST) {
+          whole = false;
+          break;
         }
       }
-      if (whole && this.directory.version === v) this.#told.set(peer, v);
-    } finally {
-      this.#exchanging.delete(peer);
     }
+    if (whole && this.directory.version === v) this.#told.set(peer, v);
+    return whole;
   }
 
   /// Before this station connects its connects as it starts (agents.ts): the directory brought in line with config.json,
@@ -1556,11 +1571,13 @@ export class WorkspaceConnects {
       const claim = claimOfEntry(entry, known, ws, here, epoch, print);
       // (its entry first, in its term: one that is not written leaves the directory as it was, to be asked again; one
       // written and then cut short is claimed again from it as the station starts)
-      await this.d.config.updateSoon((raw) => {
+      const put = (raw: Json) => {
         const connects = Array.isArray(raw.connects) ? raw.connects : (raw.connects = []);
         if (connects.some((c: Json) => c?.id === local)) throw new Refused(409, "that connect runs on this station already");
         connects.push(entry);
-      });
+      };
+      // (on disk before anything hears of it: a write that fails starts no connection and claims nothing)
+      await (this.d.config.updateDurable !== undefined ? this.d.config.updateDurable(put) : this.d.config.updateSoon(put));
       this.#localIds?.add(local);
       this.directory.merge([claim]);
       await this.directory.written();

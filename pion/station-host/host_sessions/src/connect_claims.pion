@@ -143,7 +143,8 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
 }
 
 // This station's directory of each workspace it shares with `peer` exchanged with it, `ms` at most each: both merged.
-fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Unit {
+// True: every page went both ways with every workspace shared with `peer`.
+fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
   let (_,home) = here_of(plane)
   let v = self.dir_version()
   let mut whole = true
@@ -173,6 +174,7 @@ fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, p
     }
   }
   if whole && self.dir_version() == v { self.set("told:" + peer,base_codec::json_int64(v)) }
+  whole
 }
 
 // Before this station connects its connects as it starts (actor.pion): the directory brought in line with config.json,
@@ -186,7 +188,7 @@ pub fn MoveHandle::fence(self : MoveHandle, w : World, s : Scope, data : String,
   for ws in host_upkeep::directory_workspaces(w,data,home) { for p in full_stations_in(plane,ws) { if p != here && !peers.contains(p) { peers.push(p) } } }
   if peers.length() == 0 { return }
   let done : Channel[Bool] = Channel::new(peers.length())
-  for p in peers { spawn(s,fn() -> Unit { self.exchange_directory(w,data,plane,box,p,FENCE_MS); let _ = done.send(true) }) }
+  for p in peers { spawn(s,fn() -> Unit { let _ = self.exchange_directory(w,data,plane,box,p,FENCE_MS); let _ = done.send(true) }) }
   for _ in peers { match done.recv_timeout(FENCE_MS + 500L) { Ok(Some(_)) => (); _ => break } }
 }
 
