@@ -74,7 +74,7 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_TEST_LOAD_SAMPLE_MS: "200", ...env }),
+    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", ...env }),
   });
   children.push(child);
   mcp.close();
@@ -706,7 +706,7 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
   writeFileSync(join(data, "agent", "skills", "demo", "more.md"), "more words\n");
   const fake = fresh("ssh");
   fakeSsh(fake);
-  const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1", PATH: `${fake}:${noNode().PATH}` });
+  const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1", STILLFAIL_TEST_LOAD_SAMPLE_MS: "200", PATH: `${fake}:${noNode().PATH}` });
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
