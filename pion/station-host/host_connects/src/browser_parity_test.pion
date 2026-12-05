@@ -1,4 +1,3 @@
-import "browser_proto"
 import "host_runtime"
 
 test "browser.test.ts: normalize_browser_url, extract_first_http_url, address_or_search, and site_of_browser_url" {
@@ -70,24 +69,30 @@ test "browser.test.ts: normalize_browser_url, extract_first_http_url, address_or
   debug_assert(address_or_search("   ") == None, "address_or_search blank -> None")
 }
 
-test "browser.test.ts: BrowserManager chat dir hash, engine defaults, and sign_in state lifecycle" {
+test "browser.test.ts: BrowserManager chat dir hash, running tabs, and valid_signin_site" {
   let tok = host_runtime::CancelToken::new()
-  let dir = browser_chat_dir_name("chat:c-demo")
-  debug_assert(dir.length() == 24, "sha256 prefix is 24 hex chars")
-  debug_assert(browser_chat_dir_path("/tmp/sf", "chat:c-demo") == "/tmp/sf/browser/farview/" + dir, "chat dir path")
+  // Fixed SHA-256("chat:c-demo")[:24] = "11aebc84c2a03a702d2b9a52" (never derived from the function under test).
+  let expected_dir = "11aebc84c2a03a702d2b9a52"
+  debug_assert(browser_chat_dir_name("chat:c-demo") == expected_dir, "sha256 prefix matches known vector")
+  debug_assert(
+    browser_chat_dir_path("/tmp/sf", "chat:c-demo") == "/tmp/sf/browser/farview/11aebc84c2a03a702d2b9a52",
+    "chat dir path matches fixed expected vector",
+  )
 
-  // Without farview_bin, default engine is Chrome; with farview_bin, default is Farview.
-  let mgr_chrome = BrowserManager::new("/tmp/sf-br-none", "", None, stop=tok)
-  debug_assert(
-    mgr_chrome.engine_for("chat:c-1").to_json() == browser_proto::BrowserEngine::Chrome.to_json(),
-    "default chrome without farview",
-  )
   let mgr_fv = BrowserManager::new("/tmp/sf-br-fv", "/usr/bin/farview", None, stop=tok)
-  debug_assert(
-    mgr_fv.engine_for("chat:c-1").to_json() == browser_proto::BrowserEngine::Farview.to_json(),
-    "default farview when configured",
-  )
   debug_assert(mgr_fv.tabs_info("chat:c-1").length() == 0, "empty tabs_info for fresh session")
+  debug_assert(mgr_fv.running().length() == 0, "empty running list for fresh manager")
+  debug_assert(valid_signin_site("github.com") && valid_signin_site("mail.proton.me"), "valid sign-in sites")
+  debug_assert(
+    !valid_signin_site("") &&
+    !valid_signin_site("localhost") &&
+    !valid_signin_site(".example.com") &&
+    !valid_signin_site("example.com.") &&
+    !valid_signin_site("https://github.com") &&
+    !valid_signin_site("github.com/login") &&
+    !valid_signin_site("bad site.com"),
+    "invalid sign-in sites rejected",
+  )
 }
 
 test "browser.test.ts: ScreenViews exclusive control, take-over holdout, watch downgrade, and agent view protection" {

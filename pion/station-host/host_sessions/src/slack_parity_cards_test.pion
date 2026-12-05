@@ -2,50 +2,53 @@ import "base_codec"
 import "host_upkeep"
 import "station_ops"
 
-test "slack-markdown & slack.test.ts: questionBlocks and answeredBlocks preserve nested ordered lists and answer parsing" {
+fn sc_want(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic("parse expected: " + e.to_string())
+  }
+}
+
+test "slack-markdown & slack.test.ts: questionBlocks and answeredBlocks preserve nested ordered lists from raw markdown and blocks" {
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
   let md = "结论：\n\n1. 第一项\n   - 细则\n\n2. 第二项\n   - 细则"
-  let card = match base_codec::json_parse("{\"type\":\"options\",\"options\":[{\"label\":\"确认\",\"recommended\":true}]}") {
-    Ok(j) => j
-    Err(_) => panic("parse card")
-  }
+  let want_b0 = sc_want("{\"type\":\"markdown\",\"text\":\"结论：\"}")
+  let want_b1 = sc_want(
+    "{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"第一项\"}]}]},{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"细则\"}]}]},{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"第二项\"}]}],\"offset\":1},{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"细则\"}]}]}]}",
+  )
+
+  let card = sc_want("{\"type\":\"options\",\"options\":[{\"label\":\"确认\",\"recommended\":true}]}")
   debug_assert(slack_asks(card), "options card is askable")
   let q = slack_question_blocks(md, card, words)
   debug_assert(q.length() == 3, "questionBlocks has 3 blocks")
-  debug_assert(sfield(q[0], "type") == "markdown", "q[0] markdown")
-  debug_assert(sfield(q[1], "type") == "rich_text", "q[1] rich_text")
+  debug_assert(base_codec::json_eq(q[0], want_b0), "q[0] exact markdown")
+  debug_assert(base_codec::json_eq(q[1], want_b1), "q[1] exact rich_text: got=" + base_codec::json_stringify(q[1]))
   debug_assert(sfield(q[2], "type") == "actions", "q[2] actions")
-  match base_codec::json_get(q[1], "elements") {
-    Some(Arr(els)) => match base_codec::json_get(els[2], "offset") {
-      Some(Num(n, _)) => debug_assert(n.to_int() == 1, "q[1].elements[2].offset == 1")
-      _ => panic("missing offset")
-    }
-    _ => panic("missing rich_text elements")
-  }
 
-  let payload = base_codec::json_obj([
+  // 1) Raw markdown fallback path (message.text with no message.blocks): exercises slack_markdown_of directly.
+  let raw_payload = base_codec::json_obj([
+    ("message", base_codec::json_obj([("text", base_codec::json_str(md))])),
+  ])
+  let a_raw = slack_answered_blocks(raw_payload, "Lin", "确认", words)
+  debug_assert(a_raw.length() == 3, "answeredBlocks(raw text) has 3 blocks")
+  debug_assert(base_codec::json_eq(a_raw[0], want_b0), "a_raw[0] exact markdown")
+  debug_assert(base_codec::json_eq(a_raw[1], want_b1), "a_raw[1] exact rich_text with offset=1")
+  debug_assert(sfield(a_raw[2], "type") == "context", "a_raw[2] context")
+
+  // 2) Pre-formatted message.blocks path strips actions and appends context.
+  let blocks_payload = base_codec::json_obj([
     ("message", base_codec::json_obj([("blocks", base_codec::json_arr(q))])),
   ])
-  let a = slack_answered_blocks(payload, "Lin", "确认", words)
-  debug_assert(a.length() == 3, "answeredBlocks has 3 blocks")
-  debug_assert(sfield(a[0], "type") == "markdown", "a[0] markdown")
-  debug_assert(sfield(a[1], "type") == "rich_text", "a[1] rich_text")
-  debug_assert(sfield(a[2], "type") == "context", "a[2] context")
-  match base_codec::json_get(a[1], "elements") {
-    Some(Arr(els)) => match base_codec::json_get(els[2], "offset") {
-      Some(Num(n, _)) => debug_assert(n.to_int() == 1, "a[1].elements[2].offset == 1")
-      _ => panic("missing offset")
-    }
-    _ => panic("missing answered rich_text elements")
-  }
+  let a_blk = slack_answered_blocks(blocks_payload, "Lin", "确认", words)
+  debug_assert(a_blk.length() == 3, "answeredBlocks(blocks) has 3 blocks")
+  debug_assert(base_codec::json_eq(a_blk[0], want_b0), "a_blk[0] exact markdown")
+  debug_assert(base_codec::json_eq(a_blk[1], want_b1), "a_blk[1] exact rich_text")
+  debug_assert(sfield(a_blk[2], "type") == "context", "a_blk[2] context")
 
   // slack_answer_of extracts chosen option label from action value & state.
-  let press = match base_codec::json_parse(
+  let press = sc_want(
     "{\"actions\":[{\"action_id\":\"sf_answer\",\"action_ts\":\"1700.1\",\"value\":\"{\\\"l\\\":[\\\"先不改\\\",\\\"按今天累计\\\"]}\"}],\"state\":{\"values\":{\"b1\":{\"sf_pick\":{\"selected_option\":{\"value\":\"1\",\"text\":{\"text\":\"按今天累计\"}}}}}},\"channel\":{\"id\":\"C1\"},\"message\":{\"ts\":\"1700.0\",\"thread_ts\":\"1699.0\"},\"user\":{\"id\":\"U1\"}}",
-  ) {
-    Ok(j) => j
-    Err(_) => panic("parse press")
-  }
+  )
   debug_assert(slack_answer_of(press) == Some(("按今天累计", false)), "slack_answer_of resolves option label")
   debug_assert(slack_press_place(press) == ("C1", "1700.0", "1699.0", "U1"), "slack_press_place")
   debug_assert(slack_press_ts(press) == "1700.1", "slack_press_ts")

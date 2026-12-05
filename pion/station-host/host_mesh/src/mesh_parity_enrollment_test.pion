@@ -89,7 +89,10 @@ test "mesh-enrollment: failed registration rolls back consumption, revocation su
     Ok(_) => ()
     Err(e) => panic(e.message)
   }
-  debug_assert(relay_token_redeem(db, issuer, sid, token, node, 1000L).is_err(), "trigger aborts redeem")
+  match relay_token_redeem(db, issuer, sid, token, node, 1000L) {
+    Err(e) => debug_assert(e.contains("storage failure"), "trigger abort must surface 'storage failure', got: " + e)
+    Ok(_) => panic("trigger must abort redeem")
+  }
   match db.exec("DROP TRIGGER reject_mesh_relay") {
     Ok(_) => ()
     Err(e) => panic(e.message)
@@ -128,7 +131,10 @@ test "mesh-enrollment: failed registration rolls back consumption, revocation su
   for i in 0..<32 {
     debug_assert(relay_token_issue(db, issuer, sid2, "r", "lin@example.com", 1000L, mpe_secret(30 + i)).is_ok(), "issue #" + i.to_string())
   }
-  debug_assert(relay_token_issue(db, issuer, sid2, "r", "lin@example.com", 1000L, mpe_secret(99)).is_err(), "33rd pending token refused")
+  match relay_token_issue(db, issuer, sid2, "r", "lin@example.com", 1000L, mpe_secret(99)) {
+    Err(e) => debug_assert(e.contains("too many"), "33rd pending token must say 'too many', got: " + e)
+    Ok(_) => panic("33rd pending token must be refused")
+  }
   debug_assert(relay_token_issue(db, issuer, sid2, "r", "lin@example.com", 1000L + 86400000L, mpe_secret(100)).is_ok(), "expired tokens pruned")
   debug_assert(mpe_count(db, "SELECT COUNT(*) AS n FROM mesh_relay_tokens WHERE scope = ?1", [base_codec::json_str(sid2)]) == 1L, "1 token remains")
   db.close()

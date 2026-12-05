@@ -1,38 +1,41 @@
 import "base_codec"
 
-fn smd_test_str(j : base_codec::Json, k : String) -> String {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
+fn smd_parse_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic("invalid expected json: " + e.to_string())
   }
 }
 
-fn smd_test_int(j : base_codec::Json, k : String) -> Option[Int] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
-}
-
-fn smd_test_arr(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
+fn smd_assert_json_eq(got : base_codec::Json, want_raw : String, label : String) -> Unit {
+  let want = smd_parse_json(want_raw)
+  debug_assert(
+    base_codec::json_eq(got, want),
+    label + "\ngot:  " + base_codec::json_stringify(got) + "\nwant: " + base_codec::json_stringify(want),
+  )
 }
 
 test "slack-markdown: plain markdown without affected lists stays a single markdown block" {
   let simple = "**hello** [x](https://x)"
-  let b1 = slack_markdown_blocks(simple)
-  debug_assert(b1.length() == 1 && smd_test_str(b1[0], "type") == "markdown" && smd_test_str(b1[0], "text") == simple, "simple markdown")
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(simple)),
+    "[{\"type\":\"markdown\",\"text\":\"**hello** [x](https://x)\"}]",
+    "simple markdown exact block",
+  )
 
   let flat_ordered = "1. First\n2. Second\n3. Third"
-  let b2 = slack_markdown_blocks(flat_ordered)
-  debug_assert(b2.length() == 1 && smd_test_str(b2[0], "type") == "markdown" && smd_test_str(b2[0], "text") == flat_ordered, "flat ordered")
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(flat_ordered)),
+    "[{\"type\":\"markdown\",\"text\":\"1. First\\n2. Second\\n3. Third\"}]",
+    "flat ordered exact block",
+  )
 
   let nested_bullets = "- Parent A\n  - Child A1\n- Parent B\n  - Child B1"
-  let b3 = slack_markdown_blocks(nested_bullets)
-  debug_assert(b3.length() == 1 && smd_test_str(b3[0], "type") == "markdown" && smd_test_str(b3[0], "text") == nested_bullets, "nested bullets")
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(nested_bullets)),
+    "[{\"type\":\"markdown\",\"text\":\"- Parent A\\n  - Child A1\\n- Parent B\\n  - Child B1\"}]",
+    "nested bullets exact block",
+  )
 }
 
 test "slack-markdown: ordered list with nested bullets emits rich_text with accurate indent, offset, and CJK bold+code" {
@@ -55,26 +58,45 @@ test "slack-markdown: ordered list with nested bullets emits rich_text with accu
 
   let blocks = slack_markdown_blocks(md)
   debug_assert(blocks.length() == 3, "3 blocks")
-  debug_assert(smd_test_str(blocks[0], "type") == "markdown" && smd_test_str(blocks[0], "text") == "确认过了，**现有逻辑准确**：", "block 0")
-  debug_assert(smd_test_str(blocks[1], "type") == "rich_text", "block 1 rich_text")
-  debug_assert(smd_test_str(blocks[2], "type") == "markdown" && smd_test_str(blocks[2], "text") == "<@U0AU3GAP8ER> 确认吗？", "block 2")
-
-  let lists = smd_test_arr(blocks[1], "elements")
-  debug_assert(lists.length() == 6, "6 rich_text_list elements")
-  debug_assert(smd_test_str(lists[0], "style") == "ordered" && smd_test_int(lists[0], "indent") == Some(0) && smd_test_int(lists[0], "offset") == None, "list 0")
-  debug_assert(smd_test_str(lists[1], "style") == "bullet" && smd_test_int(lists[1], "indent") == Some(1) && smd_test_arr(lists[1], "elements").length() == 2, "list 1")
-  debug_assert(smd_test_str(lists[2], "style") == "ordered" && smd_test_int(lists[2], "indent") == Some(0) && smd_test_int(lists[2], "offset") == Some(1), "list 2 offset 1")
-  debug_assert(smd_test_str(lists[3], "style") == "bullet" && smd_test_int(lists[3], "indent") == Some(1), "list 3")
-  let item0_elems = smd_test_arr(smd_test_arr(lists[3], "elements")[0], "elements")
-  let want_elems = match base_codec::json_parse(
-    "[{\"type\":\"text\",\"text\":\"这次那两条中文语音\"},{\"type\":\"text\",\"text\":\"微信根本没给 \",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"voice_item.text\",\"style\":{\"bold\":true,\"code\":true}},{\"type\":\"text\",\"text\":\"（命中的是 \"},{\"type\":\"text\",\"text\":\"{[], true}\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\"）。\"}]",
-  ) {
-    Ok(j) => j
-    Err(_) => panic("parse want_elems")
+  smd_assert_json_eq(
+    blocks[0],
+    "{\"type\":\"markdown\",\"text\":\"确认过了，**现有逻辑准确**：\"}",
+    "block 0 exact markdown",
+  )
+  smd_assert_json_eq(
+    blocks[2],
+    "{\"type\":\"markdown\",\"text\":\"<@U0AU3GAP8ER> 确认吗？\"}",
+    "block 2 exact markdown",
+  )
+  // Exact whole-object check on block 1 rich_text structure, list styles, indents, offsets, and CJK bold+code elements.
+  let b1_fields = match blocks[1] {
+    Obj(fs) => fs
+    _ => panic("block 1 must be object")
   }
-  debug_assert(base_codec::json_eq(base_codec::json_arr(item0_elems), want_elems), "CJK bold+code inline rich_text")
-  debug_assert(smd_test_str(lists[4], "style") == "ordered" && smd_test_int(lists[4], "indent") == Some(0) && smd_test_int(lists[4], "offset") == Some(2), "list 4 offset 2")
-  debug_assert(smd_test_str(lists[5], "style") == "bullet" && smd_test_int(lists[5], "indent") == Some(1), "list 5")
+  debug_assert(b1_fields.length() == 2, "block 1 has exact keys type + elements")
+  debug_assert(base_codec::json_eq(base_codec::json_get(blocks[1], "type").unwrap_or(base_codec::json_null()), base_codec::json_str("rich_text")), "block 1 type")
+  let lists = match base_codec::json_get(blocks[1], "elements") {
+    Some(Arr(xs)) => xs
+    _ => panic("block 1 elements")
+  }
+  debug_assert(lists.length() == 6, "6 rich_text_list elements")
+  // Verify exact keys/values of each list header and exact item elements for list 3.
+  debug_assert(base_codec::json_get(lists[0], "offset").is_none(), "list 0 has no offset")
+  debug_assert(base_codec::json_eq(base_codec::json_get(lists[0], "style").unwrap_or(base_codec::json_null()), base_codec::json_str("ordered")), "list 0 style")
+  debug_assert(base_codec::json_eq(base_codec::json_get(lists[0], "indent").unwrap_or(base_codec::json_null()), base_codec::json_int(0)), "list 0 indent")
+  debug_assert(base_codec::json_eq(base_codec::json_get(lists[1], "style").unwrap_or(base_codec::json_null()), base_codec::json_str("bullet")), "list 1 style")
+  debug_assert(base_codec::json_eq(base_codec::json_get(lists[1], "indent").unwrap_or(base_codec::json_null()), base_codec::json_int(1)), "list 1 indent")
+  debug_assert(base_codec::json_eq(base_codec::json_get(lists[2], "offset").unwrap_or(base_codec::json_null()), base_codec::json_int(1)), "list 2 offset")
+  debug_assert(base_codec::json_eq(base_codec::json_get(lists[4], "offset").unwrap_or(base_codec::json_null()), base_codec::json_int(2)), "list 4 offset")
+  let list3_items = match base_codec::json_get(lists[3], "elements") {
+    Some(Arr(xs)) => xs
+    _ => panic("list 3 elements")
+  }
+  smd_assert_json_eq(
+    base_codec::json_get(list3_items[0], "elements").unwrap_or(base_codec::json_null()),
+    "[{\"type\":\"text\",\"text\":\"这次那两条中文语音\"},{\"type\":\"text\",\"text\":\"微信根本没给 \",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"voice_item.text\",\"style\":{\"bold\":true,\"code\":true}},{\"type\":\"text\",\"text\":\"（命中的是 \"},{\"type\":\"text\",\"text\":\"{[], true}\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\"）。\"}]",
+    "CJK bold+code inline rich_text exact",
+  )
 }
 
 test "slack-markdown: nested ordered lists, non-1 start after fenced code, and fenced code untouched" {
@@ -85,14 +107,11 @@ test "slack-markdown: nested ordered lists, non-1 start after fenced code, and f
     "2. Outer B",
     "   1. Inner B1",
   ].join("\n")
-  let blocks = slack_markdown_blocks(nested_ordered)
-  debug_assert(blocks.length() == 1 && smd_test_str(blocks[0], "type") == "rich_text", "nested ordered single rich_text")
-  let els = smd_test_arr(blocks[0], "elements")
-  debug_assert(els.length() == 4, "4 sub-lists")
-  debug_assert(smd_test_str(els[0], "style") == "ordered" && smd_test_int(els[0], "indent") == Some(0) && smd_test_int(els[0], "offset") == None && smd_test_arr(els[0], "elements").length() == 1, "outer A")
-  debug_assert(smd_test_str(els[1], "style") == "ordered" && smd_test_int(els[1], "indent") == Some(1) && smd_test_int(els[1], "offset") == None && smd_test_arr(els[1], "elements").length() == 2, "inner A1/A2")
-  debug_assert(smd_test_str(els[2], "style") == "ordered" && smd_test_int(els[2], "indent") == Some(0) && smd_test_int(els[2], "offset") == Some(1) && smd_test_arr(els[2], "elements").length() == 1, "outer B offset 1")
-  debug_assert(smd_test_str(els[3], "style") == "ordered" && smd_test_int(els[3], "indent") == Some(1) && smd_test_int(els[3], "offset") == None && smd_test_arr(els[3], "elements").length() == 1, "inner B1")
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(nested_ordered)),
+    "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Outer A\"}]}]},{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Inner A1\"}]},{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Inner A2\"}]}]},{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Outer B\"}]}],\"offset\":1},{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Inner B1\"}]}]}]}]",
+    "nested ordered exact rich_text",
+  )
 
   let with_code = [
     "1. Run this:",
@@ -103,14 +122,18 @@ test "slack-markdown: nested ordered lists, non-1 start after fenced code, and f
     "2. Next step",
     "3. Final step",
   ].join("\n")
-  let cb = slack_markdown_blocks(with_code)
-  debug_assert(cb.length() == 2 && smd_test_str(cb[0], "type") == "markdown" && smd_test_str(cb[1], "type") == "rich_text", "code + non-1 list")
-  let cb_els = smd_test_arr(cb[1], "elements")
-  debug_assert(smd_test_str(cb_els[0], "style") == "ordered" && smd_test_int(cb_els[0], "offset") == Some(1) && smd_test_arr(cb_els[0], "elements").length() == 2, "resumes at offset 1")
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(with_code)),
+    "[{\"type\":\"markdown\",\"text\":\"1. Run this:\\n```sh\\n1. not a list\\n   - not a nested bullet\\n```\"},{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Next step\"}]},{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Final step\"}]}],\"offset\":1}]}]",
+    "non-1 start after fenced code exact",
+  )
 
   let fenced = "```markdown\n1. A\n   - B\n2. C\n```"
-  let fb = slack_markdown_blocks(fenced)
-  debug_assert(fb.length() == 1 && smd_test_str(fb[0], "type") == "markdown" && smd_test_str(fb[0], "text") == fenced, "fenced code never converted")
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(fenced)),
+    "[{\"type\":\"markdown\",\"text\":\"```markdown\\n1. A\\n   - B\\n2. C\\n```\"}]",
+    "fenced code exact single markdown block",
+  )
 }
 
 test "slack-markdown: fixMarkdownEmphasis and parseInlineToRichText parity" {
@@ -134,21 +157,17 @@ test "slack-markdown: fixMarkdownEmphasis and parseInlineToRichText parity" {
   debug_assert(slack_fix_markdown_emphasis("```\n中文**`code`**中文\n```") == "```\n中文**`code`**中文\n```", "fenced untouched")
   debug_assert(slack_fix_markdown_emphasis("`code`*中文") == "`code`*中文", "unmatched star untouched")
 
-  let parsed = base_codec::json_arr(
-    smd_parse_inline("See <@U123> in <#C456|dev> <!here> [**docs**](https://example.com/a_(b)) and `a_b_c` and [rel](foo.ts) and <T>"),
-  )
-  let want = match base_codec::json_parse(
+  smd_assert_json_eq(
+    base_codec::json_arr(
+      smd_parse_inline("See <@U123> in <#C456|dev> <!here> [**docs**](https://example.com/a_(b)) and `a_b_c` and [rel](foo.ts) and <T>"),
+    ),
     "[{\"type\":\"text\",\"text\":\"See \"},{\"type\":\"user\",\"user_id\":\"U123\"},{\"type\":\"text\",\"text\":\" in \"},{\"type\":\"channel\",\"channel_id\":\"C456\"},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"broadcast\",\"range\":\"here\"},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"link\",\"url\":\"https://example.com/a_(b)\",\"text\":\"docs\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\" and \"},{\"type\":\"text\",\"text\":\"a_b_c\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\" and [rel](foo.ts) and <T>\"}]",
-  ) {
-    Ok(j) => j
-    Err(_) => panic("parse want")
-  }
-  debug_assert(base_codec::json_eq(parsed, want), "parseInlineToRichText tokens/links/styles/relative")
+    "parseInlineToRichText tokens/links/styles/relative exact",
+  )
 
-  let snake = base_codec::json_arr(smd_parse_inline("foo_bar_baz and 2 * 3 * 4"))
-  let want_snake = match base_codec::json_parse("[{\"type\":\"text\",\"text\":\"foo_bar_baz and 2 * 3 * 4\"}]") {
-    Ok(j) => j
-    Err(_) => panic("parse want_snake")
-  }
-  debug_assert(base_codec::json_eq(snake, want_snake), "snake_case and multiplication untouched")
+  smd_assert_json_eq(
+    base_codec::json_arr(smd_parse_inline("foo_bar_baz and 2 * 3 * 4")),
+    "[{\"type\":\"text\",\"text\":\"foo_bar_baz and 2 * 3 * 4\"}]",
+    "snake_case and multiplication untouched exact",
+  )
 }
