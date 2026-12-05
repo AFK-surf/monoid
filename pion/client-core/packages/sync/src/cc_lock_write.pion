@@ -76,8 +76,12 @@ struct LockWrites {
   // more after) and the tries done, by what they were of (`ownTried`)
   owning : Map[String, Bool]
   own_tried : Map[String, Bool]
-  // whether what is pending in each workspace's lock is being brought to its stations now (`deliver`), and asked again meanwhile
-  delivering : Map[String, (Bool, Bool)]
+  // whether what is pending in each workspace's lock is being brought to its stations now (`deliver`), by run token, and asked again meanwhile
+  delivering : Map[String, (Int64, Bool)]
+  mut deliver_seq : Int64
+  // sibling signed-in accounts' validated pinned personal locks (`keptAs(sub)`), keyed by `sub`
+  other_person_locks : Map[String, Array[base_codec::Json]]
+  other_person_standing : Map[String, String]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -114,6 +118,9 @@ fn LockWrites::new() -> LockWrites {
     owning: Map::new(),
     own_tried: Map::new(),
     delivering: Map::new(),
+    deliver_seq: 0L,
+    other_person_locks: Map::new(),
+    other_person_standing: Map::new(),
   }
 }
 
@@ -146,6 +153,8 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.said_again.clear()
   self.moving.clear()
   self.delivering.clear()
+  self.other_person_locks.clear()
+  self.other_person_standing.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting

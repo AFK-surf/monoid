@@ -3,7 +3,7 @@ import "i18n"
 import "sql"
 import "store"
 
-let HANDOVER_WAITED_LINES : Int = 8
+let HANDOVER_WAITED_LINES : Int = 6
 
 /// The handover page's cached answer. The write still checks its full plan in the lock's turn.
 struct HandOverViewMemo {
@@ -132,6 +132,26 @@ fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String,
   base_codec::json_obj(fs)
 }
 
+fn ClientCore::hand_over_waited_lines(self : ClientCore, ws : String, ids : Array[String]) -> Array[base_codec::Json] {
+  let lines : Array[base_codec::Json] = []
+  for id in ids {
+    let text = i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", self.lock_station_name(ws, id))])
+    lines.push(self.upgrade_station_line(ws, id, text))
+  }
+  if lines.length() <= HANDOVER_WAITED_LINES {
+    return lines
+  }
+  let shown : Array[base_codec::Json] = []
+  for i in 0..<HANDOVER_WAITED_LINES {
+    shown.push(lines[i])
+  }
+  shown.push(base_codec::json_obj([
+    ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.more", [("n", (lines.length() - HANDOVER_WAITED_LINES).to_string())]))),
+    ("of", base_codec::json_str("more")),
+  ]))
+  shown
+}
+
 /// `upgradeOf`: the `lock` topic's `upgrade` field where this owner's device waits on stations before handing over.
 fn ClientCore::upgrade_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
   let ws_now = if ws.length() == 0 { self.workspace } else { ws }
@@ -139,33 +159,20 @@ fn ClientCore::upgrade_in_lock_view(self : ClientCore, ws : String, v : base_cod
     Some(s) => s
     None => return v
   }
-  let ids = match base_codec::json_get(state, "stations") {
+  let ids_raw = match base_codec::json_get(state, "stations") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return v
   }
-  let lines : Array[base_codec::Json] = []
-  for x in ids {
+  let ids : Array[String] = []
+  for x in ids_raw {
     match x {
-      base_codec::Json::Str(id) => {
-        let text = i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", self.lock_station_name(ws_now, id))])
-        lines.push(self.upgrade_station_line(ws_now, id, text))
-      }
+      base_codec::Json::Str(id) => ids.push(id)
       _ => ()
     }
   }
-  if lines.length() == 0 {
+  let shown = self.hand_over_waited_lines(ws_now, ids)
+  if shown.length() == 0 {
     return v
-  }
-  let shown : Array[base_codec::Json] = []
-  let cap = if lines.length() > HANDOVER_WAITED_LINES { HANDOVER_WAITED_LINES } else { lines.length() }
-  for i in 0..<cap {
-    shown.push(lines[i])
-  }
-  if lines.length() > HANDOVER_WAITED_LINES {
-    shown.push(base_codec::json_obj([
-      ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.more", [("n", (lines.length() - HANDOVER_WAITED_LINES).to_string())]))),
-      ("of", base_codec::json_str("more")),
-    ]))
   }
   let upgrade = base_codec::json_obj([
     ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.title"))),

@@ -10,7 +10,7 @@ import "sql"
 import "store"
 import "views"
 
-let LOCK_PENDING_FAILED_MOST : Int = 16
+let LOCK_PENDING_FAILED_MOST : Int = 8
 let LOCK_PENDING_TOOK_MOST : Int = 32
 
 struct LockPendingItem {
@@ -146,11 +146,15 @@ fn lp_bounded(items : Array[LockPendingItem]) -> Array[LockPendingItem] {
   out
 }
 
-fn ClientCore::lock_pending_read_pair(self : ClientCore, ws : String) -> (Array[LockPendingItem], Array[LockPendingTook]) {
+fn ClientCore::lock_pending_read_pair_checked(
+  self : ClientCore,
+  ws : String,
+) -> Result[(Array[LockPendingItem], Array[LockPendingTook]), protocol::CoreError] {
   let target_ws = if ws.length() > 0 { ws } else { self.workspace }
   let items : Array[LockPendingItem] = []
   let took : Array[LockPendingTook] = []
   match store::get_workspace_pref(self.db, target_ws, "lockPending") {
+    sql::SqlResult::Ok(None) => Ok((items, took))
     sql::SqlResult::Ok(Some(raw)) =>
     match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(doc) => {
@@ -176,15 +180,29 @@ fn ClientCore::lock_pending_read_pair(self : ClientCore, ws : String) -> (Array[
           }
           _ => ()
         }
+        Ok((items, took))
       }
-      base_codec::JsonParseResult::Err(_) => ()
+      base_codec::JsonParseResult::Err(e) =>
+      Err(protocol::CoreError::{ code: "storage", message: "corrupt lockPending: " + e })
     }
-    _ => ()
+    sql::SqlResult::Err(e) =>
+    Err(protocol::CoreError::{ code: "storage", message: "failed to read lockPending: " + e.to_string() })
   }
-  (items, took)
 }
 
-fn ClientCore::put_lock_pending(self : ClientCore, ws : String, items : Array[LockPendingItem], took : Array[LockPendingTook]) -> Unit {
+fn ClientCore::lock_pending_read_pair(self : ClientCore, ws : String) -> (Array[LockPendingItem], Array[LockPendingTook]) {
+  match self.lock_pending_read_pair_checked(ws) {
+    Ok(pair) => pair
+    Err(_) => ([], [])
+  }
+}
+
+fn ClientCore::put_lock_pending_checked(
+  self : ClientCore,
+  ws : String,
+  items : Array[LockPendingItem],
+  took : Array[LockPendingTook],
+) -> Result[Unit, protocol::CoreError] {
   let target_ws = if ws.length() > 0 { ws } else { self.workspace }
   let kept = lp_bounded(items)
   let took_start = if took.length() > LOCK_PENDING_TOOK_MOST { took.length() - LOCK_PENDING_TOOK_MOST } else { 0 }
@@ -192,8 +210,8 @@ fn ClientCore::put_lock_pending(self : ClientCore, ws : String, items : Array[Lo
   for i in took_start..<took.length() {
     kept_took.push(took[i])
   }
-  if kept.length() == 0 && kept_took.length() == 0 {
-    let _ = store::delete_workspace_pref(self.db, target_ws, "lockPending")
+  let wrote = if kept.length() == 0 && kept_took.length() == 0 {
+    store::delete_workspace_pref(self.db, target_ws, "lockPending")
   } else {
     let items_j : Array[base_codec::Json] = []
     for i in 0..<kept.length() {
@@ -207,9 +225,20 @@ fn ClientCore::put_lock_pending(self : ClientCore, ws : String, items : Array[Lo
       }
       doc_fs.push(("took", base_codec::json_arr(took_j)))
     }
-    let _ = store::put_workspace_pref(self.db, target_ws, "lockPending", base_codec::json_stringify(base_codec::json_obj(doc_fs)))
+    store::put_workspace_pref(self.db, target_ws, "lockPending", base_codec::json_stringify(base_codec::json_obj(doc_fs)))
   }
-  self.touch_lock_pending_topics(target_ws)
+  match wrote {
+    sql::SqlResult::Ok(_) => {
+      self.touch_lock_pending_topics(target_ws)
+      Ok(())
+    }
+    sql::SqlResult::Err(e) =>
+    Err(protocol::CoreError::{ code: "storage", message: "failed to write lockPending: " + e.to_string() })
+  }
+}
+
+fn ClientCore::put_lock_pending(self : ClientCore, ws : String, items : Array[LockPendingItem], took : Array[LockPendingTook]) -> Unit {
+  let _ = self.put_lock_pending_checked(ws, items, took)
 }
 
 fn ClientCore::touch_lock_pending_topics(self : ClientCore, _ws : String) -> Unit {
@@ -217,21 +246,12 @@ fn ClientCore::touch_lock_pending_topics(self : ClientCore, _ws : String) -> Uni
   self.router.invalidate_kept_where(fn(t : protocol::Topic) -> Bool { t.name == "lock" || t.name == "lockPrompts" })
 }
 
-fn ClientCore::clear_lock_pending(self : ClientCore, ws : String) -> Unit {
+fn ClientCore::dismiss_lock_pending(self : ClientCore, ws : String, id : String) -> Result[Unit, protocol::CoreError] {
   let target_ws = if ws.length() > 0 { ws } else { self.workspace }
-  if target_ws == self.workspace {
-    self.lock_pending.items.clear()
+  let (items, took) = match self.lock_pending_read_pair_checked(target_ws) {
+    Ok(pair) => pair
+    Err(e) => return Err(e)
   }
-  let _ = store::delete_workspace_pref(self.db, target_ws, "lockPending")
-  self.touch_lock_pending_topics(target_ws)
-}
-
-fn ClientCore::dismiss_lock_pending(self : ClientCore, ws : String, id : String) -> Unit {
-  let target_ws = if ws.length() > 0 { ws } else { self.workspace }
-  if target_ws == self.workspace && self.lock_pending.dismiss_failed(id) {
-    self.touch_lock_pending_topics(target_ws)
-  }
-  let (items, took) = self.lock_pending_read_pair(target_ws)
   let mut has_failed = false
   for i in 0..<items.length() {
     if items[i].id == id && items[i].state == "failed" {
@@ -239,7 +259,10 @@ fn ClientCore::dismiss_lock_pending(self : ClientCore, ws : String, id : String)
     }
   }
   if !has_failed {
-    return
+    if target_ws == self.workspace && self.lock_pending.dismiss_failed(id) {
+      self.touch_lock_pending_topics(target_ws)
+    }
+    return Ok(())
   }
   let left : Array[LockPendingItem] = []
   for i in 0..<items.length() {
@@ -247,7 +270,15 @@ fn ClientCore::dismiss_lock_pending(self : ClientCore, ws : String, id : String)
       left.push(items[i])
     }
   }
-  self.put_lock_pending(target_ws, left, took)
+  match self.put_lock_pending_checked(target_ws, left, took) {
+    Ok(_) => {
+      if target_ws == self.workspace {
+        let _ = self.lock_pending.dismiss_failed(id)
+      }
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
 }
 
 fn ClientCore::lock_pending_queue_for_view(self : ClientCore, ws : String) -> views::LockPendingQueue {
@@ -304,34 +335,34 @@ fn ClientCore::drop_waiting_member_pending(self : ClientCore, ws : String, sub :
   }
 }
 
-/// Consume a waiting `member` add under `pending:<email>` in `lockPending` when admitting their first device (`Lock.admit`), returning its role.
-fn ClientCore::take_waiting_added_pending(self : ClientCore, ws : String, pending_name : String) -> Option[String] {
-  let (items, took) = self.lock_pending_read_pair(ws)
-  let mut found_id = ""
-  let mut found_role : Option[String] = None
+/// Non-destructively read a waiting `member` add under `pending:<email>` in `lockPending` (`Lock.admit`), returning `(id, role)`.
+fn ClientCore::find_waiting_added_pending(self : ClientCore, ws : String, pending_name : String) -> Option[(String, String)] {
+  let (items, _) = self.lock_pending_read_pair(ws)
   for i in 0..<items.length() {
     let x = items[i]
     if x.state == "waiting" && form_str(x.entry, "kind") == Some("member") {
       let body = form::json_field(Some(x.entry), "body")
       let sub_ok = match form::json_field(body, "sub") { Some(form::Json::Str(s)) => s == pending_name; _ => false }
       if sub_ok {
-        found_id = x.id
-        found_role = match form::json_field(body, "role") { Some(form::Json::Str(r)) => Some(r); _ => Some("member") }
-        break
+        let role = match form::json_field(body, "role") { Some(form::Json::Str(r)) => r; _ => "member" }
+        return Some((x.id, role))
       }
     }
   }
-  if found_id.length() == 0 {
-    return None
-  }
+  None
+}
+
+fn ClientCore::drop_lock_pending_by_id(self : ClientCore, ws : String, id : String) -> Unit {
+  let (items, took) = self.lock_pending_read_pair(ws)
   let left : Array[LockPendingItem] = []
   for i in 0..<items.length() {
-    if items[i].id != found_id {
+    if items[i].id != id {
       left.push(items[i])
     }
   }
-  self.put_lock_pending(ws, left, took)
-  found_role
+  if left.length() != items.length() {
+    self.put_lock_pending(ws, left, took)
+  }
 }
 
 fn ClientCore::mirror_lock_entries_to_cloud(self : ClientCore, ws : String, taken : Array[form::Json], chain : Array[form::Json]) -> Unit {
@@ -434,25 +465,34 @@ fn ClientCore::deliver_lock_pending(self : ClientCore, ws : String) -> Unit {
     return
   }
   match self.lock_writes.delivering.get(target_ws) {
-    Some((true, _)) => {
-      self.lock_writes.delivering.set(target_ws, (true, true))
+    Some((tok, _)) => if tok > 0L {
+      self.lock_writes.delivering.set(target_ws, (tok, true))
       return
     }
-    _ => ()
+    None => ()
   }
-  self.lock_writes.delivering.set(target_ws, (true, false))
-  self.deliver_lock_pending_loop(target_ws, self.account_epoch)
+  self.lock_writes.deliver_seq += 1L
+  let token = self.lock_writes.deliver_seq
+  self.lock_writes.delivering.set(target_ws, (token, false))
+  self.deliver_lock_pending_loop(target_ws, self.account_epoch, token)
 }
 
-fn ClientCore::deliver_lock_pending_loop(self : ClientCore, ws : String, epoch : Int64) -> Unit {
+fn ClientCore::deliver_lock_pending_clear_if_token(self : ClientCore, ws : String, token : Int64) -> Unit {
+  match self.lock_writes.delivering.get(ws) {
+    Some((cur, _)) => if cur == token { self.lock_writes.delivering.remove(ws) }
+    None => ()
+  }
+}
+
+fn ClientCore::deliver_lock_pending_loop(self : ClientCore, ws : String, epoch : Int64, token : Int64) -> Unit {
   if self.account_epoch != epoch || !self.can_read_workspace(ws) {
-    self.lock_writes.delivering.remove(ws)
+    self.deliver_lock_pending_clear_if_token(ws, token)
     return
   }
   self.in_lock_turn(ws, fn(turn_done : () -> Unit) -> Unit {
     if self.account_epoch != epoch || !self.can_read_workspace(ws) {
       turn_done()
-      self.lock_writes.delivering.remove(ws)
+      self.deliver_lock_pending_clear_if_token(ws, token)
       return
     }
     if self.moved_held(ws).is_some() {
@@ -489,28 +529,28 @@ fn ClientCore::deliver_lock_pending_loop(self : ClientCore, ws : String, epoch :
         self.put_lock_pending(ws, next, took)
       }
       turn_done()
-      self.deliver_lock_pending_after_once(ws, epoch)
+      self.deliver_lock_pending_after_once(ws, epoch, token)
       return
     }
     let passes : Map[String, Int] = Map::new()
     let again_map : Map[String, String] = Map::new()
     self.deliver_lock_pending_step_k(ws, epoch, passes, again_map, fn() -> Unit {
       turn_done()
-      self.deliver_lock_pending_after_once(ws, epoch)
+      self.deliver_lock_pending_after_once(ws, epoch, token)
     })
   })
 }
 
-fn ClientCore::deliver_lock_pending_after_once(self : ClientCore, ws : String, epoch : Int64) -> Unit {
+fn ClientCore::deliver_lock_pending_after_once(self : ClientCore, ws : String, epoch : Int64, token : Int64) -> Unit {
   let again = match self.lock_writes.delivering.get(ws) {
-    Some((_, a)) => a
-    None => false
+    Some((cur, a)) => if cur == token { a } else { return }
+    None => return
   }
   if again && self.account_epoch == epoch && self.can_read_workspace(ws) {
-    self.lock_writes.delivering.set(ws, (true, false))
-    self.deliver_lock_pending_loop(ws, epoch)
+    self.lock_writes.delivering.set(ws, (token, false))
+    self.deliver_lock_pending_loop(ws, epoch, token)
   } else {
-    self.lock_writes.delivering.remove(ws)
+    self.deliver_lock_pending_clear_if_token(ws, token)
   }
 }
 

@@ -1228,18 +1228,15 @@ test "b6b1b1 lock-handover-model [1]: hand_over_plan matches m8 across 24 seeds 
     }
     let now = w.t - 1.0
     planned[0] += 1
-    match core.hand_over_plan(RM_WS, entries, who, now) {
+    let plan_s4 = match core.hand_over_plan(RM_WS, entries, who, now) {
       Err((why, _)) => {
         refused[0] += 1
         rows.push(where_str + ": refused (" + why + ")")
         return
       }
-      Ok(_) => ()
+      Ok(s4) => s4
     }
-    let with_moved = entries.copy()
-    with_moved.push(rm_unw(moved_e))
-    let s4 = lock::state4_moved(RM_WS, with_moved, all_chains, bodies, now, w.cc.person_c)
-    let mine = if s4.on == "on" { rm_d4_of_lock_state("on", s4.lock) } else { RmD4::Str(s4.on) }
+    let mine = if plan_s4.on == "on" { rm_d4_of_lock_state("on", plan_s4.lock) } else { RmD4::Str(plan_s4.on) }
     let want = w.d4(a_h, RM_WS)
     match want {
       RmD4::State(_, _, wm, _) => members_compared[0] += wm.length()
@@ -1248,6 +1245,33 @@ test "b6b1b1 lock-handover-model [1]: hand_over_plan matches m8 across 24 seeds 
     let diffs = rm_d4_diff(want, mine)
     for i in 0..<diffs.length() {
       rows.push(where_str + ": state as if moved differs in " + diffs[i] + ": model=" + rm_d4_said(want) + " core=" + rm_d4_said(mine))
+    }
+    // Exercise `hand_over_plan` refusal branch when a bound member's log is missing from `lockLogs` (`differs == true`).
+    if other_logs.length() > 0 {
+      let dropped_logs : Array[MovedLog] = []
+      for i in 1..<other_logs.length() {
+        dropped_logs.push(other_logs[i])
+      }
+      let _ = store::put_workspace_pref(db, RM_WS, "lockLogs", mv_logs_json(dropped_logs))
+      core.lock_read_part(RM_WS).kept_logs_memo = None
+      match lock::fold(entries, Some(now), w.cc.lock_c) {
+        Ok(chst) => {
+          let dropped_g = other_logs[0].genesis
+          let mut bound_to_dropped = false
+          for msub in chst.persons.keys() {
+            if msub != "alice" && chst.persons.get(msub) == Some(dropped_g) {
+              bound_to_dropped = true
+            }
+          }
+          if bound_to_dropped {
+            match core.hand_over_plan(RM_WS, entries, who, now) {
+              Err((_, differs)) => b6mp_must(differs, "missing bound member log must refuse with differs == true")
+              Ok(_) => panic("missing bound member log must refuse hand_over_plan")
+            }
+          }
+        }
+        Err(_) => ()
+      }
     }
   }
 

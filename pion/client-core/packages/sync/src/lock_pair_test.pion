@@ -902,7 +902,7 @@ test "pair_credential_of: only the cloud's EdDSA credential of this workspace an
   pt_must(pair_credential_of(good, form::Json::Obj([]), PT_WS, dev, 1000.0).is_none(), "no keys")
 }
 
-test "pair: a newer lock the cloud names and this device has not read decides nothing: retry, read, then the code" {
+test "pair: a newer lock the cloud names and this device has not read waits on the same connection, or says retry on timeout" {
   let k = pt_keys()
   let g = pt_genesis(k, PT_WS, [])
   let w = pt_world("pt-stale", "u-alice", "alice@example.com", "owner", [g], k)
@@ -916,18 +916,32 @@ test "pair: a newer lock the cloud names and this device has not read decides no
   pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
   pt_settle(w.rt)
   let (_, t_end) = w.ends[0]
-  pt_must(pt_any_sent(t_end, "\"error\":\"retry\""), "retry while the newer lock is not read")
+  pt_must(t_end.sent.length() == 0, "no reply sent while the newer lock is being read on the same connection")
   pt_must(pt_pairing(w.trusted).length() == 0, "no code shown on a lock known to be behind")
-  // the trusted device read it of the cloud meanwhile
   pt_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[0].1 == "GET", "the lock read again")
   w.t_cloud.reply(200, lw_chain_json([g, newer]))
   pt_settle(w.rt)
   pt_must(w.trusted.lock_kept_entries().length() == 2, "the newer lock held")
-  // the new device dials again after PAIR_REDIAL_MS: now the code is shown
-  w.rt.advance(PAIR_REDIAL_MS)
-  pt_settle(w.rt)
-  pt_must(w.ends.length() == 2, "dialled again")
-  pt_must(pt_pairing(w.trusted).length() == 1, "the code shown once the lock is read")
+  pt_must(w.ends.length() == 1 && pt_any_sent(t_end, "\"t\":\"code\""), "the code shown on the same connection once the lock is read")
+  pt_must(pt_pairing(w.trusted).length() == 1, "one pairing prompt shown")
+
+  // If the Cloud lock read exceeds PAIR_REFRESH_MS (5000ms), trusted answers retry and shows code on redial.
+  let w2 = pt_world("pt-stale-timeout", "u-alice", "alice@example.com", "owner", [g], k)
+  let _ = store::upsert_workspace(w2.trusted.db, PT_WS, view)
+  pt_call(w2.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w2.rt)
+  let (_, t_end2) = w2.ends[0]
+  pt_must(t_end2.sent.length() == 0 && w2.t_cloud.waiting() == 1, "waiting for cloud lock read")
+  w2.rt.advance(5100)
+  pt_settle(w2.rt)
+  pt_must(pt_any_sent(t_end2, "\"error\":\"retry\""), "retry once 5s refresh deadline elapses")
+  while w2.t_cloud.waiting() > 0 {
+    w2.t_cloud.reply(200, lw_chain_json([g, newer]))
+    pt_settle(w2.rt)
+  }
+  w2.rt.advance(PAIR_REDIAL_MS)
+  pt_settle(w2.rt)
+  pt_must(w2.ends.length() == 2 && pt_pairing(w2.trusted).length() == 1, "redial shows code after late read landed")
 }
 
 test "pair: a share that is no point ends it (bad_share); a confirmation with another MAC is a wrong code" {

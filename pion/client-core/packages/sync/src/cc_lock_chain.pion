@@ -178,7 +178,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
             Err(msg) => return Err(msg)
           }
         }
-        return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now, c=c)
+        return match verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now, c=c) {
+          Ok(v) => {
+            self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
+            Ok(v)
+          }
+          Err(why) => Err(why)
+        }
       }
       None => {
         let msg = "no valid lock entries"
@@ -349,9 +355,15 @@ fn ClientCore::apply_lock_chain_for_workspace(
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
       // (a root put in place of another: what the TypeScript core keeps of the old one's safe mode let go of in the same
       // transaction, made again by it of the new, `keepSafe`; neither written where the other is not)
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept) {
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept, clear_pending=swapping) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
+      }
+      if swapping {
+        if target_ws == self.workspace {
+          self.lock_pending.items.clear()
+        }
+        self.touch_lock_pending_topics(target_ws)
       }
       self.moved_install(target_ws, made)
 

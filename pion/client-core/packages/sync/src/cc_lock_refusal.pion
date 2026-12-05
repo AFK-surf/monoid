@@ -404,11 +404,14 @@ fn ClientCore::lock_reopened(self : ClientCore, ws : String) -> Bool {
 }
 
 fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
-  if self.device_kind != "app" || self.personal_standing() != "outside" {
+  if self.device_kind != "app" {
+    return false
+  }
+  let sub = self.pair_ws_owner(ws).unwrap_or(self.membership.effective_sub())
+  if self.personal_standing_of(sub) != "outside" {
     return false
   }
   let left = self.lock_left_approvers(ws).is_some()
-  let sub = self.membership.effective_sub()
   match self.held_effective_lock(ws) {
     Some(e) => ((e.moved || (!e.state.disabled && sub.length() > 0 && e.state.persons.contains(sub))) && e.safe_mode) || left
     None => left
@@ -417,10 +420,14 @@ fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
 
 /// The new personal lock cannot approve a device into a workspace bound to the person's former lock.
 fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Bool {
-  if self.device_kind != "app" || self.personal_standing() != "member" {
+  if self.device_kind != "app" {
     return false
   }
-  let own = self.personal_root()
+  let sub = self.pair_ws_owner(ws).unwrap_or(self.membership.effective_sub())
+  if self.personal_standing_of(sub) != "member" {
+    return false
+  }
+  let own = self.personal_root_of_sub(sub)
   let eff = match effective {
     Some(e) if own.is_some() && e.safe_mode => e
     _ => return false
@@ -428,7 +435,6 @@ fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[v
   if eff.moved && eff.on == "waiting" {
     return self.lock_left_has_app(ws)
   }
-  let sub = self.membership.effective_sub()
   let named = eff.state.persons.get(sub)
   if named.is_none() || named == own {
     return false

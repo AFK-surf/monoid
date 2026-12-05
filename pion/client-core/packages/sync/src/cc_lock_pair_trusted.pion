@@ -483,8 +483,8 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   if adopt.is_none() && !keys_loading_now && refreshed.is_none() {
     let need_lock = places.length() == 0 && self.personal_asked(hello).is_none()
     let extra = if need_lock { self.pair_moved_refresh_plan(hello, s.peer, s.me) } else { PairMovedRefreshPlan::empty() }
-    if read_begin || (need_lock && extra.has_any()) {
-      self.pair_refresh_for_hello(s, hello, sub, read_begin, [])
+    if read_begin || (need_lock && (stale.length() > 0 || extra.has_any())) {
+      self.pair_refresh_for_hello(s, hello, sub, read_begin, stale)
       return
     }
   }
@@ -1096,11 +1096,23 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
   }
   let email = a.email
   let name = pair_pending_of(email)
+  let held_added : Option[(String, String)] = match name {
+    Some(n) => self.find_waiting_added_pending(fence.ws, n)
+    None => None
+  }
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", email)]) }
   // (the name taken out after it, where the role it held was given: as the body signed last said)
   let gave : Array[Option[String]] = [None]
+  let used_added_id : Array[Option[String]] = [None]
+  let already_in = [false]
   self.lock_append_k(fence, "member", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     gave[0] = None
+    used_added_id[0] = None
+    already_in[0] = false
+    if now_st.members.contains(sub) {
+      already_in[0] = true
+      return Err(changed)
+    }
     let key = match self.device_sign_key {
       Some(k) => k
       None => return Err(changed)
@@ -1114,8 +1126,8 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
       None => None
     }
     let added_role = if pending.is_none() {
-      match name {
-        Some(n) => self.take_waiting_added_pending(fence.ws, n)
+      match held_added {
+        Some((_, r)) => Some(r)
         None => None
       }
     } else {
@@ -1128,31 +1140,41 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
     let gives = (pending.is_some() || added_role.is_some()) && (role != "owner" || self.signer_role_in(now_st, fence.sub) == Some("owner"))
     if gives && pending.is_some() {
       gave[0] = name
+    } else if gives {
+      used_added_id[0] = match held_added {
+        Some((aid, _)) => Some(aid)
+        None => None
+      }
     }
     Ok(member_body(sub, email, if gives { role } else { "member" }))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
-      Err(e) => k(Err(e))
-      Ok(_) =>
-      match gave[0] {
-        Some(n) => {
-          // (taken out meanwhile: said by this body alone, never by an answer's code)
-          let gone = [false]
-          self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-            gone[0] = !now_st.members.contains(n)
-            if gone[0] {
-              Err(changed)
-            } else {
-              Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
-            }
-          }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-            match r2 {
-              Ok(_) => k(Ok(()))
-              Err(e) => if gone[0] { k(Ok(())) } else { k(Err(e)) }
-            }
-          })
+      Err(e) => if already_in[0] { k(Ok(())) } else { k(Err(e)) }
+      Ok(_) => {
+        match used_added_id[0] {
+          Some(aid) => self.drop_lock_pending_by_id(fence.ws, aid)
+          None => ()
         }
-        None => k(Ok(()))
+        match gave[0] {
+          Some(n) => {
+            // (taken out meanwhile: said by this body alone, never by an answer's code)
+            let gone = [false]
+            self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+              gone[0] = !now_st.members.contains(n)
+              if gone[0] {
+                Err(changed)
+              } else {
+                Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
+              }
+            }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              match r2 {
+                Ok(_) => k(Ok(()))
+                Err(e) => if gone[0] { k(Ok(())) } else { k(Err(e)) }
+              }
+            })
+          }
+          None => k(Ok(()))
+        }
       }
     }
   })

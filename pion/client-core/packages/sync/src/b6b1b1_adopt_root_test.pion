@@ -636,7 +636,7 @@ test "b6b1b1 lock-adopt-new-root [16],[17],[18],[19],[21]: delayed old-genesis /
   ho_must(old_read_done[0], "old read finished")
   ho_must(!mv_pref(c16.core_b, "lockLogs").contains(fake_old_m.genesis), "delayed old /lock/given NEVER wrote stale log onto new_genesis")
 
-  // [17],[18],[21] Pion `newlyOff` clears earlier `left` refusal, `/lock/heads` refusal preserves `left`, and post-read S2 reopen refusal survives!
+  // [17],[18],[21] Pion `newlyOff` clears earlier `left` refusal, `/lock/heads` refusal preserves `left`, and interleaved post-read S2 reopen refusal survives!
   let c17 = ar_setup("ar-17-21", true, true)
   ho_must(lw_ok(Some(ar_pump_call(c17, 1, "lock.adoptNewRoot", "{\"workspace\":\"" + LW_WS + "\",\"expectedGenesis\":\"" + c17.new_genesis + "\"}"))), "started 17")
   ho_must(lw_ok(Some(ar_pump_call(c17, 2, "lock.pairCode", pt_code_param(LW_WS, pt_code(c17.core_a))))), "adopted 17")
@@ -654,6 +654,55 @@ test "b6b1b1 lock-adopt-new-root [16],[17],[18],[19],[21]: delayed old-genesis /
   c17.st_b2.bodies.set(mv_body_hash(off17), off17)
   hc_read(c17.rt, c17.core_b)
   ho_must(mv_on(c17.core_b) == "off" && !c17.core_b.safe_mode_view_for(LW_WS).locked, "[17] newlyOff cleared stale left refusal -> locked == false")
+
+  // [21] True interleaved `newlyOff` vs newer S2 reopen `left` refusal (`lock-adopt-new-root.test.ts:1874`):
+  // 1. Fresh adopted Device B starts on `on` (`new_root`), records an initial `left` refusal on S1 (`locked == true`).
+  let c21 = ar_setup("ar-21-interleaved", true, true)
+  ho_must(lw_ok(Some(ar_pump_call(c21, 1, "lock.adoptNewRoot", "{\"workspace\":\"" + LW_WS + "\",\"expectedGenesis\":\"" + c21.new_genesis + "\"}"))), "started 21")
+  ho_must(lw_ok(Some(ar_pump_call(c21, 2, "lock.pairCode", pt_code_param(LW_WS, pt_code(c21.core_a))))), "adopted 21")
+  b6b1_refusal(c21.core_b, mv_st(), b6b1_first_device([base_codec::json_str(c21.dev_a)], false))
+  ho_must(c21.core_b.safe_mode_view_for(LW_WS).locked, "[21.1] S1 initial left refusal locks Device B")
+  // 2. Start a read where Pion S1 serves the signed `off` response, paused inside `POST /lock/given`, while S2 is offline.
+  let prev21 = mv_body_hash(c21.new_bodies[c21.new_bodies.length() - 1])
+  let off21 = form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("off")), ("prev", lw_s(prev21)), ("salt", lw_s("71727374717273747172737471727374"))])
+  let off21_log = c21.root_log.copy()
+  let off21_entry = b6b1_append_statement(off21_log, c21.root_seed, "u-alice", off21)
+  let off21_head = lw_hash(off21_entry)
+  let off21_bh = mv_body_hash(off21)
+  c21.st_b2.bring_log(off21_log)
+  c21.st_b2.bodies.set(off21_bh, off21)
+  c21.st_b2.down = true
+  let mh21 = MhStation::new(c21.rt)
+  let new_h21 = lw_hash(c21.new_chain[1])
+  mh21.routes.set("GET /lock?after=1", (200, "{\"head\":{\"seq\":1,\"hash\":\"" + new_h21 + "\",\"genesis\":\"" + c21.new_genesis + "\"},\"entries\":[],\"serves\":[\"heads\",\"bodies\",\"logs\"]}"))
+  mh21.routes.set("GET /lock/heads", (200, "{\"bodies\":[\"" + off21_bh + "\"],\"lacking\":[],\"logs\":[[\"" + c21.new_root + "\",\"" + off21_head + "\"]]}"))
+  mh21.holds.set("POST /lock/given", true)
+  c21.core_b.attach_station_transport(LW_WS + "/" + mv_st(), mh21.transport(), workspace=LW_WS)
+  let read21_done = [false]
+  c21.core_b.read_lock_k(LW_WS, fn(_ : LockReadOut) -> Unit { read21_done[0] = true })
+  let _ = c21.rt.run_ready()
+  ho_must(mh21.parked.length() == 1 && !read21_done[0], "[21.2] S1 off /lock/given paused in flight")
+  // 3. While S1's `off` `/lock/given` is parked in flight, S2 enforces reopen and records a NEWER `left` refusal!
+  b6b1_refusal(c21.core_b, mv_st2(), b6b1_first_device([base_codec::json_str(c21.dev_a)], false))
+  // 4. Release S1's delayed `off` `/lock/given`: S1's earlier refusal is cleared, while S2's newer refusal MUST survive!
+  let off21_bodies_j : Array[base_codec::Json] = []
+  for b in c21.new_bodies { off21_bodies_j.push(form_to_codec(b)) }
+  off21_bodies_j.push(form_to_codec(off21))
+  mh21.release("POST /lock/given", base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr(off21_bodies_j)),
+    ("chains", base_codec::json_arr([mv_log_json(c21.new_root, off21_log)])),
+  ])))
+  let _ = c21.rt.run_ready()
+  c21.rt.advance(LOCK_OTHERS_MS + 100)
+  let _ = c21.rt.run_ready()
+  ho_must(read21_done[0] && mv_on(c21.core_b) == "off", "[21.3] S1 off statement applied")
+  ho_must(c21.core_b.safe_mode_view_for(LW_WS).locked, "[21.4] newer post-read refusal on S2 survived delayed S1 newlyOff")
+  // 5. Confirm S1's EARLIER refusal WAS cleared: put S1 offline & let S2 admit `off` -> `locked == false`!
+  let mh21_down = MhStation::new(c21.rt)
+  c21.core_b.attach_station_transport(LW_WS + "/" + mv_st(), mh21_down.transport(), workspace=LW_WS)
+  c21.st_b2.down = false
+  hc_read(c21.rt, c21.core_b)
+  ho_must(!c21.core_b.safe_mode_view_for(LW_WS).locked, "[21.5] earlier refusal on S1 was cleared by newlyOff once S2 admits")
 
   // [18] Follow-up `/lock/heads` OR `/lock/given` returning 409 `left` refusal AFTER `GET /lock` preserves `left` (`locked == true`)!
   for fail_path in ["GET /lock/heads", "POST /lock/given"] {

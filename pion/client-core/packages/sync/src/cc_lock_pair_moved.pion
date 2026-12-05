@@ -833,6 +833,7 @@ fn ClientCore::pair_refresh_for_hello(
   let pending_views : Array[String] = []
   let pending_personal = [false]
   let settled = [false]
+  let delivered = [false]
 
   let finish = fn(timed_out : Bool) -> Unit {
     if settled[0] {
@@ -864,6 +865,10 @@ fn ClientCore::pair_refresh_for_hello(
       }
     }
     let deliver = fn() -> Unit {
+      if delivered[0] {
+        return
+      }
+      delivered[0] = true
       if serve.phase != 4 {
         return
       }
@@ -902,7 +907,21 @@ fn ClientCore::pair_refresh_for_hello(
         }
       }
       if need_begin_check {
+        let check_done = [false]
+        // timer: PAIR_REFRESH_MS (5s) deadline for second carried-unbound personal check (`pair.ts` `PAIR_REFRESH_MS`)
+        self.pair_after(5000, "pair approver begins check", fn() -> Unit {
+          if check_done[0] {
+            return
+          }
+          check_done[0] = true
+          failed_personal[0] = true
+          deliver()
+        })
         self.personal_refresh_k(self.personal_fence(), None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+          if check_done[0] {
+            return
+          }
+          check_done[0] = true
           match r {
             Ok(rd) => {
               personal_done[0] = true

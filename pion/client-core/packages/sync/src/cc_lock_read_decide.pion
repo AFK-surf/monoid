@@ -473,6 +473,16 @@ fn ClientCore::lock_read_hold(
         return Ok(false)
       }
     }
+  } else {
+    let c = native_lock_crypto()
+    let hashes : Array[String] = []
+    for i in 0..<was.entries.length() {
+      hashes.push(lock_entry_hash(was.entries[i], c))
+    }
+    let st_opt = self.held_lock_state(ws)
+    let disabled = match st_opt { Some(s) => s.disabled; None => was.off }
+    let station_cnt = match st_opt { Some(s) => s.stations.length(); None => 0 }
+    self.reconcile_lock_pending_on_hold(ws, was.entries, hashes, disabled, station_cnt)
   }
   if !stay_cloud_only {
     self.clear_reset_genesis(ws)

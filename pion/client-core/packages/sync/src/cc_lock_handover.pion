@@ -208,7 +208,7 @@ fn ClientCore::hand_over_who(self : ClientCore) -> Option[HandOverWho] {
 
 /// The handover's plan (`handOverPlan`): Ok where `moved` alone hands it over; else why not and whether only because
 /// the state as if moved is not the chain's list now (`differs`).
-fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[form::Json], who : HandOverWho, now : Double, view_span : Option[Array[(Double, Double)]] = None) -> Result[Unit, (String, Bool)] {
+fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[form::Json], who : HandOverWho, now : Double, view_span : Option[Array[(Double, Double)]] = None) -> Result[lock::State4, (String, Bool)] {
   let c = self.verified_lock_crypto()
   if entries.length() == 0 {
     return Err(("the workspace has no lock", false))
@@ -310,7 +310,7 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
   }
   match hand_over_differs(checked, s4, who.sub, now) {
     Some(off) => Err(("moved, the list would not be the chain's: " + off, true))
-    None => Ok(())
+    None => Ok(s4)
   }
 }
 
@@ -521,9 +521,13 @@ fn ClientCore::hand_over_guard(self : ClientCore, ws : String, who : HandOverWho
   }
   let waited = self.hand_over_stations_waited(ws, entries)
   if waited.length() > 0 {
+    let lines = self.hand_over_waited_lines(ws, waited)
     let names : Array[String] = []
-    for i in 0..<waited.length() {
-      names.push(i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", self.lock_station_name(ws, waited[i]))]))
+    for i in 0..<lines.length() {
+      match proto_str(lines[i], "text") {
+        Some(t) => names.push(t)
+        None => ()
+      }
     }
     return Some(lock_err("lock_stations_not_ready", names.join(i18n::tr(self.lang, "core-misc.lock.listSep"))))
   }

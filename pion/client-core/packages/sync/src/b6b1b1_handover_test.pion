@@ -597,6 +597,55 @@ test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview stat
   hc_read(w28.rt, w28.core)
   ho_must(w28.a.moved_root() == Some(w28.g_me), "moved at A once B removed from chain")
 
+  // [29] True cold-restart recovery (`lock-handover.test.ts:529`): dispose first ClientCore while B is lockDown,
+  // rebuild a brand-new ClientCore over the same persisted SQLite DB + host storage once B recovers, and verify
+  // normal reads complete automatic handover across both stations with zero biometric prompts!
+  let w29 = hf_setup("hf-29-cold-restart", lock_down_b=true)
+  let pchain29 = w29.core.person_lock_kept_entries()
+  w29.host.kv.set(person_lock_storage_key("u-alice"), base_codec::json_stringify(base_codec::json_arr(pchain29)))
+  hc_read(w29.rt, w29.core)
+  ho_must(w29.a.moved_root().is_none() && w29.b.moved_root().is_none(), "[29.1] nothing moved while B is lockDown")
+  ho_must(w29.host.asked.length() == 0, "[29.1] zero prompts before restart")
+  // Clear B's lockDown, tear down first ClientCore, and construct a fresh ClientCore #2 over persisted `w29.db` + `w29.host`!
+  w29.b.lock_down = false
+  w29.core.clear_account_scoped_runtime_state()
+  let rt29 = w29.rt
+  let core29 = ClientCore::new(LW_WS, LW_WS + "/" + w29.a.id, rt29, w29.db, w29.a.transport(), fn() -> Unit {})
+  let _ = core29.set_db_account_sub("u-alice")
+  core29.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core29.membership.set_role(LW_WS, "owner")
+  core29.auth_store.register_account(views::StoredAccount::{
+    sub: "u-alice", email: "alice@example.com", name: "Alice", picture: "", access: "tok-alice", refresh: "ref-alice", access_expires: 0L,
+  })
+  core29.attach_station_transport(LW_WS + "/" + w29.a.id, w29.a.transport(), workspace=LW_WS)
+  core29.attach_station_transport(LW_WS + "/" + w29.b.id, w29.b.transport(), workspace=LW_WS)
+  let _ = core29.set_device_identity(w29.a_base, Some(ed25519_key_id(w29.a_sign)))
+  core29.set_lock_signer(Some(b6b1_signer(w29.a_sign)))
+  core29.set_pair_random(pt_random(829))
+  core29.device_build = "0.2.9300"
+  core29.set_personal_host(w29.host.host())
+  core29.set_lock_ask_person(fn(reason : String, k_ask : (Result[Unit, String]) -> Unit) -> Unit {
+    w29.host.asked.push(reason)
+    k_ask(Ok(()))
+  })
+  core29.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  match w29.host.kv.get(person_lock_storage_key("u-alice")) {
+    Some(persisted_p) => match base_codec::json_parse(persisted_p) {
+      base_codec::JsonParseResult::Ok(pj) => ho_must(core29.load_person_lock_json(pj, "u-alice"), "[29.2] restored persisted personal lock from host storage")
+      base_codec::JsonParseResult::Err(e) => panic("parse persisted personal lock: " + e.to_string())
+    }
+    None => panic("missing persisted personal lock")
+  }
+  core29.restore_lock_state()
+  ho_must(core29.held_lock_state(LW_WS).is_some(), "[29.2] restored persisted workspace lock from SQLite")
+  w29.cloud.wire(core29)
+  core29.personal_loaded_k(core29.personal_fence(), fn() -> Unit { () })
+  let _ = rt29.run_ready()
+  hc_read(rt29, core29)
+  hc_read(rt29, core29)
+  ho_must(w29.a.moved_root() == Some(w29.g_me) && w29.b.moved_root() == Some(w29.g_me), "[29.3] moved at both A and B on cold-restarted core")
+  ho_must(w29.host.asked.length() == 0, "[29.4] zero biometric prompts across cold-restart handover")
+
   // [33] Moved `lock.disable` + `lock.open`: `notice: true`, `onAgainText`, preserved settings
   let w33 = hf_setup("hf-33")
   hc_read(w33.rt, w33.core)
