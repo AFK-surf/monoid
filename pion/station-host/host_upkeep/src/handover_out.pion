@@ -186,9 +186,11 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
       let prev_entries = sent.entries.get(name)
       match pages("entries",tid,sent.entries.get(name))? { Some(r) => sent.entries.set(name,sql_db::row_val(r,"n")); None => () }
       match pages("letters",tid,sent.letters.get(name))? { Some(r) => sent.letters.set(name,sql_db::row_val(r,"n")); None => () }
-      if !again { for table in ["closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","muted_chats","kept_chats","dismissed"] { let _ = pages(table,tid,None)? } }
-      // (a viewer's showing of a chat its connect hid, only to a station that keeps them: `shownChats`)
-      if !again && shown { let _ = pages("shown_chats",tid,None)? }
+      if !again {
+        for table in ["closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","muted_chats","kept_chats","dismissed"] { let _ = pages(table,tid,None)? }
+        // (a viewer's showing of a chat its connect hid, only to a station that keeps them: `shownChats`)
+        if shown { let _ = pages("shown_chats",tid,None)? }
+      }
       // (after it went: the platform files said meanwhile, after the entries sent, as handover.ts sends them)
       else { let _ = pages("deferred_files",tid,prev_entries)? }
       after = match tid { Num(d,_) => d.to_int64(); _ => after }

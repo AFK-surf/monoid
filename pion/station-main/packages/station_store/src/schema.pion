@@ -461,8 +461,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
 pub let DEFAULT_HIDDEN_ASKED : String =
 "CREATE TRIGGER IF NOT EXISTS default_hidden_asked AFTER INSERT ON entries\n" +
 "WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN\n" +
-"  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\n" +
-"END;"
+"  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\nEND;"
 
 fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // Threads columns

@@ -1153,10 +1153,10 @@ export function connectAuto(connect: J): J | null {
 }
 
 /// Whether a connect's new conversations show in the lists (ConnectView `defaultVisibility`, station
-/// sessions/visibility.ts): `show` where its station says none (one from before).
-export function connectVisibility(connect: J): string {
+/// sessions/visibility.ts); null where its station says none (one from before, which has no such setting).
+export function connectVisibility(connect: J): string | null {
   const v = get(connect, "defaultVisibility");
-  return v === "hide" || v === "auto" ? v : "show";
+  return v === "show" || v === "hide" || v === "auto" ? v : null;
 }
 
 /// What the connects' list reads of a station's overview (`undefined`: not read): its connects, the Slack apps not
@@ -5132,7 +5132,7 @@ export class Views implements Owner {
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
     const auto = connectAuto(connect);
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), defaultVisibility: connectVisibility(connect), ...connectSessions(connect, sessions, threads) } };
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads) } };
   }
 
   // ── a chat ──

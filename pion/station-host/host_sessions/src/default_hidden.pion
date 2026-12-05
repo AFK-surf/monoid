@@ -41,33 +41,31 @@ fn asks_person(db : sql_db::Db, thread : base_codec::Json) -> Bool {
   }
 }
 
-/// The chats of session `key` (a new one: the one it was made for) kept out of the lists, but one that asks a person
-/// already (hub.ts `hideNew`).
-fn hide_new(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit { tell_changed(owner, hide_new_rows(db, key)) }
+/// Chat `thread`, the one a new session's first message began (0: none, its session joined one already there, which
+/// keeps its listing), kept out of the lists, unless it asks a person already (hub.ts `hideNew`).
+fn hide_new(db : sql_db::Db, owner : TurnOwner, thread : Int64) -> Unit { tell_changed(owner, hide_new_rows(db, thread)) }
 
 /// Session `key`'s last turn ended asking a person: its chats a connect hid shown again for everyone (store.ts
 /// `surfaceAsked`, hub.ts `settled`).
 fn surface_asked(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit { tell_changed(owner, surface_asked_rows(db, key)) }
 
 /// What `hide_new` changed: each chat as the store tells it (`thread`).
-fn hide_new_rows(db : sql_db::Db, key : String) -> Array[base_codec::Json] {
+fn hide_new_rows(db : sql_db::Db, thread : Int64) -> Array[base_codec::Json] {
   let told : Array[base_codec::Json] = []
-  let rows = match db.all("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 20", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => return told }
-  for r in rows {
-    let t = sql_db::row_val(r, "thread")
-    if asks_person(db, t) { continue }
-    match db.run("UPDATE threads SET default_hidden=1 WHERE id=?1 AND default_hidden=0", [t]) {
-      Ok(n) if n > 0 => told.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", t)]))
-      _ => ()
-    }
+  if thread == 0L { return told }
+  let t = sql_db::int64_to_json(thread)
+  if asks_person(db, t) { return told }
+  match db.run("UPDATE threads SET default_hidden=1 WHERE id=?1 AND default_hidden=0", [t]) {
+    Ok(n) if n > 0 => told.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", t)]))
+    _ => ()
   }
   told
 }
 
-/// What `surface_asked` changed.
+/// What `surface_asked` changed: every chat of the session still hidden by default, however many.
 fn surface_asked_rows(db : sql_db::Db, key : String) -> Array[base_codec::Json] {
   let told : Array[base_codec::Json] = []
-  match db.all("UPDATE threads SET default_hidden=0 WHERE default_hidden=1 AND id IN (SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 20) AND EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND declared IN ('block','need_help','need_human','need_decision') AND rowid=(SELECT rowid FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)) RETURNING id", [base_codec::json_str(key)]) {
+  match db.all("UPDATE threads SET default_hidden=0 WHERE default_hidden=1 AND id IN (SELECT thread FROM thread_sessions WHERE session=?1) AND EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND declared IN ('block','need_help','need_human','need_decision') AND rowid=(SELECT rowid FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)) RETURNING id", [base_codec::json_str(key)]) {
     Ok(rows) => { for r in rows { told.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::row_val(r, "id"))])) } }
     Err(_) => ()
   }

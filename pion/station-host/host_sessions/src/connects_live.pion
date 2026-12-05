@@ -107,6 +107,8 @@ fn handle_connect_inbound_in_db(
   auto : Option[AutoRun] = None,
   made : Array[String] = [],
   picked : Option[InboundRun] = None,
+  // (the chat this message began, where it began one: a new session's listing is of it alone)
+  begun : Array[Int64] = [],
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -251,6 +253,7 @@ fn handle_connect_inbound_in_db(
           None => return Err(reject("could not open connect thread"))
         }
         tid = row_id(inserted, "id")?
+        begun.push(tid)
         let _ = t.run(
           "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
           [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(ev.connect_id), at],
@@ -339,12 +342,15 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, owner : TurnOwner, ev : ho
   // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion)
   let picked = match auto { Some(a) => tier_pick(w, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null())); None => None }
   let made : Array[String] = []
-  match handle_connect_inbound_in_db(db, data, home, clock_now_ms(w), ev, auto=auto, made=made, picked=picked) {
+  let begun : Array[Int64] = []
+  match handle_connect_inbound_in_db(db, data, home, clock_now_ms(w), ev, auto=auto, made=made, picked=picked, begun=begun) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
       let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
-      for key in made { ask_new(w, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws) }
+      // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
+      let thread = if begun.length() > 0 { begun[0] } else { 0L }
+      for key in made { ask_new(w, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws, thread) }
       v
     }
     Err(e) => {

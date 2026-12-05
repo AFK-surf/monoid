@@ -4710,9 +4710,9 @@ export class Store {
   /// into 待处理 (sessions/visibility.ts).
   surfaceAsked(session: string): void {
     this.#with((changes) => {
-      for (const t of recentThreadRows(this.db, session, RECENT_THREADS).rows) {
-        if (this.#run("UPDATE threads SET default_hidden = 0 WHERE id = ? AND default_hidden = 1", t.id as number) > 0) changes.push({ type: "thread", id: t.id as number, entries: [] });
-      }
+      // (every chat of it, however many: only those still hidden by default are written)
+      const shown = this.#all("UPDATE threads SET default_hidden = 0 WHERE default_hidden = 1 AND id IN (SELECT thread FROM thread_sessions WHERE session = ?) RETURNING id", session);
+      for (const t of shown) changes.push({ type: "thread", id: t.id as number, entries: [] });
     });
   }
 

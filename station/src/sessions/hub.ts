@@ -1844,11 +1844,18 @@ export class Hub {
     }
     const thread = existing ?? (await this.openSlackThread(chat, surface, message, createdBy, key));
     if (wanted) this.store.joinThread(thread.id, key, connect.id);
-    if (madeHidden === true) this.store.hideNew(thread.id);
-    else if (madeHidden !== false) {
-      void madeHidden.then((hidden) => {
-        if (hidden) this.store.hideNew(thread.id);
-      }, (error) => log.warn("hub", "new session's listing not decided", { session: key, error: (error as Error).message }));
+    // (only a conversation this message began: one joined in a thread already there keeps its listing)
+    if (existing === null && madeHidden !== false) {
+      const hide = (hidden: boolean) => {
+        if (!hidden) return;
+        try {
+          this.store.hideNew(thread.id);
+        } catch (error) {
+          log.warn("hub", "new session not kept out of the lists", { session: key, error: (error as Error).message });
+        }
+      };
+      if (madeHidden === true) hide(true);
+      else void madeHidden.then(hide);
     }
     // Platform files are recorded as deferred metadata and downloaded on demand by the agent (`chat_history {to, fetch}`),
     // never eagerly downloaded during message ingestion. Quoted messages still bring in their blockquote text when an
@@ -3025,7 +3032,13 @@ export class Hub {
       const choice = await this.choseNew(key, { connect: given.id, ws: given.workspace ?? null, auto: given.bind.auto }, message!.text, true, visibility);
       connect = { ...given, bind: given.bind.auto!.tiers[choice.tier!.tier] };
       hidden = choice.hidden;
-    } else if (visibility === "auto") hidden = this.choseNew(key, { connect: given.id, ws: given.workspace ?? null }, message!.text, false, visibility).then((c) => c.hidden);
+    } else if (visibility === "auto") {
+      // (never failing: one left behind by a session not made after all is let be)
+      hidden = this.choseNew(key, { connect: given.id, ws: given.workspace ?? null }, message!.text, false, visibility).then((c) => c.hidden, (error) => {
+        log.warn("hub", "new session's listing not decided", { session: key, error: (error as Error).message });
+        return false;
+      });
+    }
     const runtime = chosen === null ? connect.bind.runtime : runtimeNamed(chosen.runtime);
     if (runtime === null) throw new PermanentSessionError(`unknown runtime ${chosen?.runtime}`);
     const model = chosen === null ? (connect.bind.model ?? null) : chosen.model;
@@ -3093,8 +3106,15 @@ export class Hub {
   /// one decision model (visibility.ts `chooseNew`): its automatic run's, else the first its workspace's profiles have
   /// verified now. `medium` and shown where none answers in time.
   async choseNew(key: string, of: { connect: string; ws: string | null; auto?: AutoBind }, text: string, tier: boolean, visibility: DefaultVisibility): Promise<NewChoice> {
-    const model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
-    const choice = await chooseNew(text, { tier, visibility }, model === undefined ? undefined : askOf(this.decisionTransport(model, of.ws)), this.clock);
+    let ask: ReturnType<typeof askOf>;
+    try {
+      const model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
+      ask = model === undefined ? undefined : askOf(this.decisionTransport(model, of.ws));
+    } catch (error) {
+      log.warn("hub", "no decision model for a new session", { session: key, error: (error as Error).message });
+      ask = undefined;
+    }
+    const choice = await chooseNew(text, { tier, visibility }, ask, this.clock);
     log.info("hub", "new session decided", {
       session: key,
       connect: of.connect,

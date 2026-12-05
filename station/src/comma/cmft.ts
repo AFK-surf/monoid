@@ -1672,7 +1672,8 @@ export class CmftConnectRuntime {
     try {
       const both = await this.chooseNew(auto.decisionModel, targetWs, text, true, visibility);
       const choice = both.tier!;
-      if (both.hidden) this.deps.store.hideNew(thread);
+      // (its listing came within its deadline whatever became of its tier: a frame naming a model drops the tier alone)
+      if (both.hidden) this.hideNew(chatKey, thread);
       if (!mine()) {
         log.info("cmft", "automatic run's tier dropped", { chat: chatKey, tier: choice.tier });
         return;
@@ -1696,9 +1697,25 @@ export class CmftConnectRuntime {
   }
 
   /// A new session's tier and listing (sessions/visibility.ts), asked of decision model `model` (none: none usable).
+  /// Never fails: no transport to be had is none usable.
   private chooseNew(model: string | undefined, targetWs: string, text: string, tier: boolean, visibility: DefaultVisibility) {
-    const transport = model === undefined ? undefined : this.deps.hub.decisionTransport(model, targetWs || null);
+    let transport: ReturnType<Hub["decisionTransport"]> | undefined;
+    try {
+      transport = model === undefined ? undefined : this.deps.hub.decisionTransport(model, targetWs || null);
+    } catch (error) {
+      log.warn("cmft", "no decision model for a new session", { error: (error as Error).message });
+      transport = undefined;
+    }
     return chooseNew(text, { tier, visibility }, askOf(transport), this.deps.hub.clock);
+  }
+
+  /// Chat `thread` of new session `chatKey` kept out of the lists (store.ts `hideNew`); a failure only said.
+  private hideNew(chatKey: string, thread: number): void {
+    try {
+      this.deps.store.hideNew(thread);
+    } catch (error) {
+      log.warn("cmft", "new session not kept out of the lists", { chat: chatKey, error: (error as Error).message });
+    }
   }
 
   /// A session held for its tier let go at once, its tier no longer asked (a frame that names its runtime or model).
@@ -2120,7 +2137,7 @@ export class CmftConnectRuntime {
     // A new session's listing (sessions/visibility.ts, a Router's always shown): kept out of the lists at once (`hide`),
     // or asked of its first message after the answer (`auto`), with its tier where it waits for one.
     const visibility = existedBefore ? "show" : visibilityOf(this.connectOf(cid) ?? { kind: "comma" as const }, worker);
-    if (visibility === "hide") this.deps.store.hideNew(threadId);
+    if (visibility === "hide") this.hideNew(chatKey, threadId);
     const made = tiering !== null && !existedBefore ? this.deps.store.getSession(chatKey) : null;
     if (tiering !== null && made !== null) {
       const asked = this.tierThenWake(chatKey, cid, tiering.auto, tiering.targets, promptText, targetWs, made, wake, visibility, threadId).catch((error) => {
@@ -2129,13 +2146,18 @@ export class CmftConnectRuntime {
       if (this.tierHeld.has(chatKey)) this.tierHeld.set(chatKey, asked);
     } else {
       if (visibility === "auto") {
-        this.chooseNew(this.deps.hub.firstDecisionModel?.(targetWs || null), targetWs, promptText, false, visibility).then(
-          (choice) => {
+        let first: string | undefined;
+        try {
+          first = this.deps.hub.firstDecisionModel?.(targetWs || null);
+        } catch (error) {
+          log.warn("cmft", "no decision model for a new session", { chat: chatKey, error: (error as Error).message });
+        }
+        void this.chooseNew(first, targetWs, promptText, false, visibility)
+          .then((choice) => {
             log.info("cmft", "new session's listing decided", { chat: chatKey, hidden: choice.hidden, ...(choice.listed?.decided ? {} : { fallback: choice.listed?.why ?? "" }) });
-            if (choice.hidden) this.deps.store.hideNew(threadId);
-          },
-          (error) => log.warn("cmft", "new session's listing not decided", { chat: chatKey, error: (error as Error).message }),
-        );
+            if (choice.hidden) this.hideNew(chatKey, threadId);
+          })
+          .catch((error) => log.warn("cmft", "new session's listing not decided", { chat: chatKey, error: (error as Error).message }));
       }
       if (!this.tierHeld.has(chatKey)) wake();
     }

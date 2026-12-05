@@ -7,7 +7,7 @@
 import type { Clock } from "effect";
 import { within } from "../ops/fibers.ts";
 import type { ChoiceQuestion, ChoiceResult, DecisionConfig, Questions } from "./decision.ts";
-import { decideMany, resolvedModel, type Capability } from "./decision.ts";
+import { byDecisionPriority, decideMany, resolvedModel, type Capability } from "./decision.ts";
 import type { Profile, Tier } from "./config.ts";
 
 export { type AutoBind, type Tier, TIERS } from "./config.ts";
@@ -79,7 +79,7 @@ export function firstDecisionModel(profiles: readonly Profile[], capabilityOf: (
     const capability = capabilityOf(profile);
     if (!capability) continue;
     for (const model of [...(capability.models ?? []), ...(capability.model ? [capability.model] : [])]) {
-      if (resolvedModel(profile, capability, model) && (first === undefined || model < first)) first = model;
+      if (resolvedModel(profile, capability, model) && (first === undefined || byDecisionPriority(model, first) < 0)) first = model;
     }
   }
   return first;

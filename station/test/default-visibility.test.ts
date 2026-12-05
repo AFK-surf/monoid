@@ -19,7 +19,7 @@ import { hubConfig } from "../src/sessions/config.ts";
 import { CmftConnectRuntime, cmftConnectSessionKey } from "../src/comma/cmft.ts";
 import { liveClock } from "../src/ops/fibers.ts";
 import { Store, newMessage } from "../src/store/store.ts";
-import { Rig, say, settle, testClock } from "./hub-fakes.ts";
+import { Rig, reply, say, settle, testClock } from "./hub-fakes.ts";
 
 type Asked = { url: string; body: any };
 
@@ -116,6 +116,19 @@ test("a card posted in a hidden chat, or a turn ending asking a person, shows it
   assert.equal(changes.length, 1, "shown already: nothing told");
 });
 
+test("a turn asking a person shows every chat of its session, past the latest twenty", () => {
+  const { store } = storeRig();
+  const chats: number[] = [];
+  for (let i = 0; i < 25; i++) {
+    const chat = store.openThread("slack", "C2", `2.${i}`, null, null);
+    store.joinThread(chat.id, "s1", "c1");
+    store.setDefaultHidden(chat.id, true);
+    chats.push(chat.id);
+  }
+  store.surfaceAsked("s1");
+  assert.deepEqual(chats.filter((id) => store.chatHiddenFor("b@x", id)), [], "the 21st and after shown too");
+});
+
 test("a thread removed with its session takes its showing marks with it", () => {
   const { store, chat } = storeRig();
   store.setDefaultHidden(chat.id, true);
@@ -169,6 +182,27 @@ test("no model, an error or no answer in time leaves it shown, its tier medium",
   assert.equal(done, true);
   assert.equal(c.hidden, false);
   assert.equal(c.listed!.decided, false);
+});
+
+test("an answer that does not read leaves the other kept: a listing decided with a tier gone wrong, and the other way", async () => {
+  const listedOnly = await provider((a) => ({ status: 200, body: { answers: { [LISTED_QUESTION]: choice("hide", ["show"]), [TIER_QUESTION]: { type: "choice", probabilities: { odd: 1 } } } } }));
+  try {
+    const c = await chooseNew("nightly", { tier: true, visibility: "auto" }, (q, s) => decideMany(listedOnly.jev(), q, s, TIER_DECISION_MS), liveClock);
+    assert.equal(c.hidden, true, "the listing kept");
+    assert.equal(c.listed!.decided, true);
+    assert.deepEqual([c.tier!.tier, c.tier!.decided], ["medium", false], "the tier alone fails open");
+  } finally {
+    await listedOnly.close();
+  }
+  const tierOnly = await provider(() => ({ status: 200, body: { answers: { [TIER_QUESTION]: choice("high", ["low", "medium"]) } } }));
+  try {
+    const c = await chooseNew("design", { tier: true, visibility: "auto" }, (q, s) => decideMany(tierOnly.jev(), q, s, TIER_DECISION_MS), liveClock);
+    assert.deepEqual([c.tier!.tier, c.tier!.decided], ["high", true], "the tier kept");
+    assert.equal(c.hidden, false, "the listing alone fails open");
+    await assert.rejects(() => decideMany(tierOnly.jev(), [[LISTED_QUESTION, { instructions: "x", criteria: [["show", "a"], ["hide", "b"]] }]], {}, TIER_DECISION_MS), "none reading: it fails");
+  } finally {
+    await tierOnly.close();
+  }
 });
 
 // ── PUT /connects/:id ──
@@ -231,6 +265,43 @@ test("a hide connect's new conversation runs and is out of the lists", async () 
   await settle();
   const key = rig.claude.last().options.route;
   assert.deepEqual(hiddenOf(rig, key), [true]);
+});
+
+test("a new conversation joining a chat already there leaves that chat's listing as it was", async () => {
+  const rig = new Rig();
+  rig.edit((raw) => (raw.connects.find((c: any) => c.id === "gpt").defaultVisibility = "hide"));
+  // a chat begun with another bot, shown
+  const first = say("<@UBOT> look at this", { ts: "50.1", threadTs: "50.1" });
+  await rig.accept(first);
+  await settle();
+  const chat = rig.store.sessionThreads(rig.claude.last().options.route)[0]!.thread.id;
+  // the hiding bot is brought into it: its session is new, the chat is not
+  await rig.accept(reply(first, "50.2", "<@UGPT> and you", { addressed: true }), "gpt");
+  await settle();
+  const joined = rig.store.db.prepare("SELECT session FROM thread_sessions WHERE thread = ? AND connect = 'gpt'").all(chat);
+  assert.equal(joined.length, 1, "the other bot's new session joined the same chat");
+  assert.equal(rig.store.chatHiddenFor("lin@example.com", chat), false, "the chat was there before its session: kept in the lists");
+});
+
+test("a decision model's transport that throws leaves a new conversation shown, nothing left unhandled", async () => {
+  const rig = visibleRig("auto");
+  rig.hub.firstDecisionModel = () => "jev-latest";
+  rig.hub.decisionTransport = () => {
+    throw new Error("no transport");
+  };
+  const unhandled: unknown[] = [];
+  const heard = (e: unknown) => unhandled.push(e);
+  process.on("unhandledRejection", heard);
+  try {
+    await rig.accept(say("<@UBOT> nightly report"));
+    await settle();
+    const key = rig.claude.last().options.route;
+    assert.deepEqual(hiddenOf(rig, key), [false]);
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", heard);
+  }
 });
 
 test("an auto connect with tiers asks tier and listing in one request; hidden as decided, shown on no answer", async () => {
@@ -297,4 +368,61 @@ test("a Comma connect's hide keeps its Workers' new chats out of the lists, neve
   await cmft.dispatch("comma-v", server, "ws-1", { id: "r1", thread_key: "cmft:router:t1", text: "hello" });
   assert.deepEqual(hidden(cmftConnectSessionKey("comma-v", "cmft:worker:t1")), [true]);
   assert.deepEqual(hidden(cmftConnectSessionKey("comma-v", "cmft:router:t1")), [false]);
+});
+
+test("a Comma Worker's listing decided with its tier stands where a frame naming its model drops the tier", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-cmft-visibility-tier-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const asked: any[] = [];
+  const server0 = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    asked.push(JSON.parse(text));
+    await gate;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ answers: { [TIER_QUESTION]: choice("high", ["low", "medium"]), [LISTED_QUESTION]: choice("hide", ["show"]) } }));
+  });
+  await new Promise<void>((r) => server0.listen(0, "127.0.0.1", r));
+  const jev = (): DecisionConfig => ({ provider: "jev", endpoint: `http://127.0.0.1:${(server0.address() as AddressInfo).port}/systemone`, model: "jev-latest", apiKey: "", sessionHeader: false, threshold: 0.85 });
+  const tiers = {
+    low: { runtime: "claude", model: "claude-sonnet-5-5", profiles: ["prof-claude"] },
+    medium: { runtime: "claude", model: "claude-sonnet-5-5", profiles: ["prof-claude"] },
+    high: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profiles: ["prof-claude"] },
+  };
+  const bind = { ...tiers.medium, auto: { decisionModel: "jev-latest", tiers } };
+  const fakeHub = {
+    config: () => ({ dataDir: dir, connects: [{ id: "comma-v", kind: "comma", enabled: true, bind, defaultVisibility: "auto" }], profiles: [{ id: "prof-claude", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"], named: [] }] }),
+    clock: liveClock,
+    decisionTransport: () => jev(),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: () => {},
+    notifySessionChanged: async () => {},
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const server = "https://salix-staging.comma.surf";
+  const cmft = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => server });
+  cmft.start();
+  try {
+    const key = cmftConnectSessionKey("comma-v", "cmft:worker:t9");
+    await cmft.dispatch("comma-v", server, "ws-1", { id: "w1", thread_key: "cmft:worker:t9", text: "nightly sync", metadata: { role: "worker" } });
+    await waitUntil(() => asked.length === 1);
+    assert.deepEqual(Object.keys(asked[0].questions).sort(), [LISTED_QUESTION, TIER_QUESTION], "one request");
+    // a frame naming its model: its tier let go, its listing still asked
+    await cmft.dispatch("comma-v", server, "ws-1", { id: "w2", thread_key: "cmft:worker:t9", text: "go", runtime: "claude", model: "claude-fable-5-2", metadata: { role: "worker" } });
+    open();
+    const hidden = () => store.sessionThreads(key).map((t) => store.chatHiddenFor("lin@example.com", t.thread.id));
+    await waitUntil(() => hidden()[0] === true);
+    await cmft.tiersSettled();
+    assert.equal(store.getSession(key)!.model, "claude-fable-5-2", "the model named wins, the tier dropped");
+    assert.deepEqual(hidden(), [true], "its listing kept");
+  } finally {
+    await cmft.close();
+    store.close();
+    await new Promise<void>((r) => server0.close(() => r()));
+  }
 });

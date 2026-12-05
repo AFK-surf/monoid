@@ -41,7 +41,8 @@ fn tier_evidence(text : String) -> base_codec::Json {
 }
 
 /// Several questions of the same evidence (decision.ts `decideMany`): Jev's in one request, a chat model's one
-/// request each; each answer by its question's name, one failing failing them all.
+/// request each; each answer by its question's name, one that does not come or read left out and the others kept
+/// (none: it fails).
 fn decide_many_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, questions : Array[(String, ChoiceQuestion)], state : base_codec::Json, timeout_ms : Int) -> Result[Map[String, ChoiceResult], String] {
   validate_decision_config(config)?
   if config.provider == "jev" {
@@ -49,7 +50,14 @@ fn decide_many_http(w : World, stop : host_runtime::CancelToken, config : Decisi
     return parse_decision_many(config, questions, raw)
   }
   let out : Map[String, ChoiceResult] = Map::new()
-  for q in questions { out.set(q.0, decide_http(w, stop, config, q.1, state, timeout_ms=timeout_ms)?) }
+  let mut first = ""
+  for q in questions {
+    match decide_http(w, stop, config, q.1, state, timeout_ms=timeout_ms) {
+      Ok(r) => out.set(q.0, r)
+      Err(e) => if first == "" { first = e }
+    }
+  }
+  if out.length() == 0 { return Err(first) }
   Ok(out)
 }
 
@@ -66,7 +74,14 @@ fn decision_many_request_json(config : DecisionConfig, questions : Array[(String
 
 fn parse_decision_many(config : DecisionConfig, questions : Array[(String, ChoiceQuestion)], raw : base_codec::Json) -> Result[Map[String, ChoiceResult], String] {
   let out : Map[String, ChoiceResult] = Map::new()
-  for q in questions { out.set(q.0, parse_decision_response(config, q.1, raw, name=q.0)?) }
+  let mut first = ""
+  for q in questions {
+    match parse_decision_response(config, q.1, raw, name=q.0) {
+      Ok(r) => out.set(q.0, r)
+      Err(e) => if first == "" { first = e }
+    }
+  }
+  if out.length() == 0 { return Err(first) }
   Ok(out)
 }
 
@@ -241,6 +256,8 @@ struct TierJob {
   config : Option[DecisionConfig]
   // (each tier's target, `cmft_targets_json`: what crosses threads is text)
   targets : String
+  // (the chat its message began, kept out of the lists where so decided; 0: none, one joined already there)
+  thread : Int64
   due_mono_ms : Int64
   stop : host_runtime::CancelToken
   box : host_runtime::Mailbox[Request]
@@ -256,6 +273,9 @@ pub struct TierDecided {
   // (its listing asked too: kept out of the lists)
   hidden : Bool
   held : Bool
+  thread : Int64
+  // (by when its listing counts: one after it is let be, the chat shown)
+  due_mono_ms : Int64
 }
 
 fn TierJob::run(self : TierJob, w : World) -> Unit {
@@ -264,20 +284,21 @@ fn TierJob::run(self : TierJob, w : World) -> Unit {
   let (tier, decided, why, hidden) = if left <= 0L { ("medium", false, "deadline", false) } else {
     choose_new(w, self.stop, self.config, self.text, self.tier, self.listed, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }))
   }
-  let d = TierDecided::{ key: self.key, kind: self.kind, tier, decided, why, targets: self.targets, hidden, held: self.held }
+  let d = TierDecided::{ key: self.key, kind: self.kind, tier, decided, why, targets: self.targets, hidden, held: self.held, thread: self.thread, due_mono_ms: self.due_mono_ms }
   if self.box.send(Request::TierDecided(d)) { wake() }
 }
 
 /// A session just made (on `medium` where its connect runs by tiers: `auto`) asked of its first message: held for its
-/// tier, its listing asked with it where `visibility` is `auto` (not held for that alone), kept out of the lists at
-/// once where `hide`. Asked of its automatic run's decision model, else the first one a profile chats of `ws` may use
-/// has verified (`dec_models_list`), on such a profile; none usable now: `medium`, and shown.
-fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String]) -> Unit {
-  if visibility == "hide" { hide_new(db, owner, key) }
-  let listed = visibility == "auto"
+/// tier, its listing asked with it where `visibility` is `auto` (not held for that alone), its chat `thread` (the one
+/// its message began; 0: it joined one already there, whose listing stays) kept out of the lists at once where `hide`.
+/// Asked of its automatic run's decision model, else the first one a profile chats of `ws` may use has verified
+/// (`dec_models_list`, by `decision_priority`), on such a profile; none usable now: `medium`, and shown.
+fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String], thread : Int64) -> Unit {
+  if visibility == "hide" { hide_new(db, owner, thread) }
+  let listed = visibility == "auto" && thread != 0L
   let model = match auto {
     Some(a) => a.decision_model
-    None if listed => match dec_models_list(w, db, owner.data, ws=Some(ws)) { xs if xs.length() > 0 => field(xs[0], "id"); _ => "" }
+    None if listed => first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
     None => return
   }
   let config = if model == "" { None } else {
@@ -293,10 +314,22 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
   let pool = match owner.tiers.pool { Some(p) => p; None => return }
   let now = clock_monotonic_us() / 1000L
   let held = auto.is_some()
-  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), due_mono_ms: now + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
+  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
   if pool.submit(Job::Tier(job)) { if held { let _ = owner.tiers.hold(key, now) } } else {
     io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=busy")
   }
+}
+
+/// The decision model a new session's listing is asked of where its run is not automatic (model-tiers.ts
+/// `firstDecisionModel`): of those `dec_models_list` gives, the first by `decision_priority`, then name; "" for none.
+fn first_decision_model(models : Array[base_codec::Json]) -> String {
+  let mut first = ""
+  for m in models {
+    let id = field(m, "id")
+    if id == "" { continue }
+    if first == "" || decision_priority(id) < decision_priority(first) || (decision_priority(id) == decision_priority(first) && id < first) { first = id }
+  }
+  first
 }
 
 /// Sessions whose tier did not come by their deadline: let go on `medium` (the actor's timed wake, `fire_due_waiting`).
@@ -309,18 +342,20 @@ fn tiers_expired(w : World, owner : TurnOwner, now_mono_ms : Int64) -> Bool {
 /// A tier come back: the session put on it where it is still held (not past its deadline), none of its turns began
 /// and it is neither running nor archived; let go.
 fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) -> Unit {
-  // (its listing alone asked: kept out of the lists where so decided, its turns never waiting for it)
+  let now = clock_monotonic_us() / 1000L
+  // (its listing, kept where it came by its deadline, whatever became of its tier: a frame naming a model, or a person,
+  // drops the tier alone)
+  if d.hidden && now <= d.due_mono_ms { hide_new(db, owner, d.thread) }
+  // (its listing alone asked: its turns never waiting for it)
   if !d.held {
-    io_eprintln(w, "hub: new session decided session=" + d.key + " hidden=" + (if d.hidden { "true" } else { "false" }) + (if d.why == "" || d.why == "not asked" { "" } else { " fallback=" + d.why }))
-    if d.hidden { hide_new(db, owner, d.key) }
+    io_eprintln(w, "hub: new session decided session=" + d.key + " hidden=" + (if d.hidden && now <= d.due_mono_ms { "true" } else { "false" }) + (if d.why == "" || d.why == "not asked" { "" } else { " fallback=" + d.why }) + (if d.hidden && now > d.due_mono_ms { " fallback=deadline" } else { "" }))
     return
   }
-  if !owner.tiers.take(d.key, clock_monotonic_us() / 1000L) {
+  if !owner.tiers.take(d.key, now) {
     io_eprintln(w, "hub: automatic run's tier dropped session=" + d.key + " tier=" + d.tier + " (after its deadline)")
     return
   }
   io_eprintln(w, "hub: automatic run's tier chosen session=" + d.key + " tier=" + d.tier + (if d.decided { "" } else { " fallback=" + d.why }))
-  if d.hidden { hide_new(db, owner, d.key) }
   if d.tier == "medium" || owner.active.contains(d.key) { return }
   let k = base_codec::json_str(d.key)
   match db.first("SELECT 1 FROM turns WHERE session_key=?1 LIMIT 1", [k]) { Ok(None) => (); _ => return }
