@@ -10,6 +10,7 @@ pub struct VaultActor {
   stop : host_runtime::CancelToken
   held : Mutex[Map[String, Held]]
   unsaved : Mutex[Map[String, String]]
+  browser_changes : Mutex[Map[String,(String,String,String,String)]]
 }
 
 // Run on a request thread. The member door checks its current lock and vault
@@ -138,7 +139,7 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Resul
         if ready.recv() == Some(true) {
           spawn(rs, fn() -> Unit { recover_grants(w,path,stop) })
           started.store(1)
-          run(VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()) })
+          run(VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()) })
         }
         host_runtime::cancel(stop)
       })

@@ -11,64 +11,6 @@ import "station_sys"
 // read from ever being applied to the next connection. Bytes cross threads as
 // a `String`, which carries them as they are (any byte, NUL and invalid UTF-8
 // included), never decoded.
-// Coalescing, strictly non-blocking roster-change wakeup latch (never backpressures `Plane`).
-// Invariant under `state` mutex: bit 0 = pending, bit 1 = token currently queued in `wake` (cap 1).
-// `notify` ONLY sends to `wake` inside the lock when bit 1 == 0, so `send` is mathematically guaranteed never to block.
-pub struct RosterLatch {
-  state : Mutex[Int]
-  wake : Channel[Bool]
-  closed : AtomicInt
-}
-
-pub fn RosterLatch::new() -> RosterLatch {
-  RosterLatch::{ state: Mutex::new(0), wake: Channel::new(1), closed: AtomicInt::new(0) }
-}
-
-pub fn RosterLatch::close(self : RosterLatch) -> Unit {
-  if self.closed.fetch_add(1) == 0 {
-    self.wake.close()
-  }
-}
-
-pub fn RosterLatch::notify(self : RosterLatch) -> Unit {
-  if self.closed.load() != 0 { return }
-  let st = self.state.lock()
-  if (st & 2) == 0 {
-    let _ = self.wake.send(true)
-    self.state.set(3)
-  } else {
-    self.state.set(st | 1)
-  }
-  self.state.unlock()
-}
-
-/// Waits for a notify, however long (one already given returns at once). Returns false once closed.
-pub fn RosterLatch::wait(self : RosterLatch) -> Bool {
-  match self.wake.recv() {
-    None => false
-    Some(_) => {
-      let st = self.state.lock()
-      let _ = st
-      self.state.set(0)
-      self.state.unlock()
-      self.closed.load() == 0
-    }
-  }
-}
-
-pub fn RosterLatch::wait_timeout(self : RosterLatch, timeout_ms : Int64) -> Bool {
-  let got = match self.wake.recv_timeout(timeout_ms) {
-    Ok(Some(_)) => true
-    _ => false
-  }
-  let st = self.state.lock()
-  let next_in_chan = if got { 0 } else { st & 2 }
-  let was_pending = (st & 1) != 0
-  self.state.set(next_in_chan)
-  self.state.unlock()
-  was_pending || got
-}
-
 pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
@@ -90,11 +32,13 @@ pub enum PlaneMessage {
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
   Watch(Reply)
   WatchRostersLatch(RosterLatch)
+  WatchMemberAuthority(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)
   MemberDuplex(DuplexQueue[MemberDuplexOpen])
   DuplexWrite(Int64,String)
+  DuplexPaths(Int64,Channel[String])
   DuplexFinish(Int64)
   DuplexReset(Int64,String)
   DuplexReadAck(Int64)
@@ -669,11 +613,13 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
       Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
+      Ok(Some(WatchMemberAuthority(l))) => p.members.authority = Some(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.install_members(queue,wake)
       Ok(Some(MemberDuplex(queue))) => p.members.duplex_sink = Some(queue)
       Ok(Some(DuplexWrite(token,data))) => p.duplex_write_push(token,data)
+      Ok(Some(DuplexPaths(token,answer))) => p.duplex_screen_paths(token,answer)
       Ok(Some(DuplexFinish(token))) => p.duplex_finish(token)
       Ok(Some(DuplexReset(token,_))) => p.duplex_reset_from_app(token)
       Ok(Some(DuplexReadAck(token))) => p.duplex_read_ack(token)

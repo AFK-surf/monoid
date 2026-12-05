@@ -362,13 +362,14 @@ fn DevicePairActor::route(self : DevicePairActor, s : Scope, op : String, ask : 
   let result = match op {
     "start" => self.start(s,ws,body)
     "finish" => self.finish(s,ws,body)
-    _ => {
+    "cancel" => {
       match self.sessions.get(field(body,"pairId").trim()) {
         Some(pair) if pair.workspace == ws => self.forget(pair)
         _ => ()
       }
       Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
     }
+    _ => return said(404,"not found")
   }
   match result {
     Ok(step) => reply(200,base_codec::json_stringify(step))

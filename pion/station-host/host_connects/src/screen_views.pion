@@ -12,6 +12,7 @@ pub struct ScreenView {
   pub id : String
   pub control : AtomicInt
   pub ended : AtomicInt
+  children : Mutex[Array[String]]
 }
 
 struct OpenScreenView {
@@ -30,10 +31,11 @@ pub struct ScreenViews {
   next : AtomicInt
   change : AtomicInt
   wake_changed : AtomicInt
+  linux_mic : Mutex[Option[LinuxMicLease]]
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0)}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None)}
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }
@@ -76,7 +78,7 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
     }
   }
   let id = "v"+self.next.fetch_add(1).to_string()
-  let current = ScreenView::{id,control:AtomicInt::new(if control { 1 } else { 0 }),ended:AtomicInt::new(0)}
+  let current = ScreenView::{id,control:AtomicInt::new(if control { 1 } else { 0 }),ended:AtomicInt::new(0),children:Mutex::new([])}
   views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
   self.held.unlock()
   self.views.unlock()

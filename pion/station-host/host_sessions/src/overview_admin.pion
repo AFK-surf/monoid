@@ -125,9 +125,11 @@ fn finalize_overview_json(
   elevation : Option[host_upkeep::ElevationDoor],
   manages : Bool,
   assets : String,
+  can_request_permission : Bool = true,
 ) -> base_codec::Json {
   if let Some(h) = connects {
     if let Some(service) = h.screen_service { overview.push(("screenService", service.view(manages))) }
+    if let Some(grants) = h.permission_overview(can_request_permission) { overview.push(("permissions",grants)) }
   }
   if let Some(elev) = elevation { overview.push(("elevation", elev.view(manages))) }
   append_overview_built_at(overview, assets)
@@ -254,7 +256,8 @@ fn build_overview_fields(
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
-  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets))
+  let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
+  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
 }
 
 fn publish_overview(

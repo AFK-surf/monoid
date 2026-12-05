@@ -326,15 +326,17 @@ fn MemberEvents::first_told(self : MemberEvents, viewer : host_mesh::Viewer, lan
   (first.to_string(),resumes)
 }
 
-// A device's overview in a language (events.ts `overviewKey`).
-fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String { viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device }
+// A device can have overlapping connections whose credentials gave different roles.
+fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String {
+  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role
+}
 
 // Whether any stream follows what the station tells (accounts/index.ts `following`).
 fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() > 0 || self.local_clients.length() > 0 }
 
 // Each member stream told its viewer's overview where it changed for them (events.ts `overviewTold`, full overviews:
 // what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
-// device and language however many streams it has.
+// device, language and role however many streams it has.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String]) -> Unit {
   let made : Map[String,Option[String]] = Map::new()
   for token in self.clients.keys() {

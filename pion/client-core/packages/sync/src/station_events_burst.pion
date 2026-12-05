@@ -399,15 +399,17 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
     base_codec::json_str(raw),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      match existing {
-        Some(r) if r.length() > 9 => match views::rewrite_kept_chat(b.db,station,cid,sql::col_text(r,9),merged,pinned_at,last_active,unread) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(writes) => {
+      if writes > 0 {
+        match existing {
+          Some(r) if r.length() > 9 => match views::rewrite_kept_chat(b.db, station, cid, sql::col_text(r, 9), merged, pinned_at, last_active, unread) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
           _ => ()
         }
-        _ => ()
       }
-      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: true, before, after })
+      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: writes > 0, before, after })
     }
   }
 }

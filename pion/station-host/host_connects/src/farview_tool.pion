@@ -52,8 +52,9 @@ fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, in
   let exited = AtomicInt::new(0)
   let done : Channel[Bool] = Channel::new(1)
   let profile_id = match window { Some(window) => window.id; None => id }
-  let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window)?
-  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done,inherited:None}
+  let retain = AtomicInt::new(0)
+  let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window,retain=Some(retain))?
+  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done,retain,inherited:None}
   let live : Array[FarviewTabProc] = []
   if number == 0 { live.push(tab) }
   for old in self.tabs.get(session).unwrap_or([]) { if old.active() && old.number != number { live.push(old) } }
@@ -166,5 +167,9 @@ pub fn BrowserManager::handle_browser_tool(self : BrowserManager, w : World, s :
   let action = if req.action == "" { "endpoint" } else { req.action }
   if engine is browser_proto::BrowserEngine::Farview && install is Some(farview) {
     self.farview_tool(w,s,farview,req,action)
-  } else { self.chrome.tool(w,s,req.session,action) }
+  } else {
+    let response = self.chrome.tool(w,s,req.session,action,self.views)?
+    if action == "endpoint" { self.restore_chrome_grants(w,s,req.session)? }
+    Ok(response)
+  }
 }

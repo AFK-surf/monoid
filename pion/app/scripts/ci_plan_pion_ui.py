@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Path-based planner for `.github/workflows/pion-ui.yml`.
+
+Given newline-separated changed repo-relative paths on stdin (or `--all` for
+`refs/heads/main`, `workflow_dispatch`, `workflow_call`, or git diff errors),
+emits `key=true|false` lines for `GITHUB_OUTPUT`:
+
+  ui_check             pion-ui-check (static gates, pionc check, pion/ui + core app tests + sf motion, wasm32)
+  ui_suites            9 pure-UI/app Linux test/build jobs (zero dependency on pion/client-core, base, rules)
+  host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
+  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link)
+  ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules)
+  client_core_test     pion-client-core-test (pion/client-core, pion/rules, schema/perf/math-font parity)
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
+
+Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
+the workflow file or shared Pion toolchain bootstrap scripts also sets all
+outputs to `true`.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+ALL_KEYS = (
+    "ui_check",
+    "ui_suites",
+    "host",
+    "host_win",
+    "ui_win",
+    "client_core_test",
+    "client_core_contract",
+)
+
+ALL_TRIGGER_EXACT = frozenset({
+    ".github/workflows/pion-ui.yml",
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+    "pion/app/scripts/check-toolchain.sh",
+    "pion/app/scripts/ci_build_pion_toolchain.sh",
+    "pion/app/scripts/ci_plan_pion_ui.py",
+})
+
+CONTRACT_PREFIXES = (
+    "cloud/src/",
+    "station/src/api/",
+    "client/core-ts/src/station/",
+)
+
+
+def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
+    if force_all:
+        return {k: True for k in ALL_KEYS}
+
+    out = {k: False for k in ALL_KEYS}
+    for raw in paths:
+        p = raw.strip()
+        if not p:
+            continue
+
+        if p in ALL_TRIGGER_EXACT:
+            return {k: True for k in ALL_KEYS}
+
+        if p.startswith("pion/ui/packages/sf_assets_data/"):
+            out["ui_check"] = True
+            out["ui_suites"] = True
+            out["host"] = True
+            out["host_win"] = True
+            out["ui_win"] = True
+            out["client_core_test"] = True
+        elif p.startswith(("pion/ui/", "pion/app/")):
+            out["ui_check"] = True
+            out["ui_suites"] = True
+            out["host"] = True
+            out["host_win"] = True
+            out["ui_win"] = True
+        elif p.startswith(("pion/client-core/", "pion/base/", "pion/rules/")):
+            out["ui_check"] = True
+            out["host"] = True
+            out["host_win"] = True
+            out["client_core_test"] = True
+            out["client_core_contract"] = True
+        elif p.startswith("client/hermes-host/"):
+            out["ui_check"] = True
+            out["host"] = True
+            out["host_win"] = True
+            out["ui_win"] = True
+            out["client_core_contract"] = True
+        elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
+            out["ui_check"] = True
+        elif p == ".github/win-warm.py":
+            out["ui_check"] = True
+            out["host_win"] = True
+            out["ui_win"] = True
+        elif p.startswith(".github/actions/apt/"):
+            out["host"] = True
+        elif p.startswith(".github/actions/node/"):
+            out["client_core_test"] = True
+            out["client_core_contract"] = True
+        elif p == "scripts/native.ts":
+            out["client_core_contract"] = True
+        elif p.startswith(("client/core-ts/src/", "client/i18n/")):
+            out["client_core_test"] = True
+
+        if p == ".node-version":
+            out["client_core_test"] = True
+            out["client_core_contract"] = True
+        elif p.startswith(CONTRACT_PREFIXES):
+            out["client_core_contract"] = True
+
+    return out
+
+
+def read_paths_from_stream(nul: bool) -> list[str]:
+    if nul:
+        raw = sys.stdin.buffer.read()
+        return [part.decode("utf-8", errors="surrogateescape") for part in raw.split(b"\0") if part]
+    return sys.stdin.read().splitlines()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--all", action="store_true", help="Enable all jobs (fail-open / main / dispatch / call)")
+    ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin (git diff --no-renames --name-only -z)")
+    args = ap.parse_args(argv)
+
+    paths = [] if args.all else read_paths_from_stream(args.nul)
+    res = plan_paths(paths, force_all=args.all)
+    for k in ALL_KEYS:
+        print(f"{k}={'true' if res[k] else 'false'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

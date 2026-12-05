@@ -82,20 +82,12 @@ fn signin_record_state(db : sql_db::Db, now : Int64, row : base_codec::Json, sta
   base_codec::json_obj_set(fields,"why",base_codec::json_str(why))
   base_codec::json_obj_set(fields,"said",base_codec::json_str(said))
   let body = base_codec::json_obj(fields)
-  let outcome : Array[(String,base_codec::Json)] = [("status",base_codec::json_str(status))]
-  if why != "" { outcome.push(("why",base_codec::json_str(why))) }
-  if said != "" { outcome.push(("said",base_codec::json_str(said))) }
-  for key in ["keep","save","kept"] {
-    if let Some(value) = base_codec::json_get(body,key) { outcome.push((key,value)) }
-  }
-  let thread = station_common::json_int64_field(row,"thread").unwrap_or(0L)
-  let result = db.tx(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json],sql_db::SqlError] {
+  let result = db.tx(fn(tx : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let _ = tx.run("UPDATE signin_asks SET status=?2,body=?3 WHERE id=?1",[base_codec::json_str(field(row,"id")),base_codec::json_str(status),base_codec::json_str(base_codec::json_stringify(body))])?
-    write_signin_card_outcome_in_tx(tx,now,thread,field(row,"cardTs"),status,close=close,metadata=Some(base_codec::json_obj(outcome)))
+    queue_signin_card_in_tx(tx,now,body,close)
   })
   match result {
-    Ok(Some(entry)) => { thread_told(box,thread,[entry]); Ok(()) }
-    Ok(None) => Ok(())
+    Ok(_) => { wake_signin_outbox(box); Ok(()) }
     Err(e) => Err(e.message)
   }
 }
@@ -148,10 +140,11 @@ fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_co
     base_codec::json_obj_set(fields,"chat",base_codec::json_str(text_column(target,"channel")+"/"+text_column(target,"thread_ts")))
     let _ = tx.run("INSERT INTO signin_asks(id,session,owner,status,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
       [base_codec::json_str(id),base_codec::json_str(session),base_codec::json_str(email),base_codec::json_str(field(row,"status")),base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fields)))])?
+    if empty { queue_signin_card_in_tx(tx,now,base_codec::json_obj(fields),false)? }
     Ok((thread,card_thread_entry(thread,n,ts,session,text,card,now)))
   })
   match posted {
-    Ok((thread,entry)) => { thread_told(Some(owner.box),thread,[entry]); Ok(()) }
+    Ok((thread,entry)) => { thread_told(Some(owner.box),thread,[entry]); if empty { wake_signin_outbox(Some(owner.box)) }; Ok(()) }
     Err(e) => Err(e.message)
   }
 }

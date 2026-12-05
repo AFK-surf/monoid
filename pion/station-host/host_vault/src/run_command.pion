@@ -271,15 +271,16 @@ fn grant_device_active(state : lock::LockState, grant : RunGrant) -> Bool {
   false
 }
 
-fn VaultDoor::active(self : VaultDoor,w : World,caller : Caller,home : String,grant : RunGrant) -> Bool {
+fn VaultDoor::active(self : VaultDoor,w : World,caller : Caller,home : String,grant : RunGrant, at : Int64 = 0L) -> Bool {
+  let now = if at > 0L { at } else { clock_now_ms(w)/1000L }
   let plain = fn() -> Bool { plain_library(w,self.data,caller.workspace) }
   if grant.locked {
     let state = match workspace_lock(w,self.data,self.station,caller.workspace) { Some(st) => st; None => return false }
     if !grant_device_active(state, grant) { return false }
-    return self.actor.locked_active(caller,home,grant,clock_now_ms(w)/1000L)
+    return self.actor.locked_active(caller,home,grant,now)
   }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return false }
-  let ok = run_active(db,caller,home,grant,clock_now_ms(w)/1000L,plain)
+  let ok = run_active(db,caller,home,grant,now,plain)
   db.close()
   ok
 }

@@ -232,7 +232,12 @@ def _reach(bodies: list[str], idx: dict[str, list[str]], depth: int = 3, most: i
     return "\n".join(out)
 
 
-HEADLESS = ("screen", "computer", "permissions")
+def _headless_stub(handler: str) -> bool:
+    """Recognize the legacy hard-coded replies in the reachable dispatcher."""
+    if re.search(r'\btext_result\(\s*"[^"]*unavailable on headless[^"]*"\s*,\s*true\s*\)', handler):
+        return True
+    # The old permissions handler discarded its arguments and never checked the OS.
+    return bool(re.search(r'\blet\s+_\s*=\s*args\s+text_result\(\s*"This station is not a Mac; macOS Helper permissions do not apply\."\s*,\s*false\s*\)', handler))
 
 
 def audit_mcp_tools(repo: Path) -> dict[str, Any]:
@@ -256,7 +261,7 @@ def audit_mcp_tools(repo: Path) -> dict[str, Any]:
             status = "exposed_not_dispatched" if is_exposed else "missing"
         elif not is_exposed and not is_hidden:
             status = "dispatched_not_exposed"
-        elif name in HEADLESS:
+        elif _headless_stub(handler):
             status = "stubbed"
         elif ignored:
             status = "params_ignored"

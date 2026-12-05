@@ -13,6 +13,8 @@ fn schema() -> String {
   "CREATE TABLE IF NOT EXISTS vault_items (ws TEXT NOT NULL,vault TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,vault,id));" +
   "CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY (ws,id));" +
   "CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));" +
+  "CREATE TABLE IF NOT EXISTS vault_renewals (ws TEXT NOT NULL, item TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,item));" +
+  "CREATE TABLE IF NOT EXISTS vault_audit (ws TEXT NOT NULL, at INTEGER NOT NULL, request TEXT NOT NULL, vault TEXT NOT NULL, item TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS vault_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, vault TEXT, owner TEXT, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
   "CREATE INDEX IF NOT EXISTS vault_use_lookup_vault ON vault_use_lookup (ws, vault, at DESC, id DESC);" +
   "CREATE INDEX IF NOT EXISTS vault_use_lookup_owner ON vault_use_lookup (ws, vault, owner, at DESC, id DESC);" +
@@ -45,7 +47,7 @@ fn cross_schema() -> String {
 
 // Inspect objects and the seed row before taking the writer lock during handover.
 pub fn ensure_vault_use_index_schema(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let objects = db.first("SELECT 1 AS ok WHERE (SELECT count(*) FROM sqlite_schema WHERE name IN ('vault_plain','vault_plain_lasts','vaults','vault_items','vault_requests','vault_grants','vault_use_lookup','vault_use_lookup_vault','vault_use_lookup_owner','vault_use_backfill','vault_use_backfill_all','vault_use_ambiguous_v2','vault_use_ambiguous_dirty_v2','vault_use_ambiguous_vault_v2','vault_use_ambiguous_owner_v2','vault_use_ambiguous_audit_v2','vault_use_lookup_add','vault_use_lookup_change','vault_use_lookup_drop','vault_use_ambiguous_add_v2','vault_use_ambiguous_change_v2','vault_use_ambiguous_drop_v2','vault_cross_listings','vault_cross_listings_session','vault_cross_use_lookup','vault_cross_use_owner','vault_cross_use_add','vault_cross_use_change','vault_cross_use_drop')) = 29", [])?
+  let objects = db.first("SELECT 1 AS ok WHERE (SELECT count(*) FROM sqlite_schema WHERE name IN ('vault_plain','vault_plain_lasts','vaults','vault_items','vault_requests','vault_grants','vault_renewals','vault_audit','vault_use_lookup','vault_use_lookup_vault','vault_use_lookup_owner','vault_use_backfill','vault_use_backfill_all','vault_use_ambiguous_v2','vault_use_ambiguous_dirty_v2','vault_use_ambiguous_vault_v2','vault_use_ambiguous_owner_v2','vault_use_ambiguous_audit_v2','vault_use_lookup_add','vault_use_lookup_change','vault_use_lookup_drop','vault_use_ambiguous_add_v2','vault_use_ambiguous_change_v2','vault_use_ambiguous_drop_v2','vault_cross_listings','vault_cross_listings_session','vault_cross_use_lookup','vault_cross_use_owner','vault_cross_use_add','vault_cross_use_change','vault_cross_use_drop')) = 31", [])?
   if objects.is_some() && db.first("SELECT 1 FROM vault_use_backfill_all WHERE id=1", [])?.is_some() {
     return Ok(())
   }

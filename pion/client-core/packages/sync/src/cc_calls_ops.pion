@@ -306,21 +306,25 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
       effect::Exit::Failed(e) => {
         let text = effect_error_text(e)
-        if text == "offline" { protocol::CoreEvent::Err(id, offline) } else { protocol::CoreEvent::Err(id, host_failure(lang, text)) }
+        if text == "offline" {
+          protocol::CoreEvent::Err(id, offline)
+        } else if text == "bad_station_response" {
+          protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
+        } else {
+          protocol::CoreEvent::Err(id, host_failure(lang, text))
+        }
       }
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
-        let data = if reply.body.length() == 0 {
-          base_codec::json_obj([])
+        let parsed = if reply.body.length() == 0 && (reply.status == 204 || reply.status == 205) {
+          base_codec::JsonParseResult::Ok(base_codec::json_obj([]))
         } else {
-          match base_codec::json_parse(bytes_to_str(reply.body)) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-          }
+          base_codec::json_parse(bytes_to_str(reply.body))
         }
-        // what the clients show of it, put in as `station/calls.ts` `handlers.op` does
-        let shown = shape_station_answer(lang, req.method, req.path, data, self.rt.now(), self.utc_offset_min)
-        protocol::CoreEvent::Ok(id, shown, None)
+        match parsed {
+          base_codec::JsonParseResult::Ok(value) => protocol::CoreEvent::Ok(id, shape_station_answer(lang, req.method, req.path, value, self.rt.now(), self.utc_offset_min), None)
+          base_codec::JsonParseResult::Err(_) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
+        }
       } else {
         protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body))
       }

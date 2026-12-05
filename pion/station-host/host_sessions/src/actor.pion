@@ -105,6 +105,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       handed.settle()
       restore_handed(db,owner,handed,clock_now_ms(w),clock_monotonic_us()/1000L)
       restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
+      if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       waits.start(w,s,runs,devices=devices)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
@@ -235,6 +236,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       if !fenced_first || moves is None || plane is None { start_connects() }
       let mut stall_ms = test_stall_ms(w)
+      let signins = SiteSigninReplay::{at:0L,after:""}
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -262,48 +264,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           autoarchive_pass(w, db, jobs, owner, data, now_tick)
           drain_archived(w,db,owner,remoting,passwords,connects)
         }
-        for item in term_ev.drain() {
-          let (ws, body) = item
-          let data_j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))]) }
-          remoting.events.tell("terminals", data_j, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some("terminals\u{0}" + ws))
-        }
-        match passwords {
-          Some(pw) => {
-            pw.sweep_expired(now_tick / 1000L)
-            let mut pw_woke = false
-            for ev in pw.events.drain() {
-              let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-              let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
-              remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
-              if ev.wake_session != "" {
-                if ev.notice_text != "" {
-                  match owner.notices.push(db, ev.wake_session, ev.notice_text, now_tick) {
-                    Ok(true) => {
-                      owner.inbox_changed = true
-                      pw_woke = true
-                    }
-                    Err(e) => io_eprintln(w, "could not queue password notice: " + e.message)
-                    _ => ()
-                  }
-                } else {
-                  owner.inbox_changed = true
-                  pw_woke = true
-                }
-              }
-            }
-            if pw_woke {
-              match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
-            }
-          }
-          None => ()
-        }
-        let mut had_dev_ev = false
-        for ev in dev_ev.drain() {
-          had_dev_ev = true
-          let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-          let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
-          remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
-        }
+        tell_terminal_changes(remoting.events,term_ev.drain())
+        tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,now_tick)
+        tell_vault_browser_changes(remoting.events,vault)
+        let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
           last_rig_reconcile = now_tick
           remoting.reconcile_rig_revocations(w)
@@ -316,6 +280,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due })
         if remoting.has_active_rig_jobs() && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
         if auto_iv > 0L && (wait_ms < 0L || auto_iv < wait_ms) { wait_ms = auto_iv }
+        let signins_wait = signins.delay(w,db,now_tick,box)
+        if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
         let signin_due = signin_values_delay(owner,now_tick)
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
         let round_ms = profiles.round_delay(clock_now_ms(w))
@@ -700,6 +666,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for,profiles.pending_overviews) { publish() } }
             Some(SiteSigninFilled(result)) => site_signin_filled(w,db,owner,result)
             Some(SiteSigninFound(value)) => site_signin_found(w,db,owner,value,stop,connect_pool,plane)
+            Some(ReplaySiteSignins) => signins.at = 0L
             Some(SiteSigninPostFailed(id)) => signin_external_post_failed(w,db,owner,id)
             Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
             Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
