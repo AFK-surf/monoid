@@ -409,8 +409,10 @@ export class WorkspaceConnects {
       const id = known === null ? "" : localOf(known, this.d.here());
       const entry = this.entryOf(id);
       if (known === null || typeof workspace !== "string" || entry === undefined || this.workspaceOf(entry) !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
+      // (where its Feishu chats' words went as the station it left heard this: in place before it is taken)
+      const threads = await this.takeThreads(id, entry, request);
       await this.receive(id, request.event as ChatEvent);
-      return { ok: true };
+      return { ok: true, ...(threads ? { feishuThreadsTaken: true } : {}) };
     }
     const d: Described | undefined = request?.described;
     if (known === null || typeof d?.kind !== "string" || typeof workspace !== "string" || d.workspace !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
@@ -516,8 +518,12 @@ export class WorkspaceConnects {
         const entry = this.entryOf(m.id);
         const print = entry === undefined ? null : fingerprint(kindOf(entry), entry?.[kindOf(entry)]);
         let held: "yes" | "no" | "unproven";
+        // (a station that proves this hand-over took its Feishu part with it; one from before may not have: kept here)
+        let proven = false;
         try {
-          held = heldOf(await this.d.bus.ask(m.to, { method: HOLDS, workspace: m.ws, connect: knownOf(m.id, this.d.here()), ...(print !== null ? { fingerprint: print } : {}), ...(m.transferId !== undefined ? { transferId: m.transferId } : {}) }), m.transferId);
+          const a = await this.d.bus.ask(m.to, { method: HOLDS, workspace: m.ws, connect: knownOf(m.id, this.d.here()), ...(print !== null ? { fingerprint: print } : {}), ...(m.transferId !== undefined ? { transferId: m.transferId } : {}) });
+          held = heldOf(a, m.transferId);
+          proven = a?.verified === true;
         } catch (e) {
           log.info("connects", "a connect's move under way not settled yet: the station it went to not heard", { connect: m.id, to: m.to, error: (e as Error).message });
           continue;
@@ -529,10 +535,10 @@ export class WorkspaceConnects {
           continue;
         }
         const holds = held === "yes";
-        if (holds && entry !== undefined) await this.handedOff(m.id, m.to, m.ws, m.localsTo);
+        if (holds && entry !== undefined) await this.handedOff(m.id, m.to, m.ws, m.localsTo, proven);
         else if (holds) {
-          // (its end here cut short after its entry went: what is left of it let go too)
-          await this.d.feishuThreads?.drop(m.id);
+          // (its end here cut short after its entry went: what is left of it let go too, where the other proves it took it)
+          if (proven) await this.d.feishuThreads?.drop(m.id);
           await this.doneMoving(m.id);
         } else {
           this.handing.delete(m.id);
@@ -547,7 +553,8 @@ export class WorkspaceConnects {
 
   /// What ends a connect's move here once the other took it: its entry dropped, its threads the other's, the chats here
   /// going on through it there, the other stations told; what its socket here still gives goes there (`receive`).
-  private async handedOff(id: string, to: string, ws: string, localsTo: string): Promise<void> {
+  /// `dropThreads`: the other took its Feishu part (or none was sent), so it is let go here; else it stays.
+  private async handedOff(id: string, to: string, ws: string, localsTo: string, dropThreads = true): Promise<void> {
     const d = this.described(id);
     const known = knownOf(id, this.d.here());
     this.handing.set(id, { to: Promise.resolve(to), ws });
@@ -555,8 +562,9 @@ export class WorkspaceConnects {
       raw.connects = (Array.isArray(raw.connects) ? raw.connects : []).filter((c: Json) => c?.id !== id);
     });
     this.d.store.dropConnectThreads(id);
-    // (where its Feishu chats' words go is the other's now: kept only until it took it, so a refusal keeps it here)
-    await this.d.feishuThreads?.drop(id);
+    // (where its Feishu chats' words go is the other's now: kept only until it took it, so a refusal keeps it here, and a
+    // station from before that took the connect without its part leaves it here, the one copy)
+    if (dropThreads) await this.d.feishuThreads?.drop(id);
     // The chats here go on through it there.
     if (d !== null && localsTo === this.d.here()) this.remote.learn(id, to, d);
     for (const p of this.d.stations(ws)) {
@@ -669,9 +677,17 @@ export class WorkspaceConnects {
     // by the station that holds it; the hand-off failed, it is this one's still)
     const handed = this.handing.get(id);
     if (handed !== undefined) {
+      // (where its Feishu chats' words go as its socket here heard this event: a flat chat's conversation it began
+      // after the move's part was taken goes there with it, else the next message there would land in the one before)
+      const lateThreads = this.d.feishuThreads?.snapshot(id) ?? null;
       const to = await handed.to;
       // (only while it is not this station's: one of that id here again, added anew by a person, is this one's)
-      if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) return void (await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event }, event.type !== "loginCode"));
+      if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) {
+        const answer = await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event, ...(lateThreads !== null ? { feishuThreads: lateThreads } : {}) }, event.type !== "loginCode");
+        // (what its socket wrote here since it went: let go once the holder says it took it, kept for one from before)
+        if (lateThreads !== null && answer?.feishuThreadsTaken === true && this.entryOf(id) === undefined) await this.d.feishuThreads?.drop(id);
+        return;
+      }
       if (to !== null && this.handing.get(id) === handed) this.handing.delete(id);
     }
     const hub = this.d.hub();
@@ -989,7 +1005,7 @@ export class WorkspaceConnects {
     const transfer = typeof request?.transferId === "string" && request.transferId !== "" ? request.transferId : null;
     // (where its Feishu chats' words go, in place before it runs here: else a flat chat's next message would begin a
     // conversation anew, and what was heard there would be read again)
-    if (kindOf(entry) === "feishu" && request?.feishuThreads !== null && typeof request?.feishuThreads === "object") await this.d.feishuThreads?.import(id, request.feishuThreads);
+    const threads = await this.takeThreads(id, entry, request);
     await this.d.config.updateSoon((raw) => {
       const connects = Array.isArray(raw.connects) ? raw.connects : (raw.connects = []);
       connects.push({ ...rest, id, ...(workspace !== this.d.home() ? { workspace } : {}), ...(isEpoch(epoch) ? { epoch } : {}), ...(transfer !== null ? { movedIn: transfer } : {}) });
@@ -1003,7 +1019,17 @@ export class WorkspaceConnects {
     const awaiting = Array.isArray(request?.awaiting) ? request.awaiting.filter((k: unknown): k is string => typeof k === "string") : [];
     if (awaiting.length > 0) await this.await(id, awaiting);
     log.info("connects", "a connect moved here", { connect: id, from: peer });
-    return { ok: true };
+    // (said so the station it left lets its part go: one from before says nothing, and keeps it)
+    return { ok: true, ...(threads ? { feishuThreadsTaken: true } : {}) };
+  }
+
+  /// A Feishu connect's part of feishu-threads.json another station sent with it (`feishuThreads`), written here: whether
+  /// it was. A write that fails throws: what it asked is refused, the other keeps its own.
+  private async takeThreads(id: string, entry: Json, request: Json): Promise<boolean> {
+    const part = request?.feishuThreads;
+    if (kindOf(entry) !== "feishu" || part === null || typeof part !== "object" || Array.isArray(part) || this.d.feishuThreads === undefined) return false;
+    await this.d.feishuThreads.import(id, part);
+    return true;
   }
 
   /// Moves a connect of this station's to `to`, another of its workspace (`viewer`'s, when a person asks): that
@@ -1031,10 +1057,12 @@ export class WorkspaceConnects {
     // (this hand-over's own token, kept there as `movedIn`: what `connect.holds` proves it took; the entry one term on)
     const transferId = randomBytes(16).toString("hex");
     const { movedIn: _before, ...given } = entry;
+    let feishuThreads: FeishuThreadsSnapshot | null = null;
+    let answer: Json = null;
     try {
       await this.keepMoving({ id, to, ws, localsTo, transferId });
-      const feishuThreads = kindOf(entry) === "feishu" ? (this.d.feishuThreads?.snapshot(id) ?? null) : null;
-      await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: nextEpoch(entry.epoch) }, threads, transferId, ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
+      feishuThreads = kindOf(entry) === "feishu" ? (this.d.feishuThreads?.snapshot(id) ?? null) : null;
+      answer = await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: nextEpoch(entry.epoch) }, threads, transferId, ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
     } catch (e) {
       this.handing.delete(id);
       this.asking.delete(id);
@@ -1046,7 +1074,10 @@ export class WorkspaceConnects {
     }
     taken.resolve(to);
     this.asking.delete(id);
-    await this.handedOff(id, to, ws, localsTo);
+    // (a station from before takes the connect and says nothing of its Feishu part: the one copy stays here)
+    const threadsTaken = feishuThreads === null || answer?.feishuThreadsTaken === true;
+    if (!threadsTaken) log.warn("connects", "the station a Feishu connect moved to did not say it took where its chats' words go: kept here", { connect: id, to });
+    await this.handedOff(id, to, ws, localsTo, threadsTaken);
     log.info("connects", "connect moved to another station", { connect: id, to });
   }
 }

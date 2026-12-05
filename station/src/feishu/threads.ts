@@ -139,18 +139,26 @@ export class FeishuThreads {
   }
 
   /// A part another station handed on with connect `connect` (`snapshot`), taken in over what is here: only non-empty
-  /// strings and positive positions, the later position kept; written before it settles.
+  /// strings and positive positions, the later position kept; written before it settles. A write that fails throws, and
+  /// what was taken in is let go again: the connect must not run here, nor its station let go of its own, on a part
+  /// that would be gone after a restart.
   async importSnapshot(connect: string, snap: unknown): Promise<void> {
     const s = snap as Partial<FeishuThreadsSnapshot> | null;
     if (!plain(s)) return;
     const [chats, topics, seen] = [strings(s.chats), strings(s.topics), positions(s.seen)];
     if (Object.keys(chats).length + Object.keys(topics).length + Object.keys(seen).length === 0) return;
+    const before = this.kept[connect] === undefined ? undefined : structuredClone(this.kept[connect]);
     const at = this.of(connect);
     Object.assign(at.chats, chats);
     Object.assign(at.topics, topics);
     for (const [chat, when] of Object.entries(seen)) at.seen[chat] = Math.max(at.seen[chat] ?? 0, when);
-    this.save();
-    await this.written();
+    try {
+      await this.file.write(JSON.stringify(this.kept));
+    } catch (error) {
+      if (before === undefined) delete this.kept[connect];
+      else this.kept[connect] = before;
+      throw error;
+    }
   }
 
   /// Connect `connect`'s part let go (it moved to another station); written before it settles.

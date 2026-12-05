@@ -178,6 +178,26 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     debug_assert(got == "{\"chats\":{\"oc_1\":\"om_1\"},\"topics\":{\"tp\":\"om_t\"},\"seen\":{\"oc_1\":500,\"oc_2\":1000}}","well-formed, later kept: " + got)
     host_upkeep::feishu_threads_drop(b,"c")?
     debug_assert(host_upkeep::feishu_threads_snapshot(b,"c")? is None && fs_read(w,b + "/feishu-threads.json")?.trim() == "{}","let go")
+    // (bound to a login the taker does not have: refused before anything of it is written there)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f1\",\"kind\":\"feishu\",\"bind\":{\"profile\":\"p-1\"},\"feishu\":{\"appId\":\"cli_a\"}}]}")?
+    fs_write(w,a + "/feishu-threads.json","{\"f1\":" + part + "}")?
+    fs_write(w,b + "/config.json","{\"language\":\"en\"}")?
+    let _ = fs_remove(w,b + "/feishu-threads.json")
+    let mapped : Map[String,String] = Map::new()
+    mapped.set("p-1","p-2")
+    let unbound = host_upkeep::connect_move(w,a,"A","w1","f1","B",mapped,Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])
+    debug_assert(unbound.is_err() && !fs_exists(w,b + "/feishu-threads.json") && connects_of(w,a).contains("\"id\":\"f1\""),"refused for its login, nothing written there")
+    debug_assert(base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part,"its part kept here")
+    // (to a station from before, which takes the connect and says nothing of its part: the one copy stays here)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
+    let older = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+      let kept : Array[(String,base_codec::Json)] = []
+      match req { Obj(f) => { for kv in f { let (k,_) = kv; if k != "feishuThreads" { kept.push(kv) } } }; _ => () }
+      match take(base_codec::json_obj(kept)) { Ok(_) => Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])); Err(e) => Err(e) }
+    }
+    host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),older,tell,["A","B"])?
+    debug_assert(connects_of(w,b).contains("\"id\":\"f1@A\"") && connects_of(w,a) == "[]","moved there")
+    debug_assert(base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part,"its part kept here, the one copy: " + base_codec::json_stringify(threads_of_file(w,a)))
     return Ok(())
   }
   Err("unknown case " + case)

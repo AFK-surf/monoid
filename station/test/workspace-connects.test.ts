@@ -3,7 +3,7 @@
 // what the mesh does (a JSON head, bytes after it).
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -526,6 +526,8 @@ test("a connect's move cut as the station it goes to stops after it took it, bef
   }
 });
 
+/// Who holds connect `id` of H's: H, S, both or neither.
+const holders2 = (h: Station, s: Station, id: string) => [h.rig.raw.connects.some((c: Json) => c.id === id) ? "H" : "", s.rig.raw.connects.some((c: Json) => c.id === `${id}@${H}`) ? "S" : ""].filter((x) => x !== "");
 /// What a station's feishu-threads.json says (read anew, as a station starting would).
 const threadsOn = async (st: Station): Promise<Json> => {
   await st.threads.written();
@@ -595,6 +597,83 @@ test("a Feishu connect whose move is refused there keeps where its chats' words 
   assert.equal(h.threads.current("fl", "oc_flat"), "om_root");
   assert.equal((await threadsOn(s))[`fl@${H}`], undefined, "none there");
   assert.deepEqual(kept(h), [], "nothing of the move kept");
+  await close();
+});
+
+test("a Feishu connect whose part cannot be written where it goes is refused there: nothing of it kept there, in memory or on disk, and it stays here whole", async () => {
+  const { h, s, close } = workspace();
+  feishuOnH(h);
+  // (S's feishu-threads.json cannot be written: a directory stands where it goes)
+  mkdirSync(join(s.rig.dir, "feishu-threads.json", "in-the-way"), { recursive: true });
+  await assert.rejects(h.connects.move("fl", S, "ws"));
+  assert.deepEqual(holders2(h, s, "fl"), ["H"], "not taken there");
+  assert.equal(s.threads.snapshot(`fl@${H}`), null, "nothing of it kept there in memory");
+  assert.equal(h.threads.current("fl", "oc_flat"), "om_root");
+  assert.deepEqual((await threadsOn(h)).fl?.chats, { oc_flat: "om_root" }, "its part kept here");
+  await close();
+});
+
+test("a Feishu connect moved to a station from before (which takes the connect and says nothing of its part) keeps its part here, the one copy; one moved to a station that says it took it lets it go", async () => {
+  for (const before of [true, false]) {
+    const { h, s, close } = workspace();
+    feishuOnH(h);
+    const handle = s.bus.handle.bind(s.bus);
+    s.bus.handle = async (ws: string, from: string, request: Json) => {
+      if (request?.method !== "connect.take" || !before) return handle(ws, from, request);
+      const { feishuThreads: _, ...older } = request;
+      await handle(ws, from, older);
+      return { ok: true };
+    };
+    await h.connects.move("fl", S, "ws");
+    assert.deepEqual(holders2(h, s, "fl"), ["S"], "moved");
+    assert.deepEqual((await threadsOn(h)).fl?.chats, before ? { oc_flat: "om_root" } : undefined, before ? "kept here" : "let go here");
+    await close();
+  }
+  // (a move settled after its answer was lost: by a station proving this hand-over, let go; by a bare holds, kept)
+  for (const proven of [true, false]) {
+    const { h, s, close } = workspace();
+    feishuOnH(h);
+    const handle = s.bus.handle.bind(s.bus);
+    s.bus.handle = async (ws: string, from: string, request: Json) => {
+      if (request?.method === "connect.holds" && !proven) return { holds: (await handle(ws, from, request)).holds };
+      if (request?.method !== "connect.take") return handle(ws, from, request);
+      const answer = await handle(ws, from, proven ? request : (({ feishuThreads: _, ...older }) => older)(request));
+      s.up = false;
+      return answer;
+    };
+    await assert.rejects(h.connects.move("fl", S, "ws"));
+    s.up = true;
+    await h.connects.settleMoving(S);
+    assert.deepEqual(holders2(h, s, "fl"), ["S"], "settled");
+    assert.deepEqual((await threadsOn(h)).fl?.chats, proven ? undefined : { oc_flat: "om_root" }, proven ? "proven: let go here" : "bare holds: kept here");
+    await close();
+  }
+});
+
+test("a flat chat's conversation begun on the station a Feishu connect leaves as the other takes it goes there with the event: the next message there lands in it, nothing left here", async () => {
+  const { h, s, close } = workspace();
+  feishuOnH(h);
+  s.rig.hub = s.rig.newHub({ chats: (c) => (c === `fl@${H}` ? s.rig.chat : s.connects.remote.surface(c)) });
+  const r2 = message({ text: "<@UBOT> /new", channel: "oc_flat", threadTs: "om_R2", ts: "om_R2" });
+  let late: Promise<string | null> | null = null;
+  const ask = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    if (request?.method === "connect.take" && late === null) {
+      // (H's socket hears a message beginning a new conversation after the move's part was taken: its surface keeps the
+      // new root first, then hands the event on)
+      h.threads.begin("fl", "oc_flat", "om_R2");
+      late = h.connects.receive("fl", { type: "message", message: r2 }).then(() => null, (e: Error) => e.message);
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    return ask(ws, from, request);
+  };
+  await h.connects.move("fl", S, "ws");
+  assert.ok(late !== null);
+  assert.equal(await late, null, "taken there");
+  assert.equal(s.threads.current(`fl@${H}`, "oc_flat"), "om_R2", "the new conversation there");
+  assert.equal((await threadsOn(s))[`fl@${H}`]?.chats?.oc_flat, "om_R2", "and on its disk");
+  assert.equal(h.threads.snapshot("fl"), null, "nothing left here");
+  assert.equal((await threadsOn(h)).fl, undefined);
   await close();
 });
 
