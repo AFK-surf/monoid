@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -240,5 +240,92 @@ test("sessions a restart cut off are offered to be taken up again or let be, of 
     assert.equal((await ask("GET", "/overview")).json.interrupted, undefined, "none left to offer");
   } finally {
     for (const e of eps) e.close();
+  }
+});
+
+/// A PATH whose Claude Code says when it starts (`new` or `resume` and the id), keeps each prompt it is given, and
+/// ends each turn at once.
+function keepingClaude(): string {
+  const dir = binOf("keep");
+  writeFileSync(join(dir, "claude"), `#!/bin/sh
+mode=new; case " $* " in *" --resume "*) mode=resume ;; esac
+sid=""
+while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; esac; shift; done
+printf '%s %s\\n' "$mode" "$sid" >> "$FAKE_OUT/started"
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\\n' "$line" >> "$FAKE_OUT/prompts"
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":""}'
+done
+`);
+  chmodSync(join(dir, "claude"), 0o755);
+  return dir;
+}
+
+test("a session's process started ahead of a message, and its context cleared to a new conversation told so", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en", maxNudges: 0,
+    profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const out = fresh("out");
+  const station = await launch(a.data, a.app, { PATH: keepingClaude(), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const member = (await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "member"))).conn;
+    const ask = async (method: string, path: string, body?: unknown) => {
+      const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+      const r = await adminRaw(member, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
+      return { status: r.status, json: JSON.parse(r.body.toString("utf8") || "null") };
+    };
+    const one = <T>(sql: string, ...args: (string | number)[]): T | undefined => {
+      const d = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+      try { return d.prepare(sql).get(...args) as T | undefined; } finally { d.close(); }
+    };
+    const lines = (f: string) => (existsSync(join(out, f)) ? readFileSync(join(out, f), "utf8").split("\n").filter((l) => l !== "") : []);
+    // (a run with a session, not the CLI's checks of its sign-in)
+    const starts = () => lines("started").filter((l) => l.split(" ")[1] !== "");
+    const made = await ask("POST", "/sessions", { runtime: "claude", profile: "p", title: "Warm chat" });
+    const key = made.json.key as string;
+    const thread = made.json.thread.id as number;
+    const turns = () => one<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", key)?.n ?? 0;
+
+    // Warmed: its process started with no turn; the first message goes to it, not to another.
+    assert.equal((await ask("POST", "/sessions/nope/warm")).status, 404);
+    const warmed = await ask("POST", `/sessions/${encodeURIComponent(key)}/warm`);
+    assert.equal(warmed.status, 202);
+    await given("started ahead", () => starts().length === 1, station.err);
+    assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE session_key = ?", key)?.n, 0, "no turn for it");
+    assert.equal((await ask("POST", `/sessions/${encodeURIComponent(key)}/warm`)).status, 202, "warm already: as it is");
+    assert.equal((await ask("POST", `/threads/${thread}/messages`, { text: "first" })).status, 200);
+    await given("the first turn done", () => turns() === 1, station.err);
+    assert.equal(starts().length, 1, "the process started ahead took it");
+    await given("its conversation kept", () => (one<{ id: string | null }>("SELECT runtime_session_id AS id FROM sessions WHERE key = ?", key)?.id ?? "") !== "", station.err);
+    const left = one<{ id: string }>("SELECT runtime_session_id AS id FROM sessions WHERE key = ?", key)!.id;
+
+    // Cleared: a new conversation, told to read the chat back; refused when there is none to clear.
+    assert.deepEqual((await ask("POST", `/sessions/${encodeURIComponent(key)}/clear`, {})).json, { ok: true });
+    assert.equal(one<{ id: string | null }>("SELECT runtime_session_id AS id FROM sessions WHERE key = ?", key)?.id ?? null, null);
+    assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM runtime_sessions WHERE session_key = ? AND id = ?", key, left)?.n, 1, "kept as one it ran in");
+    assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM entries WHERE thread = ? AND notice LIKE '%station.notice.cleared%'", thread)?.n, 1, "said in its chat");
+    const empty = await ask("POST", `/sessions/${encodeURIComponent(key)}/clear`, {});
+    assert.equal(empty.status, 409, "nothing left to clear");
+    assert.equal((await ask("POST", `/threads/${thread}/messages`, { text: "second" })).status, 200);
+    await given("the next turn done", () => turns() === 2, station.err);
+    const prompts = lines("prompts");
+    assert.ok(prompts[prompts.length - 1]!.includes("People cleared your context"), prompts[prompts.length - 1]);
+    assert.ok(!prompts[0]!.includes("People cleared your context"), "the first was told nothing of it");
+    assert.equal(starts().at(-1)!.split(" ")[0], "new", "a new conversation, not the one it left");
+  } finally {
+    ep.close();
   }
 });
