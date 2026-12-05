@@ -271,6 +271,14 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
+    // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)
+    spawn(owners, fn() -> Unit {
+      while true {
+        let ws = match memory.projects_told() { Some(x) => x; None => break }
+        let of = base_codec::json_stringify(base_codec::json_obj([("workspace",base_codec::json_str(ws))]))
+        if sessions.try_send(host_sessions::Request::Told("projects",of,of,"projects\u{0}"+ws)) { host_sessions::wake() }
+      }
+    })
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
       while true {

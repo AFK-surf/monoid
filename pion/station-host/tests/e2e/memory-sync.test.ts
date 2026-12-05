@@ -6,11 +6,11 @@
 // runner), as ways-told.test.ts.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
-import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, fresh, given, http, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
@@ -107,7 +107,37 @@ test("the memory kept level between two stations: edits, merges, a person's edit
       return x !== null && x === y && x.includes("A's line") && x.includes("B's line") ? x : null;
     }, detail, 40_000);
 
-    // 5. A new chat's skills.
+    // 5. The projects' notes (PROJECTS.jsonl) changed on A: B's devices told `projects` once B has them.
+    const toB = (await openAdminConn(device, b.id, `127.0.0.1:${pb}`, signMemberJwt("w1", device.id()))).conn;
+    const stream = await toB.openBi();
+    await writeLine(stream, { method: "GET", path: "/admin/api/events", headers: {} });
+    await stream.finish();
+    const reader = new LineReader(stream);
+    assert.equal((await reader.line()).status, 200);
+    const told = { text: "" };
+    void (async () => { for (;;) { const c = await reader.chunk().catch(() => null); if (c === null) return; told.text += c.toString("utf8"); } })();
+    writeFileSync(join(a.data, "agent", "PROJECTS.jsonl"), JSON.stringify({ name: "app", note: "the app" }) + "\n");
+    await given("B's devices told the projects changed", () => /event: projects\ndata: \{"workspace":"w1"\}\n/.test(told.text), () => `${told.text.slice(-600)}\n${detail()}`, 30_000);
+
+    // 6. A skill's directory removed and made again under its name: an edit in the new one still reaches B.
+    const deployA = join(a.data, "agent", "skills", "deploy");
+    rmSync(deployA, { recursive: true, force: true });
+    await given("the skill's removal on B", () => !existsSync(join(b.data, "agent", "skills", "deploy", "SKILL.md")), detail, 30_000);
+    mkdirSync(deployA, { recursive: true });
+    writeFileSync(join(deployA, "SKILL.md"), "---\nname: deploy\ndescription: How to deploy\n---\n\nRun make deploy v2.\n");
+    await given("the skill made again on B", () => read(join(b.data, "agent", "skills", "deploy", "SKILL.md"))?.includes("v2"), detail, 30_000);
+    writeFileSync(join(deployA, "SKILL.md"), "---\nname: deploy\ndescription: How to deploy\n---\n\nRun make deploy v3.\n");
+    await given("an edit in the directory made again on B", () => read(join(b.data, "agent", "skills", "deploy", "SKILL.md"))?.includes("v3"), detail, 30_000);
+
+    // 7. A new chat's skills, and a preset's (its folders' own skills).
+    const folder = fresh("preset");
+    mkdirSync(join(folder, ".claude", "skills", "lint"), { recursive: true });
+    writeFileSync(join(folder, ".claude", "skills", "lint", "SKILL.md"), "---\nname: lint\ndescription: How to lint\n---\n\nRun make lint.\n");
+    writeFileSync(join(a.data, "agent", "presets.json"), JSON.stringify({ presets: [{ id: "p1", name: "Web", dirs: [{ path: folder }] }] }));
+    const withPreset = await adminCall(toA, "GET", "/skills?runtime=claude&preset=p1");
+    assert.equal(withPreset.status, 200, withPreset.body);
+    assert.ok(JSON.parse(withPreset.body).skills.some((s: any) => s.name === "lint"), withPreset.body);
+    assert.ok(!JSON.parse((await adminCall(toA, "GET", "/skills?runtime=claude")).body).skills.some((s: any) => s.name === "lint"), "a preset's skills only with it");
     const skills = await adminCall(toA, "GET", "/skills?runtime=claude");
     assert.equal(skills.status, 200, skills.body);
     const listed = JSON.parse(skills.body);

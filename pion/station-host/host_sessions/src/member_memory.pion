@@ -34,7 +34,7 @@ fn MemoryEditJob::run(self : MemoryEditJob) -> Unit {
 // `GET /memory` (the reader's `memory`): a home member's the home workspace's, another's their workspace's.
 fn memory_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk) -> host_http::Reply {
   let args : Array[(String, base_codec::Json)] = if ask.viewer.home { [] } else { [("workspace", base_codec::json_str(ask.viewer.workspace))] }
-  reader_op(w, db, data, names, ask, "memory", args)
+  reader_op(w, db, data, names, ask.headers, "memory", args)
 }
 
 // The station's agent home (config.json `agentHome`, in the data directory where it is not absolute).
@@ -88,6 +88,19 @@ fn skills_profile(w : World, data : String, ws : String, home : String, runtime 
   }
 }
 
+// The folders of preset `id` of the workspace whose agent home is `home` (its presets.json), and its name.
+fn preset_skill_dirs(w : World, home : String, id : String) -> (Array[String], String) {
+  if id == "" { return ([], "") }
+  let presets = match disk_json(w, home + "/presets.json") { Ok(j) => match base_codec::json_get(j, "presets") { Some(Arr(xs)) => xs; _ => [] }; Err(_) => [] }
+  for p in presets {
+    if field(p, "id") != id { continue }
+    let dirs : Array[String] = []
+    match base_codec::json_get(p, "dirs") { Some(Arr(ds)) => { for d in ds { let path = field(d, "path"); if path != "" { dirs.push(path) } } }; _ => () }
+    return (dirs, field(p, "name"))
+  }
+  ([], "")
+}
+
 // `GET /skills?runtime=&preset=&profile=` (`skillsForRuntime`).
 fn skills_listed(w : World, data : String, viewer : host_mesh::Viewer, query : String) -> host_http::Reply {
   let param = fn(k : String) -> String { match query_param("?" + query, k) { Some(v) => v; None => "" } }
@@ -97,13 +110,15 @@ fn skills_listed(w : World, data : String, viewer : host_mesh::Viewer, query : S
   let (profile, agy) = skills_profile(w, data, ws, home, runtime, param("profile"))
   let agent_home = skills_agent_home(w, data)
   let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => h; Err(_) => agent_home }
+  // (a preset asked for: the skills its folders bring, presets.ts `get` of the workspace's presets.json)
+  let (preset_dirs, preset_name) = preset_skill_dirs(w, ws_home, param("preset"))
   let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(if h.starts_with("/") { h } else { data + "/" + h }) }; None => None }
   let resolved = station_sessions::collect_skills(skill_fs(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
-    fallback_agy_homes: agy, cwd: None, workspace_skills_dir: Some(ws_home + "/skills"), preset_dirs: [], site_skills_dir: None,
+    fallback_agy_homes: agy, cwd: None, workspace_skills_dir: Some(ws_home + "/skills"), preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
     home_dir: station_sys::homedir(),
   })
-  let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, "") }
+  let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, preset_name) }
   reply(200, base_codec::json_stringify(listed.to_json()))
 }
 

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
-import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { adminCall, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
@@ -71,6 +71,16 @@ test("the plain library: cards for an agent's asks, decided by their owner, the 
     const told = (like: string) => { const d = db(); const r = d.prepare("SELECT text FROM entries WHERE author_kind = 'station' AND text LIKE ? ORDER BY n DESC LIMIT 1").get(like) as { text: string } | undefined; d.close(); return r?.text; };
     const requestOf = (text: string) => /request (r_[0-9A-Z]+)/.exec(text)![1]!;
 
+    // (the owner's device follows the station: each card shown as it is posted and as it stops waiting)
+    const stream = await lin.openBi();
+    await writeLine(stream, { method: "GET", path: "/admin/api/events", headers: {} });
+    await stream.finish();
+    const reader = new LineReader(stream);
+    assert.equal((await reader.line()).status, 200);
+    const events = { text: "" };
+    void (async () => { for (;;) { const c = await reader.chunk().catch(() => null); if (c === null) return; events.text += c.toString("utf8"); } })();
+    const threadEvents = () => [...events.text.matchAll(/event: thread\ndata: ([^\n]*)\n/g)].map((m) => JSON.parse(m[1]!));
+
     // 1. A token to keep: its card, decided by its owner, the agent told.
     const saved = await mcpCall(port, token, 1, "secret_save", { name: "GitHub", about: "API calls", kind: "token", reason: "deploys", value: "ghp_secret_1", hosts: ["api.github.com"] });
     assert.equal(saved.isError, undefined, JSON.stringify(saved));
@@ -80,6 +90,8 @@ test("the plain library: cards for an agent's asks, decided by their owner, the 
     const keep = await call(lin, "POST", "/vault/plain/saves", { request: saveId });
     assert.equal(keep.status, 200, keep.body);
     assert.ok(closed(saveCard.thread, saveCard.n), "its card no longer waits");
+    await given("its card told to the device as it was posted", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.some((x: any) => x.n === saveCard.n && x.card?.vault !== undefined)), () => events.text.slice(-800));
+    await given("and as it stopped waiting", () => threadEvents().some((e) => e.id === saveCard.thread && e.entries.length === 0), () => events.text.slice(-800));
     assert.match(await given("the agent told it is kept", () => told("Kept: %"), detail), /Kept: 「GitHub」 is in lin@example\.com's vault now/);
 
     // 2. The owner's items: shown without their fields, one read whole; another's none.

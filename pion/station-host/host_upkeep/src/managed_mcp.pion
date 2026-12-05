@@ -101,8 +101,9 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
 
 pub fn ManagedMcp::stop(self : ManagedMcp) -> Unit {
   self.running.store(0)
-  let _ = self.input.send(McpTold::Halt)
+  // (cancelled first: a server's session ended as the actor lets it go asks nothing of it any more)
   host_runtime::cancel(self.stop)
+  let _ = self.input.send(McpTold::Halt)
   self.peers.close()
 }
 
@@ -141,10 +142,12 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
     }
     self.retry_due(w, workers)
   }
+  let closing : Array[HttpMcp] = []
   let held = self.slots.lock()
-  for name in held.keys() { match held.get(name) { Some(slot) => { let _ = self.teardown(w, slot) }; None => () } }
+  for name in held.keys() { match held.get(name) { Some(slot) => { let _ = self.teardown(slot, closing) }; None => () } }
   held.clear()
   self.slots.unlock()
+  self.close_apart(w, workers, closing)
 }
 
 fn ManagedMcp::with_slot(self : ManagedMcp, name : String, gen : Int, f : (Slot) -> Slot) -> Unit {
@@ -166,11 +169,19 @@ fn ManagedMcp::next_retry(self : ManagedMcp, now : Int64) -> Int64 {
   wait
 }
 
-// A server's connection let go (`teardownEntry`): its thread told to close, its tools gone.
-fn ManagedMcp::teardown(self : ManagedMcp, w : World, slot : Slot) -> Slot {
+// A server's connection let go (`teardownEntry`): its thread told to close, its tools gone; an HTTP one's session
+// handed to `closing`, ended on the server once the slots are let go (`close_apart`), never under their lock.
+fn ManagedMcp::teardown(self : ManagedMcp, slot : Slot, closing : Array[HttpMcp]) -> Slot {
   match slot.stdio { Some(asks) => { let _ = asks.send(StdioAsk::Close); asks.close() }; None => () }
-  match slot.http { Some(h) => h.close(w, self.stop); None => () }
+  match slot.http { Some(h) => closing.push(h); None => () }
   Slot::{ ..slot, gen: slot.gen + 1, retry_at: 0L, tools_raw: "[]", connected_at: 0L, stdio: None, http: None }
+}
+
+// HTTP sessions let go, each ended on its server (DELETE, two seconds at most) on a thread of its own, the actor never
+// waiting on one.
+fn ManagedMcp::close_apart(self : ManagedMcp, w : World, workers : Scope, closing : Array[HttpMcp]) -> Unit {
+  let stop = self.stop
+  for h in closing { spawn(workers, fn() -> Unit { h.close(w, stop) }) }
 }
 
 // `connectEntry`: a thread of its own connects the server; it tells what came of it.
@@ -199,10 +210,8 @@ fn ManagedMcp::connect(self : ManagedMcp, w : World, workers : Scope, slot : Slo
       })
       Slot::{ ..next, http: Some(h) }
     }
-    station_tools::ManagedTransport::Sse => {
-      let _ = told.send(McpTold::Exited(name, gen, "legacy HTTP+SSE MCP servers (type: sse) are not served by this station yet"))
-      next
-    }
+    // (failed at once, never tried again with a backoff: it cannot come up here)
+    station_tools::ManagedTransport::Sse => Slot::{ ..next, status: "failed", error: Some("legacy HTTP+SSE MCP servers (type: sse) are not served by this station yet"), retry_at: 0L }
   }
 }
 
@@ -223,11 +232,12 @@ fn ManagedMcp::relist(self : ManagedMcp, w : World, workers : Scope, name : Stri
 // `reconcile`: servers no longer configured let go, new ones made, changed ones connected anew.
 fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit {
   let cfg = managed_mcp_config(config_of(w, self.data))
+  let closing : Array[HttpMcp] = []
   let held = self.slots.lock()
   for name in sorted_names(held) {
     let mut kept = false
     for kv in cfg { if kv.0 == name { kept = true } }
-    if !kept { match held.get(name) { Some(slot) => { let _ = self.teardown(w, slot) }; None => () }; let _ = held.remove(name) }
+    if !kept { match held.get(name) { Some(slot) => { let _ = self.teardown(slot, closing) }; None => () }; let _ = held.remove(name) }
   }
   for kv in cfg {
     let (name, c) = kv
@@ -239,26 +249,29 @@ fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit 
         held.set(name, if c.enabled { self.connect(w, workers, slot) } else { slot })
       }
       Some(slot) if slot.key != key => {
-        let reset = self.teardown(w, Slot::{ ..slot, cfg_raw: raw, enabled: c.enabled, shared: c.shared, key: key, failures: 0, error: None })
+        let reset = self.teardown(Slot::{ ..slot, cfg_raw: raw, enabled: c.enabled, shared: c.shared, key: key, failures: 0, error: None }, closing)
         held.set(name, if !c.enabled { Slot::{ ..reset, status: "disabled" } } else if self.running.load() != 0 { self.connect(w, workers, reset) } else { Slot::{ ..reset, status: "stopped" } })
       }
       Some(slot) => if c.enabled && slot.status == "stopped" { held.set(name, self.connect(w, workers, slot)) }
     }
   }
   self.slots.unlock()
+  self.close_apart(w, workers, closing)
 }
 
 fn ManagedMcp::reconnect(self : ManagedMcp, w : World, workers : Scope, name : String) -> Unit {
   self.reconcile(w, workers)
+  let closing : Array[HttpMcp] = []
   let held = self.slots.lock()
   for n in sorted_names(held) {
     if name != "" && n != name { continue }
     match held.get(n) {
-      Some(slot) if slot.enabled => held.set(n, self.connect(w, workers, self.teardown(w, Slot::{ ..slot, failures: 0, error: None })))
+      Some(slot) if slot.enabled => held.set(n, self.connect(w, workers, self.teardown(Slot::{ ..slot, failures: 0, error: None }, closing)))
       _ => ()
     }
   }
   self.slots.unlock()
+  self.close_apart(w, workers, closing)
 }
 
 // `onUnexpectedFailure`: tried again after its backoff, or given up after short-lived runs.

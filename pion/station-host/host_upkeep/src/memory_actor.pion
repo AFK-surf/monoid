@@ -37,7 +37,13 @@ pub struct MemoryHandle {
   answers : host_mesh::ReplyQueue
   latch : host_mesh::RosterLatch
   stop : host_runtime::CancelToken
+  // Each workspace whose `PROJECTS.jsonl` changed here or came from a station (`onProjectsChanged`), told on as it
+  // changes (`projects_told`).
+  projects : Channel[String]
 }
+
+// The next workspace whose projects changed (None: the memory stopped).
+pub fn MemoryHandle::projects_told(self : MemoryHandle) -> Option[String] { self.projects.recv() }
 
 // An exchange with a station under way (`#level`).
 struct LevelRun {
@@ -69,7 +75,7 @@ struct Levels {
 }
 
 pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String, plane : host_mesh::PlaneInbox) -> MemoryHandle {
-  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
+  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new(), projects: Channel::new(0) }
   spawn(s, fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(MemoryMsg::Peer(r)) { break }; None => break } } })
   spawn(s, fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.input.send(MemoryMsg::Heard(r)) { break }; None => break } } })
   spawn(s, fn() -> Unit { while h.latch.wait() { if !h.input.send(MemoryMsg::Rosters) { break } } })
@@ -88,6 +94,7 @@ pub fn MemoryHandle::stop(self : MemoryHandle) -> Unit {
   host_runtime::cancel(self.stop)
   let _ = self.input.send(MemoryMsg::Halt)
   self.latch.close()
+  self.projects.close()
   self.peers.close()
   self.answers.close()
 }
@@ -108,6 +115,9 @@ pub fn MemoryHandle::edit(self : MemoryHandle, ws : String, path : String, text 
 fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : host_mesh::PlaneInbox) -> Unit {
   self.look_all(w, l, h, plane)
   while true {
+    // (what changed of the projects told on, once a workspace: never kept past a turn of the thread)
+    for ws in self.projects_changed { let _ = h.projects.send(ws) }
+    self.projects_changed.clear()
     let now = clock_now_ms(w)
     let mut wait = self.program.idle(w, now)
     for k in l.retries.keys() { match l.retries.get(k) { Some(r) if r.due > 0L => { let d = if r.due > now { r.due - now } else { 0L }; if wait < 0L || d < wait { wait = d } }; _ => () } }

@@ -33,7 +33,9 @@ process.stdin.on("data", (d) => {
     else if (m.method === "tools/list") {
       const tools = [{ name: "ping", description: "Answers pong", inputSchema: { type: "object", properties: { word: { type: "string" } } } }, { name: "grow", description: "Adds a tool" }];
       if (grown) tools.push({ name: "later", description: "Came later" });
-      say({ jsonrpc: "2.0", id: m.id, result: { tools } });
+      // (a tool a page: every list is read across its pages)
+      const at = Number(m.params?.cursor ?? 0);
+      say({ jsonrpc: "2.0", id: m.id, result: { tools: tools.slice(at, at + 1), ...(at + 1 < tools.length ? { nextCursor: String(at + 1) } : {}) } });
     } else if (m.method === "tools/call") {
       if (m.params.name === "grow") { grown = true; say({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }); }
       if (m.params.name === "boom") { say({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "it broke" } }); continue; }
@@ -146,7 +148,9 @@ test("managed MCP servers: a shared stdio server's tools reach both stations' ch
     const own = await mcpCall(chatB.port, chatB.token, 5, "tools/call", { name: "tools__ping", arguments: { word: "near" } });
     assert.deepEqual(own.result, { content: [{ type: "text", text: "pong near from B" }] });
 
-    // The server's tools changed (`notifications/tools/list_changed`): listed again, no session restarted.
+    // The server's tools changed (`notifications/tools/list_changed`): listed again across all its pages, no session
+    // restarted, however many calls went before (request ids go on with each).
+    for (let i = 0; i < 20; i++) assert.equal((await mcpCall(chatA.port, chatA.token, 100 + i, "tools/call", { name: "tools__ping", arguments: { word: "again" } })).result.content[0].text, "pong again from A");
     await mcpCall(chatA.port, chatA.token, 6, "tools/call", { name: "tools__grow", arguments: {} });
     await given("its new tool listed", async () => (await servers(ownerA)).find((s) => s.name === "tools")?.tools.includes("later"), detail);
 
@@ -177,10 +181,13 @@ test("managed MCP servers: a shared stdio server's tools reach both stations' ch
     assert.match(await given("its chat told", told, detail), /lin@example.com approved MCP server change \(upsert "extra"\): applied\./);
 
     // An owner adds a server whose command dies at once: tried again, then given up as failed.
-    const put = await adminCall(ownerA, "PUT", "/mcp-servers", { "content-type": "application/json" }, json({ servers: { dead: { command: "/bin/false" }, mine: null } }));
+    const put = await adminCall(ownerA, "PUT", "/mcp-servers", { "content-type": "application/json" }, json({ servers: { dead: { command: "/bin/false" }, old: { type: "sse", url: "http://127.0.0.1:9/sse" }, mine: null } }));
     assert.equal(put.status, 200, put.body);
     const after = JSON.parse(put.body).servers as any[];
-    assert.deepEqual(after.map((s) => s.name), ["dead", "extra", "tools"]);
+    assert.deepEqual(after.map((s) => s.name), ["dead", "extra", "old", "tools"]);
+    // (a legacy HTTP+SSE server, which this station does not serve: failed at once, never tried again)
+    const old = await given("the SSE server failed", async () => (await servers(ownerA)).find((s) => s.name === "old" && s.status === "failed"), detail);
+    assert.match(old.error, /type: sse/);
     assert.ok(JSON.parse(readJsonText(a.data)).mcpServers.tools.env.TOKEN === "supersecretvalue", "config.json keeps the secret the masked view hid");
     const dead = await given("given up", async () => (await servers(ownerA)).find((s) => s.name === "dead" && s.status === "failed"), detail, 60_000);
     assert.match(dead.error, /exited with code 1/);

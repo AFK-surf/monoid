@@ -159,6 +159,8 @@ struct Stdio {
   // Tools pages read so far, while a list is under way (`listTools`).
   listing : Array[McpTool]
   mut listing_id : Int
+  // Pages of the list under way asked so far (its own count: request ids go on with every call).
+  mut pages : Int
   mut ready : Bool
   mut deadline : Int64
 }
@@ -178,6 +180,7 @@ fn Stdio::request(self : Stdio, w : World, method : String, params : base_codec:
 // A tools/list page asked, after `cursor` (None: the first).
 fn Stdio::list_page(self : Stdio, w : World, cursor : Option[String], now : Int64) -> Bool {
   self.deadline = now + MCP_HANDSHAKE_MS
+  self.pages = match cursor { None => 1; Some(_) => self.pages + 1 }
   let params = match cursor { Some(c) => base_codec::json_obj([("cursor", base_codec::json_str(c))]); None => base_codec::json_obj([]) }
   self.request(w, "tools/list", params, Waiting::Inner("tools"))
 }
@@ -214,9 +217,8 @@ fn Stdio::heard(self : Stdio, w : World, line : String, told : Channel[McpTold],
       let (page, cursor) = parse_tools_result(result.unwrap_or(base_codec::json_obj([])))
       let mut full = false
       for t in page { if self.listing.length() >= station_tools::MOST_TOOLS_PER_SERVER { full = true; break }; self.listing.push(t) }
-      let pages = self.next
       match cursor {
-        Some(c) if !full && pages < MCP_LIST_PAGES + 2 => { if !self.list_page(w, Some(c), now) { return Some("cannot write to the server") }; return None }
+        Some(c) if !full && self.pages < MCP_LIST_PAGES => { if !self.list_page(w, Some(c), now) { return Some("cannot write to the server") }; return None }
         _ => ()
       }
       let tools : Array[McpTool] = []
@@ -269,7 +271,7 @@ pub fn run_stdio_server(w : World, name : String, gen : Int, cfg_raw : String, a
     Ok(c) => c
     Err(e) => { let _ = told.send(McpTold::Exited(name, gen, "failed to start " + cfg.command + ": " + e)); return }
   }
-  let s = Stdio::{ name: name, gen: gen, child: child, next: 1, pending: Map::new(), out: Bytes::new(0), err: "", listing: [], listing_id: 0, ready: false, deadline: clock_now_ms(w) + MCP_HANDSHAKE_MS }
+  let s = Stdio::{ name: name, gen: gen, child: child, next: 1, pending: Map::new(), out: Bytes::new(0), err: "", listing: [], listing_id: 0, pages: 0, ready: false, deadline: clock_now_ms(w) + MCP_HANDSHAKE_MS }
   let why = if !s.request(w, "initialize", initialize_params(), Waiting::Inner("initialize")) { Some("cannot write to the server") } else { s.serve(w, asks, told, stop) }
   match why {
     None => { s.fail_all("MCP server " + name + " closed"); s.end(w) }

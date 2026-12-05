@@ -38,21 +38,34 @@ fn followed_dirs(root : String) -> Array[String] {
   out
 }
 
+// Which directory is at `path` now (its device and inode): one removed and made again under its name is another.
+fn dir_identity(path : String) -> String {
+  match station_sys::lstat_raw(path) { Some(raw) => { let p = raw.split("|"); if p.length() >= 6 { p[4] + ":" + p[5] } else { "" } }; None => "" }
+}
+
 fn run_memory_watch(w : World, data : String, input : Channel[MemoryMsg], stop : host_runtime::CancelToken) -> Unit {
   let opened : Result[host_runtime::Reactor[String], String] = host_runtime::Reactor::open(w, stop)
   let r = match opened { Ok(x) => x; Err(_) => return }
   let watched : Map[String, Int] = Map::new()
+  let identity : Map[String, String] = Map::new()
   let root = memory_agent_home(w, data)
   let refollow = fn() -> Unit {
     let dirs = followed_dirs(root)
+    let at = fn(rel : String) -> String { if rel == "" { root } else { root + "/" + rel } }
     for rel in watched.keys() {
-      if !dirs.contains(rel) { match watched.get(rel) { Some(fd) => { r.remove(w, fd); hu_memory_unwatch(fd) }; None => () }; let _ = watched.remove(rel) }
+      // (gone, or another directory made under its name since: the watch of the one before let go)
+      if !dirs.contains(rel) || identity.get(rel).unwrap_or("") != dir_identity(at(rel)) {
+        match watched.get(rel) { Some(fd) => { r.remove(w, fd); hu_memory_unwatch(fd) }; None => () }
+        let _ = watched.remove(rel)
+        let _ = identity.remove(rel)
+      }
     }
     for rel in dirs {
       if watched.contains(rel) { continue }
-      let fd = hu_memory_watch((if rel == "" { root } else { root + "/" + rel }).as_cstr())
+      let id = dir_identity(at(rel))
+      let fd = hu_memory_watch(at(rel).as_cstr())
       if fd < 0 { continue }
-      if r.add(w, fd, rel, net::EV_READ) { watched.set(rel, fd) } else { hu_memory_unwatch(fd) }
+      if r.add(w, fd, rel, net::EV_READ) { watched.set(rel, fd); identity.set(rel, id) } else { hu_memory_unwatch(fd) }
     }
   }
   refollow()

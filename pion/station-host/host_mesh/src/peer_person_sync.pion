@@ -110,20 +110,25 @@ fn take_person_entries(store : station_cloud::CloudStore, genesis : String, raw 
   Ok((took.taken, took.kept.entries))
 }
 
-// The bodies this station gives station `peer` of `ws` (person-sync.ts `bodiesGiven`): every one, to a station or
-// device its lock lists or a rig it vouched for; none while it waits for the root.
+// The bodies this station gives station `peer` of `ws` (person-sync.ts `bodiesGiven`, Cloud `givenTo`): every one to
+// the hub (each station it gives them to takes only those an entry it keeps commits to), to a station or device its
+// list names, or to a rig its person vouched for; to one a removal took out, that removal's and its `prev` chain;
+// none while it waits for the root.
 fn bodies_given(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
   if peer.length() == 0 { return out }
   let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
-  let st = match store.list(secs.to_double(), ws=ws_opt) {
-    Some(eff) if !eff.waiting => match eff.state { Some(s) => s; None => return out }
-    _ => return out
+  let all = store.bodies(ws=ws_opt).all_entries()
+  let given = if peer == station_mesh::HUB_PEER { LockGivenTo::All } else {
+    match lock_given_to(store, ws, ws_opt, peer, secs.to_double()) {
+      LockGivenTo::Hashes(hs) if rigs_of(store, ws, secs).contains(peer) => { let _ = hs; LockGivenTo::All }
+      g => g
+    }
   }
-  let mut admitted = st.stations.contains(peer)
-  if !admitted && rigs_of(store, ws, secs).contains(peer) { admitted = true }
-  if !admitted { return out }
-  for kv in store.bodies(ws=ws_opt).all_entries() { out.set(kv.0, station_rules_bridge::form_to_base(kv.1)) }
+  match given {
+    LockGivenTo::All => { for kv in all { out.set(kv.0, station_rules_bridge::form_to_base(kv.1)) } }
+    LockGivenTo::Hashes(hs) => { for kv in all { if hs.contains(kv.0) { out.set(kv.0, station_rules_bridge::form_to_base(kv.1)) } } }
+  }
   out
 }
 
@@ -138,44 +143,114 @@ fn take_peer_bodies(store : station_cloud::CloudStore, ws : String, raw : Array[
   Ok(res.taken)
 }
 
+// What a station of the roster may ask of a rig waiting for its workspace's lock of the persons' logs and the bodies:
+// what it keeps, nothing given back (rig/AGENTS.md, peer.ts `answerLockBootstrap`).
+fn bootstrap_person_method(method : String) -> Bool {
+  method == "lock.person.kept" || method == "lock.person.heads" || method == "lock.person.offer" || method == "lock.person.put" || method == "lock.bodies.kept" || method == "lock.bodies.offer"
+}
+
+// How many logs of a workspace a rig waiting for its lock keeps aside before any is bound (lock-sync.ts).
+let BOOTSTRAP_STAGE_MOST : Int = 256
+
+// The logs a workspace's pinned lock names or binds (its root, each person it binds, what its state is made of): while a
+// rig waits for that lock, only these touch the logs kept here (lock-sync.ts `allowedBootstrapGeneses`).
+fn bootstrap_geneses(store : station_cloud::CloudStore, ws : String, now_d : Double) -> Map[String, Bool] {
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let out = store.needs(now_d, ws=ws_opt)
+  let bound = fn(st : lock::LockState) -> Unit { for k in st.persons.keys() { match st.persons.get(k) { Some(g) if g != "" => out.set(g, true); _ => () } } }
+  match store.chain(ws=ws_opt) {
+    Some(kl) => match kl.state { Some(st) => { match st.moved { Some(r) if r != "" => out.set(r, true); _ => () }; bound(st) }; None => () }
+    None => ()
+  }
+  match store.locked(now_d, ws=ws_opt) { Some(eff) => match eff.state { Some(st) => bound(st); None => () }; None => () }
+  out
+}
+
+// A log offered before the workspace's lock binds it: kept aside in memory alone, never among the logs kept here.
+fn bootstrap_stage(store : station_cloud::CloudStore, ws : String, genesis : String, raw : Array[base_codec::Json]) -> Unit {
+  let staged = match store.bootstrap_staged_logs.get(ws) { Some(m) => m; None => { let m : Map[String, Array[base_codec::Json]] = Map::new(); store.bootstrap_staged_logs.set(ws, m); m } }
+  if staged.contains(genesis) || staged.length() < BOOTSTRAP_STAGE_MOST { staged.set(genesis, raw) }
+}
+
+// The logs kept aside that the lock binds now (a body taken bound them), taken as a waiting rig takes them: how many.
+fn bootstrap_promote(store : station_cloud::CloudStore, ws : String, now_d : Double) -> Int {
+  let staged = match store.bootstrap_staged_logs.get(ws) { Some(m) => m; None => return 0 }
+  let allowed = bootstrap_geneses(store, ws, now_d)
+  let mut n = 0
+  for g in staged.keys() {
+    if !allowed.contains(g) { continue }
+    match staged.get(g) {
+      Some(raw) => { let _ = staged.remove(g); match take_person_entries(store, g, raw, ws, false, now_d) { Ok(_) => n = n + 1; Err(_) => () } }
+      None => ()
+    }
+  }
+  n
+}
+
 // A `lock.person.*` or `lock.bodies.*` request of station `peer` of `ws` (the transport admitted it), with whether it
-// changed what is kept; None for another method.
-fn handle_peer_person_rpc_in_store(store : station_cloud::CloudStore, ws : String, peer : String, req : base_codec::Json, secs : Int64) -> Option[Result[(base_codec::Json, Bool), String]] {
+// changed what is kept; None for another method. `bootstrap`: of a station of the roster while this rig waits for the
+// workspace's lock (peer.ts `answerLockBootstrap`): told nothing (`reveal: false`), its entries taken only on from the
+// heads kept (`fork: false`), only the logs that lock binds kept, the others aside until a body binds them.
+fn handle_peer_person_rpc_in_store(store : station_cloud::CloudStore, ws : String, peer : String, req : base_codec::Json, secs : Int64, bootstrap : Bool = false) -> Option[Result[(base_codec::Json, Bool), String]] {
   let method = station_common::json_str_field(req, "method").unwrap_or("")
   let now_d = secs.to_double()
   let mut changed = false
+  let allowed : Option[Map[String, Bool]] = if bootstrap { Some(bootstrap_geneses(store, ws, now_d)) } else { None }
   if method.starts_with("lock.person.") {
+    if bootstrap && (method == "lock.person.get") { return Some(Err(station_mesh::NOT_GIVEN)) }
     let on_put = fn(chain : Array[base_codec::Json]) -> Result[Int, String] {
       if chain.length() == 0 || chain.length() > PERSON_CHAIN_MAX_LEN { return Err("a person's lock: its entries") }
       let forms : Array[form::Json] = []
       for r in chain { match station_rules_bridge::as_entry(station_rules_bridge::base_to_form(r)) { Some(e) => forms.push(e); None => return Err("a malformed lock entry") } }
       let sub = match person_sub_of(forms) { Some(s) => s; None => return Err("a lock of another person's") }
-      match take_person_chain(store, sub, ws, forms, true, now_d) {
+      match allowed {
+        Some(a) => match station_rules_bridge::person_fold(forms, sub, verify_fn=store.verify_fn) {
+          Ok(pf) if a.contains(pf.genesis) => ()
+          Ok(_) => return Err(station_mesh::NOT_GIVEN)
+          Err(e) => return Err(lock::error_msg(e))
+        }
+        None => ()
+      }
+      match take_person_chain(store, sub, ws, forms, !bootstrap, now_d) {
         Ok((_, chosen, on, _)) => { changed = true; if on { Ok(chosen.length()) } else { Err(PERSON_AT_ODDS) } }
         Err((_, why)) => Err(why)
       }
     }
     let on_offer = fn(genesis : String, entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
-      let (taken, chain) = take_person_entries(store, genesis, entries, ws, true, now_d)?
+      match allowed {
+        Some(a) if !a.contains(genesis) => { bootstrap_stage(store, ws, genesis, entries); return Ok(station_mesh::LockWriteResult::{ taken: 0, seq: -1, hash: None }) }
+        _ => ()
+      }
+      let (taken, chain) = take_person_entries(store, genesis, entries, ws, !bootstrap, now_d)?
       if taken > 0 { changed = true }
       let head = if chain.length() == 0 { None } else { Some(station_cloud::hash_of_entry(chain[chain.length() - 1])) }
       Ok(station_mesh::LockWriteResult::{ taken: taken, seq: chain.length() - 1, hash: head })
     }
-    return Some(match station_mesh::answer_person(persons_heard_in(store, ws, now_d), req, on_put, on_offer) { Ok(v) => Ok((v, changed)); Err(e) => Err(e) })
+    let heard = if bootstrap { [] } else { persons_heard_in(store, ws, now_d) }
+    return Some(match station_mesh::answer_person(heard, req, on_put, on_offer) { Ok(v) => Ok((v, changed)); Err(e) => Err(e) })
   }
   if method.starts_with("lock.bodies.") {
+    if bootstrap && method == "lock.bodies.get" { return Some(Err(station_mesh::NOT_GIVEN)) }
     let take = fn(raw : Array[base_codec::Json]) -> Result[Int, String] {
-      let n = take_peer_bodies(store, ws, raw, secs)?
+      let mut n = take_peer_bodies(store, ws, raw, secs)?
+      if bootstrap {
+        // (a body taken may bind a log kept aside, which binds the next: taken again until none more is, each turn one
+        // log fewer aside)
+        for _ in 0..<BOOTSTRAP_STAGE_MOST { if bootstrap_promote(store, ws, now_d) == 0 { break }; n = n + take_peer_bodies(store, ws, raw, secs)? }
+        let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+        if !store.syncing_moved(now_d, ws=ws_opt) { let _ = store.bootstrap_staged_logs.remove(ws) }
+      }
       if n > 0 { changed = true }
       Ok(n)
     }
-    return Some(match station_mesh::answer_bodies(bodies_given(store, ws, peer, secs), req, take) { Ok(v) => Ok((v, changed)); Err(e) => Err(e) })
+    let given = if bootstrap { Map::new() } else { bodies_given(store, ws, peer, secs) }
+    return Some(match station_mesh::answer_bodies(given, req, take) { Ok(v) => Ok((v, changed)); Err(e) => Err(e) })
   }
   None
 }
 
-fn Plane::handle_peer_person_rpc(self : Plane, ws : String, peer : String, req : base_codec::Json, now : Int64, secs : Int64) -> Option[Result[base_codec::Json, String]] {
-  match handle_peer_person_rpc_in_store(self.client.store, ws, peer, req, secs) {
+fn Plane::handle_peer_person_rpc(self : Plane, ws : String, peer : String, req : base_codec::Json, now : Int64, secs : Int64, bootstrap : Bool = false) -> Option[Result[base_codec::Json, String]] {
+  match handle_peer_person_rpc_in_store(self.client.store, ws, peer, req, secs, bootstrap=bootstrap) {
     None => None
     Some(Err(e)) => Some(Err(e))
     Some(Ok((res, changed))) => {
@@ -210,7 +285,7 @@ fn Plane::persons_issue(self : Plane, key : String, step : PersonStep, req : bas
   let job = match self.lock_sync.persons.jobs.get(key) { Some(j) => j; None => return }
   self.lock_sync.persons.serial += 1L
   let token = self.lock_sync.persons.serial
-  match self.ask_start(Some(job.ws), job.peer, req, None, None, Reply::{ queue: self.lock_sync.persons.replies, token: token, wake: 0L }, now, secs, allow_rig=true) {
+  match self.ask_start(Some(job.ws), job.peer, req, None, None, Reply::{ queue: self.lock_sync.persons.replies, token: token, wake: 0L }, now, secs, allow_lock_off=true, allow_rig=true) {
     Ok(_) => self.lock_sync.persons.pending.set(token, (key, step))
     Err(_) => self.persons_fail(key, now)
   }
