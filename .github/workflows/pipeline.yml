@@ -64,6 +64,7 @@ jobs:
       station: ${{ steps.plan.outputs.station }}
       android_beta: ${{ steps.plan.outputs.android_beta }}
       mac_beta: ${{ steps.plan.outputs.mac_beta }}
+      mac_updater: ${{ steps.plan.outputs.mac_updater }}
       win_beta: ${{ steps.plan.outputs.win_beta }}
       natives_mac: ${{ steps.natives.outputs.natives_mac }}
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
@@ -2528,11 +2529,14 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
           sh scripts/release-put.sh --drop "$HANDED"
 
-  # Prebuild the macOS Pion updater helper (`stillfail-updater`) in its own parallel job so `desktop-build` never
-  # spends ~80 s on cold cache misses (e.g. first merge to main) inside its tight 5-minute budget.
+  # Prebuild the macOS Pion updater helper (`stillfail-updater`) in its own job ONLY when its inputs or
+  # `pion/station/TOOLCHAIN` changed (`plan.outputs.mac_updater == 'true'`, <1% of commits), so a cold ~76 s
+  # toolchain bootstrap + compile never eats `desktop-build`'s tight 5-minute (`JOB_END - 40`) bundling budget.
+  # On the other ~99% of runs this job is skipped (saving a hosted `macos-26` slot and serial hop) and `desktop-build`
+  # restores `mbui-mac-updater-v2-*` inline from cache in ~2 s.
   desktop-updater-mac:
     needs: [plan]
-    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') && needs.plan.outputs.mac_updater == 'true' }}
     runs-on: macos-26
     timeout-minutes: 3
     steps:
@@ -2542,18 +2546,24 @@ jobs:
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
       - id: updater-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
           key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
           restore-keys: mbui-mac-updater-v2-
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
       - name: Build stillfail-updater (darwin-arm64)
         run: |
           set -eu
           mkdir -p pion/app/out/mac
           out=pion/app/out/mac/stillfail-updater-darwin-arm64
+          if [ -f "$out" ]; then chmod +x "$out"; fi
           if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$out" ]; then
             MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$out.tmp"
             strip -S -x "$out.tmp"
@@ -2561,6 +2571,15 @@ jobs:
           fi
           minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
           [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+      - if: github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-updater-mac-${{ github.sha }}
@@ -2686,11 +2705,55 @@ jobs:
         with:
           path: pion/app/out/mac/AppIcon-*
           key: mbui-mac-icon-beta-${{ hashFiles('pion/app/scripts/mac-icon.swift') }}
-      - uses: actions/download-artifact@v4
+      # Take the prebuilt helper from `desktop-updater-mac` when updater/toolchain inputs changed; on the other ~99% of
+      # runs restore `mbui-mac-updater-v2-*` inline from cache (falling back to the prebuilt station toolchain cache if
+      # evicted so an inline rebuild only compiles `pion/updater` in ~10 s).
+      - if: needs.desktop-updater-mac.result == 'success'
+        uses: actions/download-artifact@v4
         with:
           name: desktop-updater-mac-${{ github.sha }}
-          path: ${{ runner.temp }}/updater
-      - run: chmod +x "$RUNNER_TEMP/updater/stillfail-updater-darwin-arm64"
+          path: pion/app/out/mac
+      - if: needs.desktop-updater-mac.result == 'success'
+        run: chmod +x pion/app/out/mac/stillfail-updater-darwin-arm64
+      - id: updater-cache
+        if: needs.desktop-updater-mac.result != 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-mac-updater-v2-
+      - if: needs.desktop-updater-mac.result != 'success' && steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      - name: Ensure stillfail-updater (darwin-arm64)
+        if: needs.desktop-updater-mac.result != 'success'
+        run: |
+          set -eu
+          mkdir -p pion/app/out/mac
+          out=pion/app/out/mac/stillfail-updater-darwin-arm64
+          if [ -f "$out" ]; then chmod +x "$out"; fi
+          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$out" ]; then
+            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$out.tmp"
+            strip -S -x "$out.tmp"
+            mv "$out.tmp" "$out"
+          fi
+          minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+          [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+      # Keep this save BEFORE bundling so an eviction-triggered inline rebuild still persists the updater and toolchain
+      # even if the subsequent app bundle step is cut at `JOB_END - 40`.
+      - if: needs.desktop-updater-mac.result != 'success' && github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for mac-app.sh's link
       # (pion/app/scripts/link-stillfail-ts.sh macos) in the bundling step below.
       - id: pion-ui
@@ -2716,7 +2779,7 @@ jobs:
             export MBUI_BUILD="${{ needs.plan.outputs.build_number }}"
             case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
           fi
-          MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$RUNNER_TEMP/updater/stillfail-updater-darwin-arm64" \
+          MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own

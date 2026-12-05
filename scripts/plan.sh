@@ -81,6 +81,10 @@ decide() {
   # built with (pion/app/TOOLCHAIN, .github/actions/pion-ui) are what both are made of too.
   mac_beta=false
   if has '^(pion/app/(macos|native|assets)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
+  # Prebuild the macOS Pion updater in its own job only when its inputs or station toolchain changed (<1% of commits);
+  # otherwise desktop-build restores mbui-mac-updater-v2-* inline from cache without spending a hosted macos-26 slot.
+  mac_updater=false
+  if has '^pion/station/TOOLCHAIN$' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_updater=true; fi
   # The beta Windows app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop-win), released, as
   # the Mac one, for a change to what its Windows app is made of (its code, its Windows host, its installer, the
   # client's, media's, vendor's) or to how it is built and released.
@@ -147,6 +151,7 @@ print() {
     echo "station=$station"
     echo "android_beta=$android_beta"
     echo "mac_beta=$mac_beta"
+    echo "mac_updater=$mac_updater"
     echo "win_beta=$win_beta"
     echo "windows_natives=$windows_natives"
     echo "launcher_windows=$launcher_windows"
