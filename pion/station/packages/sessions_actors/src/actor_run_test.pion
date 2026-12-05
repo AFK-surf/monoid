@@ -4522,6 +4522,47 @@ test "open_over_k: modelUnsupported fails over during open, respects AUTH_TRIED_
   assert_run(open_calls == opens_before_cap + AUTH_TRIED_MOST + 1, "open stops after AUTH_TRIED_MOST failovers")
   assert_run(spend_calls == spends_before_cap + AUTH_TRIED_MOST, "must not call deps.spend once AUTH_TRIED_MOST is reached during open")
   assert_run(a.model_unsupported_tried.length() == 0, "model_unsupported_tried cleared when cap reached during open")
+
+  // 4. Cross-error cleanup: modelUnsupported failover followed by auth failure clears model_unsupported_tried
+  let mut cross_open = 0
+  let cross_responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "node.open" {
+      cross_open = cross_open + 1
+      if cross_open == 1 {
+        return Some(
+          Err(
+            base_codec::json_obj([
+              ("message", sessions_core::jstr("agy session/set_model: Unknown model ID: claude-opus-5-5")),
+              ("runtime", sessions_core::jstr("agy")),
+              ("modelUnsupported", sessions_core::jbool(true)),
+              ("modelUnsupportedProfile", sessions_core::jstr("prof-agy-cross")),
+            ]),
+          ),
+        )
+      }
+      return Some(
+        Err(
+          base_codec::json_obj([
+            ("message", sessions_core::jstr("Authentication expired")),
+            ("runtime", sessions_core::jstr("agy")),
+            ("auth", sessions_core::jbool(true)),
+            ("authProfile", sessions_core::jstr("prof-auth-dead")),
+          ]),
+        ),
+      )
+    }
+    if f == "deps.canAuthRetry" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    responder(f, args)
+  }
+  a.agent = None
+  spend_allows_failover = true
+  pending_left = true
+  s.actors.heard("{\"call\":5,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1040}", s.disp)
+  s.drive(cross_responder)
+  assert_run(cross_open == 2, "cross-error test ran modelUnsupported then auth open")
+  assert_run(a.model_unsupported_tried.length() == 0, "model_unsupported_tried cleared when subsequent open fails with auth")
   assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
   assert_run_rt_clean(s.actors.host.rt)
 }

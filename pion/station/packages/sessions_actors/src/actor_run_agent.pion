@@ -669,8 +669,14 @@ pub fn ActorsGen::open_over_k(
     },
     fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => {
+          a.model_unsupported_tried = []
+          k(effect::Exit::Interrupted)
+        }
+        effect::Exit::Failed(e) => {
+          a.model_unsupported_tried = []
+          k(effect::Exit::Failed(e))
+        }
         effect::Exit::Succeeded(_) => {
           match result {
             Some(g) => k(effect::Exit::Succeeded(g))

@@ -122,6 +122,27 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   debug_assert(q.session == "conv-store" && q.owner == "" && q.tools != "http://127.0.0.1:2/mcp" && q.models is Null, "as the store says")
 }
 
+test "a warm Antigravity CLI process whose optional session/set_model returns Unknown model ID fails with model_unsupported without prompting" {
+  let spec = warm_spec(station_drivers::RuntimeKind::Agy)
+  let input = RunnerInput::{ ..warm_input("conv-1"), model: "claude-opus-5-5", effort: "medium" }
+  let script = ScriptedIo::new([], fn(line : String) -> Option[String] {
+    match base_codec::json_parse(line) {
+      Ok(frame) if field(frame, "method") == "session/set_model" => {
+        let id = field(frame, "id")
+        Some("{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"error\":{\"code\":-32602,\"message\":\"Unknown model ID: claude-opus-5-5-medium\"}}")
+      }
+      _ => None
+    }
+  })
+  let p = AcpProcess::new(script.io(), spec, input, AgyState::unwatched())
+  let snap = "{\"runtime\":\"agy\",\"id\":\"conv-1\",\"owner\":\"\",\"tools\":\"http://127.0.0.1:1/mcp\",\"availableModels\":[\"gemini-4-neon-medium\",\"claude-opus-5-5-medium\"],\"currentModelId\":\"gemini-4-neon-medium\",\"defaultModelId\":\"gemini-4-neon-medium\"}"
+  p.take(match base_codec::json_parse(snap) { Ok(j) => j; Err(e) => panic(e) }, "conv-1", "http://127.0.0.1:1/mcp", true)
+  let ran = acp_exchange(None, p, spec, user_line("hi"), input, host_runtime::CancelToken::new())
+  debug_assert(ran == Err("model_unsupported"), "expected Err(model_unsupported), got: " + match ran { Err(e) => e; Ok(_) => "Ok" })
+  debug_assert(script.given.length() == 1 && script.given[0].contains("\"session/set_model\""), "only session/set_model sent: " + script.given.join(""))
+  debug_assert(!script.given.join("").contains("\"session/prompt\""), "must not send session/prompt after Unknown model ID")
+}
+
 test "who a runner runs as is kept beside it as a digest and checked on any system; one of another runner is not taken for it" {
   let runners = scratch("who")
   debug_assert(station_sys::mkdir_p(runners), "runners")

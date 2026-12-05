@@ -37,7 +37,7 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
 fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
-  let result = acp_exchange(w,p,spec,prompt,input,stop)
+  let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
   match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e); Ok(_) => () }
   p.state.close(w)
   result
@@ -88,11 +88,12 @@ fn AcpOpening::send(self : AcpOpening, io : AgentIo, ask : AcpAsk) -> Result[Uni
 }
 
 // The next of the opening's requests, else (stage 1) the session opened or (stage 3) the prompt given.
-fn AcpOpening::next(self : AcpOpening, w : World, p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String) -> Result[Unit,String] {
+fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String) -> Result[Unit,String] {
   if self.sent < self.asks.length() { self.sent = self.sent + 1; return self.send(p.io,self.asks[self.sent-1]) }
   if self.stage == 1 {
     self.stage = 2
-    if !run.resumable(w,input,self.session) { self.session = "" }
+    let can_resume = match w { Some(world) => run.resumable(world,input,self.session); None => false }
+    if !can_resume { self.session = "" }
     self.loading = self.session != ""
     return self.send(p.io,acp_ask("open",if self.loading { "session/load" } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
   }
@@ -102,7 +103,7 @@ fn AcpOpening::next(self : AcpOpening, w : World, p : AcpProcess, spec : station
   p.tools = input.mcp_url
   let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(said)))])])
   // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
-  self.prompt_id = "prompt:" + new_id(w)
+  self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
   p.opening = false
   p.kept.prompted(self.prompt_id,said)
@@ -113,7 +114,7 @@ fn AcpOpening::next(self : AcpOpening, w : World, p : AcpProcess, spec : station
 
 // A turn on `p`: its session opened first where none is open on it, then the prompt given (`prompt` "" for a turn already
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
-fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
+fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let run = AcpRun::of(spec,input)
   let said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
   let state = p.state
@@ -150,7 +151,7 @@ fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchS
   while true {
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       let before = stall.background_count
-      state.sync(clock_now_ms(w))
+      state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
       stall.background_count = state.tracker.background().length()
       if before != stall.background_count { let _ = stall.arm_stall(clock_monotonic_us()/1000L) }
     }
@@ -199,13 +200,11 @@ fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchS
               o.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))?
               continue
             }
-            if !o.waiting.optional {
-              let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
-              if o.waiting.method == "session/set_model" && acp_is_model_unsupported(refused) {
-                return Err("model_unsupported")
-              }
-              return Err(refused)
+            let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
+            if o.waiting.method == "session/set_model" && acp_is_model_unsupported(refused) {
+              return Err("model_unsupported")
             }
+            if !o.waiting.optional { return Err(refused) }
             o.next(w,p,spec,run,input,said)?
             continue
           }
@@ -220,7 +219,7 @@ fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchS
             p.opened_on(res)
             if run.keeps { kept.named(o.session,spec.cwd,!o.loading,header=run.header) }
             state.tracker.session_id = o.session
-            state.sync(clock_now_ms(w))
+            state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
             stall.background_count = state.tracker.background().length()
             if !input.report(Request::RuntimeId(input.key,input.turn,o.session)) { return Err("station stopped") }
             o.stage = 3
@@ -232,7 +231,7 @@ fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchS
             stall.on_turn_ended()
             (p.io.consumed)(taken)
             match field(res,"stopReason") {
-              "end_turn" => return state.wait_idle(w,input,stop,p.io.pid)
+              "end_turn" => return match w { Some(world) => state.wait_idle(world,input,stop,p.io.pid); None => Ok(()) }
               "refusal" => return Err("the model refused")
               _ => return Err("agent interrupted the ACP turn")
             }
@@ -282,10 +281,6 @@ fn agy_model_id_opt(model : String, effort : String, models : base_codec::Json) 
   }
   if offered.length() == 0 { return Some(model) }
   station_drivers::agy_variant(model,optional(effort),offered)
-}
-
-fn agy_model_id(model : String, effort : String, models : base_codec::Json) -> String {
-  agy_model_id_opt(model,effort,models).unwrap_or("")
 }
 
 // The models it offers, the current first (agy.ts `agyModels`).
