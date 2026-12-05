@@ -3,6 +3,7 @@ import "host_connects"
 import "host_http"
 import "host_devices"
 import "host_mesh"
+import "host_passwords"
 import "http"
 import "sql_db"
 import "station_jobs"
@@ -39,7 +40,7 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 
 // None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
 // `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
@@ -47,6 +48,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = Grant(Member(ask,path.slice(6,path.length()),query))
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
+  if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
