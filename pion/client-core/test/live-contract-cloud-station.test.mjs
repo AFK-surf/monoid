@@ -1518,3 +1518,67 @@ test("live contract: a subscribed tail follows entries after a temporary gap clo
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("live contract: a bounded chat keeps its saved anchor and fills the window after a gap closes", { timeout: 60_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-anchor-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "seed the thread summary" };
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+      db.prepare("INSERT INTO thread(station,id,listed,last,json) VALUES (?,1,1,400,?)")
+        .run(WS + "/" + STATION_ID, JSON.stringify({ id: 1, last: 400 }));
+    } finally { db.close(); }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    const target = { station: ok.station, thread: 1 };
+    assert.equal(target.station, WS + "/" + STATION_ID);
+    await station.heard(e => e.path === "/events");
+    const seqs = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+    const commit = async (ns, held) => {
+      state.step = "commit " + ns[0] + " through " + ns.at(-1);
+      station.threadPage = { last: 400, entries: ns.map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) };
+      station.pushSse("chat-changed", { thread: 1 }, "abc." + held);
+      // Wait until the core itself sees this batch in SQLite before replacing the station reply.
+      for (;;) {
+        const reply = await core.call(settleIds++, "chat.find", { ...target, query: "" });
+        assert.ok(reply.ok, JSON.stringify(reply));
+        if (reply.ok.held === held) break;
+      }
+    };
+    await commit(seqs(50, 110), 61);
+    assert.equal((await core.call(3, "chat.place", { ...target, seq: 100, offset: 2 })).ok, null);
+    const subscribe = id => core.send({ id, subscribe: { topic: "chat", ...target } });
+    subscribe(10);
+    const opening = await core.waitFor(m => m.id === 10 && m.value);
+    const check = (value, last) => {
+      assert.equal(value.at, 100);
+      assert.deepEqual(value.messages.map(m => m.seq), seqs(50, last));
+    };
+    check(opening.value, 110);
+    await commit(seqs(112, 149), 99);
+    await commit([111], 100);
+    // A round trip lets the runtime drain the commit before we inspect the active subscription.
+    await core.call(settleIds++, "prefs.get");
+    const active = core.messages.slice(core.messages.indexOf(opening) + 1).filter(m => m.id === 10)
+      .reduce((value, frame) => frame.value ?? applyKeyed(value, frame.delta), opening.value);
+    check(active, 149);
+    subscribe(11);
+    check((await core.waitFor(m => m.id === 11 && m.value)).value, 149);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

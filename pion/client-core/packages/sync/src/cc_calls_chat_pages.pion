@@ -76,9 +76,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
-        let shown_last = first - 1 + raw.length()
         p.has_gap = gap
-        if shown_last < p.last.unwrap_or(shown_last) { p.last = Some(shown_last) }
         sql::SqlResult::Ok(raw)
       }
     }
