@@ -112,20 +112,14 @@ fn agy_cleanup_staging(staged : AgyStaged) -> Unit {
 }
 
 // Run staging cleanup or full discard on a worker thread under `.machine-import.lock`.
+// Never falls back to unlocked cleanup if acquiring the file lock fails.
 fn agy_cleanup_locked(w : World, data : String, staged : AgyStaged, discard : Bool, stop : host_runtime::CancelToken) -> Unit {
   let lock_dir = data + "/transcripts/agy"
-  let run = fn() -> Result[Unit, String] {
+  if !station_sys::mkdir_p(lock_dir) { return }
+  let _ = host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
     if discard { let _ = agy_import_discard(staged) } else { agy_cleanup_staging(staged) }
     Ok(())
-  }
-  if station_sys::mkdir_p(lock_dir) {
-    match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, run) {
-      Ok(_) => ()
-      Err(_) => { let _ = run() }
-    }
-  } else {
-    let _ = run()
-  }
+  })
 }
 
 fn agy_extract_user_request(content : String) -> String {
@@ -293,18 +287,21 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
   }
   let db_final = conversations + "/" + id + ".db"
   let transcript_final = history + "/" + id + ".jsonl"
-  let staged = AgyStaged::{
-    conversations: conversations,
-    history: history,
-    db_stage: conversations + "/.machine-import-" + id,
-    log_stage: history + "/.machine-import-" + id,
-    db_final: db_final,
-    transcript_final: transcript_final,
+  if station_sys::lstat_raw(db_final).is_some() || station_sys::lstat_raw(transcript_final).is_some() {
+    return Err("already_in_profile")
   }
   for suffix in ["-wal", "-shm", "-journal"] {
     if station_sys::lstat_raw(db_final + suffix).is_some() { return Err("already_in_profile") }
   }
-  if agy_import_discard(staged) { return Err("already_in_profile") }
+  let nonce = match station_sys::random_hex(8) { Ok(h) => h; Err(_) => "0" }
+  let staged = AgyStaged::{
+    conversations: conversations,
+    history: history,
+    db_stage: conversations + "/.machine-import-" + id + "-" + nonce,
+    log_stage: history + "/.machine-import-" + id + "-" + nonce,
+    db_final: db_final,
+    transcript_final: transcript_final,
+  }
   if !station_sys::mkdir_p(staged.db_stage) || !station_sys::mkdir_p(staged.log_stage) {
     let _ = agy_import_discard(staged)
     return Err("unreadable")

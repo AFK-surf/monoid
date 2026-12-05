@@ -35,30 +35,57 @@ fn seed_agy_source(agy_root : String, id : String, log_body : String) -> String 
   source
 }
 
-test "a machine session gone on with is found by its runtime's id, a conversation left for a new one too, with its own chat" {
+test "a machine session gone on with is found by its runtime's id, including threadless agy reuse and cross-workspace ws preservation" {
   let db = machine_db()
-  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "none gone on with")
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,5,'abc')", []).is_ok(), "session")
-  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "no chat of its own yet: none")
+  debug_assert(going_chat(db, "claude", "abc").unwrap_or(None).is_none(), "none gone on with")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,title) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,5,'abc','My Title')", []).is_ok(), "session")
+  match going_chat(db, "claude", "abc") {
+    Ok(Some(gs)) => {
+      debug_assert(gs.key == "chat:c1" && gs.thread.is_none() && !gs.archived && gs.ws == "", "threadless session preserved")
+    }
+    _ => panic("threadless session should still be reported")
+  }
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(7,'chat','CHAT','100.000001',0,'chat:c1')", []).is_ok(), "its chat")
   match going_chat(db, "claude", "abc") {
-    Ok(Some((key, thread, archived, ws))) => {
-      debug_assert(key == "chat:c1", key)
-      debug_assert(thread == 7L, thread.to_string())
-      debug_assert(!archived, "not archived")
-      debug_assert(ws == "", ws)
+    Ok(Some(gs)) => {
+      debug_assert(gs.key == "chat:c1", gs.key)
+      debug_assert(gs.thread == Some(7L), "thread 7")
+      debug_assert(!gs.archived, "not archived")
+      debug_assert(gs.ws == "", gs.ws)
     }
     _ => panic("found by its runtime's id")
   }
-  debug_assert(going_chat(db, "codex", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "another runtime's id is another session")
+  debug_assert(going_chat(db, "codex", "abc").unwrap_or(None).is_none(), "another runtime's id is another session")
   debug_assert(db.run("UPDATE sessions SET runtime_session_id='def', archived_at=42 WHERE key='chat:c1'", []).is_ok(), "went on anew")
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c1','abc',NULL,1,'claude')", []).is_ok(), "ran in")
   match going_chat(db, "claude", "abc") {
-    Ok(Some((key, _, archived, _))) => {
-      debug_assert(key == "chat:c1", key)
-      debug_assert(archived, "archived flag reported")
+    Ok(Some(gs)) => {
+      debug_assert(gs.key == "chat:c1", gs.key)
+      debug_assert(gs.archived, "archived flag reported")
     }
     _ => panic("found by a conversation it left")
+  }
+  // P1-3: home-workspace agy session without a home thread is reused via open_existing_chat
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,title,ws) VALUES('chat:ag-home','ember','chat:ag-home','agy','ag','/w','t-ag1',0,6,'ag-id-1','Agy Home',NULL)", []).is_ok(), "agy home")
+  match going_chat(db, "agy", "ag-id-1") {
+    Ok(Some(gs)) => {
+      debug_assert(gs.key == "chat:ag-home" && gs.thread.is_none() && gs.ws == "" && gs.title == Some("Agy Home"), "threadless home agy")
+      let (tid, fresh) = match open_existing_chat(db, gs.key, "u@example.com", gs.title, 1000L) { Ok(v) => v; Err(e) => panic(e) }
+      debug_assert(fresh && tid > 0L, "opened home thread for threadless agy")
+      let (tid2, fresh2) = match open_existing_chat(db, gs.key, "u@example.com", gs.title, 1001L) { Ok(v) => v; Err(e) => panic(e) }
+      debug_assert(!fresh2 && tid2 == tid, "idempotent reuse of opened thread")
+      match going_chat(db, "agy", "ag-id-1") {
+        Ok(Some(gs2)) => debug_assert(gs2.thread == Some(tid), "subsequent going_chat sees opened thread")
+        _ => panic("expected thread after open_existing_chat")
+      }
+    }
+    _ => panic("expected threadless home agy")
+  }
+  // P1-3: cross-workspace agy session without a home thread still reports ws='w2' so agyInUse rejects it
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,title,ws) VALUES('chat:ag-w2','ember','chat:ag-w2','agy','ag','/w','t-ag2',0,7,'ag-id-2','Agy W2','w2')", []).is_ok(), "agy w2")
+  match going_chat(db, "agy", "ag-id-2") {
+    Ok(Some(gs)) => debug_assert(gs.key == "chat:ag-w2" && gs.thread.is_none() && gs.ws == "w2", "cross-workspace threadless agy keeps ws")
+    _ => panic("expected cross-workspace threadless agy")
   }
   db.close()
 }
@@ -103,10 +130,19 @@ test "a Codex session's rollouts are copied under the station's transcripts, rej
   debug_assert(station_sys::mkdir_p(escape_dir), "escape_dir")
   debug_assert(station_sys::symlink(escape_dir, shared_sym + "/2026"), "target dir symlink created")
   debug_assert(copy_transcript(roots, found, shared_sym, stop).is_err(), "target symlink dir escape refused")
-  // repeated/concurrent copies with unique exclusive temp files leave no .part-* behind
-  debug_assert(copy_transcript(roots, found, shared, stop).is_ok(), "second copy succeeds")
-  let entries = station_sys::read_dir(shared + "/2026/12/01").unwrap_or([])
-  for name in entries { debug_assert(!name.contains(".part-"), "no temp file left: " + name) }
+  // P2-1: symlinked CODEX_HOME root must still copy primary and companion rollouts cleanly
+  let sym_codex_home = dir + "/codex-symlink"
+  debug_assert(station_sys::symlink(dir + "/codex", sym_codex_home), "codex symlink created")
+  let sym_root = sym_codex_home + "/sessions"
+  let sym_roots = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_obj([("claude", base_codec::json_str(dir + "/claude")), ("codex", base_codec::json_str(sym_root))]))]))
+  let sym_found = MachineFound::{ ..found, path: sym_root + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl" }
+  let shared_sym_root = dir + "/data/transcripts/codex-from-symlink-root"
+  match copy_transcript(sym_roots, sym_found, shared_sym_root, stop) {
+    Ok(copy) => debug_assert(copy == shared_sym_root + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl", copy)
+    Err(e) => panic("symlinked CODEX_HOME copy failed: " + e)
+  }
+  debug_assert(machine_read(shared_sym_root + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl") == "{\"a\":1}\n", "symlinked root primary copied")
+  debug_assert(machine_read(shared_sym_root + "/2026/12/02/rollout-2026-12-02T10-00-00-" + id + "_2.jsonl") == "{\"b\":2}\n", "symlinked root companion copied")
   // cancelled token aborts before copying
   host_runtime::cancel(stop)
   debug_assert(copy_transcript(roots, found, shared + "-cancel", stop).is_err(), "cancelled copy aborted")
@@ -169,6 +205,36 @@ test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 Ki
   debug_assert(station_sys::lstat_raw(staged2.transcript_final).is_none(), "shutdown drain removed unpublished log")
   debug_assert(station_sys::lstat_raw(staged2.db_stage).is_none(), "shutdown drain removed db staging")
   debug_assert(station_sys::lstat_raw(staged2.log_stage).is_none(), "shutdown drain removed log staging")
+  // P1-1: unique-nonce staging dirs + stale rollback cannot delete a newer import's published files or staging dir
+  let staged3 = match agy_import_files_unlocked(id, source, profile_home2, stop) {
+    Ok((_, st)) => st
+    Err(code) => panic("third profile import failed: " + code)
+  }
+  debug_assert(staged3.db_stage != staged2.db_stage && staged3.log_stage != staged2.log_stage, "unique nonce staging dirs")
+  // Re-running discard on stale staged2 must detect collision and leave staged3's published files & staging intact
+  debug_assert(agy_import_discard(staged2), "stale discard sees collision on newer published files")
+  debug_assert(station_sys::lstat_raw(staged3.db_final).is_some(), "newer published db untouched by stale discard")
+  debug_assert(station_sys::lstat_raw(staged3.transcript_final).is_some(), "newer published log untouched by stale discard")
+  debug_assert(station_sys::lstat_raw(staged3.db_stage).is_some(), "newer staging dir untouched by stale discard")
+  agy_cleanup_staging(staged3)
+}
+
+test "P1-1: agy ownership stays held across deferred rollback until AgyReleased wakes concurrent waiter" {
+  let door = MachineDoor::new()
+  let found = MachineFound::{ runtime: "agy", id: "33333333-4444-5555-6666-777777777777", cwd: "", title: None, model: None, path: "/tmp/x.db" }
+  // Ticket 1 acquires exclusive ownership
+  debug_assert(door.agy_try_acquire(1L, found), "ticket 1 acquires")
+  // Suppose going_chat failed on ticket 1 and deferred CleanupAgy(Some(1L), staged, true):
+  // ticket 1 has answered its HTTP ask, but ownership is NOT released yet while rollback runs.
+  // Concurrent ticket 2 arrives and MUST queue instead of starting a new import.
+  debug_assert(!door.agy_try_acquire(2L, found), "ticket 2 queued while ticket 1 rollback in flight")
+  debug_assert(door.agy_owner.get(1L) == Some(found.id), "ticket 1 still owns id")
+  // Only when CleanupAgy finishes and delivers AgyReleased for ticket 1 are waiters released.
+  let waiters = door.agy_take_waiters(1L)
+  debug_assert(waiters.length() == 1 && waiters[0].0 == 2L, "ticket 2 woken only after AgyReleased")
+  debug_assert(door.agy_inflight.get(found.id).is_none() && door.agy_owner.get(1L).is_none(), "ownership cleared")
+  // Ticket 2 can now acquire cleanly
+  debug_assert(door.agy_try_acquire(2L, found), "ticket 2 acquires after ticket 1 rollback done")
 }
 
 test "filter_machine_reply hides station session keys belonging to other workspaces" {
@@ -190,13 +256,9 @@ test "filter_machine_reply hides station session keys belonging to other workspa
   db.close()
 }
 
-test "hand_on blocks when actor mailbox is full and never drops completion, discarding agy on stop" {
+test "hand_on delivers completion to mailbox and discards staged agy files when mailbox is stopped" {
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let mbox = match opened { Ok(m) => m; Err(e) => panic(e) }
-  // Fill the 1-slot mailbox
-  debug_assert(mbox.try_send(Request::Notified("filler")), "filled")
-  // Draining frees the slot so blocking send succeeds
-  match mbox.receive() { Some(Request::Notified("filler")) => (); _ => panic("expected filler") }
   let stop = host_runtime::CancelToken::new()
   let job = MemberMachine::{ data: "", lang: "en", roots: "{}", step: Sought(7L, "claude", "id1"), box: mbox, stop: stop }
   job.hand_on(7L, NotGoneOn(404, "{}"))

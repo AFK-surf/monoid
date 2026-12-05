@@ -1171,12 +1171,17 @@ int upkeep_file_fingerprint(const char *path, char *buf, int cap) {
         CloseHandle(h);
         return -1;
     }
+    FILE_BASIC_INFO basic;
+    if (!GetFileInformationByHandleEx(h, FileBasicInfo, &basic, (DWORD)sizeof(basic))) {
+        CloseHandle(h);
+        return -1;
+    }
     CloseHandle(h);
     if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return -2;
     uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
     uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
     uint64_t mtime = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | (uint64_t)info.ftLastWriteTime.dwLowDateTime;
-    uint64_t ctime = ((uint64_t)info.ftCreationTime.dwHighDateTime << 32) | (uint64_t)info.ftCreationTime.dwLowDateTime;
+    uint64_t ctime = (uint64_t)basic.ChangeTime.QuadPart;
     int n = snprintf(buf, (size_t)cap, "%lu:%llu:%llu:%llu:%llu",
         (unsigned long)info.dwVolumeSerialNumber, (unsigned long long)ino,
         (unsigned long long)sz, (unsigned long long)mtime, (unsigned long long)ctime);
