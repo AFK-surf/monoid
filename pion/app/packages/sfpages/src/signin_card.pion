@@ -536,13 +536,20 @@ fn signin_card_here(id : String) -> Bool {
 }
 
 ///|
-/// Card `id`'s nodes made (`made`) or gone: counted, so its panel of logins goes with the last of them.
+/// Card `id`'s nodes made (`made`) or gone: counted, so its panel of logins goes with the last of them, and with the
+/// last of them a run of op under way ends and what it read is let go of (no node is left to take it: the card asks
+/// 1Password anew as it is made again).
 fn signin_card_made(id : String, made : Bool) -> Unit {
   let n = signin_cards_here.get(id).unwrap_or(0) + (if made { 1 } else { -1 })
   if n > 0 {
     signin_cards_here.put(id, n)
   } else {
     signin_cards_here.remove(id)
+    signin_run_drop(id)
+    let step = signin_steps.get(id).unwrap_or("")
+    if step == "listing" || step == "getting" || step == "otp" {
+      signin_steps.remove(id)
+    }
   }
 }
 
