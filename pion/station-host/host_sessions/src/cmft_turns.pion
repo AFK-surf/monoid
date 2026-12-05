@@ -61,10 +61,13 @@ struct CmftTurn {
 }
 
 // The session's usage as `usage_totals` keeps it (`readSessionUsage`): its totals, and each (runtime, model, Fast)'s tokens.
-fn cmft_read_usage(db : sql_db::Db, key : String) -> (CmftUsage, Map[String, (String, Bool, Int64)]) {
+fn cmft_read_usage(db : sql_db::Db, key : String) -> Result[(CmftUsage, Map[String, (String, Bool, Int64)]), String] {
   let u = CmftUsage::{ input: 0L, output: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L }
   let buckets : Map[String, (String, Bool, Int64)] = Map::new()
-  let rows = db.all("SELECT runtime, NULLIF(model, '') AS model, fast, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session = ?1 AND calls > 0 ORDER BY runtime, model, fast", [base_codec::json_str(key)]).unwrap_or([])
+  let rows = match db.all("SELECT runtime, NULLIF(model, '') AS model, fast, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session = ?1 AND calls > 0 ORDER BY runtime, model, fast", [base_codec::json_str(key)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
   for r in rows {
     let long = row_int(r, "cache_write_long")
     let (i, o, cr, cw) = (row_int(r, "input"), row_int(r, "output"), row_int(r, "cache_read"), row_int(r, "cache_write"))
@@ -77,7 +80,7 @@ fn cmft_read_usage(db : sql_db::Db, key : String) -> (CmftUsage, Map[String, (St
     let model = text_column(r, "model")
     buckets.set(text_column(r, "runtime") + "\u{0}" + model + "\u{0}" + (if fast { "1" } else { "0" }), (model, fast, i + o + cr + cw + long))
   }
-  (u, buckets)
+  Ok((u, buckets))
 }
 
 fn max64(a : Int64, b : Int64) -> Int64 { if a > b { a } else { b } }
@@ -157,7 +160,13 @@ fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String
   let latest = match db.first("SELECT started_at, kind FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
   let started = match latest { Some(r) if row_int(r, "started_at") > 0L => row_int(r, "started_at"); _ => now }
   let kind = match latest { Some(r) => text_column(r, "kind"); None => "" }
-  let (cur, buckets) = cmft_read_usage(db, key)
+  let (cur, buckets) = match cmft_read_usage(db, key) {
+    Ok(v) => v
+    Err(e) => {
+      io_eprintln(w, "cmft: usage baseline read failed (" + key + "): " + e)
+      (CmftUsage::{ input: 0L, output: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L }, Map::new())
+    }
+  }
   match owner.cmft.reported.get(key) {
     Some(p) => { cur.input = max64(cur.input, p.input); cur.output = max64(cur.output, p.output); cur.cache_read = max64(cur.cache_read, p.cache_read); cur.cache_write = max64(cur.cache_write, p.cache_write); cur.cache_write_long = max64(cur.cache_write_long, p.cache_write_long) }
     None => ()
@@ -255,19 +264,23 @@ fn cmft_turn_ended(w : World, db : sql_db::Db, owner : TurnOwner, key : String, 
   owner.cmft.draft(owner, t, "idle", "", now, None)
   let st = CmftSettling::{ turn: t, turn_id, ended_at: now, flush_gen, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS }
   owner.cmft.settling.push(st)
-  cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, clock_monotonic_us() / 1000L)
+  let _ = cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, clock_monotonic_us() / 1000L)
 }
 
-fn cmft_emit_settled_usage_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, st : CmftSettling) -> Unit {
+fn cmft_emit_settled_usage_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, st : CmftSettling) -> Result[Unit, String] {
   let t = st.turn
   let key = t.key
   let now = st.ended_at
+  // Read `usage_totals` before mutating baselines so a SQLite read error never emits 0-token usage or drops the entry.
+  let (end, end_buckets) = match cmft_read_usage(db, key) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
   // Clamp against the monotonic reported high-water cursor so back-to-back settled turns never double-count tokens.
   match state.reported.get(key) {
     Some(p) => cmft_advance_turn_baseline(t, p, state.reported_buckets.get(key).unwrap_or(Map::new()))
     None => ()
   }
-  let (end, end_buckets) = cmft_read_usage(db, key)
   // Compute this turn's deltas and dominant model BEFORE advancing shared baselines (since `st` is still in `state.settling`).
   let inp = delta64(end.input, t.base.input)
   let outp = delta64(end.output, t.base.output)
@@ -317,14 +330,30 @@ fn cmft_emit_settled_usage_on(db : sql_db::Db, state : CmftState, bridge : host_
     fast: most_fast, duration_ms: delta64(now, t.started_at), tool_calls: t.tool_calls, at_ms: now,
   })
   cmft_send_usage_on(state, bridge, t.connect_id, base_codec::json_stringify(payload))
+  Ok(())
+}
+
+fn cmft_try_emit_settled(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, st : CmftSettling, now_mono : Int64) -> Bool {
+  if st.retry_at_mono > 0L && now_mono < st.retry_at_mono { return false }
+  match cmft_emit_settled_usage_on(db, state, bridge, st) {
+    Ok(_) => true
+    Err(_) => {
+      st.retry_at_mono = now_mono + st.backoff_ms
+      let doubled = st.backoff_ms * 2L
+      st.backoff_ms = if doubled > CMFT_USAGE_RETRY_MAX_MS { CMFT_USAGE_RETRY_MAX_MS } else { doubled }
+      false
+    }
+  }
 }
 
 /// Settles finished turns in strict FIFO order per session once `UsageCounter` has flushed their generation.
-/// Never emits fake final usage on counter read failure or pending wait: failed reads stay queued and retry with backoff.
-fn cmft_settle_tick_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, now_mono : Int64) -> Unit {
-  if state.settling.length() == 0 { return }
+/// Never emits fake final usage on counter or SQLite read failure: failed reads stay queued and retry with backoff.
+/// Returns true when at least one settling turn drained so the actor can immediately deliver any held next turn.
+fn cmft_settle_tick_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, now_mono : Int64) -> Bool {
+  if state.settling.length() == 0 { return false }
   let keep : Array[CmftSettling] = []
   let blocked : Map[String, Bool] = Map::new()
+  let mut drained = false
   for st in state.settling {
     let key = st.turn.key
     if blocked.contains(key) {
@@ -333,8 +362,8 @@ fn cmft_settle_tick_on(db : sql_db::Db, state : CmftState, bridge : host_connect
     }
     match state.counter {
       None => {
-        if st.flush_gen <= 0L {
-          cmft_emit_settled_usage_on(db, state, bridge, st)
+        if st.flush_gen <= 0L && cmft_try_emit_settled(db, state, bridge, st, now_mono) {
+          drained = true
         } else {
           keep.push(st)
           blocked.set(key, true)
@@ -342,7 +371,12 @@ fn cmft_settle_tick_on(db : sql_db::Db, state : CmftState, bridge : host_connect
       }
       Some(c) => {
         if st.flush_gen <= 0L || c.flushed_at(key) >= st.flush_gen {
-          cmft_emit_settled_usage_on(db, state, bridge, st)
+          if cmft_try_emit_settled(db, state, bridge, st, now_mono) {
+            drained = true
+          } else {
+            keep.push(st)
+            blocked.set(key, true)
+          }
         } else if c.failed_at(key) >= st.flush_gen {
           if st.retry_at_mono == 0L {
             st.retry_at_mono = now_mono + st.backoff_ms
@@ -363,13 +397,15 @@ fn cmft_settle_tick_on(db : sql_db::Db, state : CmftState, bridge : host_connect
   }
   state.settling.clear()
   for st in keep { state.settling.push(st) }
+  drained
 }
 
 /// Flushes pending usage retries, emits settled `cmft.usage` once `UsageCounter` has flushed, and sends active-turn heartbeats.
-fn cmft_turns_tick(w : World, db : sql_db::Db, owner : TurnOwner, now_mono : Int64) -> Unit {
+/// Returns true if any settling turn finished so callers can wake `deliver_pending` for that session's next turn.
+fn cmft_turns_tick(w : World, db : sql_db::Db, owner : TurnOwner, now_mono : Int64) -> Bool {
   owner.cmft.flush_all_pending_usage(owner)
-  cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, now_mono)
-  if owner.cmft.turns.length() == 0 { return }
+  let drained = cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, now_mono)
+  if owner.cmft.turns.length() == 0 { return drained }
   let now = clock_now_ms(w)
   for key in owner.cmft.turns.keys() {
     let t = owner.cmft.turns[key]
@@ -386,6 +422,7 @@ fn cmft_turns_tick(w : World, db : sql_db::Db, owner : TurnOwner, now_mono : Int
       if n > 0 { let (id, tool) = t.tool_steps[n - 1]; owner.cmft.draft(owner, t, "working", "", now, Some((tool, id))) } else { owner.cmft.draft(owner, t, "working", t.last_sent, now, None) }
     }
   }
+  drained
 }
 
 /// How long until a turn's heartbeat, failed-usage retry backoff, or pending usage retry is due (-1: none).

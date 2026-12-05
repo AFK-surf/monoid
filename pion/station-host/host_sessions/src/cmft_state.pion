@@ -113,6 +113,12 @@ fn CmftState::stop_all(self : CmftState) -> Unit {
   self.settling.clear()
 }
 
+/// Whether session `key` still has a finished turn waiting for `UsageCounter` to flush its final usage.
+fn CmftState::has_settling(self : CmftState, key : String) -> Bool {
+  for st in self.settling { if st.turn.key == key { return true } }
+  false
+}
+
 /// Whether session `key`'s next turn waits for its servers.
 fn CmftState::holds(self : CmftState, key : String, now_mono : Int64) -> Bool {
   match self.waking.get(key) { Some(until) => now_mono < until; None => false }
@@ -232,6 +238,7 @@ fn cmft_call(db : sql_db::Db, owner : TurnOwner, key : String, rid : String, too
 /// Cue said last, its turn held for them (`hydrateRunningSessionMcps`). Whether its turn may start now.
 fn cmft_ready(w : World, db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Bool {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return true }
+  if owner.cmft.has_settling(key) { return false }
   if owner.cmft.holds(key, now_mono) { return false }
   if owner.cmft.mounted(key) { return true }
   let row = match db.first("SELECT session_mcp_json, connect_id FROM cloud_channel_sessions WHERE chat_key=?1 AND transport='connect' LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return true }

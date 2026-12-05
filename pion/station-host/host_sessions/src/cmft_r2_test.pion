@@ -175,8 +175,9 @@ fn cmft_test_usage_db(key : String) -> sql_db::Db {
   db
 }
 
-test "CMFT R3 P1-1: two finished settling turns settled after single held counter flush never double-count tokens" {
-  let key = "channel:c:cm:t_r3_nodup"
+test "CMFT R4 P1-1: per-session settling gate holds turn 2 until turn 1 flushes so turn 1 gets 120/45 and turn 2 gets 80/30" {
+  let key = "channel:c:cm:t_r4_exact"
+  let other_key = "channel:c:cm:t_r4_other"
   let db = cmft_test_usage_db(key)
   let counter = UsageCounter::new()
   let state = CmftState::new()
@@ -185,43 +186,121 @@ test "CMFT R3 P1-1: two finished settling turns settled after single held counte
   let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
   bridge.register_worker("cm", ch)
 
-  // Both turns finish before UsageCounter flushes (flush held until after turn 2 finishes).
+  // Turn 1 finishes while UsageCounter flush is still held.
   let g1 = counter.changed_seq(key)
   state.settling.push(CmftSettling::{ turn: cmft_test_turn(1L, key), turn_id: "t1", ended_at: 2000L, flush_gen: g1, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
-  let g2 = counter.changed_seq(key)
-  state.settling.push(CmftSettling::{ turn: cmft_test_turn(2L, key), turn_id: "t2", ended_at: 3000L, flush_gen: g2, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
-  cmft_settle_tick_on(db, state, bridge, 5000L)
-  debug_assert(ch.try_recv().is_err(), "no usage emitted while flush is pending")
-  debug_assert(state.settling.length() == 2, "both turns remain in settling")
+  debug_assert(state.has_settling(key), "turn 1 in settling blocks turn 2 for the same session")
+  debug_assert(!state.has_settling(other_key), "settling never blocks other CMFT sessions")
+  debug_assert(!cmft_settle_tick_on(db, state, bridge, 5000L), "tick does not drain while flush is pending")
+  debug_assert(ch.try_recv().is_err(), "no usage emitted while turn 1 flush is pending")
 
-  // Counter now flushes total session usage = 200 input, 75 output across both turns.
+  // Counter flushes turn 1's usage (120 input, 45 output) -> turn 1 settles and unblocks turn 2.
   debug_assert(
     db.run(
-      "INSERT INTO usage_totals(session,runtime,model,fast,calls,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,'claude','claude-sonnet-4-5',0,2,200,14,7,0,75)",
+      "INSERT INTO usage_totals(session,runtime,model,fast,calls,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,'claude','claude-sonnet-4-5',0,1,120,10,5,0,45)",
       [base_codec::json_str(key)],
     ).is_ok(),
-    "seed usage_totals",
+    "seed turn 1 usage_totals",
+  )
+  counter.mark_flushed([(key, g1)])
+  debug_assert(cmft_settle_tick_on(db, state, bridge, 5100L), "turn 1 drained on flush")
+  debug_assert(!state.has_settling(key), "session unblocked for turn 2 once turn 1 settled")
+
+  // Turn 2 now starts after turn 1 settled, reading turn 1's settled baseline (120/45), then finishes with delayed flush.
+  let (t2_base, t2_buckets) = match cmft_read_usage(db, key) { Ok(v) => v; Err(e) => panic(e) }
+  let t2 = cmft_test_turn(2L, key)
+  cmft_advance_turn_baseline(t2, t2_base, t2_buckets)
+  let g2 = counter.changed_seq(key)
+  state.settling.push(CmftSettling::{ turn: t2, turn_id: "t2", ended_at: 3000L, flush_gen: g2, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
+  debug_assert(state.has_settling(key), "turn 2 in settling blocks turn 3")
+  debug_assert(!cmft_settle_tick_on(db, state, bridge, 5200L), "turn 2 waits for g2 flush")
+
+  // Counter flushes cumulative session usage = 200 input, 75 output (+80/+30 for turn 2).
+  debug_assert(
+    db.run(
+      "UPDATE usage_totals SET calls=2, input=200, cache_read=14, cache_write=7, output=75 WHERE session=?1",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "update usage_totals for turn 2",
   )
   counter.mark_flushed([(key, g2)])
-  cmft_settle_tick_on(db, state, bridge, 5100L)
-  debug_assert(state.settling.length() == 0, "both settling turns drained after flush")
+  debug_assert(cmft_settle_tick_on(db, state, bridge, 5300L), "turn 2 drained on flush")
+  debug_assert(!state.has_settling(key), "settling empty after turn 2")
 
-  let mut sum_in = 0L
-  let mut sum_out = 0L
-  let mut count = 0
+  let got : Array[(Int64, Int64)] = []
   while true {
     match ch.try_recv() {
       Ok(Some(host_connects::CommaOutboundCmd::Notify("cmft.usage", raw))) => {
         let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
-        sum_in = sum_in + (match base_codec::json_get(j, "input_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L })
-        sum_out = sum_out + (match base_codec::json_get(j, "output_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L })
-        count = count + 1
+        let inp = match base_codec::json_get(j, "input_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        let outp = match base_codec::json_get(j, "output_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        got.push((inp, outp))
       }
       _ => break
     }
   }
-  debug_assert(count == 2, "two usage events emitted")
-  debug_assert(sum_in == 200L && sum_out == 75L, "sum equals exact total with zero double-counting")
+  debug_assert(got.length() == 2, "two usage events emitted")
+  debug_assert(got[0] == (120L, 45L), "turn 1 attributed exact 120/45")
+  debug_assert(got[1] == (80L, 30L), "turn 2 attributed exact 80/30")
+  db.close()
+}
+
+test "CMFT R4 P1-2: SQL read error in cmft_read_usage after counter flush stays queued with backoff and emits once on recovery" {
+  let key = "channel:c:cm:t_r4_sqlerr"
+  let db = cmft_test_usage_db(key)
+  let counter = UsageCounter::new()
+  let state = CmftState::new()
+  state.counter = Some(counter)
+  let bridge = host_connects::CommaBridge::new()
+  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  bridge.register_worker("cm", ch)
+
+  let g1 = counter.changed_seq(key)
+  state.settling.push(CmftSettling::{ turn: cmft_test_turn(1L, key), turn_id: "t1", ended_at: 2000L, flush_gen: g1, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
+  // UsageCounter generation ALREADY succeeded, but SQLite read fails during settlement.
+  counter.mark_flushed([(key, g1)])
+  debug_assert(db.exec("DROP TABLE usage_totals;").is_ok(), "drop usage_totals to inject SQL read error")
+
+  debug_assert(!cmft_settle_tick_on(db, state, bridge, 5000L), "SQL read error does not drain settling")
+  debug_assert(ch.try_recv().is_err(), "never emit 0-token usage on SQL read error")
+  debug_assert(state.settling.length() == 1 && state.settling[0].retry_at_mono == 6000L, "settling kept with 1s retry backoff")
+  debug_assert(state.has_settling(key), "session remains blocked while SQL read retry is pending")
+
+  // Before backoff elapses, tick stays quiet.
+  debug_assert(!cmft_settle_tick_on(db, state, bridge, 5500L), "respects backoff before retry")
+  debug_assert(ch.try_recv().is_err(), "still zero usage emitted before recovery")
+
+  // Database table recovers with real non-zero usage; next tick after backoff emits exactly once.
+  debug_assert(
+    db.exec(
+      "CREATE TABLE usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;",
+    ).is_ok(),
+    "restore usage_totals",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO usage_totals(session,runtime,model,fast,calls,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,'claude','claude-sonnet-4-5',0,1,150,12,6,0,60)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed recovered usage_totals",
+  )
+  debug_assert(cmft_settle_tick_on(db, state, bridge, 6000L), "drains once SQL read recovers")
+  debug_assert(state.settling.length() == 0, "settling queue empty after successful emit")
+
+  let mut emitted = 0
+  while true {
+    match ch.try_recv() {
+      Ok(Some(host_connects::CommaOutboundCmd::Notify("cmft.usage", raw))) => {
+        let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+        let inp = match base_codec::json_get(j, "input_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        let outp = match base_codec::json_get(j, "output_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        debug_assert(inp == 150L && outp == 60L, "exact non-zero usage emitted on recovery")
+        emitted = emitted + 1
+      }
+      _ => break
+    }
+  }
+  debug_assert(emitted == 1, "exactly one cmft.usage emitted")
   db.close()
 }
 

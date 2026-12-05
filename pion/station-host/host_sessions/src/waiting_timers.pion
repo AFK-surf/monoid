@@ -225,8 +225,9 @@ fn defer_if_active_watch(db : sql_db::Db, owner : TurnOwner, key : String, last 
 // - Otherwise the timer is cleared before starting a single follow-up turn (`nudge` with `waitOver`, or `resume` with
 //   `GO_ON_AFTER_OVERLOADED` for overloaded retrying waits).
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
-  if owner.cmft.settle(w, now_mono_ms) { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
-  cmft_turns_tick(w, db, owner, now_mono_ms)
+  let mut freed = owner.cmft.settle(w, now_mono_ms)
+  if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }
+  if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
   if owner.waiting.length() == 0 { return }
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {
@@ -260,8 +261,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    if owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws")) {
-      // Borrowed login is being lent: retry once it arrives without dropping the wakeup.
+    if owner.cmft.has_settling(key) || owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws")) {
+      // Previous CMFT turn usage is still settling, or borrowed login is being lent: retry once ready without dropping wakeup.
       owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: secs })
       continue
     }
