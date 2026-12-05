@@ -67,7 +67,7 @@ fn own_file(home : String, name : String) -> Option[String] {
 // Profile `profile` handed to station `to` to host (index.ts `moveProfile` with `shareFirst`); told on `reply` its id
 // there and the share it went as ("": none). Refused in words.
 // `ws`: the workspace the move is of, the one it is asked in and kept by, never another both stations are in.
-fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, ws : String, reply : Channel[Result[(String,String),String]]) -> Unit {
+fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, ws : String, reply : Channel[Result[(String,String),String]], restore_id : String) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   // (one under way already: asked again as it was, to that station alone)
   match hosts_moving(w,self.data) {
@@ -98,7 +98,8 @@ fn Sharing::move_host(self : Sharing, w : World, profile : String, to : String, 
   let served = self.shared_in(p)
   let given = obj_fields(portable_moving(p))
   base_codec::json_obj_set(given,"access",jget(p,"access"))
-  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.take")),("profileId",base_codec::json_str(profile)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
+  let send_pid = if restore_id != "" { restore_id } else { profile }
+  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.take")),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
     HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply}
   }

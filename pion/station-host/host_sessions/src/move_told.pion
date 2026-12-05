@@ -159,3 +159,101 @@ fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : 
     }
   }
 }
+
+// Lookup a station in workspace `ws` by exact id, case-insensitive name, or >=8-char id prefix (tools/move.ts).
+fn station_of_loose(plane : host_mesh::PlaneInbox, ws : String, given : String) -> Option[(String,String)] {
+  let s = given.trim()
+  if s == "" { return None }
+  let stations = match base_codec::json_get(plane_answer(plane,true,ws),"stations") { Some(Arr(xs)) => xs; _ => [] }
+  let name_of = fn(st : base_codec::Json) -> String {
+    let n = field(st,"name")
+    if n != "" { n } else { field(st,"id").slice(0,12) }
+  }
+  for st in stations { if field(st,"id") == s { return Some((field(st,"id"),name_of(st))) } }
+  let lower = station_common::ascii_lower(s)
+  for st in stations { if station_common::ascii_lower(field(st,"name")) == lower { return Some((field(st,"id"),name_of(st))) } }
+  if s.length() >= 8 {
+    for st in stations { if field(st,"id").starts_with(s) { return Some((field(st,"id"),name_of(st))) } }
+  }
+  None
+}
+
+// Copy `args` object without the `station` key for forwarding over `move.tool`.
+fn strip_station_arg(args : base_codec::Json) -> base_codec::Json {
+  match args {
+    Obj(fs) => {
+      let out : Array[(String,base_codec::Json)] = []
+      for kv in fs { if kv.0 != "station" { out.push(kv) } }
+      base_codec::json_obj(out)
+    }
+    _ => base_codec::json_obj([])
+  }
+}
+
+// `move.tool` (move/live.ts + tools/move.ts `answer`): station_move asked by another station of the same workspace.
+// Runs off the peers thread so nested peer RPCs (`move.open`, `page_of`) never deadlock; when `told` is given,
+// answers `under` immediately and reports completion via `move.told`, caching the last ENDED_MOST outcomes.
+fn MoveHandle::peer_tool(self : MoveHandle, w : World, s : Scope, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest) -> Unit {
+  if req.workspace == "" { req.answer(Err("not a station of this workspace")); return }
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let args_json = match base_codec::json_get(request,"args") { Some(Obj(fs)) => strip_station_arg(base_codec::json_obj(fs)); _ => base_codec::json_obj([]) }
+  let args_raw = base_codec::json_stringify(args_json)
+  let told = match base_codec::json_get(request,"told") { Some(Str(t)) => t; _ => "" }
+  if told.length() > TOLD_KEY_MOST { req.answer(Err("move.tool: a step's key is too long")); return }
+  if told != "" {
+    let step = self.get(step_at(req.peer,told))
+    if field(step,"state") == "running" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))); return }
+    if field(step,"state") == "ended" {
+      if field(step,"error") != "" { req.answer(Err(field(step,"error"))) }
+      else { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_get(step,"result").unwrap_or(base_codec::json_null()),None))) }
+      return
+    }
+    self.set(step_at(req.peer,told),base_codec::json_obj([("state",base_codec::json_str("running"))]))
+    req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None)))
+    let ws = req.workspace
+    let peer = req.peer
+    spawn(s,fn() -> Unit {
+      let r = self.tool_in(w,lang,data,plane,"",ws,args_raw,true)
+      self.tool_ended(w,lang,plane,peer,ws,told,r)
+    })
+    return
+  }
+  spawn(s,fn() -> Unit {
+    match self.tool_in(w,lang,data,plane,"",req.workspace,args_raw,true) {
+      Ok(text) => {
+        let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
+        req.answer(Ok(host_mesh::PeerAnswer::of(j,None)))
+      }
+      Err(e) => req.answer(Err(e))
+    }
+  })
+}
+
+fn MoveHandle::tool_ended(self : MoveHandle, w : World, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, peer : String, ws : String, told : String, r : Result[String,String]) -> Unit {
+  let ended : Array[(String,base_codec::Json)] = [("state",base_codec::json_str("ended"))]
+  let tell : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("move.told")),("workspace",base_codec::json_str(ws)),("told",base_codec::json_str(told)),("ended",base_codec::json_bool(true))]
+  match r {
+    Ok(text) => {
+      let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
+      ended.push(("result",j))
+      tell.push(("result",j))
+    }
+    Err(e) => {
+      ended.push(("error",base_codec::json_str(e)))
+      tell.push(("error",base_codec::json_str(e)))
+    }
+  }
+  let at = step_at(peer,told)
+  self.set(at,base_codec::json_obj(ended))
+  let m = self.state.lock()
+  let order = match m.get("told-ended") { Some(t) => match base_codec::json_parse(t) { Ok(j) => strs_of(j); Err(_) => [] }; None => [] }
+  let kept : Array[String] = []
+  for k in order { if k != at { kept.push(k) } }
+  kept.push(at)
+  let drop = if kept.length() > ENDED_MOST { kept.length() - ENDED_MOST } else { 0 }
+  let left : Array[String] = []
+  for i in 0..<kept.length() { if i < drop { let _ = m.remove(kept[i]) } else { left.push(kept[i]) } }
+  m.set("told-ended",base_codec::json_stringify(station_common::json_str_arr(left)))
+  self.state.unlock()
+  match ask_station(lang,plane,ws,peer,base_codec::json_obj(tell),None) { Err(e) => io_eprintln(w,"move: the end of a tool step not told yet: " + e); Ok(_) => () }
+}

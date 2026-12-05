@@ -36,6 +36,7 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
     ("GET",4) if parts[0] == "threads" && parts[2] == "relay" && parts[3] == "people" => relay_people(w,self,asker,seg(parts[1]),call.query)
     ("POST",3) if parts[0] == "threads" && parts[2] == "relay" => match relay_post(w,self,asker,seg(parts[1]),input) { Ok(r) => { self.relayed(r); return }; Err(e) => Err(e) }
     ("POST",1) if parts[0] == "connects" => new_slack_connect(w,self,asker,input)
+    ("PUT",2) if parts[0] == "connects" => match add_connect_held(w,self,asker,seg(parts[1]),input) { Ok(_) => Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:""}); Err(r) => Err(r) }
     ("POST",3) if parts[0] == "connects" && parts[2] == "move" => move_connect(w,self,asker,seg(parts[1]),input)
     ("GET",3) | ("PUT",3) | ("POST",3) if parts[0] == "connects" && parts[2] == "slack-app" => slack_app_route(w,data,asker,call.method,seg(parts[1]),input)
     ("POST",2) if parts[0] == "slack" && parts[1] == "apps" => make_slack_app(w,data,asker,input)
@@ -59,11 +60,32 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
 
 fn trimmed(v : base_codec::Json, key : String) -> String { field(v,key).trim() }
 
-// `add_connect` after the workspace's other stations were asked whether one with its secret runs there (`heldBy`).
+fn claimed_elsewhere(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, id : String) -> String {
+  if ws == "" || id == "" { return "" }
+  let p = match plane { Some(p) => p; None => return "" }
+  let (here,_) = here_of(p)
+  if here == "" { return "" }
+  let holder = host_upkeep::connect_claimed_elsewhere(w,data,here,ws,id)
+  if holder == "" { return "" }
+  let roster = plane_answer(p,true,ws)
+  let stations = match prop(roster,"stations") { Arr(ss) => ss; _ => [] }
+  for s in stations {
+    if field(s,"id") == holder {
+      let name = field(s,"name")
+      return if name != "" { name } else { holder }
+    }
+  }
+  holder
+}
+
+// `add_connect` after checking the connect directory (`claimed_elsewhere`) and asking the workspace's other stations
+// whether one with its secret runs there (`held_by`).
 fn add_connect_held(w : World, job : MemberConnects, asker : Asker, id : String, input : base_codec::Json) -> Result[Unit,Refusal] {
   let kind = if field(input,"kind") == "" { "slack" } else { field(input,"kind") }
   let own = match kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null()) { Ok(Some(o)) => o; _ => base_codec::json_null() }
   let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
+  let there = claimed_elsewhere(w,job.data,job.plane,ws,id)
+  if there != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",there)]))) }
   let held = held_by(job.plane,ws,kind,own)
   if held != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",held)]))) }
   add_connect(w,job.data,asker,id,input)
