@@ -1,5 +1,6 @@
 // Measure complete UTF-8 wire frames from the Pion core on real SQLite.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { gunzipSync } from "node:zlib";
 import os from "node:os";
@@ -1471,7 +1472,7 @@ test("one more archived chat counts only its station while the archive shows ten
   } finally { sql.close(); }
 });
 
-test("an archive window walks chat_archive for ten of 1000 and 2000 equally dated chats", async () => {
+test("an archive window walks chat_station_archive for ten of 1000 and 2000 equally dated chats", async () => {
   for (const size of [1000, 2000]) {
     const { sql } = await listFixture("archive-tie-" + size, ["maple"], 0, 10);
     try {
@@ -1484,7 +1485,7 @@ test("an archive window walks chat_archive for ten of 1000 and 2000 equally date
         const rows = sql.all(q, args);
         if (/^SELECT id, thread, archived_at/.test(q)) {
           const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => r[3]).join("\n");
-          assert.match(plan, /\bchat_archive\b/);
+          assert.match(plan, /\bchat_station_archive\b.*\(station=\?/);
           assert.doesNotMatch(plan, /TEMP B-TREE/i);
           windows.push(rows.map(r => r[1]));
         }
@@ -1495,6 +1496,51 @@ test("an archive window walks chat_archive for ten of 1000 and 2000 equally date
       assert.deepEqual(windows, [Array.from({ length: 10 }, (_,i) => i+1)]);
     } finally { sql.close(); }
   }
+});
+
+test("ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station", async () => {
+  const steps = [];
+  const expected = Array.from({ length: 10 }, (_, i) => "k" + (i + 1));
+  for (const otherCount of [1000, 2000]) {
+    const label = "archive-other-" + otherCount;
+    const { sql } = await listFixture(label, ["maple"], 0, 10);
+    try {
+      const put = sql.raw.prepare("INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) VALUES (?, 1, ?, ?, 1, ?, '{}')");
+      sql.exec("BEGIN");
+      for (let i = 10; i > 0; i--) put.run(station, "k" + i, i, now);
+      for (let i = 0; i < otherCount; i++) put.run("ws/other", "k" + i, i, now + i + 1);
+      sql.exec("COMMIT");
+
+      const windows = [];
+      const host = { ...sql, all(q, args) {
+        if (/^SELECT id, thread, archived_at/.test(q)) windows.push([q, args]);
+        return sql.all(q, args);
+      } };
+      const { ok } = await pion.call(host, "core.wire", { msg: { id: 30, subscribe: { topic: "archive", scope: workspace, limit: 10 } } });
+      assert.equal(ok.value?.total, 10);
+      assert.deepEqual(listItems(ok.value).map(r => r.id), expected);
+      assert.equal(windows.length, 1);
+      // node:sqlite does not expose VM steps. Replay the exact window on the same file.
+      const count = execFileSync("python3", ["-c", `
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+query, args = json.load(sys.stdin)
+db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+steps = 0
+def tick():
+    global steps
+    steps += 1
+    return 0
+db.set_progress_handler(tick, 1)
+db.execute(query, args).fetchall()
+print(steps)
+`, path.join(dir, label + ".sqlite")], { input: JSON.stringify(windows[0]), encoding: "utf8" });
+      steps.push(Number(count));
+    } finally { sql.close(); }
+  }
+  if (process.env.CORE_PERF_PRINT) console.log({ archiveWindowSteps: steps });
+  assert.ok(steps[0] > 0);
+  assert.equal(steps[1], steps[0]);
 });
 
 test("a resumed stream catching up forty threads leaves six stations' list rows alone", async () => {
