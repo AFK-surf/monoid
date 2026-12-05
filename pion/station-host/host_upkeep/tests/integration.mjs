@@ -204,7 +204,7 @@ for (const [name, what] of [
   ["connect-stale-there", "a connect refused the first time for another of its id there stays here; that one is never taken as holding it, nor one not stopped first"],
   ["connect-refused", "a connect whose move is refused there stays here, nothing of the move kept"],
   ["connect-unanswered", "a connect's move whose answer was lost is settled by asking whether the other holds it"],
-  ["connect-feishu-threads", "a Feishu connect moved takes where its chats' words go with it, gone here once taken there, one term on each move; an unreadable file on either side or a login it lacks refuses it, never written over; one from before leaves it here"],
+  ["connect-feishu-threads", "a Feishu connect moved takes where its chats' words go with it, gone here once taken there, one term on each move; an unreadable file on either side or a login it lacks refuses it, never written over; one from before (or proving the hand-over without saying it takes the part) leaves it here"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
   ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
   ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],

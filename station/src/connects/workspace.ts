@@ -67,7 +67,9 @@ export type WorkspaceConnectsDeps = {
   /// before it runs here (`take`), let go once another station took it (`handedOff`). None: nothing handed on.
   feishuThreads?: {
     snapshot(connect: string): FeishuThreadsSnapshot | null;
-    import(connect: string, snap: unknown): Promise<void>;
+    /// What one event's thread has of it (feishu/threads.ts `snapshotFor`).
+    snapshotFor(connect: string, chat: string, thread: string | null): FeishuThreadsSnapshot | null;
+    import(connect: string, snap: unknown, options?: { onlyIfNewer?: boolean }): Promise<void>;
     drop(connect: string): Promise<void>;
   };
 };
@@ -160,7 +162,10 @@ export class WorkspaceConnects {
       const print = typeof request?.fingerprint === "string" ? request.fingerprint : "";
       const holds = entry !== undefined && this.workspaceOf(entry) === workspace && (print === "" || fingerprint(kindOf(entry), entry?.[kindOf(entry)]) === print);
       const transfer = typeof request?.transferId === "string" ? request.transferId : "";
-      return { holds, verified: holds && transfer !== "" && entry?.movedIn === transfer };
+      const verified = holds && transfer !== "" && entry?.movedIn === transfer;
+      // (`feishuThreads`: this station takes a Feishu connect's part with it, so one it took by this hand-over has it;
+      // a station of before that proves the hand-over may not have, and the one it left keeps its own)
+      return { holds, verified, ...(verified ? { feishuThreads: true } : {}) };
     });
     // (a request heard: nothing asked of anyone unless a move of this station's is under way with that one)
     d.bus.heard?.((peer) => {
@@ -410,7 +415,7 @@ export class WorkspaceConnects {
       const entry = this.entryOf(id);
       if (known === null || typeof workspace !== "string" || entry === undefined || this.workspaceOf(entry) !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
       // (where its Feishu chats' words went as the station it left heard this: in place before it is taken)
-      const threads = await this.takeThreads(id, entry, request);
+      const threads = await this.takeThreads(id, entry, request, true);
       await this.receive(id, request.event as ChatEvent);
       return { ok: true, ...(threads ? { feishuThreadsTaken: true } : {}) };
     }
@@ -518,12 +523,13 @@ export class WorkspaceConnects {
         const entry = this.entryOf(m.id);
         const print = entry === undefined ? null : fingerprint(kindOf(entry), entry?.[kindOf(entry)]);
         let held: "yes" | "no" | "unproven";
-        // (a station that proves this hand-over took its Feishu part with it; one from before may not have: kept here)
+        // (a station that proves this hand-over and says it takes a Feishu part took it; one from before may not have,
+        // even one proving the hand-over: kept here)
         let proven = false;
         try {
           const a = await this.d.bus.ask(m.to, { method: HOLDS, workspace: m.ws, connect: knownOf(m.id, this.d.here()), ...(print !== null ? { fingerprint: print } : {}), ...(m.transferId !== undefined ? { transferId: m.transferId } : {}) });
           held = heldOf(a, m.transferId);
-          proven = a?.verified === true;
+          proven = a?.verified === true && a?.feishuThreads === true;
         } catch (e) {
           log.info("connects", "a connect's move under way not settled yet: the station it went to not heard", { connect: m.id, to: m.to, error: (e as Error).message });
           continue;
@@ -677,9 +683,11 @@ export class WorkspaceConnects {
     // by the station that holds it; the hand-off failed, it is this one's still)
     const handed = this.handing.get(id);
     if (handed !== undefined) {
-      // (where its Feishu chats' words go as its socket here heard this event: a flat chat's conversation it began
-      // after the move's part was taken goes there with it, else the next message there would land in the one before)
-      const lateThreads = this.d.feishuThreads?.snapshot(id) ?? null;
+      // (where this event's Feishu chat's words go as its socket here heard it: a flat chat's conversation it began
+      // after the move's part was taken goes there with it, else the next message there would land in the one before;
+      // only this event's chat and topic, never another chat's, which the station taking it may have moved on since)
+      const at = threadOfEvent(event);
+      const lateThreads = this.d.feishuThreads?.snapshotFor(id, at.channel, at.threadTs) ?? null;
       const to = await handed.to;
       // (only while it is not this station's: one of that id here again, added anew by a person, is this one's)
       if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) {
@@ -1025,10 +1033,11 @@ export class WorkspaceConnects {
 
   /// A Feishu connect's part of feishu-threads.json another station sent with it (`feishuThreads`), written here: whether
   /// it was. A write that fails throws: what it asked is refused, the other keeps its own.
-  private async takeThreads(id: string, entry: Json, request: Json): Promise<boolean> {
+  /// `late`: an event's, taken only where it is not older than what is here (`onlyIfNewer`).
+  private async takeThreads(id: string, entry: Json, request: Json, late = false): Promise<boolean> {
     const part = request?.feishuThreads;
     if (kindOf(entry) !== "feishu" || part === null || typeof part !== "object" || Array.isArray(part) || this.d.feishuThreads === undefined) return false;
-    await this.d.feishuThreads.import(id, part);
+    await this.d.feishuThreads.import(id, part, { onlyIfNewer: late });
     return true;
   }
 
@@ -1121,7 +1130,8 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
       // (read as a move asks: the Feishu part is made beside this one, in either order)
       feishuThreads: {
         snapshot: (id) => agents.feishuThreads?.snapshot(id) ?? null,
-        import: async (id, snap) => agents.feishuThreads?.importSnapshot(id, snap),
+        snapshotFor: (id, chat, thread) => agents.feishuThreads?.snapshotFor(id, chat, thread) ?? null,
+        import: async (id, snap, options) => agents.feishuThreads?.importSnapshot(id, snap, options),
         drop: async (id) => agents.feishuThreads?.drop(id),
       },
     });

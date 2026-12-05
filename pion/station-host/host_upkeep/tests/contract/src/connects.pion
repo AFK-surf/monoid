@@ -198,6 +198,24 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),older,tell,["A","B"])?
     debug_assert(connects_of(w,b).contains("\"id\":\"f1@A\"") && connects_of(w,a) == "[]","moved there")
     debug_assert(base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part,"its part kept here, the one copy: " + base_codec::json_stringify(threads_of_file(w,a)))
+    // (taken there, its answer lost, settled by asking: a station proving the hand-over and saying it takes a Feishu part
+    // lets it go here; one proving it from before, which knew no part, keeps it here)
+    for knows in [true,false] {
+      fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
+      fs_write(w,a + "/feishu-threads.json","{\"f1\":" + part + "}")?
+      fs_write(w,b + "/config.json","{\"language\":\"en\"}")?
+      let _ = fs_remove(w,b + "/feishu-threads.json")
+      let _ = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { let _ = take(req); Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","B"])
+      let went = host_upkeep::settle_connect_moves(w,a,"A","",fn(_ : String, _ : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+        match host_upkeep::connect_holds(w,b,"B","w1","w1",req) {
+          Ok(v) => if knows { Ok(v) } else { Ok(base_codec::json_obj([("holds",jget(v,"holds")),("verified",jget(v,"verified"))])) }
+          Err(e) => Err(host_upkeep::PeerFail::Refused(e))
+        }
+      },tell,fn(_ : String) -> Array[String] { ["A","B"] })
+      debug_assert(went && connects_of(w,a) == "[]" && moving_left(w,a) == 0,"settled: " + connects_of(w,a))
+      let left = base_codec::json_stringify(jget(threads_of_file(w,a),"f1"))
+      debug_assert(if knows { left == "null" } else { left == part },"proven by one that takes its part: let go; by one of before: kept here: " + left)
+    }
     return Ok(())
   }
   Err("unknown case " + case)

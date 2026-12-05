@@ -152,7 +152,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
     if k.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") }
     match ask(holds_request(ws,id,here,entry,k.transfer)) {
       Ok(a) => match held_of(a) {
-        Yes => return handed_off(w,data,here,k,tell,others,true)
+        Yes => return handed_off(w,data,here,k,tell,others,takes_threads(a))
         No => done_moving(w,data,id)
         Unproven => return Err("the station it went to does not say it took this very hand-over: its move stays under way")
       }
@@ -236,6 +236,10 @@ enum Held {
   No
   Unproven
 }
+
+// Whether a station proving it holds a connect says it takes a Feishu connect's part with it (`feishuThreads`): one of
+// before that proves the hand-over may have taken the connect without it, and the station it left keeps its own.
+fn takes_threads(a : base_codec::Json) -> Bool { base_codec::json_get(a,"feishuThreads") is Some(Bool(true)) }
 
 fn held_of(a : base_codec::Json) -> Held {
   match (base_codec::json_get(a,"holds"),base_codec::json_get(a,"verified")) {
@@ -349,13 +353,13 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
   let mut went = false
   for m in moves_kept(w,data,peer) {
     let entry = match entry_of(w,data,m.id) { Ok(Some(e)) => e; Ok(None) => base_codec::json_obj([]); Err(_) => continue }
-    let holds = match ask(m.to,m.ws,holds_request(m.ws,m.id,here,entry,m.transfer)) {
-      Ok(a) => match held_of(a) { Yes => true; No => false; Unproven => continue }
+    let (holds,threads_taken) = match ask(m.to,m.ws,holds_request(m.ws,m.id,here,entry,m.transfer)) {
+      Ok(a) => match held_of(a) { Yes => (true,takes_threads(a)); No => (false,false); Unproven => continue }
       Err(_) => continue
     }
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
-      match handed_off(w,data,here,m,tell,others(m.ws),true) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
+      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
     } else { done_moving(w,data,m.id); went = true }
   }
   went
@@ -443,6 +447,8 @@ pub fn connect_holds(w : World, data : String, here : String, home : String, ws 
   }
   // (this very hand-over taken here: never another connect of its id and app already here)
   let verified = holds && jstr(request,"transferId") != "" && (match entry { Some(e) => jstr(e,"movedIn") == jstr(request,"transferId"); None => false })
+  // (`feishuThreads`: this station takes a Feishu connect's part with it, so one it took by this hand-over has it)
+  if verified { return Ok(base_codec::json_obj([("holds",base_codec::json_bool(true)),("verified",base_codec::json_bool(true)),("feishuThreads",base_codec::json_bool(true))])) }
   Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds)),("verified",base_codec::json_bool(verified))]))
 }
 

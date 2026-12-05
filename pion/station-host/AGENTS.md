@@ -278,7 +278,8 @@ kind this host takes; `connect.holds` by workspace and secret, `verified` only f
 kept with the connect as `movedIn`), a bare word of a station from before never taken as holding it; the entry one
 `epoch` on each move; a Feishu connect's part of `<data>/feishu-threads.json` (`feishu_threads_slice.pion`, the file's one
 lock) sent as `feishuThreads`, written there before its entry (its login checked first) and let go here only once the
-taker says `feishuThreadsTaken` or proves the hand-over (one from before leaves the one copy here), an unreadable file on
+taker says `feishuThreadsTaken`, or its `connect.holds` proves the hand-over and says `feishuThreads` (a Pion host of
+before proves it without, and the one copy stays here), an unreadable file on
 either side refusing the move, never written over; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
 connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
