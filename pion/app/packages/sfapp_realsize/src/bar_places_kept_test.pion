@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 3136ed9f406169f247d13583dd0a21e50d9b40e7a0c6dc75d1a53a2baf7cbdb2
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "sf"
@@ -159,9 +160,9 @@ test "bar places kept: Home switched away from and back within its way in shows 
 ///|
 /// What a screen reader is told now (Tester::a11y_dump), and the labels of what takes the keyboard's focus as Tab goes
 /// round (`tabs` presses), each once, with the node of the window's tree that had it (the first, by label).
-fn kept_reachable(t : ui::Tester, tabs : Int) -> (String, Array[String], mbt_compat::OrderedMap[String, view::NodeId]) {
+fn kept_reachable(t : ui::Tester, tabs : Int) -> (String, Array[String], collections::OrderedMap[String, view::NodeId]) {
   let focused : Array[String] = []
-  let nodes : mbt_compat::OrderedMap[String, view::NodeId] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[String, view::NodeId] = mbt_compat::ordered_map_new()
   for _ in 0..<tabs {
     t.tab()
     t.run_for(sfapptest::kept_tab_gap_ms)
@@ -259,7 +260,7 @@ test "bar places kept: on 大屏 explicit kept=false replaces without parking on
 test "bar places kept: on 大屏 rail switch parks Place(profiles) with zero rebuilds and restores Chat from kept_left" {
   let c = sfrealsize::RealSizeChanging::new()
   let (_, w, h, platform, _) = real_size_windows[1]
-  let src_ref : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src_ref : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src_ref.v {
       Some(s) => s
@@ -456,7 +457,7 @@ test "bar places kept: Home taken back over a core that answers late shows what 
   // again and shown only as the core answered: the long jobs and the rows under 今天 gone for the frames between, every
   // row then made again (2202 nodes, 50–68 ms) and coming in as were it new, drawn as slivers through that frame)
   let c = sfrealsize::RealSizeChanging::new()
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s

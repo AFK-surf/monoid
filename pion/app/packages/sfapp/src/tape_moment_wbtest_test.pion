@@ -657,7 +657,7 @@ fn back_after_tap(framed : Bool, through : Bool) -> (Bool, (Option[sfdesk::TapeP
   { let __mbt_aa_138 = t.takes_back(); if __mbt_aa_138 { panic("assertion failed at tape_moment_wbtest.mbt:652: expected false") } }
   tap_page(t, t0, to, 0.0)
   let taken = t.takes_back()
-  let mid : mbt_compat::Ref[(Option[sfdesk::TapePane], Double)] = mbt_compat::ref_new((Option::None, 0.0))
+  let mid : signals::Ref[(Option[sfdesk::TapePane], Double)] = mbt_compat::ref_new((Option::None, 0.0))
   let e = gesture(t, t0, to, back_tap_ms + back_step_ms * 2.0, end=if through { 2 } else { 3 }, between=fn() {
     mid.v = (sfdesk::wide.tape_pull.get(), sfdesk::wide.tape_drag.get())
   })

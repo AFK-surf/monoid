@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // An agent's answer coming out of its activity's avatar (emit.mbt), over the fixture's station: what
@@ -18,7 +19,7 @@ import "ui"
 
 ///|
 /// The fixture's chat open, its clock the test's; words sent and taken by the station (its agent then at work).
-fn emit_core(clock : mbt_compat::Ref[Double], words? : String) -> ui::Tester {
+fn emit_core(clock : signals::Ref[Double], words? : String) -> ui::Tester {
   let words = match words { Some(__mbt_v) => __mbt_v, None => "看一下列表" }
 
   new_run()

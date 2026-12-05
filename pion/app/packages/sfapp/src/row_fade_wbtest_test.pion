@@ -20,7 +20,7 @@ import "ui"
 // The real chat row's selected ground after its page is left.
 
 ///|
-fn fading_chat_row(on : signals::Signal[Bool], builds : mbt_compat::Ref[Int], shown? : signals::Signal[Bool]) -> ui::Tester {
+fn fading_chat_row(on : signals::Signal[Bool], builds : signals::Ref[Int], shown? : signals::Signal[Bool]) -> ui::Tester {
   let shown = match shown { Some(__mbt_v) => __mbt_v, None => signals::signal(true) }
 
   new_run()

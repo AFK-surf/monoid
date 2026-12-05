@@ -29,7 +29,7 @@ fn cf_page(f : ui::Field) -> Result[ui::Tester, MbtFailure] { Ok({
 
 ///|
 /// A dialog "盖住" of nodes opened over it by nothing: `body` what it holds, 确定 at its foot (`ok` counting its presses).
-fn cf_open(t : ui::Tester, body : (view::View) -> Unit, ok : mbt_compat::Ref[Int]) -> Unit {
+fn cf_open(t : ui::Tester, body : (view::View) -> Unit, ok : signals::Ref[Int]) -> Unit {
   panel_nodes("盖住", fn(v, _) { body(v) }, from=.Unanchored, foot=fn(v, _) {
     button_node(v, fn() { "确定" }, fn() { ok.v += 1 }, tone=Tone::Primary, loc="src/controls/panel_centred_focus_wbtest.mbt:19:5-19:70@ui") |> ignore
   })

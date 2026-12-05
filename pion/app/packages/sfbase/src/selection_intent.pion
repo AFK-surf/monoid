@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "signals"
@@ -72,7 +73,7 @@ fn selection_intent_run(src : Source) -> Unit {
   selection_intent.reply.set("")
   selection_intent.model.set("")
   selection_intent.error.set("")
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("selection", mbt_compat::MbtJson::String(selection))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("selection", mbt_compat::MbtJson::String(selection))])
   if message_ts != "" {
     params.set("messageTs", mbt_compat::MbtJson::String(message_ts))
   }
@@ -233,7 +234,7 @@ fn intent_note_run(src : Source, id : Int) -> Unit {
   guard mbt_compat::arr_search_by(signals::untracked(fn() { intent_notes.get() }), fn(n) { n.id == id }) is Some(i) else { return }
   let n = signals::untracked(fn() { intent_notes.get() })[i]
   intent_note_set(id, fn(n) { IntentNote::{ ..n, loading: true, intent: "", reply: "", model: "", error: "" } })
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(n.station)), ("thread", mbt_compat::MbtJson::Number(n.thread, Option::None)), ("selection", mbt_compat::MbtJson::String(n.selection))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(n.station)), ("thread", mbt_compat::MbtJson::Number(n.thread, Option::None)), ("selection", mbt_compat::MbtJson::String(n.selection))])
   if n.message_ts != "" {
     params.set("messageTs", mbt_compat::MbtJson::String(n.message_ts))
   }

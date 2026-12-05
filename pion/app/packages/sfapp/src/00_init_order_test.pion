@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -353,13 +354,13 @@ let oa_c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s
 let oa_c2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
 
 // origin: chat_old_at_once_help_wbtest.mbt:64:1:26:38
-let oa_told : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let oa_told : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: chat_old_at_once_help_wbtest.mbt:68:1:38:57
-let oa_versions : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let oa_versions : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: chat_old_at_once_help_wbtest.mbt:73:1:36:55
-let oa_texts : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let oa_texts : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: chat_open_wbtest.mbt:8:1:43:43
 let open_changes : signals::Signal[Int] = signals::signal(0)
@@ -383,7 +384,7 @@ let ow_c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s
 let ow_c2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
 
 // origin: chat_opens_whole_wbtest.mbt:45:1:36:55
-let ow_texts : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let ow_texts : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: chat_page_nodes_wbtest.mbt:2164:1:29:29
 let reopen_title : String = "monoid PR 与 Issue 监控处理 — 长标题测试对话"
@@ -622,7 +623,7 @@ let pace_ms : Array[Double] = [0.0, 16.0, 300.0, sfbase::flight_desk_ms, sfbase:
 let pace_chat_still : Array[Double] = [0.0, 16.0, 1000.0]
 
 // origin: corners_known_wbtest.mbt:6:1:40:59
-let corners_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let corners_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: corners_known_wbtest.mbt:66:1:41:41
 let corners_tape_rail : Array[String] = [// (a station's terminals among its screens, a terminal's page over the frame: the rail on the tape under them)
@@ -634,7 +635,7 @@ let corners_tape_rail : Array[String] = [// (a station's terminals among its scr
 
 // origin: corners_known_wbtest.mbt:12:1:51:70
 // origin-probes: mbt_idx_probe=17:14,23:8,28:8,31:8,38:8,39:8,40:8,41:8,44:8,45:8,51:8,52:8,53:8,54:8;mbt_show_probe=17:18,17:25,17:33
-let corners_everywhere_known : mbt_compat::OrderedMap[String, Int] = {
+let corners_everywhere_known : collections::OrderedMap[String, Int] = {
   let known = mbt_compat::ordered_map_new()
   for win in ["touch", "desk-win"] {
     for lang in ["zh", "en"] {
@@ -681,16 +682,16 @@ let corners_everywhere_known : mbt_compat::OrderedMap[String, Int] = {
 }
 
 // origin: corners_known_wbtest.mbt:152:1:49:68
-let corners_outgrown_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let corners_outgrown_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: corners_known_wbtest.mbt:164:1:48:67
-let corners_heights_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let corners_heights_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: corners_known_wbtest.mbt:171:1:51:70
-let corners_first_line_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let corners_first_line_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: corners_known_wbtest.mbt:179:1:51:70
-let corners_line_start_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let corners_line_start_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: corners_wbtest.mbt:17:1:69:69
 let corner_windows : Array[(String, Double, Double, Int, String)] = [("phone", 360.0, 740.0, 2, ""), ("touch", 600.0, 900.0, 2, "medium"), ("desk", 600.0, 760.0, 0, ""), ("desk-win", 600.0, 760.0, 3, ""), ("tablet", 840.0, 900.0, 2, "expanded"), ("wide", 1280.0, 800.0, 0, ""), ("wide-win", 1280.0, 800.0, 3, "")]
@@ -715,7 +716,7 @@ let daily_long : String = "把发布说明写一下，" +
 mbt_compat::str_repeat("先列出这次改了什么、为什么改、谁会注意到，再按页面分组，每组写清楚旧的和新的样子。", 6)
 
 // origin: decide_wbtest.mbt:5:1:33:60
-let decide_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let decide_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: desk_profile_wbtest.mbt:448:1:43:43
 let station_press_lates : Array[Double] = [0.0, 16.0, 120.0, 250.0, 400.0, 700.0]
@@ -775,7 +776,7 @@ let first_told_away_ms : Double = first_page_ms * 5.0
 let seen_words_sent : String = "帮我看一下登录按钮在深色模式下的颜色是不是不对，还有注册页输入框的边框也要再核对一遍"
 
 // origin: gaps_known_wbtest.mbt:52:1:37:56
-let gaps_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_from_array([("zh 0/4 rule 1", 0), ("zh 0/4 rule 2", 0), ("zh 0/4 rule 3", 0), ("zh 0/4 rule 4", 0), ("zh 0/4 rule 5", 0), ("zh 0/4 rule 6", 0), ("zh 0/4 rule 7", 0), ("zh 0/4 rule 8", 0), ("zh 0/4 rule 9", 0), ("zh 2/4 rule 1", 0), ("zh 2/4 rule 2", 0), ("zh 2/4 rule 3", 0), ("zh 2/4 rule 4", 0), ("zh 2/4 rule 5", 0), ("zh 2/4 rule 6", 0), ("zh 2/4 rule 7", 0), ("zh 2/4 rule 8", 0), ("zh 2/4 rule 9", 0), ("zh 1/2 rule 1", 0), ("zh 1/2 rule 2", 0), ("zh 1/2 rule 3", 0), ("zh 1/2 rule 4", 0), ("zh 1/2 rule 5", 0), ("zh 1/2 rule 6", 0), ("zh 1/2 rule 7", 0), ("zh 1/2 rule 8", 0), ("zh 1/2 rule 9", 0), ("en 0/2 rule 1", 0), ("en 0/2 rule 2", 0), ("en 0/2 rule 3", 0), ("en 0/2 rule 4", 0), ("en 0/2 rule 5", 0), ("en 0/2 rule 6", 0), ("en 0/2 rule 7", 0), ("en 0/2 rule 8", 0), ("en 0/2 rule 9", 0), ("en 1/2 rule 1", 0), ("en 1/2 rule 2", 0), ("en 1/2 rule 3", 0), ("en 1/2 rule 4", 0), ("en 1/2 rule 5", 0), ("en 1/2 rule 6", 0), ("en 1/2 rule 7", 0), ("en 1/2 rule 8", 0), ("en 1/2 rule 9", 0)])
+let gaps_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_from_array([("zh 0/4 rule 1", 0), ("zh 0/4 rule 2", 0), ("zh 0/4 rule 3", 0), ("zh 0/4 rule 4", 0), ("zh 0/4 rule 5", 0), ("zh 0/4 rule 6", 0), ("zh 0/4 rule 7", 0), ("zh 0/4 rule 8", 0), ("zh 0/4 rule 9", 0), ("zh 2/4 rule 1", 0), ("zh 2/4 rule 2", 0), ("zh 2/4 rule 3", 0), ("zh 2/4 rule 4", 0), ("zh 2/4 rule 5", 0), ("zh 2/4 rule 6", 0), ("zh 2/4 rule 7", 0), ("zh 2/4 rule 8", 0), ("zh 2/4 rule 9", 0), ("zh 1/2 rule 1", 0), ("zh 1/2 rule 2", 0), ("zh 1/2 rule 3", 0), ("zh 1/2 rule 4", 0), ("zh 1/2 rule 5", 0), ("zh 1/2 rule 6", 0), ("zh 1/2 rule 7", 0), ("zh 1/2 rule 8", 0), ("zh 1/2 rule 9", 0), ("en 0/2 rule 1", 0), ("en 0/2 rule 2", 0), ("en 0/2 rule 3", 0), ("en 0/2 rule 4", 0), ("en 0/2 rule 5", 0), ("en 0/2 rule 6", 0), ("en 0/2 rule 7", 0), ("en 0/2 rule 8", 0), ("en 0/2 rule 9", 0), ("en 1/2 rule 1", 0), ("en 1/2 rule 2", 0), ("en 1/2 rule 3", 0), ("en 1/2 rule 4", 0), ("en 1/2 rule 5", 0), ("en 1/2 rule 6", 0), ("en 1/2 rule 7", 0), ("en 1/2 rule 8", 0), ("en 1/2 rule 9", 0)])
 
 // origin: gaps_steady_known_wbtest.mbt:6:1:9:56
 let __mbt_init_gaps_steady_known_wbtest_mbt_1 : Unit = {
@@ -998,7 +999,7 @@ let probe_title : String = "核对面板"
 let probe_whole : String = "概要：Apple M1 Pro · 2 个 agent 在工作"
 
 // origin: open_whole_wbtest.mbt:293:1:39:58
-let station_first_seen : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
+let station_first_seen : signals::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
 
 // origin: open_whole_wbtest.mbt:296:1:9:49
 // origin-probes: mbt_val_set_probe=297:42
@@ -1139,13 +1140,13 @@ let pin_glide_mid_ms : Double = 60.0
 let pin_glide_done_ms : Double = 2000.0
 
 // origin: preview_wbtest.mbt:4:1:34:61
-let preview_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let preview_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: preview_wbtest.mbt:9:1:30:30
 let left_alone_ms : Double = 10000.0
 
 // origin: publish_wbtest.mbt:6:1:34:61
-let publish_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let publish_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: publish_wbtest.mbt:396:1:29:29
 let publish_fold : Double = 600.0
@@ -1175,7 +1176,7 @@ let relay_screens : Array[(Int, Bool)] = [(2, false), (0, false), (0, true)]
 let resize_answered_ms : Double = 100.0
 
 // origin: rooms_known_wbtest.mbt:70:1:38:57
-let rooms_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_from_array([("0/4 room", 0), ("0/4 apart", 0), ("0/4 hover", 0), ("2/4 room", 0), ("2/4 apart", 0), ("2/4 hover", 0), ("1/2 room", 0), ("1/2 apart", 0), ("1/2 hover", 0)])
+let rooms_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_from_array([("0/4 room", 0), ("0/4 apart", 0), ("0/4 hover", 0), ("2/4 room", 0), ("2/4 apart", 0), ("2/4 hover", 0), ("1/2 room", 0), ("1/2 apart", 0), ("1/2 hover", 0)])
 
 // origin: row_mark_wbtest.mbt:120:1:23:23
 let day_ink : Int64 = 0xE08A00FFL
@@ -1295,13 +1296,13 @@ let accounts_come : Double = splash_label_ms - 400.0
 let failed_words : String = "still.fail's core stopped\nIt could not open the place it keeps its accounts in, so nothing of them was read"
 
 // origin: squeeze_known_wbtest.mbt:9:1:40:59
-let squeeze_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let squeeze_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: squeeze_said_wbtest.mbt:61:1:34:34
 let said_modes : Array[String] = ["home", "chat", "chat-compose", "chat-attach", "chat-quote", "chat-cards", "chat-md", "chat-pick", "chat-info", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-peek", "chat-jobs", "chat-job", "chat-jobs-side", "chat-letters-side", "chat-things", "chat-things-side", "chat-find", "chat-model-pop", "chat-login", "chat-update", "chat-working", "chat-station-files", "chat-preview-image", "chat-preview-code", "newchat", "newchat-station", "newchat-model", "newchat-profiles", "place", "files", "files-columns", "files-list", "files-preview", "files-transfers", "files-tree", "drive", "drive-roots", "drive-sub", "drive-upload", "drive-empty", "reader", "history", "history-details", "switcher", "keys-dialog", "search", "search-results", "home-jobs", "service", "settings-home", "settings-appearance", "settings-me", "settings-workspace", "settings-security", "settings-security-pending", "settings-vault", "settings-vault-items", "settings-vault-item", "settings-stations", "settings-station", "settings-station-env", "settings-station-processes", "settings-profiles", "settings-profile", "settings-connects", "settings-connect", "settings-memory", "settings-memory-doc", "settings-usage", "settings-archive", "settings-decisions", "settings-changelog", "settings-new-profile"]
 
 // origin: squeeze_said_wbtest.mbt:79:1:37:56
-let said_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let said_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: squeeze_said_wbtest.mbt:124:1:39:39
 let real_latin : FixedArray[Double] = [0.350, 0.350, 0.474, 0.633, 0.642, 0.982, 0.700, 0.350, 0.365, 0.365, 0.501, 0.662, 0.350, 0.460, 0.350, 0.413, 0.631, 0.600, 0.610, 0.618, 0.646, 0.608, 0.620, 0.600, 0.619, 0.620, 0.350, 0.350, 0.662, 0.662, 0.662, 0.600, 1.015, 0.690, 0.667, 0.730, 0.728, 0.667, 0.611, 0.778, 0.743, 0.304, 0.571, 0.672, 0.565, 0.903, 0.753, 0.778, 0.667, 0.778, 0.722, 0.667, 0.646, 0.744, 0.690, 0.985, 0.682, 0.679, 0.629, 0.365, 0.411, 0.365, 0.604, 0.559, 0.606, 0.575, 0.618, 0.571, 0.620, 0.583, 0.370, 0.613, 0.607, 0.275, 0.301, 0.552, 0.284, 0.926, 0.610, 0.606, 0.620, 0.620, 0.430, 0.528, 0.377, 0.607, 0.562, 0.818, 0.546, 0.562, 0.552, 0.426, 0.350, 0.426, 0.680]
@@ -1355,7 +1356,7 @@ let still_late : Double = 60.0
 let still_anims : Array[String] = ["composer/hint", "layout composer/box", "chat-jump", "chat-ask", "chat-outline"]
 
 // origin: switches_known_wbtest.mbt:8:1:41:60
-let switches_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_from_array([
+let switches_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_from_array([
   // (大屏's sidebar's 筛选会话 to 我参与的: the menu gone, the pointer left still over the list's first row comes to rest
   // there as the lists' slide ends, and the row says its time once its whole row (chatRow) is answered)
   ("大屏 home-bars: opener 「筛选会话：全部」 › 「我参与的」", 2),
@@ -1404,7 +1405,7 @@ let switch_paces : Array[Double] = [400.0]
 let switches_screens : Array[Screen] = [daily_small, daily_medium, daily_large]
 
 // origin: switches_still_wbtest.mbt:39:1:47:66
-let switches_left_out : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+let switches_left_out : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
 
 // origin: switches_still_wbtest.mbt:45:1:33:33
 let switch_heard : Array[Int] = []
@@ -1478,7 +1479,7 @@ let things_card_wheel : Double = 300.0
 let time_step_most : Double = 8.0
 
 // origin: title_row_wbtest.mbt:46:1:51:70
-let row_dead_known : mbt_compat::OrderedMap[String, Array[Double]] = mbt_compat::ordered_map_new()
+let row_dead_known : collections::OrderedMap[String, Array[Double]] = mbt_compat::ordered_map_new()
 
 // origin: toast_over_wbtest.mbt:24:1:27:27
 let over_words : String = "已归档「夜里的构建又失败了」"
@@ -1499,7 +1500,7 @@ let vt_screens : Array[(Int, Bool)] = [(2, false), (0, false), (0, true)]
 let vt_parts : Array[String] = ["时长: 36 小时", "时长: 自定义", "时长: 仅这一次", "闲置后到期", "固定时间后到期", "完成", "小时", "分钟"]
 
 // origin: view_beside_wbtest.mbt:30:1:33:60
-let beside_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let beside_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: view_beside_wbtest.mbt:34:1:28:28
 let beside_chat : String = "ws1/st1:s-c1"
@@ -1532,7 +1533,7 @@ let ways_told_known : Array[(String, String, Int)] = []
 let ways_paces : Array[Double] = [0.0, 80.0, 700.0]
 
 // origin: whole_row_wbtest.mbt:31:1:36:63
-let late_rows_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let late_rows_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: whole_row_wbtest.mbt:69:1:50:50
 let whole_cases : Array[(Double, Double, Int)] = [(390.0, 844.0, 2), (1280.0, 800.0, 0)]
@@ -1550,7 +1551,7 @@ let chat_b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "
 let chat_c : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c3", title: "", station_name: "Willow" }
 
 // origin: wide_back_wbtest.mbt:21:1:31:58
-let wide_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let wide_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: wide_panel_gap_wbtest.mbt:223:1:28:28
 let way_look_ms : Double = 50.0
@@ -1579,7 +1580,7 @@ let zoom_bar_corners_known : Array[String] = ["a box in 「整理发布清单 �
 
 // origin: words_large_known_wbtest.mbt:12:1:44:63
 // origin-probes: mbt_idx_probe=32:10
-let words_large_known : mbt_compat::OrderedMap[String, Int] = {
+let words_large_known : collections::OrderedMap[String, Int] = {
   let known = mbt_compat::ordered_map_new()
   for k in [
     ("phone-zh share-card-senren-adv", 1),
@@ -1605,7 +1606,7 @@ let words_large_known : mbt_compat::OrderedMap[String, Int] = {
 }
 
 // origin: words_large_known_wbtest.mbt:46:1:53:72
-let words_large_outgrown_known : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let words_large_outgrown_known : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: words_large_wbtest.mbt:13:1:34:34
 let words_large_scale : Double = 1.3
@@ -1632,4 +1633,4 @@ let ws_many_others : Array[String] = ["设计系统", "云端基建", "客户端
 let ws_flung_ms : Double = 3000.0
 
 // origin: zoom_flight_wbtest.mbt:74:1:56:68
-let zf_thumb : mbt_compat::Ref[(Double, Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0, 0.0))
+let zf_thumb : signals::Ref[(Double, Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0, 0.0))

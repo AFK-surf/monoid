@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -55,7 +56,7 @@ fn assert_at(was : (Double, Double), now : (Double, Double), loc~ : String = "")
 /// Home over the made-up chats with the core's answers to `newChat.create` and `chat.send` kept (`held`, by name: what
 /// gives each), and the chat made unread while `unread` says (told as the test sets it): as a phone's core gives them,
 /// a round trip later. In a phone's window, or `w` by `h` on `platform`.
-fn held_core(held : mbt_compat::OrderedMap[String, () -> Unit], unread : signals::Signal[Bool], w? : Double, h? : Double, platform? : Int, finger? : Bool) -> ui::Tester {
+fn held_core(held : collections::OrderedMap[String, () -> Unit], unread : signals::Signal[Bool], w? : Double, h? : Double, platform? : Int, finger? : Bool) -> ui::Tester {
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
   let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
@@ -69,7 +70,7 @@ fn held_core(held : mbt_compat::OrderedMap[String, () -> Unit], unread : signals
       (base.call)(name, params, fn(r) { held.set(name, fn() { done(r) }) })
       _ => (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_6 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     let made = match mbt_compat::ordered_map_get_mapkey(params, "session") {
       Some(mbt_compat::MbtJson::String(s)) => s.starts_with("new:")
@@ -172,7 +173,7 @@ fn keyboard_up(t : ui::Tester, h : Double) -> Unit {
 test "a new chat's first words sent with the keyboard up: no words over others on any frame, the core however late" {
   both_pages(fn() {
     // (words over words on any frame where something moves fail the test: words_over.mbt)
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let unread = signals::signal(true)
     let t = held_core(held, unread)
     let (_, y) = bar_places_at()
@@ -253,7 +254,7 @@ test "a new chat's first words sent on a short page: nothing of its scene the fo
 ///|
 test "a new chat's first words sent: its scene fades where it is from then, as they go, not once the chat is made" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let t = held_core(held, signals::signal(true))
     let title = "想让 agent 做什么？"
     new_chat_sent(t, "把发布说明写一下") |> ignore
@@ -306,7 +307,7 @@ test "a new chat's first words with the core at once: never gone, into their bub
 ///|
 test "a new chat's first words not sent (the chat not made): the page the new chat again, they back in its field" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let unread = signals::signal(true)
     new_run()
     let base = sffixture::fixture("home")
@@ -345,7 +346,7 @@ test "a new chat's first words not sent (the chat not made): the page the new ch
 ///|
 /// Home over the made-up chats whose core keeps its answers to `newChat.create` and `chat.send` (`held`, by name: what
 /// gives each), giving each the error `fails` names for it, else what it would; in a phone's window.
-fn failing_core(held : mbt_compat::OrderedMap[String, () -> Unit], fails : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (ui::Tester, sfbase::Source) {
+fn failing_core(held : collections::OrderedMap[String, () -> Unit], fails : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture("home")
   let src : sfbase::Source = { let __mbt_su_b_44 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_44.topic_read, topic_key: __mbt_su_b_44.topic_key, topic_keyed: __mbt_su_b_44.topic_keyed, topic_scope: __mbt_su_b_44.topic_scope, topic_alive: __mbt_su_b_44.topic_alive, topic_lease_own: __mbt_su_b_44.topic_lease_own, waits: __mbt_su_b_44.waits, generation: __mbt_su_b_44.generation, call: fn(name, params, done) {
@@ -368,7 +369,7 @@ fn failing_core(held : mbt_compat::OrderedMap[String, () -> Unit], fails : mbt_c
 
 ///|
 /// What the core kept for `name` given (its answer, as it comes a round trip late).
-fn give_held(held : mbt_compat::OrderedMap[String, () -> Unit], name : String) -> Unit {
+fn give_held(held : collections::OrderedMap[String, () -> Unit], name : String) -> Unit {
   match mbt_compat::ordered_map_get_mapkey(held, name) {
     Some(give) => give()
     Option::None => { let __mbt_aa_45 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:369: " + __mbt_aa_45) }
@@ -378,7 +379,7 @@ fn give_held(held : mbt_compat::OrderedMap[String, () -> Unit], name : String) -
 ///|
 test "a new chat's chat not made once it was left for another page: that page stays, its first words back in the new chat's draft" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, src) = failing_core(held, ({ let __mbt_pairs_377_39 : Array[(String, mbt_compat::MbtJson)] = [("newChat.create", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unavailable")), ("message", mbt_compat::MbtJson::String("Willow 离线"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_377_39) }))
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
@@ -406,7 +407,7 @@ test "a new chat's chat not made once it was left for another page: that page st
 ///|
 test "a new chat's chat not made, something written meanwhile in its composer: that stays, why the words did not go said" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, src) = failing_core(held, ({ let __mbt_pairs_402_39 : Array[(String, mbt_compat::MbtJson)] = [("newChat.create", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unavailable")), ("message", mbt_compat::MbtJson::String("Willow 离线"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_402_39) }))
     new_chat_sent(t, "把发布说明写一下") |> ignore
     match sfbase::app.nav.top() {
@@ -435,7 +436,7 @@ test "a new chat's chat not made, something written meanwhile in its composer: t
 ///|
 test "a new chat's first message refused by the core: its words back in the chat's composer, the page the chat" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, src) = failing_core(held, ({ let __mbt_pairs_428_39 : Array[(String, mbt_compat::MbtJson)] = [("chat.send", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invalid_params")), ("message", mbt_compat::MbtJson::String("太长了"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_428_39) }))
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
@@ -459,7 +460,7 @@ test "a new chat's first message refused by the core: its words back in the chat
 ///|
 test "a new chat's first message rejected with auth_stale restores words in composer instead of swallowing them" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, src) = failing_core(held, ({ let __mbt_pairs_449_39 : Array[(String, mbt_compat::MbtJson)] = [("chat.send", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_449_39) }))
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
@@ -481,7 +482,7 @@ test "a new chat's first message rejected with auth_stale restores words in comp
 ///|
 test "newChat.create and composer.restore both failing with auth_stale still restore words in new chat composer" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, _) = failing_core(held, ({ let __mbt_pairs_468_37 : Array[(String, mbt_compat::MbtJson)] = [("newChat.create", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))), ("composer.restore", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_468_37) }))
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
@@ -505,7 +506,7 @@ test "newChat.create and composer.restore both failing with auth_stale still res
 ///|
 test "composer.take failing with auth_stale on new chat returns to NewChat with words intact (even if newChat.create succeeds)" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, _) = failing_core(held, ({ let __mbt_pairs_490_37 : Array[(String, mbt_compat::MbtJson)] = [("composer.take", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))), ("composer.carry", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_490_37) }))
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
@@ -531,7 +532,7 @@ test "composer.take failing with auth_stale on new chat returns to NewChat with 
 ///|
 test "composer.take and newChat.create both failing with auth_stale return to NewChat with words intact and a single toast" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let (t, _) = failing_core(held, ({ let __mbt_pairs_514_37 : Array[(String, mbt_compat::MbtJson)] = [("composer.take", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))), ("composer.carry", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))), ("newChat.create", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_514_37) }))
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
@@ -557,7 +558,7 @@ test "composer.take and newChat.create both failing with auth_stale return to Ne
 ///|
 /// Home over the made-up chats with the new chat's stations not read while `reading` says (the core's `newChat` with
 /// no `stations`: only the station it last started on, `kept`), the new chats asked for counted in `made`.
-fn reading_core(reading : signals::Signal[Bool], made : mbt_compat::Ref[Int]) -> ui::Tester {
+fn reading_core(reading : signals::Signal[Bool], made : signals::Ref[Int]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("home")
   let src : sfbase::Source = { let __mbt_su_b_90 = base; let __mbt_su_f_91 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
@@ -565,7 +566,7 @@ fn reading_core(reading : signals::Signal[Bool], made : mbt_compat::Ref[Int]) ->
       made.v += 1
     }
     (base.call)(name, params, done)
-  }; let __mbt_su_f_92 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_92 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "newChat" && reading.get() {
       // (the key its chat is to be made under, as the core gives it whatever it has read)
       let next = settings::text(base.topic(name, params).get().snapshot().value, "next")
@@ -678,7 +679,7 @@ test "unfolded: a new chat's long first words sent: the room under the chat's ro
 
 ///|
 test "a new chat's first words the station has not taken yet: in its outbox, not back in its composer as well" {
-  let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
   let session = mbt_compat::ref_new("")
   let restored : Array[String] = []
   new_run()
@@ -726,7 +727,7 @@ test "a new chat's first words the station has not taken yet: in its outbox, not
 /// keyboard is at hand, the cursor is held where the composer's field is built (held so 2026-11-17, asked of a report).
 test "a new chat's first words sent with the keyboard up: the chat it becomes written in at once, its keyboard kept up" {
   both_pages(fn() {
-    let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let unread = signals::signal(false)
     // (the screen's keyboard: a finger the native input)
     let t = held_core(held, unread, finger=true)

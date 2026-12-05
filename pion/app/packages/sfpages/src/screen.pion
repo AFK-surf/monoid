@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "pixels"
@@ -114,7 +115,7 @@ struct ScreenSess {
   mut cursor_shape_now : String
   mut cursor_apart : Bool
   mut cursor_drawn : Bool
-  custom_cursors : mbt_compat::OrderedMap[String, CustomCursor]
+  custom_cursors : collections::OrderedMap[String, CustomCursor]
   copied_told : signals::Signal[Int]
   drops_told : signals::Signal[Int]
   streams_told : signals::Signal[Int]
@@ -466,7 +467,7 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
 ///|
 /// A call nobody waits for (`screen.ack`): sent in order with the rest, its
 /// answer (or error) let go.
-fn screen_tell(src : sfbase::Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn screen_tell(src : sfbase::Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   (src.call)(name, mbt_compat::MbtJson::Object(params), sfbase::answer_unread)
 }
 
@@ -479,7 +480,7 @@ fn screen_ack(src : sfbase::Source, s : ScreenSess, ts : Double, wait_us? : Doub
   }
   s.acked = ts
   // (its call: where the engine's shell reads the view itself, the ack goes from there: src/stillfail's call)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(s.view)), ("ts", mbt_compat::MbtJson::Number(ts, Option::None)), ("call", mbt_compat::MbtJson::Number(s.call.to_double(), Option::None))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(s.view)), ("ts", mbt_compat::MbtJson::Number(ts, Option::None)), ("call", mbt_compat::MbtJson::Number(s.call.to_double(), Option::None))])
   if wait_us > 0.0 {
     params.set("waitUs", mbt_compat::MbtJson::Number(wait_us, Option::None))
   }
@@ -689,7 +690,7 @@ fn resolution_fitting(modes : Array[(Int, Int)], w : Double, h : Double) -> Int 
 /// whatever their shape; in the order they came. A display offers some two dozen, most of them the same shapes
 /// smaller: a list too long to pick from on a phone (the user, 2026-10-29).
 fn resolution_shown(modes : Array[(Int, Int)], now : (Int, Int), fits : Int) -> Array[(Int, Int)] {
-  let per : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let per : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
   let shown : Array[(Int, Int)] = []
   for i, m in modes {
     let shape = mbt_compat::double_round((m.0.to_double() / m.1.to_double() * 10.0)).to_int()
@@ -879,7 +880,7 @@ fn screen_fps(src : sfbase::Source) -> Int {
 
 ///|
 /// The 串流分辨率, 帧率, 码率 and 4:4:4 a view is asked with besides its size (none for 自动): `screen.view`'s and `screen.bounds`'s.
-fn asks_into(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], quality : String, fps : Int, bitrate : Int, chroma444 : Bool) -> Unit {
+fn asks_into(params : collections::OrderedMap[String, mbt_compat::MbtJson], quality : String, fps : Int, bitrate : Int, chroma444 : Bool) -> Unit {
   if quality != "" {
     params.set("quality", mbt_compat::MbtJson::String(quality))
   }
@@ -969,7 +970,7 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   if ui::h265_here() {
     mbt_compat::arr_insert(codecs, 0, mbt_compat::MbtJson::String("h265"))
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(self.station)), ("screen", mbt_compat::MbtJson::String(self.screen)), ("view", mbt_compat::MbtJson::String(view)), ("codecs", mbt_compat::MbtJson::Array(codecs)), ("maxWidth", mbt_compat::MbtJson::Number(mw.to_double(), Option::None)), ("maxHeight", mbt_compat::MbtJson::Number(mh.to_double(), Option::None)), ("passkeys", (if hostapi::passkeys() { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), (// (its pointer may be said on its own, `cursor`, rather than in a whole state each time it moves)
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(self.station)), ("screen", mbt_compat::MbtJson::String(self.screen)), ("view", mbt_compat::MbtJson::String(view)), ("codecs", mbt_compat::MbtJson::Array(codecs)), ("maxWidth", mbt_compat::MbtJson::Number(mw.to_double(), Option::None)), ("maxHeight", mbt_compat::MbtJson::Number(mh.to_double(), Option::None)), ("passkeys", (if hostapi::passkeys() { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), (// (its pointer may be said on its own, `cursor`, rather than in a whole state each time it moves)
     "cursorUpdates", mbt_compat::MbtJson::True)])
   asks_into(params, quality, fps, bitrate, chroma444)
   if screen_gamepad_mouse(src) {
@@ -1061,7 +1062,7 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
   self.asked_bitrate = bitrate
   self.asked_chroma444 = chroma444
   self.asked_bounds = (mw, mh)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(self.view)), ("maxWidth", mbt_compat::MbtJson::Number(mw.to_double(), Option::None)), ("maxHeight", mbt_compat::MbtJson::Number(mh.to_double(), Option::None))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(self.view)), ("maxWidth", mbt_compat::MbtJson::Number(mw.to_double(), Option::None)), ("maxHeight", mbt_compat::MbtJson::Number(mh.to_double(), Option::None))])
   asks_into(params, quality, fps, bitrate, chroma444)
   screen_tell(src, "screen.bounds", params)
 }
@@ -1133,7 +1134,7 @@ fn ScreenSess::paste(self : ScreenSess, src : sfbase::Source, words : String, do
   if !self.is_active_principal() {
     return
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(self.view)), ("text", mbt_compat::MbtJson::String(words)), ("paste", mbt_compat::MbtJson::True)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(self.view)), ("text", mbt_compat::MbtJson::String(words)), ("paste", mbt_compat::MbtJson::True)])
   (src.call)("screen.clipboard", mbt_compat::MbtJson::Object(p), done)
 }
 
@@ -1143,7 +1144,7 @@ fn ScreenSess::paste_png(self : ScreenSess, src : sfbase::Source, png : Bytes, d
   if !self.is_active_principal() {
     return
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(self.view)), ("png", mbt_compat::MbtJson::True), ("paste", mbt_compat::MbtJson::True)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String(self.view)), ("png", mbt_compat::MbtJson::True), ("paste", mbt_compat::MbtJson::True)])
   (src.call_bytes)("screen.clipboard", mbt_compat::MbtJson::Object(p), png, done)
 }
 

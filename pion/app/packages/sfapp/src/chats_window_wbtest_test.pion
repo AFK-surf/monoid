@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -28,9 +29,9 @@ import "ui"
 /// What of `heard` (the client's messages out) asks or lets go of ws1's list of all its chats, or tells its window:
 /// `window <rows>`, `sub`, `unsub`, in order.
 fn window_wire(heard : Array[String]) -> Array[String] {
-  let ids : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let ids : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   let out : Array[String] = []
-  let ours = fn(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let ours = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     mbt_compat::ordered_map_get_mapkey(p, "scope") == Some(mbt_compat::MbtJson::String("ws1")) && mbt_compat::ordered_map_get_mapkey(p, "mine") == Some(mbt_compat::MbtJson::False) && !mbt_compat::ordered_map_contains_mapkey(p, "watching") && !mbt_compat::ordered_map_contains_mapkey(p, "hidden")
   }
   for h in heard {
@@ -109,7 +110,7 @@ fn window_source(heard : Array[String]) -> sfbase::Source {
 /// it.
 fn window_asks(asked : Array[String]) -> sfbase::Source {
   let src = sffixture::fixture("long-paged")
-  let ours = fn(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let ours = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     mbt_compat::ordered_map_get_mapkey(p, "scope") == Some(mbt_compat::MbtJson::String("ws1")) && mbt_compat::ordered_map_get_mapkey(p, "mine") == Some(mbt_compat::MbtJson::False) && !mbt_compat::ordered_map_contains_mapkey(p, "watching") && !mbt_compat::ordered_map_contains_mapkey(p, "hidden")
   }
   { let __mbt_su_b_2 : sfbase::Source = src; sfbase::Source::{ topic_read: fn(name, params) {
@@ -273,7 +274,7 @@ test "the made-up core of a long account gives a chats' list by its window as it
   let src = sffixture::fixture("long-paged")
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, loc="src/sfapp/chats_window_wbtest.mbt:265:11-265:57@stillfail")
   t.draw()
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False)])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False)])
   let rows = fn() {
     signals::untracked(fn() {
       let v = src.topic("chats", params).get().value
@@ -327,7 +328,7 @@ test "小屏 chats cover every frame while flung through late pages, reordered, 
     } else {
       (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_14 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_14 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let now = base.topic(name, params).get().snapshot()
     if name == "chats" && reordered.get() {
       { let __mbt_su_b_15 : sfbase::Topic = now; sfbase::Topic::{ value: window_reordered(now.value), error: __mbt_su_b_15.error, version: __mbt_su_b_15.version } }
@@ -342,7 +343,7 @@ test "小屏 chats cover every frame while flung through late pages, reordered, 
   let (first, _) = window_rows(src)
   { let __mbt_aa_16 = first.length(); let __mbt_aa_17 = 30; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at chats_window_wbtest.mbt:338") } }
   let faults = []
-  let held : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let held : collections::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
   let look = fn() {
     let (titles, _) = window_rows(src)
     held.insert(titles.length())

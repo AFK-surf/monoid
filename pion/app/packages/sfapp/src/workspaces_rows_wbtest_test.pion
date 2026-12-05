@@ -65,7 +65,7 @@ test "the workspace sheet: every row's mark in one column and its words on one l
 /// `invited` says so, the workspaces `left` names gone from its list; told anew as either changes. The calls the
 /// list makes (`invitation.accept`, `invitation.decline`) kept in `calls`, unanswered; 登录其他账号 counted in
 /// `signed`; the rest the fixture's.
-fn ws_told(calls : Array[Made], invited : signals::Signal[Bool], left : signals::Signal[Array[String]], signed? : mbt_compat::Ref[Int], mode? : String) -> sfbase::Source {
+fn ws_told(calls : Array[Made], invited : signals::Signal[Bool], left : signals::Signal[Array[String]], signed? : signals::Ref[Int], mode? : String) -> sfbase::Source {
   let signed = match signed { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(0) }
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "home" }
 

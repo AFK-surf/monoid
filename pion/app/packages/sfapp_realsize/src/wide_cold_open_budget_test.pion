@@ -37,7 +37,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
   let a11y = match a11y { Some(__mbt_v) => __mbt_v, None => false }
 
   let c = sfrealsize::RealSizeChanging::new()
-  let src_ref : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src_ref : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src_ref.v {
       Some(s) => s

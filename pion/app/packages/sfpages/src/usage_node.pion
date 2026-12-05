@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "settings"
@@ -587,7 +588,7 @@ fn usage_chart_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], 
   let shown_cost_text = fn(d : Option[mbt_compat::MbtJson]) {
     settings::text(shown_day(d), "costText")
   }
-  let days : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let days : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   let press = fn(key : String) {
     let now = usage_pick.day.untracked()
     usage_pick.scrub.set(-1.0)
@@ -912,7 +913,7 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
       let mem_c = signals::computed(fn(_) { settings::field(wl(), "memory") }, loc="src/sfpages/usage_node.mbt:966:19-966:69@stillfail")
       let buckets_c = signals::computed(fn(_) { settings::items(wl(), "buckets") }, loc="src/sfpages/usage_node.mbt:967:23-967:74@stillfail")
       let stations_c = signals::computed(fn(_) { settings::items(wl(), "stations") }, loc="src/sfpages/usage_node.mbt:968:24-968:76@stillfail")
-      let chart_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let chart_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       let scale_col_w = fn() { wl_scale_w_of(page_w()) }
       let piece_fn = fn(px : Double, py : Double) -> Int {
         match chart_ref.v {
@@ -1707,7 +1708,7 @@ struct UsagePress {
 pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   // (what is said of what the pointer rests on: the frame's, over the window; else in a layer of its own past the
   // page's list, which cuts what it holds to it)
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let own_tips = tips is Option::None
   let tips = match tips {
     Some(t) => t
@@ -1719,9 +1720,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     Some(w) => w
     Option::None => fn() { v.window_w() }
   }
-  let topic_of = fn(ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])) { (core.topic)(ask.0, ask.1).get() }
+  let topic_of = fn(ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) { (core.topic)(ask.0, ask.1).get() }
   // (each read as it reads it, saying so where a choice pressed handed it what it asked: sfbase's shown_read)
-  let read_of = fn(ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])) {
+  let read_of = fn(ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) {
     let r = topic_of(ask)
     sfbase::shown_read(usage_shown_at)
     r
@@ -1762,7 +1763,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       None
     }
   }
-  let last_workload : mbt_compat::Ref[((String, Int, String, String), Option[mbt_compat::MbtJson])] = mbt_compat::ref_new((("", 0, "", ""), Option::None))
+  let last_workload : signals::Ref[((String, Int, String, String), Option[mbt_compat::MbtJson])] = mbt_compat::ref_new((("", 0, "", ""), Option::None))
   let workload = fn() {
     if !(sfbase::usage_workload_enabled.v)() {
       return None
@@ -1788,7 +1789,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
   }
   // (a choice pressed and what waits for what it reads: one at a time)
   let pressed : signals::Signal[Option[(Int, String)]] = signals::signal(Option::None)
-  let waiting : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+  let waiting : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
   let press = fn(days : Int, split : String) {
     signals::untracked(fn() {
       guard pressed.get() != Some((days, split)) else { return }

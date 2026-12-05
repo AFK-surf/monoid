@@ -1362,7 +1362,7 @@ fn ov_alert_same(a : (String, OvAlertItem, sf::CardPiece), b : (String, OvAlertI
 
 ///|
 fn ov_alert_block(b : view::View, core : settings::Core, open_profile : Option[(String, String) -> Unit], alerts : signals::KeyedList[String, (String, OvAlertItem, sf::CardPiece)], kind : Int, key : () -> String) -> Unit {
-  let last : mbt_compat::Ref[Option[(OvAlertItem, sf::CardPiece)]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[(OvAlertItem, sf::CardPiece)]] = mbt_compat::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     match alerts.get(key()) {
       Option::Some((_, item, piece)) => last.v = Some((item, piece))
@@ -1437,8 +1437,8 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   let list_now = signals::computed(fn(_) { settings::items(topic().value, "items") }, same=jsons_same, loc="src/sfpages/profiles_overview.mbt:1536:18-1536:93@stillfail")
   let list = fn() { list_now.get() }
   let overview = fn() { (core.topic)("profilesOverview", ({ let __mbt_pairs_1538_58 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(here().workspace))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1538_58) })).get() }
-  let prev_pool_jsons : mbt_compat::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new([])
-  let prev_pools : mbt_compat::Ref[Array[ModelPool]] = mbt_compat::ref_new([])
+  let prev_pool_jsons : signals::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new([])
+  let prev_pools : signals::Ref[Array[ModelPool]] = mbt_compat::ref_new([])
   let pools_now = signals::computed(fn(_) {
     let raw = settings::items(overview().value, "pools")
     let old_js = prev_pool_jsons.v

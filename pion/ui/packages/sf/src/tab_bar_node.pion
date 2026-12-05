@@ -140,15 +140,15 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
       }
       g.each(at_once=at_once, keys, fn(k) { k }, fn(slot, k) {
         let key = k.untracked()
-        let shut : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let shut : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let on_shut = fn() {
           match shut.v {
             Some(x) => x.pointed() || x.press_shown()
             Option::None => false
           }
         }
-        let item_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-        let item_said : mbt_compat::Ref[Option[headless::RadioItem]] = mbt_compat::ref_new(Option::None)
+        let item_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let item_said : signals::Ref[Option[headless::RadioItem]] = mbt_compat::ref_new(Option::None)
         let on_item = fn() {
           match item_ref.v {
             Some(x) => lit_node(x)

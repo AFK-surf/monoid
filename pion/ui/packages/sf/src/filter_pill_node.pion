@@ -10,6 +10,7 @@
 
 import "headless"
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -36,8 +37,8 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
   parent.box(made_for=loc, fn(pill) {
     style_node(pill, fn() { if picked() { filter_pill_picked } else { filter_pill } }, in_row=true, loc="src/controls/filter_pill_node.mbt:28:5-28:100@ui")
     pill.shrink(.Is(1.0), loc="src/controls/filter_pill_node.mbt:29:5-29:25@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.mbt:29:5-29:50@ui") |> ignore
-    let btn_lit : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
-    let btn_focused : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+    let btn_lit : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+    let btn_focused : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
     headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
       btn_lit.v = fn() { b.hovered() || b.pressed() || b.focus_shown() }
       btn_focused.v = fn() { b.focus_shown() }

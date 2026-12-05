@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "motion"
@@ -19,6 +20,7 @@ import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -832,7 +834,7 @@ test "folder error card: wide, narrow, 320px 1.3x, and English render cleanly wi
     let src : sfbase::Source = { let __mbt_su_b_244 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
       if name == "prefs" && lang == Some("en") {
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
+        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
           Some(mbt_compat::MbtJson::Object(m)) => m.copy()
           _ => mbt_compat::ordered_map_new()
         }
@@ -1076,7 +1078,7 @@ test "tree view expanded subfolder error and stale error show inline Retry and k
 test "folder picker error panel shows Retry button and recovers after permission granted" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  let calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let calls : signals::Ref[Int] = mbt_compat::ref_new(0)
   let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
   let src : sfbase::Source = { let __mbt_su_b_343 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_343.topic_read, topic_key: __mbt_su_b_343.topic_key, topic_keyed: __mbt_su_b_343.topic_keyed, topic_scope: __mbt_su_b_343.topic_scope, topic_alive: __mbt_su_b_343.topic_alive, topic_lease_own: __mbt_su_b_343.topic_lease_own, waits: __mbt_su_b_343.waits, generation: __mbt_su_b_343.generation, call: fn(name, params, done) {
     if name == "drive.folders" {
@@ -1121,7 +1123,7 @@ test "folder picker error panel shows Retry button and recovers after permission
 test "preview pane failure shows reason and Retry button and recovers on retry" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  let reads : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let reads : signals::Ref[Int] = mbt_compat::ref_new(0)
   let why = "没有权限读取此文件"
   let src : sfbase::Source = { let __mbt_su_b_364 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_364.topic_read, topic_key: __mbt_su_b_364.topic_key, topic_keyed: __mbt_su_b_364.topic_keyed, topic_scope: __mbt_su_b_364.topic_scope, topic_alive: __mbt_su_b_364.topic_alive, topic_lease_own: __mbt_su_b_364.topic_lease_own, waits: __mbt_su_b_364.waits, generation: __mbt_su_b_364.generation, call: __mbt_su_b_364.call, call_bytes: __mbt_su_b_364.call_bytes, read_bytes: fn(name, params, done) {
     if name == "drive.read" {

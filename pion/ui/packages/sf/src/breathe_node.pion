@@ -35,7 +35,7 @@ pub fn breathe_node(v : view::View, waits? : () -> Bool, low? : Double, failed? 
   let share = motion::NodeWay::new(if first { 1.0 } else { 0.0 })
   // (whole and at rest: none of its breath taken, its way there over; nothing of the clock read)
   let whole = signals::signal(!first)
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.reacts(waits, fn(w) {
     // (as it is when said, and told again as it was: nothing to set off)
     guard share.target() != (if w { 1.0 } else { 0.0 }) else { return }

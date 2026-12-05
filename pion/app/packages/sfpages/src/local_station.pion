@@ -162,7 +162,7 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[mbt_c
 fn local_more_node(head : view::View, s : () -> Option[mbt_compat::MbtJson], act : (String) -> Unit) -> Unit {
   let t = fn() { sf::theme() }
   let open : signals::Signal[Bool] = signals::signal(local_menu.v)
-  let more : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let more : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let press = fn() {
     guard more.v is Some(m) else { return }
     let now = signals::untracked(s)

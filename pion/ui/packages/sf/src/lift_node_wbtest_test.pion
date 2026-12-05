@@ -46,7 +46,7 @@ fn lift_square(t : ui::Tester) -> Option[((Double, Double, Double, Double), Int)
 ///|
 test "lifted as lift_of's: on lift_spring from the moment its menu is said up, back down from the moment it goes" {
   let open = signals::signal(false)
-  let root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(c) { ui::old_views_here(c) }, tree=fn(r) {
     root.v = Some(r)
     r.box(fn(b) {
@@ -75,7 +75,7 @@ test "lifted as lift_of's: on lift_spring from the moment its menu is said up, b
 ///|
 test "lifted with its menu up from the foot: drawn over the scrim, and up clear of the sheet the menu is in; back in its place as it goes" {
   presenters_reset()
-  let square : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let square : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     presented_tree(fn(c) {
       begin(c) |> ignore
@@ -132,7 +132,7 @@ fn lift_rect_index(t : ui::Tester, ink : Int64) -> Option[Int] {
 ///|
 test "presented_open_chain_of: true while open or replaced in place, false as soon as closing without replacement" {
   presenters_reset()
-  let anchor : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let anchor : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     presented_tree(fn(c) {
       begin(c) |> ignore
@@ -174,7 +174,7 @@ test "presented_open_chain_of: true while open or replaced in place, false as so
 ///|
 test "leaving sheet with unpushed lifted node (dy == 0) stops raising it above floating siblings on the first exit frame" {
   presenters_reset()
-  let square : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let square : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     presented_tree(fn(c) {
       begin(c) |> ignore
@@ -224,7 +224,7 @@ test "leaving sheet with unpushed lifted node (dy == 0) stops raising it above f
 ///|
 test "leaving sheet with pushed lifted node (dy < 0) rides down on normal dismiss, but drops immediately when IME rises or chosen action focuses a field" {
   presenters_reset()
-  let square : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let square : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let want_focus = signals::signal(false)
   let ext_field = ui::Field::new()
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {

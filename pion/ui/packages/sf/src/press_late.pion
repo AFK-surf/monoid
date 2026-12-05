@@ -19,7 +19,7 @@ import "view"
 /// two.
 pub fn press_late(v : view::View) -> (() -> Bool, () -> Unit, () -> Unit) {
   let lit : signals::Signal[Bool] = signals::signal(false)
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let down = fn() {
     (due.v)()
     due.v = v.at_moment(v.cause_at() + ui::tap_indication_ms, fn() { lit.set(true) }, loc="src/controls/press_late.mbt:10:15-10:88@ui")

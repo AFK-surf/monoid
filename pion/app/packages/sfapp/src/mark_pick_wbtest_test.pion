@@ -14,6 +14,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A station's or a workspace's mark picked in a sheet (settings' station_mark.mbt open_mark_pick), on the three screens:
@@ -29,7 +30,7 @@ struct MarkRun {
   t : ui::Tester
   set : Array[(String, String)]
   said : Array[String]
-  asked : mbt_compat::Ref[Option[(Option[Bytes]) -> Unit]]
+  asked : signals::Ref[Option[(Option[Bytes]) -> Unit]]
   core : settings::Core
 }
 

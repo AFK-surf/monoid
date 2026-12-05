@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -173,9 +174,9 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
 
 ///|
 test "drivePlace kept state (version -2/-3) displays retained place and keep_place saves progress without extra topic read" {
-  let place_ver : mbt_compat::Ref[Int] = mbt_compat::ref_new(-2)
-  let place_val : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("of", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))))
-  let topic_reads : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let place_ver : signals::Ref[Int] = mbt_compat::ref_new(-2)
+  let place_val : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("of", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))))
+  let topic_reads : signals::Ref[Int] = mbt_compat::ref_new(0)
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let base = made_source(call=fn(name, params, done) {
     calls.push((name, params))
@@ -286,7 +287,7 @@ test "chat_remote_open press_wait waits while terminals is retained (-2) and ope
   let terms_ver : signals::Signal[Int] = signals::signal(-2)
   let terms_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("t-1")), ("cwd", mbt_compat::MbtJson::String("/work/proj")), ("ended", mbt_compat::MbtJson::False), ("chat", mbt_compat::MbtJson::String("c-1"))]))]))]))
   let base = made_source()
-  let src : Source = { let __mbt_su_b_175 = base; let __mbt_su_f_176 : () -> Bool = fn() { true }; let __mbt_su_f_177 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic = fn(name, _params) {
+  let src : Source = { let __mbt_su_b_175 = base; let __mbt_su_f_176 : () -> Bool = fn() { true }; let __mbt_su_f_177 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Topic = fn(name, _params) {
     if name == "terminals" {
       Topic::{ value: Some(terms_val), error: Option::None, version: terms_ver.get() }
     } else if name == "screens" {
@@ -337,7 +338,7 @@ test "chat_remote_open timeout menu keeps live terminals guard and recovers when
   let terms_ver : signals::Signal[Int] = signals::signal(-2)
   let terms_open : signals::Signal[Bool] = signals::signal(true)
   let base = made_source()
-  let src : Source = { let __mbt_su_b_184 = base; let __mbt_su_f_185 : () -> Bool = fn() { true }; let __mbt_su_f_186 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic = fn(name, _params) {
+  let src : Source = { let __mbt_su_b_184 = base; let __mbt_su_f_185 : () -> Bool = fn() { true }; let __mbt_su_f_186 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Topic = fn(name, _params) {
     if name == "terminals" {
       Topic::{
         value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", (if terms_open.get() { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("terminals", mbt_compat::MbtJson::Array([]))]))),

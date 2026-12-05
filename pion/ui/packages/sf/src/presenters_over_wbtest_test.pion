@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 
 // One panel of nodes of the window's tree (panel_nodes) opened over another: only the topmost takes a press outside it,
@@ -18,7 +19,7 @@ import "ui"
 /// A panel "下面" opened by nothing from 打开, its button 再开 opening over it a panel "上面" by nothing, whose foot's
 /// button 上面的按钮 counts its presses in `pressed`: both in, at
 /// the window of `at`.
-fn one_over_another(at : (Int, Double, Double), pressed : mbt_compat::Ref[Int]) -> ui::Tester {
+fn one_over_another(at : (Int, Double, Double), pressed : signals::Ref[Int]) -> ui::Tester {
   let upper = fn() {
     panel_nodes("上面", fn(v, _) { words_node(v, fn() { "上面的字" }, fn() { desk_muted }, loc="src/controls/presenters_over_wbtest.mbt:12:18-12:69@ui") |> ignore }, foot=fn(v, _) { button_node(v, fn() { "上面的按钮" }, fn() { pressed.v = pressed.v + 1 }, loc="src/controls/presenters_over_wbtest.mbt:13:23-13:95@ui") |> ignore }, from=.Unanchored)
   }

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -18,6 +19,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // The composer over a fake core: a source whose topics are the fixture's and whose calls are kept for the test to
@@ -35,7 +37,7 @@ struct Made {
 ///|
 /// The made-up chat open over Home, its calls kept in `calls` (draft.get answered by `kept`, the rest left waiting
 /// unless `answer` says).
-fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : mbt_compat::Ref[Option[sfbase::Source]], ups? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], platform? : Int, on_call? : (String, mbt_compat::MbtJson) -> Unit) -> ui::Tester {
+fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : signals::Ref[Option[sfbase::Source]], ups? : collections::OrderedMap[String, mbt_compat::MbtJson], platform? : Int, on_call? : (String, mbt_compat::MbtJson) -> Unit) -> ui::Tester {
   let kept = match kept { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Null }
   let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => false }
   let now = match now { Some(__mbt_v) => __mbt_v, None => 0.0 }
@@ -91,7 +93,7 @@ fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool
     }
     calls.push(Made::{ name: name, params: params, bytes: bytes, done: done })
     0
-  }; let __mbt_su_f_5 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     ignore(ups)
     over(name, base.topic(name, params).get().snapshot())
   }; let __mbt_su_f_6 : () -> Double = fn() { now }; let __mbt_su_f_7 : Bool = read_only; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, call_bytes: __mbt_su_f_3, stream: __mbt_su_f_4, topic_read: __mbt_su_f_5, now: __mbt_su_f_6, read_only: __mbt_su_f_7 } }
@@ -411,7 +413,7 @@ test "a waiting picture's and video's ground is composited into their still, nev
 test "the fixture's station: sending, then the message, then an answer; a failure, then 重试" {
   both_pages(fn() {
     new_run()
-    let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let clock : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     sffixture::fix_clock.v = Some(fn() { clock.v })
     let src = sffixture::fixture("chat")
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
@@ -432,7 +434,7 @@ test "the fixture's station: sending, then the message, then an answer; a failur
     // said Tester::find found it no more, which reads no alpha: on the page made as nodes its part, leaving, is found
     // for 200 ms at alpha 0 in every frame, at (374, 719.1) 0×0 in the station's frame, never seen)
     let sending_seen = fn() { mbt_compat::arr_iter(t.words()).any(fn(w) { w.0.contains("正在发送") && w.5 > 0.0 }) }
-    let seen_at : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(if sending_seen() { Some(t.time()) } else { Option::None })
+    let seen_at : signals::Ref[Option[Double]] = mbt_compat::ref_new(if sending_seen() { Some(t.time()) } else { Option::None })
     { let __mbt_aa_107 = t.find("测试一下") is Some(_); if !(__mbt_aa_107) { panic("assertion failed at composer_wbtest.mbt:428: expected true") } }
     // (the station answers fix_answer_ms later: that time passes on the page too, the words landed and the agent's line
     // come in meanwhile; 正在发送 seen in none of its frames)
@@ -482,7 +484,7 @@ test "the fixture's station: sending, then the message, then an answer; a failur
 test "a picture sent from here is drawn in its message as it was picked, up before it was sent or after" {
   both_pages(fn() {
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     let src = mbt_compat::opt_unwrap(made.v)
     let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
@@ -514,7 +516,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
 test "a video picked shows as the host's still of it in its tile and its message, read whole or held; any other file as a card" {
   both_pages(fn() {
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let _ = fake_core(calls, made=made)
     let src = mbt_compat::opt_unwrap(made.v)
     let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
@@ -540,7 +542,7 @@ test "a video picked shows as the host's still of it in its tile and its message
 test "a video picked or pasted that the host has no picture of shows its first frame, made from its bytes, in its tile and its message" {
   both_pages(fn() {
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     let src = mbt_compat::opt_unwrap(made.v)
     let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
@@ -649,7 +651,7 @@ test "the app tells the core it is shown and in front, in which workspace, and w
 test "at its end, a row that comes at it: the core told the end is not in view while the list glides to it, then that it is" {
   both_pages(fn() {
     new_run()
-    let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let clock : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     sffixture::fix_clock.v = Some(fn() { clock.v })
     let base = sffixture::fixture("chat")
     // what the page tells the core of the chat shown: its `end` each time, and each time what it says
@@ -791,7 +793,7 @@ test "a swipe from the left edge with ＋'s sheet up does not take the chat away
 test "words sent fly to their own row though an older page with the viewer's messages comes in before the core has them" {
   both_pages(fn() {
     new_run()
-    let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let clock : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     sffixture::fix_clock.v = Some(fn() { clock.v })
     let base = sffixture::fixture("chat")
     // the core's answer to the send held back: what was sent is not in its view yet
@@ -994,7 +996,7 @@ test "the composer made as nodes sends a quote and a file with its words: each f
   for screen in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = screen
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = fake_core(calls, made=made, platform=platform)
     if w != 390.0 {
       t.resize(w, 844.0)
@@ -1054,7 +1056,7 @@ fn cw_word(t : ui::Tester, part : String) -> Option[(Double, Double)] {
 ///|
 test "the composer made as nodes: what a hand puts in or takes out goes its way; a tile taken out fades where it stood as those after it slide over; sent, all of it goes at once" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made, platform=0)
   t.resize(1280.0, 844.0)
   t.run_for(ui::move_most_ms)
@@ -1101,7 +1103,7 @@ test "the composer made as nodes: what a hand puts in or takes out goes its way;
 ///|
 test "Android IME underlined English word is committed and sent on tap send, both after committed words and alone" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made, platform=2)
   let src = mbt_compat::opt_unwrap(made.v)
   let w = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))

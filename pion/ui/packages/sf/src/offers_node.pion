@@ -108,7 +108,7 @@ pub fn combo_node(parent : view::View, label : () -> String, keys : () -> Array[
   // (moved by ↓ or ↑: the one chosen then brought into sight; the key made the one chosen in the handler still running,
   // let go once it is over: a press makes its row the one chosen and takes it in one handler, the keys never)
   let keyed : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let picked : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let picked : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   let at_of = fn(k : String) { mbt_compat::arr_search(keys(), k).unwrap_or(-1) }
   let now = fn() { mbt_compat::arr_get(keys(), at.get()) }
   headless::combobox(parent, label, keys, now, fn(k) {
@@ -276,7 +276,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
             pop_in_for(shown).at(p, p)
           }
         }
-        let panel : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let panel : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         // (a press anywhere in the window outside it and the field's frame: closed as it goes down, the press what it lands
         // on's as ever)
         shown.reacts(fn() { shown.window_downs() }, at_start=false, fn(_) {

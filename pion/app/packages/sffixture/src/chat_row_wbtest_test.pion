@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 
@@ -17,7 +18,7 @@ import "settings"
 fn chat_row_of_lists(f : Fixture, station : String, session : String) -> mbt_compat::MbtJson {
   let scope_ = settings::workspace_of(station)
   for hidden in [false, true] {
-    let asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("mine", mbt_compat::MbtJson::False)])
+    let asked : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("mine", mbt_compat::MbtJson::False)])
     if hidden {
       asked.set("hidden", mbt_compat::MbtJson::True)
     }
@@ -61,7 +62,7 @@ fn chat_rows_same(mode : String, every? : Int, set? : (Fixture) -> Unit) -> Unit
   let f = chat_row_fixture(mode, set)
   let rows : Array[mbt_compat::MbtJson] = []
   for hidden in [false, true] {
-    let asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False)])
+    let asked : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1")), ("mine", mbt_compat::MbtJson::False)])
     if hidden {
       asked.set("hidden", mbt_compat::MbtJson::True)
     }

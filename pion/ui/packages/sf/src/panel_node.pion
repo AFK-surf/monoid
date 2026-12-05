@@ -54,8 +54,8 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
     let leave_look = mbt_compat::ref_new(signals::untracked(fn() { pop_in_for(layer) }).at(0.0, 0.0))
     // (what it holds made first, what it reads then waited for before it comes in: OpenGate)
     let gate = OpenGate::new()
-    let morph_open : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
-    let gate_fired : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+    let morph_open : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+    let gate_fired : signals::Ref[Bool] = mbt_compat::ref_new(false)
     layer.reacts(fn() { layer.leaving() }, fn(going) {
       if going {
         gate.stop()
@@ -125,10 +125,10 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       }, loc="src/controls/panel_node.mbt:110:9-124:10@ui")
     }
     // (what holds its body: what takes the focus as it opens)
-    let body_box : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let body_box : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     // (the field it opens to be typed in, where what it holds says one: panel_opens_in_node,
     // panel_search_at_hand_node)
-    let field : mbt_compat::Ref[Option[PanelField]] = mbt_compat::ref_new(Option::None)
+    let field : signals::Ref[Option[PanelField]] = mbt_compat::ref_new(Option::None)
     layer.lends(panel_field_lent, field) |> ignore
     gate.collect(fn() {
       layer.box(fn(p) {
@@ -364,7 +364,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       (None, Some(b)) if x.focus || layout(layer.window_w()) is Layout::Small => Some(b)
       _ => Option::None
     }
-    let ov_ref : mbt_compat::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
+    let ov_ref : signals::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
     headless::overlay(layer, fn(_) { cancel() }, modal=true, held_back_goes_on=true, dismiss_on_escape=true, dismiss_on_outside=false, inert=fn() { layer.leaving() }, leaves_typing=!x.focus && !(layout(layer.window_w()) is Layout::Small), auto_focus=init_focus is Some(_), initial_focus?=init_focus, before_dismiss=fn(how) {
       match how {
         headless::OverlayDismiss::Escape | headless::OverlayDismiss::Back => back_under(keyed)

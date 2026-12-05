@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -22,7 +23,7 @@ import "view"
 /// the rows are `then`; walked a frame of 60 a second at a time to the end of it all.
 fn come_group_case(first : Double, after : Double, then : Array[String]) -> Unit {
   let keys = signals::signal(["头"], same=fn(a, b) { a == b })
-  let tall : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_from_array([("头", 20.0), ("处理中", first), ("回复", 71.1), ("另", 30.0)])
+  let tall : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_from_array([("头", 20.0), ("处理中", first), ("回复", 71.1), ("另", 30.0)])
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=0, loc="src/controls/come_group_judge_wbtest.mbt:11:11-11:69@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/come_group_judge_wbtest.mbt:13:5-13:35@ui") |> ignore
@@ -73,7 +74,7 @@ test "come group, judged: one of 100 most of the way open called back, one of 30
 ///|
 test "come group, judged: 处理中 all but open called back as one of 100 is opening fast: the whole going on, 处理中 with it" {
   let keys = signals::signal(["头"], same=fn(a, b) { a == b })
-  let tall : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_from_array([("头", 20.0), ("处理中", 44.0), ("长", 100.0)])
+  let tall : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_from_array([("头", 20.0), ("处理中", 44.0), ("长", 100.0)])
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=0, loc="src/controls/come_group_judge_wbtest.mbt:62:11-62:69@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/come_group_judge_wbtest.mbt:64:5-64:35@ui") |> ignore

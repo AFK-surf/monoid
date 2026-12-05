@@ -19,7 +19,7 @@ import "view"
 ///|
 /// A button node "按钮" at the window's top left (presses counted in `pressed`), at work while `busy`, unable while
 /// `off`; a node before it taking the focus, "别处".
-fn button_focus_case(pressed : mbt_compat::Ref[Int], busy : signals::Signal[Bool], off : signals::Signal[Bool]) -> ui::Tester {
+fn button_focus_case(pressed : signals::Ref[Int], busy : signals::Signal[Bool], off : signals::Signal[Bool]) -> ui::Tester {
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/button_node_focus_wbtest.mbt:8:11-8:69@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {

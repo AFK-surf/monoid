@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -33,9 +34,9 @@ import "view"
 // - settings/home.mbt set_pref_with req_seq guard against stale failure
 
 ///|
-fn make_opt_test_core(topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]], gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]], calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)]) -> settings::Core {
+fn make_opt_test_core(topics : collections::OrderedMap[String, signals::Signal[settings::Read]], gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]], calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)]) -> settings::Core {
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
-  let key_of = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+  let key_of = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
     match mbt_compat::ordered_map_get_mapkey(params, "scope") {
       Some(mbt_compat::MbtJson::String(s)) => name + ":" + s
       _ => name
@@ -73,8 +74,8 @@ fn settings_json(minutes : Double, strength : String, seq : Option[Int64]) -> mb
 
 ///|
 test "OptimisticChoice: persistent sub, scope switch A->B isolation, stale snapshot filter, legacy fallback, FIFO, failure, unmount" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
@@ -92,7 +93,7 @@ test "OptimisticChoice: persistent sub, scope switch A->B isolation, stale snaps
   let core = make_opt_test_core(topics, gens, calls)
   let scope_ = signals::signal("A")
   let mounted = signals::signal(true)
-  let helper : mbt_compat::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
+  let helper : signals::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:90:11-90:81@stillfail")
   ui::set_view_app(fn(root) {
     root.show(fn() { mounted.get() }, at_once=true, fn(host) {
@@ -252,8 +253,8 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
   // Cover both click timings (before_notify=true/false) x both arrival orders (0=first-frame then ack, 1=ack then first-frame).
   for before_notify in [true, false] {
     for order in [0, 1] {
-      let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-      let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+      let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+      let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
       let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
       let ver = mbt_compat::ref_new(1)
       let set_topic = fn(mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
@@ -267,7 +268,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
       }
       set_topic(10.0, Some(104L), 1, true)
       let core = make_opt_test_core(topics, gens, calls)
-      let helper : mbt_compat::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
+      let helper : signals::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
       let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:273:15-273:85@stillfail")
       ui::set_view_app(fn(root) {
         root.box(fn(host) {
@@ -286,7 +287,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
       { let __mbt_aa_90 = h.get(); let __mbt_aa_91 = 10.0; if !(__mbt_aa_90 == __mbt_aa_91) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:296") } }
 
       // (a) Core restarts in place with cached value retained (gen=2, fresh=false): no blank flash; old ack ignored; new gen seq 1->2 takes over.
-      let old_cb : mbt_compat::Ref[Option[(Bool, Option[Int64]) -> Unit]] = mbt_compat::ref_new(Option::None)
+      let old_cb : signals::Ref[Option[(Bool, Option[Int64]) -> Unit]] = mbt_compat::ref_new(Option::None)
       h.submit(20.0, fn(_, f) { old_cb.v = Some(f) })
       set_topic(10.0, Some(104L), 2, false)
       t.draw()
@@ -338,8 +339,8 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
 
 ///|
 test "Real progress_node: controllable async RPC, zero rollback across rapid clicks, progressSeq handoff" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
@@ -729,8 +730,8 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
 
 ///|
 test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A and hands off cleanly by rev" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let flow_json = fn(protocol : String, rev : Int) -> mbt_compat::MbtJson {
@@ -802,8 +803,8 @@ test "settings/home.mbt set_pref_with: stale failure does not clear newer pref c
 
 ///|
 test "OptimisticChoice: versioned -> unversioned downgrade during core restart window" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
@@ -818,7 +819,7 @@ test "OptimisticChoice: versioned -> unversioned downgrade during core restart w
   }
   push_topic("A", 10.0, Some(100L), 1, true)
   let core = make_opt_test_core(topics, gens, calls)
-  let helper : mbt_compat::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
+  let helper : signals::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:869:11-869:81@stillfail")
   ui::set_view_app(fn(root) {
     root.box(fn(host) {
@@ -856,8 +857,8 @@ test "OptimisticChoice: versioned -> unversioned downgrade during core restart w
 
 ///|
 test "versioned: latest authority after coalesced return to baseline and late ACK" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
@@ -929,8 +930,8 @@ test "versioned: latest authority after coalesced return to baseline and late AC
 
 ///|
 test "versioned: acknowledgements during restart stop queue growth before first topic" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
@@ -945,7 +946,7 @@ test "versioned: acknowledgements during restart stop queue growth before first 
   }
   push_topic("A", 10.0, Some(100L), 1, true)
   let core = make_opt_test_core(topics, gens, calls)
-  let helper : mbt_compat::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
+  let helper : signals::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:1015:11-1015:81@stillfail")
   ui::set_view_app(fn(root) {
     root.box(fn(host) {
@@ -974,8 +975,8 @@ test "versioned: acknowledgements during restart stop queue growth before first 
 
 ///|
 test "unversioned: click again after newest legacy ACK before settings publication" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
@@ -1030,8 +1031,8 @@ test "unversioned: click again after newest legacy ACK before settings publicati
 
 ///|
 test "unversioned: third ACK after two FIFO echoes must not swallow a fourth tap" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
@@ -1089,8 +1090,8 @@ test "unversioned: third ACK after two FIFO echoes must not swallow a fourth tap
 
 ///|
 test "versioned: coalesced external write matching earlier click remains authoritative" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_settings = fn(mins : Double, strength : String, seq : Int64) {
@@ -1141,8 +1142,8 @@ test "versioned: coalesced external write matching earlier click remains authori
 
 ///|
 test "unversioned: a late settings push preserves the next explicit choice" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
@@ -1196,8 +1197,8 @@ test "unversioned: a late settings push preserves the next explicit choice" {
 
 ///|
 test "unversioned: a strength-only publication after both ACKs preserves the next minute click" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
@@ -1255,8 +1256,8 @@ test "unversioned: a strength-only publication after both ACKs preserves the nex
 
 ///|
 test "completed two-click bursts returning to baseline retain bounded legacy history" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_topic = fn(ws : String, mins : Double, seq : Option[Int64], gen : Int, fresh : Bool) {
@@ -1274,7 +1275,7 @@ test "completed two-click bursts returning to baseline retain bounded legacy his
   let core = make_opt_test_core(topics, gens, calls)
   let scope_ = signals::signal("A")
   let mounted = signals::signal(true)
-  let helper : mbt_compat::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
+  let helper : signals::Ref[Option[OptimisticChoice[String, Double]]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, dark=false, platform=0, loc="src/sfpages/optimistic_choice_wbtest.mbt:1407:11-1407:81@stillfail")
   ui::set_view_app(fn(root) {
     root.show(fn() { mounted.get() }, at_once=true, fn(host) {
@@ -1308,8 +1309,8 @@ test "completed two-click bursts returning to baseline retain bounded legacy his
 
 ///|
 test "legacy: click after both ACKs before the first FIFO echo" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {
@@ -1363,8 +1364,8 @@ test "legacy: click after both ACKs before the first FIFO echo" {
 
 ///|
 test "legacy: delayed first FIFO echo when 33 writes have been submitted" {
-  let topics : mbt_compat::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
-  let gens : mbt_compat::OrderedMap[String, mbt_compat::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = mbt_compat::ordered_map_new()
   let calls : Array[(String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let ver = mbt_compat::ref_new(1)
   let push_unversioned = fn(mins : Double, strength : String) {

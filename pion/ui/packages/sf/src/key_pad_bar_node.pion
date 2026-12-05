@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -165,7 +166,7 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
     let now = turned.get()
     now.is_empty() || now.contains(k.name)
   }
-  let slots : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let slots : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   parent.box(made_for=loc, fn(row) {
     style_node(row, look, in_row=true, loc="src/controls/key_pad_bar_node.mbt:202:5-202:39@ui")
     // (as wide as it is given, what has not the room there left out: View::drops)

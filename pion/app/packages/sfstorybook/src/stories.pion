@@ -270,7 +270,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
       let done = kept(0)
       side_by_side(card, fn(r) {
         // (the one beside it goes with it as it turns into 撤销 and back)
-        let moves : mbt_compat::Ref[Option[motion::Moves]] = mbt_compat::ref_new(Option::None)
+        let moves : signals::Ref[Option[motion::Moves]] = mbt_compat::ref_new(Option::None)
         sf::hold_button_node(r, fn() { "按住删除" }, fn() { done.set(done.get() + 1) }, undo=(fn() { done.set(done.get() - 1) }, 4000.0), moves=fn(m) { moves.v = Some(m) }, loc="src/sfstorybook/stories.mbt:376:15-382:16@stillfail")
         |> ignore
         let beside = sf::hold_button_node(r, fn() { "按住发布" }, fn() { }, danger=false, loc="src/sfstorybook/stories.mbt:384:28-384:93@stillfail")

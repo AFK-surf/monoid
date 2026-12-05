@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -63,7 +64,7 @@ fn logs_rest(r : ScreenRig) -> Unit {
 ///|
 test "日志 on 小屏: a sheet from the foot, App, 设备 and 日志 each where its old body had them" {
   let r = screen_rig()
-  let want : mbt_compat::OrderedMap[String, (Array[(String, Double, Double, Double, Double)], Array[(String, String, Double, Double, Double, Double)])] = mbt_compat::ordered_map_from_array([("app", (logs_phone_app_words, logs_phone_app_said)), ("device", (logs_phone_device_words, logs_phone_device_said)), ("device2", (logs_phone_device2_words, logs_phone_device2_said)), ("logs", (logs_phone_logs_words, logs_phone_logs_said))])
+  let want : collections::OrderedMap[String, (Array[(String, Double, Double, Double, Double)], Array[(String, String, Double, Double, Double, Double)])] = mbt_compat::ordered_map_from_array([("app", (logs_phone_app_words, logs_phone_app_said)), ("device", (logs_phone_device_words, logs_phone_device_said)), ("device2", (logs_phone_device2_words, logs_phone_device2_said)), ("logs", (logs_phone_logs_words, logs_phone_logs_said))])
   (match logs_pinned(r, fn() { r.tap_label(tr("web-pages.screen.debug.logs")) }, fn(at) -> Result[Unit, MbtFailure] {
     let (words, said) = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(want, at))
     let off = mbt_compat::arr_concat(center_words_off(r.t, words), center_said_off(r.t, said))
@@ -85,7 +86,7 @@ test "日志 with keyboard and mouse: beside 控制中心's button, App, 设备 
   // open the collapsible right debug drawer so this pinned snapshot covers both the drawer and the logs popover
   r.ui().logs.shown_set = true
   r.ui().logs.shown.set(true)
-  let want : mbt_compat::OrderedMap[String, (Array[(String, Double, Double, Double, Double)], Array[(String, String, Double, Double, Double, Double)])] = mbt_compat::ordered_map_from_array([("app", (logs_wide_app_words, logs_wide_app_said)), ("device", (logs_wide_device_words, logs_wide_device_said)), ("device2", (logs_wide_device2_words, logs_wide_device2_said)), ("logs", (logs_wide_logs_words, logs_wide_logs_said))])
+  let want : collections::OrderedMap[String, (Array[(String, Double, Double, Double, Double)], Array[(String, String, Double, Double, Double, Double)])] = mbt_compat::ordered_map_from_array([("app", (logs_wide_app_words, logs_wide_app_said)), ("device", (logs_wide_device_words, logs_wide_device_said)), ("device2", (logs_wide_device2_words, logs_wide_device2_said)), ("logs", (logs_wide_logs_words, logs_wide_logs_said))])
   (match logs_pinned(r, fn() {
     r.ui().asked_panel.set("logs")
     r.t.draw()
@@ -281,7 +282,7 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
   let u = screen_ui(screen_key("ws-1/st-1", "sim:1"))
   let d = u.logs
   let active = signals::signal(true)
-  let logs_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let logs_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.pick_kept(at_once=true, fn() { active.get() }, fn(slot, on) {

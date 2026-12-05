@@ -189,7 +189,7 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
   let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   let bare = native_input() is .Mouse
-  let rippled : mbt_compat::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
+  let rippled : signals::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
   let hold = ripple_hold(rippled, fn() { !busy() })
   headless::button(made_for=loc, body, label, fn(_) { press() }, disabled=busy, hold=hold, fn(v, b) {
     v.focus_ring_theme(loc="src/controls/way_in_node.mbt:186:5-186:25@ui") |> ignore

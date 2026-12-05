@@ -8,8 +8,10 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6c07f39a808c097f32dd5a1f91c9c9f09431c945fbd995a5544b72745e03bb91
 
+import "collections"
 import "mbt_compat"
 import "sf"
+import "signals"
 import "ui"
 import "view"
 
@@ -140,7 +142,7 @@ let accents_in : Double = 6.0
 let accent_names : Array[String] = ["暖橙", "蓝", "青", "紫", "粉"]
 
 // origin: sources.mbt:7:1:48:86
-let files : mbt_compat::Ref[Option[mbt_compat::OrderedMap[String, Array[String]]]] = mbt_compat::ref_new(Option::None)
+let files : signals::Ref[Option[collections::OrderedMap[String, Array[String]]]] = mbt_compat::ref_new(Option::None)
 
 // origin: stories.mbt:21:1:1:1
 let markdown_sample : String =
@@ -250,7 +252,7 @@ let story_panel_card : ui::Style = ui::css("w=Full px=S4 py=S3 gap=S1 bg=A(Fg,O5
 let story_panel_popover_card : ui::Style = ui::css("w=Full py=S1 gap=S1").then(ui::style(px=sf::room_of(sf::text_in)))
 
 // origin: stories_u12.mbt:209:1:42:61
-let story_copied : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+let story_copied : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
 
 // origin: stories_u13.mbt:140:1:41:41
 let story_quiet_value : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)

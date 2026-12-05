@@ -28,7 +28,7 @@ import "ui"
 /// The core's outbox row `out-1` taking over words "." sent from here quoting picture `file` (named `name`), once
 /// `has` is on.
 fn cnsq_core(has : signals::Signal[Bool], name : String, file : mbt_compat::MbtJson, w : Double, platform : Int) -> (ui::Tester, sfbase::Source) {
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let calls : Array[Made] = []
   let t = fake_core(calls, made=made, platform=platform, over=fn(topic, tp) {
     match (topic, tp.value) {
@@ -134,7 +134,7 @@ fn cnsq_crossed(t : ui::Tester, over : (String) -> Bool, under : (String) -> Boo
 
 ///|
 /// The chat's page made as nodes on 小屏, the fixture's station answering on the test's clock (`clock`).
-fn cnsq_fixture(clock : mbt_compat::Ref[Double]) -> ui::Tester {
+fn cnsq_fixture(clock : signals::Ref[Double]) -> ui::Tester {
   new_run()
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let src = sffixture::fixture("chat")
@@ -146,7 +146,7 @@ fn cnsq_fixture(clock : mbt_compat::Ref[Double]) -> ui::Tester {
 
 ///|
 test "words sent from here that fail at once: 未发送 and 重试 under them seen as they land, never under them on their way" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   let t = cnsq_fixture(clock)
   // (one sent and answered first, as composer_wbtest's: its agent's answer over, the next sent in their turn after it)
   t.tap_text("发消息")
@@ -163,7 +163,7 @@ test "words sent from here that fail at once: 未发送 and 重试 under them se
   tap_send(t)
   // (the station refuses it in the press's moment: what did not go said while the words still fly from the field)
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
-  let crossed : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let crossed : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   let check = fn() {
     if crossed.v is Option::None {
       crossed.v = cnsq_crossed(t, fn(w) { w == "这条会失败" }, fn(w) { w == "未发送" || w == "重试" || w == "删除" })
@@ -181,7 +181,7 @@ test "words sent from here that fail at once: 未发送 and 重试 under them se
 
 ///|
 test "words sent from here quoting a message with a comment: the quote's card flies from the composer's with them, seen in every frame, never under them" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   let t = cnsq_fixture(clock)
   let card = fn(w : String) { w.starts_with("Claude：做完了") }
   let quote_of = fn() {
@@ -197,7 +197,7 @@ test "words sent from here quoting a message with a comment: the quote's card fl
   t.tap_text("发消息")
   t.type_text("看看这个")
   // (sent at once, the composer still opening to the quote, as a quick hand has it: the composer_wbtest's case)
-  let crossed : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let crossed : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   // (where the card's words are seen in each frame: one copy, not see-through, a step on from the frame before)
   let tops : Array[Option[Double]] = []
   t.each_frame(Some(fn() {
@@ -232,7 +232,7 @@ test "words sent from here quoting a message with a comment: the quote's card fl
       from = w.2
     }
   }
-  let first : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let first : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
   t.each_frame(Some(fn() {
     if first.v is Option::None {
       let mut near : Option[Double] = Option::None

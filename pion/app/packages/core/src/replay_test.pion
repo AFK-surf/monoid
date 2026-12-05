@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 import "signals"
 
@@ -30,7 +31,7 @@ test "what came is given in its order, the ids of now in place of those of then"
   { let __mbt_aa_5 = mbt_compat::opt_unwrap(s.value).stringify(); if !(__mbt_aa_5 == "[]") { panic("assert_eq failed at replay_test.mbt:23") } }
   { let __mbt_aa_6 = r.waiting(); if !(__mbt_aa_6 == Some("{\"id\":9,\"call\":\"chat.send\",\"params\":{\"text\":\"hi\"}}")) { panic("assert_eq failed at replay_test.mbt:24") } }
   { let __mbt_aa_7 = r.deliver(); let __mbt_aa_8 = 0; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at replay_test.mbt:25") } }
-  let answer : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let answer : signals::Ref[String] = mbt_compat::ref_new("")
   c.call("chat.send", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hi"))])), on_done=fn(a) {
     answer.v = match a {
       Ok(v) => v.stringify()
@@ -55,7 +56,7 @@ test "an ask made again with other params is matched by its kind and name, and s
   let r = Replay::parse(run)
   let c = r.client()
   let s = c.subscribe("accounts")
-  let answer : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let answer : signals::Ref[Bool] = mbt_compat::ref_new(false)
   c.call("chat.send", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("hello"))])), on_done=fn(a) { answer.v = a is Ok(_) })
   |> ignore
   { let __mbt_aa_25 = r.deliver(); let __mbt_aa_26 = 3; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at replay_test.mbt:54") } }
@@ -180,7 +181,7 @@ test "bytes beside an answer, as they came" {
     #|{"in":{"id":1,"ok":{}},"w":5,"b":"00ff10"}
   ))
   let c = r.client()
-  let got : mbt_compat::Ref[Bytes] = mbt_compat::ref_new("".to_bytes())
+  let got : signals::Ref[Bytes] = mbt_compat::ref_new("".to_bytes())
   c.call_bytes("picture", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String("u"))])), on_done=fn(a) {
     match a {
       Ok((_, Some(b))) => got.v = b
@@ -398,7 +399,7 @@ test "the bytes the run sent beside a call are the test's to give again" {
 ///|
 test "at the run's pace: a call's answer measured from its ask made again, the next from the answer" {
   let r = Replay::parse(paced)
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   let c = r.client()
@@ -432,7 +433,7 @@ test "at the run's pace: a value after an unsubscription not made again yet come
     #|{"out":{"id":6,"subscribe":{"topic":"doing"},"keyed":true},"w":1300}
     #|{"in":{"id":6,"value":[2]},"w":1350}
   ))
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   let c = r.client()
@@ -461,7 +462,7 @@ test "at the run's pace: a value after an unsubscription not made again yet come
 ///|
 test "at the run's pace, an older trace (no wall clock on its asks): each message from the one before it" {
   let r = Replay::parse(run)
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   let c = r.client()
@@ -497,7 +498,7 @@ test "twice as slow, at once: the gaps scaled, or none" {
 ///|
 test "at the run's pace, its steps taken when it took them: each from the event before it taken again" {
   let r = Replay::parse(stepped)
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   let c = r.client()
@@ -562,7 +563,7 @@ test "at the run's pace, given a frame at a time: each due by the run's gaps, no
 ///|
 test "at the run's pace, a step that acts taken when its input went, what came before that before it" {
   let r = Replay::parse(acted)
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   ignore(r.client().subscribe("accounts"))
@@ -632,7 +633,7 @@ test "a run from before the stations' rows: its stations the replay's own, the a
   // (the run's stations and their unsubscriptions made from the start: only its other asks are to be made again)
   { let __mbt_aa_292 = r.unmade().length(); let __mbt_aa_293 = 2; if !(__mbt_aa_292 == __mbt_aa_293) { panic("assert_eq failed at replay_test.mbt:673") } }
   let accounts = c.subscribe("accounts")
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
   // asked before any came: given the brief, as it comes; then the call holds back what came after it in the run
   let before = c.subscribe("stations", params=p)
   { let __mbt_aa_294 = r.deliver(); let __mbt_aa_295 = 2; if !(__mbt_aa_294 == __mbt_aa_295) { panic("assert_eq failed at replay_test.mbt:678") } }
@@ -696,7 +697,7 @@ test "a run with the stations' rows: its stations matched as any topic, a whole 
 ///|
 test "at the run's pace, a step taken later than the run's moment: all after it later by as much, whatever was made again sooner" {
   let r = Replay::parse(late_step)
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   let c = r.client()
@@ -729,7 +730,7 @@ test "tapxy measured on the current layout matches the recorded tapxy step" {
     #|CORETRACE {"step":"now tapxy 195 729","acted":true,"w":1102}
     #|CORETRACE {"in":{"id":9,"ok":{"saved":false}},"w":1120}
   ))
-  let now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   r.clock(fn() { now.v })
   r.pace(AsRun(1.0))
   let c = r.client()

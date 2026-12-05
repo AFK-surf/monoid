@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "text"
 import "ui"
 import "view"
@@ -57,7 +58,7 @@ fn md_copied_runs(xs : Array[MdInline], bold : Bool) -> Array[text::Run] {
 ///|
 /// One more of what stands for a node a block's paragraphs are copied as one of (a list's item, a block of code, a
 /// quote: @ui.WordsShape's), none of the tree's.
-fn md_copied_id(ids : mbt_compat::Ref[Int]) -> view::NodeId {
+fn md_copied_id(ids : signals::Ref[Int]) -> view::NodeId {
   ids.v = ids.v + 1
   view::NodeId::{ at: -ids.v, gen: -1 }
 }
@@ -66,7 +67,7 @@ fn md_copied_id(ids : mbt_compat::Ref[Int]) -> view::NodeId {
 /// Blocks `blocks` as md_blocks_node draws them, copied into `out`: each paragraph what the nearest block holding it
 /// says it is (`within`: a list's item, a quote; none, a paragraph) where it says nothing of itself (a heading, a block
 /// of code, a table's cell); a rule none.
-fn md_copied_blocks(blocks : Array[MdBlock], out : Array[ui::WordsCopied], within : Option[ui::WordsShape], ids : mbt_compat::Ref[Int]) -> Unit {
+fn md_copied_blocks(blocks : Array[MdBlock], out : Array[ui::WordsCopied], within : Option[ui::WordsShape], ids : signals::Ref[Int]) -> Unit {
   for b in blocks {
     match b {
       .Paragraph(xs) => {
@@ -104,7 +105,7 @@ fn md_copied_blocks(blocks : Array[MdBlock], out : Array[ui::WordsCopied], withi
 ///|
 /// List `l`, `depth` deep (from 1), as md_list_node draws it, copied into `out`: each item's paragraphs that item at
 /// that depth, numbered as the list is (0 bulleted); a list in an item a level deeper.
-fn md_copied_list(l : MdList, depth : Int, out : Array[ui::WordsCopied], ids : mbt_compat::Ref[Int]) -> Unit {
+fn md_copied_list(l : MdList, depth : Int, out : Array[ui::WordsCopied], ids : signals::Ref[Int]) -> Unit {
   for i, item in l.items {
     let number = if l.ordered { l.start + i } else { 0 }
     let shape = Some(ui::WordsShape::Item(depth, number, md_copied_id(ids)))

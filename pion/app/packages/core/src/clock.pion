@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 
 // The core's timers in a run on a clock of its own (a settled screenshot run, Android's shot_at, the web's: what the
@@ -108,7 +109,7 @@ fn core_wait(rt : ClockRuntime, was : Option[() -> Unit], due : Option[Double], 
 
 ///|
 /// What the core answered a `clock` (or said as its next ones changed).
-fn clocked(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn clocked(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   guard own.runtime is Some(rt) else { return }
   let at = match mbt_compat::ordered_map_get_mapkey(m, "clocked") {
     Some(mbt_compat::MbtJson::Number(d, _)) => d

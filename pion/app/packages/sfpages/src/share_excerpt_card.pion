@@ -710,7 +710,7 @@ pub fn open_excerpt_share_payload(payload : ExcerptPayload) -> Unit {
       copied.set(false)
     }
   }
-  let shot_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let shot_seq : signals::Ref[Int] = mbt_compat::ref_new(0)
   let busy = fn() -> Bool { copying.get() || saving.get() }
   let take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit = fn(op : String, idx : Int, p : ExcerptPlan, done : (Option[Bytes]) -> Unit) {
     let single_plan = fn() { p }

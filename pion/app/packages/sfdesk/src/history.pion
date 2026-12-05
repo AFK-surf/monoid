@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -31,8 +32,8 @@ import "view"
 /// keeps it); each session's transcript's place, asked once (wh_transcript); its panel's opening (history_side_open).
 struct HistoryOwn {
   shut : signals::Signal[Bool]
-  transcripts : mbt_compat::OrderedMap[String, signals::Signal[Option[String]]]
-  opening : mbt_compat::OrderedMap[String, (String, sfbase::PressWait)]
+  transcripts : collections::OrderedMap[String, signals::Signal[Option[String]]]
+  opening : collections::OrderedMap[String, (String, sfbase::PressWait)]
 }
 
 ///|
@@ -104,7 +105,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // the press before (sfpages' history_details_open); pressed again meanwhile, that given up. Folding asks
         // nothing.
         let pressed = signals::signal(false, same=fn(a, b) { a == b })
-        let waiting : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+        let waiting : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
         sf::toggle_chip_node(k, fn() { sf::t("web-main.history.details") }, fn() { pressed.get() || !history_own.shut.get() }, fn() {
           signals::untracked(fn() {
             match waiting.v {
@@ -163,7 +164,7 @@ fn wh_summary_node(v : view::View, a : () -> Option[mbt_compat::MbtJson], tips :
 /// What 详情 reads as it is first drawn (sfpages' history_details_asks: its figures the quiet line's where the card has
 /// none; what the core has under way, its context line's). What its chip pressed asks first. (Where its runtime keeps
 /// the transcript is a call, asked once a run as the details are first made: wh_transcript_node.)
-fn wh_details_asks(station : String, key : String) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn wh_details_asks(station : String, key : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   sfpages::history_details_asks(station, key, doing=true)
 }
 

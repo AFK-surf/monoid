@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -91,8 +92,8 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, flat : () 
   let held : signals::Signal[Option[BarHeld]] = signals::signal(Option::None)
   let held_key = fn() { mbt_compat::opt_map(held.get(), fn(h) { h.key }) }
   let only = fn() { flat().length() <= 1 }
-  let row_views : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
-  let other_mids : mbt_compat::Ref[Array[Double]] = mbt_compat::ref_new([])
+  let row_views : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let other_mids : signals::Ref[Array[Double]] = mbt_compat::ref_new([])
 
   let make_card = fn(sec : view::View, items : () -> Array[String], show_add : () -> Bool) {
     sf::group_node(sec, fn(g) {

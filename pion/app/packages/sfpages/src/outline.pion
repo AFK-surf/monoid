@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -76,7 +77,7 @@ fn outline_item(j : mbt_compat::MbtJson, found : Bool) -> OutlineItem {
 
 ///|
 /// The params of chat `r`'s outline (its thread `thread`).
-pub fn outline_params(r : sfbase::ChatRef, thread : Double) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn outline_params(r : sfbase::ChatRef, thread : Double) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_60_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_60_3) })
 }
 
@@ -178,9 +179,9 @@ struct OutlineAt {
   mut asked : Int
   lit : signals::Signal[String]
   current : Double
-  held : signals::Signal[mbt_compat::OrderedMap[Double, OutlineItem]]
-  asking : mbt_compat::OrderedMap[Int, Bool]
-  absent : mbt_compat::OrderedMap[Double, Bool]
+  held : signals::Signal[collections::OrderedMap[Double, OutlineItem]]
+  asking : collections::OrderedMap[Int, Bool]
+  absent : collections::OrderedMap[Double, Bool]
 }
 
 ///|
@@ -327,7 +328,7 @@ fn outline_rows_key(r : sfbase::ChatRef, thread : Double) -> String {
 
 ///|
 /// The rows kept of outline `key` (outline_rows_said), a copy of its own: none kept, none.
-fn outline_rows_of(key : String) -> mbt_compat::OrderedMap[Double, OutlineItem] {
+fn outline_rows_of(key : String) -> collections::OrderedMap[Double, OutlineItem] {
   for kv in outline_rows_said {
     if kv.0 == key {
       return kv.1.copy()
@@ -339,7 +340,7 @@ fn outline_rows_of(key : String) -> mbt_compat::OrderedMap[Double, OutlineItem] 
 ///|
 /// Outline `key`'s rows as they are now kept (outline_rows_said), the newest, the oldest forgotten past
 /// `outline_rows_kept`.
-fn outline_rows_put(key : String, rows : mbt_compat::OrderedMap[Double, OutlineItem]) -> Unit {
+fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, OutlineItem]) -> Unit {
   match mbt_compat::arr_search_by(outline_rows_said, fn(kv) { kv.0 == key }) {
     Some(i) => mbt_compat::arr_remove(outline_rows_said, i) |> ignore
 
@@ -368,9 +369,9 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   // the viewer's)
   let others = fn() { settings::flag(value(), "others") }
   // its rows by their keys, as the core has them now
-  let table : signals::Computed[(Array[String], mbt_compat::OrderedMap[String, OutlineRow])] = signals::computed(fn(_) {
+  let table : signals::Computed[(Array[String], collections::OrderedMap[String, OutlineRow])] = signals::computed(fn(_) {
     let keys : Array[String] = []
-    let rows : mbt_compat::OrderedMap[String, OutlineRow] = mbt_compat::ordered_map_new()
+    let rows : collections::OrderedMap[String, OutlineRow] = mbt_compat::ordered_map_new()
     // (a key once: the list's keys are its rows', so a message the core said twice is one row)
     let put = fn(k : String, row : OutlineRow) {
       if !mbt_compat::ordered_map_contains_mapkey(rows, k) {
@@ -488,7 +489,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     }
   }
   // what is typed looked for find_typing_ms after the last key, as the chat's find asks (ask_bringing); none, the outline
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let ask = fn(words : String) {
     at.asked += 1
     let n = at.asked

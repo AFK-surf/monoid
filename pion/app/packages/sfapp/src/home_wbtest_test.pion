@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -632,7 +633,7 @@ test "a row held and let down as its menu goes: its shadow fades with its card, 
     let (_, ry) = mbt_compat::opt_unwrap(t.find("夜里的构建又失败了"))
     hold_row(t, "夜里的构建又失败了")
     t.run_for(ui::move_most_ms)
-    let bare : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+    let bare : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
     t.each_frame(Some(fn() {
       let near = fn(y : Double, h : Double) { y < ry + 30.0 && y + h > ry - 20.0 }
       // (the card: either a liquid glass kind==6 instance with strength in slot 15, or a solid fallback rect;
@@ -1869,7 +1870,7 @@ test "D3b: others badge overlays workspace pill with zero horizontal shift to pi
     let base = sffixture::fixture("home")
     let src : sfbase::Source = { let __mbt_su_b_495 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "workspaceMarks" {
-        let ws_mark : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = if others_on.get() {
+        let ws_mark : collections::OrderedMap[String, mbt_compat::MbtJson] = if others_on.get() {
           ({ let __mbt_pairs_1932_13 : Array[(String, mbt_compat::MbtJson)] = [("others", mbt_compat::MbtJson::String("done")), ("othersLabel", mbt_compat::MbtJson::String("其他工作区有未读"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1932_13) })
         } else {
           mbt_compat::ordered_map_new()

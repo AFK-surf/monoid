@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 60495407d1bb68602b1f7fb1952b3760ace31b99ed0aad7bbb5bf555d260316e
 
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -19,6 +20,7 @@ import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -398,7 +400,7 @@ pub fn chat_tester(mode : String, w? : Double, loc~ : String = "") -> ui::Tester
 
 ///|
 
-pub fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : mbt_compat::Ref[Option[sfbase::Source]], ups? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], platform? : Int, on_call? : (String, mbt_compat::MbtJson) -> Unit, loc~ : String = "") -> ui::Tester {
+pub fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : signals::Ref[Option[sfbase::Source]], ups? : collections::OrderedMap[String, mbt_compat::MbtJson], platform? : Int, on_call? : (String, mbt_compat::MbtJson) -> Unit, loc~ : String = "") -> ui::Tester {
   let kept = match kept { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Null }
   let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => false }
   let now = match now { Some(__mbt_v) => __mbt_v, None => 0.0 }
@@ -442,7 +444,7 @@ pub fn fake_core(calls : Array[Made], kept? : mbt_compat::MbtJson, read_only? : 
     }
     calls.push(Made::{ name: name, params: params, bytes: bytes, done: done })
     0
-  }; let __mbt_su_f_7 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     ignore(ups)
     over(name, base.topic(name, params).get().snapshot())
   }; let __mbt_su_f_8 : () -> Double = fn() { now }; let __mbt_su_f_9 : Bool = read_only; sfbase::Source::{ ..__mbt_su_b_3, call: __mbt_su_f_4, call_bytes: __mbt_su_f_5, stream: __mbt_su_f_6, topic_read: __mbt_su_f_7, now: __mbt_su_f_8, read_only: __mbt_su_f_9 } }

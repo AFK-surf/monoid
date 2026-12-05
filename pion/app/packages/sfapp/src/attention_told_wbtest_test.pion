@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -132,7 +133,7 @@ fn trouble_loading_tester(calls : Array[Made], loaded : signals::Signal[Bool], p
 
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_11 = base; let __mbt_su_f_12 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) = fn(_, _) { (generation.get(), true) }; let __mbt_su_f_13 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_11 = base; let __mbt_su_f_12 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) = fn(_, _) { (generation.get(), true) }; let __mbt_su_f_13 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "chats" && !loaded.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
@@ -211,7 +212,7 @@ test "a failed trouble clear does not retry on every frame and a new core can cl
 
 ///|
 test "virtualized attention panel exposes visible rows to a11y and navigates on click" {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s

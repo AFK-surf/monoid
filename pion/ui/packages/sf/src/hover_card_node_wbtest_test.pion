@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -24,9 +25,9 @@ import "view"
 /// open or not, the moment of its cause), how many times each trigger was pressed.
 pub struct HoverRig {
   priv t : ui::Tester
-  priv hands : mbt_compat::OrderedMap[String, HoverHand]
+  priv hands : collections::OrderedMap[String, HoverHand]
   priv turns : Array[(String, Bool, Double)]
-  priv pressed : mbt_compat::OrderedMap[String, Int]
+  priv pressed : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -46,12 +47,12 @@ fn hover_rig(platform? : Int, along_offset? : Double, piece? : (Double, Double) 
 
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=platform, loc="src/controls/hover_card_node_wbtest.mbt:33:11-33:68@ui")
   t.check_looks(false)
-  let hands : mbt_compat::OrderedMap[String, HoverHand] = mbt_compat::ordered_map_new()
+  let hands : collections::OrderedMap[String, HoverHand] = mbt_compat::ordered_map_new()
   let turns : Array[(String, Bool, Double)] = []
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   ui::set_view_app(fn(root) {
     root.row(.Is(true), loc="src/controls/hover_card_node_wbtest.mbt:39:5-39:23@ui") |> ignore
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     for name in ["甲", "乙"] {
       root.box(fn(g) { g.width(.Is(Some(40.0)), loc="src/controls/hover_card_node_wbtest.mbt:43:24-43:47@ui") |> ignore }, loc="src/controls/hover_card_node_wbtest.mbt:43:7-43:60@ui") |> ignore
@@ -137,7 +138,7 @@ fn hover_rig(platform? : Int, along_offset? : Double, piece? : (Double, Double) 
 ///|
 /// What card `name` holds: its words, and under them its key, a button named `name` + "的键" (80 by 24), pressed into
 /// `pressed`.
-fn hover_card_body(b : view::View, name : String, pressed : mbt_compat::OrderedMap[String, Int]) -> Unit {
+fn hover_card_body(b : view::View, name : String, pressed : collections::OrderedMap[String, Int]) -> Unit {
   b.box(fn(w) { w.words(.Is(name + "的卡"), loc="src/controls/hover_card_node_wbtest.mbt:135:17-135:41@ui") |> ignore }, loc="src/controls/hover_card_node_wbtest.mbt:135:3-135:54@ui") |> ignore
   b.box(fn(x) {
     let key = name + "的键"
@@ -636,11 +637,11 @@ test "triggers without a mouse press (丙 and 丁) do not light lit_within_node 
   let covered = signals::signal(true)
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:631:11-631:69@ui")
   t.check_looks(false)
-  let hands : mbt_compat::OrderedMap[String, HoverHand] = mbt_compat::ordered_map_new()
-  let k_bing : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let k_ding : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let hands : collections::OrderedMap[String, HoverHand] = mbt_compat::ordered_map_new()
+  let k_bing : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let k_ding : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(row) {
       row.row(.Is(true), loc="src/controls/hover_card_node_wbtest.mbt:640:7-640:24@ui") |> ignore
@@ -721,14 +722,14 @@ test "triggers without a mouse press (丙 and 丁) do not light lit_within_node 
 /// A card of a button that is action_box_node's (a bar's tile: its press the button's, a finger's hold its `on_hold`,
 /// the pointer on it said by `pointed`): in a window 800 by 500 (`platform` 0 a mouse's, 1 a touch screen's), 甲 120 by
 /// 44 at (40, 0); its hand, how many times it was pressed.
-fn hover_box_rig(platform : Int) -> (ui::Tester, mbt_compat::Ref[Option[HoverHand]], mbt_compat::Ref[Int]) {
+fn hover_box_rig(platform : Int) -> (ui::Tester, signals::Ref[Option[HoverHand]], signals::Ref[Int]) {
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=platform, loc="src/controls/hover_card_node_wbtest.mbt:717:11-717:68@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   let pressed = mbt_compat::ref_new(0)
   ui::set_view_app(fn(root) {
     root.row(.Is(true), loc="src/controls/hover_card_node_wbtest.mbt:722:5-722:23@ui") |> ignore
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(g) { g.width(.Is(Some(40.0)), loc="src/controls/hover_card_node_wbtest.mbt:725:22-725:45@ui") |> ignore }, loc="src/controls/hover_card_node_wbtest.mbt:725:5-725:58@ui") |> ignore
     action_box_node(root, fn() { "甲" }, fn(_) { pressed.v += 1 }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, fn(k) {
@@ -785,10 +786,10 @@ test "a button's card (action_box_node's on_hold, `pointed`): a finger's tap its
 test "hover_panel_node: 0 cold-start body nodes; opens after 180ms, stays open on card, closes 160ms after leave; held locks against mouse-leave while Escape and outside press still close it" {
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:782:11-782:69@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   let built = mbt_compat::ref_new(0)
   let held = signals::signal(false)
-  let layer_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let layer_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     let tips = TipLayer::new(fn() { layer_ref.v })
     root.box(fn(k) {
@@ -871,9 +872,9 @@ test "hover_panel_node: 0 cold-start body nodes; opens after 180ms, stays open o
 test "hover_card_node with submenu_row_node: moving into submenu keeps both open, click chooses item, Escape closes submenu then card, leaving both closes both, outside click closes both at once" {
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:872:11-872:69@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   let picked = mbt_compat::ref_new(0)
-  let layer_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let layer_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     let tips = TipLayer::new(fn() { layer_ref.v })
     root.box(fn(k) {
@@ -963,10 +964,10 @@ test "hover_card_node with submenu_row_node: moving into submenu keeps both open
 test "window-level hover exclusion between hover_card_node and hover_panel_node, and hover_panel_node submenu close on leave / outside click" {
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:962:11-962:69@ui")
   t.check_looks(false)
-  let hand_a : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
-  let hand_b : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
-  let hand_c : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
-  let layer_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let hand_a : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand_b : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand_c : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let layer_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     let tips = TipLayer::new(fn() { layer_ref.v })
     root.row(.Is(true), loc="src/controls/hover_card_node_wbtest.mbt:970:5-970:23@ui") |> ignore
@@ -1108,11 +1109,11 @@ test "window-level hover exclusion between hover_card_node and hover_panel_node,
 /// press is on the card and on nothing in it) and a button 上下文 that opens a modal menu beside itself (From At: its
 /// rect, as usage_tiles_node's context does), the card kept open while that is presented (`held`: presented_from), the
 /// menu's 清空上下文 asking in the middle of the window (confirm); the presenters over all of it (presented_nodes).
-fn hover_menu_rig(platform : Int) -> (ui::Tester, mbt_compat::Ref[Option[HoverHand]]) {
+fn hover_menu_rig(platform : Int) -> (ui::Tester, signals::Ref[Option[HoverHand]]) {
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=platform, loc="src/controls/hover_card_node_wbtest.mbt:1106:11-1106:68@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     // (its card in the window's root over what it holds, under what is presented: as the pane's tips are, sfdesk's)
@@ -1323,11 +1324,11 @@ fn wheel_card_rig(tall? : Bool, modal? : signals::Signal[Bool]) -> (ui::Tester, 
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1301:11-1301:69@ui")
   t.check_looks(false)
   let scroll = view::Scroll::new()
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
-  let tree : mbt_compat::Ref[Option[view::Tree]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let tree : signals::Ref[Option[view::Tree]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     tree.v = Some(root.tree)
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(k) {
       k.width(.Is(Some(120.0)), loc="src/controls/hover_card_node_wbtest.mbt:1311:7-1311:31@ui").height(.Is(Some(32.0)), loc="src/controls/hover_card_node_wbtest.mbt:1311:7-1311:54@ui").says(.Is(Some(view::said(.Button, label="甲"))), loc="src/controls/hover_card_node_wbtest.mbt:1311:7-1311:100@ui") |> ignore
@@ -1388,7 +1389,7 @@ test "transient L1 mutual exclusion inside a panel: submenu_row_node and hover_c
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1374:11-1374:69@ui")
   t.check_looks(false)
-  let card_hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let card_hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     root.box(fn(b) { b.width(.Is(Some(40.0)), loc="src/controls/hover_card_node_wbtest.mbt:1379:22-1379:45@ui").height(.Is(Some(40.0)), loc="src/controls/hover_card_node_wbtest.mbt:1379:22-1379:68@ui") |> ignore }, loc="src/controls/hover_card_node_wbtest.mbt:1379:5-1379:81@ui") |> ignore
@@ -1447,7 +1448,7 @@ test "embedded submenu_row_node inside hover_card_node closes after submenu_clos
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1435:11-1435:69@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     root.box(fn(k) {
@@ -1504,7 +1505,7 @@ test "L1 hover card dismisses external L2 tip_node while allowing an internal ti
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1490:11-1490:69@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     root.row(.Is(true), loc="src/controls/hover_card_node_wbtest.mbt:1495:5-1495:23@ui") |> ignore
@@ -1572,9 +1573,9 @@ test "present() from outside immediately closes active hover_card_node while pre
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1565:11-1565:69@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   let held = signals::signal(false)
-  let ext_anchor : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let ext_anchor : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     root.row(.Is(true), loc="src/controls/hover_card_node_wbtest.mbt:1572:5-1572:23@ui") |> ignore

@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sfapp"
 import "sfbase"
+import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
@@ -46,7 +47,7 @@ pub let between_frames_ms : Double = 10.0
 pub let tap_step_ms : Double = 5.0
 
 // origin: helpers.mbt:316:5:45:64
-pub let decide_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+pub let decide_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: sfapptest.mbt:27:5:36:36
 pub let squeeze_opening : Double = sfapp::page_local_ms + 1000.0

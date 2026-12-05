@@ -29,7 +29,7 @@ fn edge_tip_rects(scale : Double, by : Double, away? : Bool) -> ((Double, Double
   t.check_looks(false)
   let shift = signals::signal(0.0, same=fn(a, b) { a == b })
   ui::set_view_app(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(h) {
       h

@@ -36,7 +36,7 @@ pub struct FieldBarLabels {
 pub fn field_bar_node(root : view::View, on : () -> Bool, labels : () -> FieldBarLabels, on_copied? : () -> Unit, loc~ : String = "") -> Unit {
   let on_copied = match on_copied { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
-  let last : mbt_compat::Ref[Option[ui::FieldMenuNow]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[ui::FieldMenuNow]] = mbt_compat::ref_new(Option::None)
   let current = fn() -> Option[ui::FieldMenuNow] {
     if on() {
       match ui::field_menu_now() {

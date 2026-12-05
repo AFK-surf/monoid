@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -21,8 +22,8 @@ import "sfbase"
 ///|
 /// What this slice keeps while the app runs.
 struct Decide {
-  gone : mbt_compat::OrderedMap[String, Bool]
-  letters_held : mbt_compat::OrderedMap[String, Double]
+  gone : collections::OrderedMap[String, Bool]
+  letters_held : collections::OrderedMap[String, Double]
   mut job_tab : Int
   opened : sf::LiveMap[String, Bool]
 }
@@ -47,7 +48,7 @@ fn decide_reset() -> Unit {
 /// once, the chat gone from the list (the core's), said at once by its title, or why not.
 fn archive_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
   home()
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::True)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::True)])
   match v.thread {
     Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
     Option::None => ()

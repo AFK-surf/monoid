@@ -9,8 +9,10 @@
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
 import "codec"
+import "collections"
 import "hostapi"
 import "mbt_compat"
+import "signals"
 
 // A kept conversation with the core (trace.mbt) given again to the app, in place of a core: what came in is handed
 // on in the order it came, each once everything the app had sent before it in the run has been sent again; the ids
@@ -53,12 +55,12 @@ struct KeptStations {
 
 pub struct Replay {
   priv evs : Array[Ev]
-  priv ids : mbt_compat::OrderedMap[Int, Int]
-  priv back : mbt_compat::OrderedMap[Int, Int]
-  priv copies : mbt_compat::OrderedMap[Int, Array[Int]]
-  priv latest : mbt_compat::OrderedMap[Int, mbt_compat::MbtJson]
+  priv ids : collections::OrderedMap[Int, Int]
+  priv back : collections::OrderedMap[Int, Int]
+  priv copies : collections::OrderedMap[Int, Array[Int]]
+  priv latest : collections::OrderedMap[Int, mbt_compat::MbtJson]
   priv owed : Array[mbt_compat::MbtJson]
-  priv twins : mbt_compat::OrderedMap[Int, Bool]
+  priv twins : collections::OrderedMap[Int, Bool]
   priv mut first_out : Int
   priv mut next_in : Int
   priv mut client : Option[Client]
@@ -75,7 +77,7 @@ pub struct Replay {
   priv skipped : Array[String]
   priv unasked_reports : Array[String]
   priv late_unsubs : Array[(String, Int, Double)]
-  priv ambient_ids : mbt_compat::OrderedMap[Int, Bool]
+  priv ambient_ids : collections::OrderedMap[Int, Bool]
   priv run_env : Array[(String, String)]
   priv run_text : Array[String]
   priv run_frames : Array[Double]
@@ -85,8 +87,8 @@ pub struct Replay {
   priv mut stations_own : Bool
   priv kept : Array[KeptStations]
   priv mut kept_given : Int
-  priv scope_said : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
-  priv stations_asked : mbt_compat::OrderedMap[Int, String]
+  priv scope_said : collections::OrderedMap[String, mbt_compat::MbtJson]
+  priv stations_asked : collections::OrderedMap[Int, String]
 }
 
 ///|
@@ -145,7 +147,7 @@ pub fn Replay::outs(self : Replay) -> Array[String] {
 }
 
 ///|
-fn outs_note(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], kind : String) -> Unit {
+fn outs_note(m : collections::OrderedMap[String, mbt_compat::MbtJson], kind : String) -> Unit {
   let id = match id_of(m) {
     Some(i) => i
     Option::None => -1
@@ -176,8 +178,8 @@ pub fn Replay::parse(log : String) -> Replay {
   let run_env : Array[(String, String)] = []
   let run_text : Array[String] = []
   let run_frames : Array[Double] = []
-  let run_local : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let run_settings : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let run_local : signals::Ref[String] = mbt_compat::ref_new("")
+  let run_settings : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   for v in log.split("\n") {
     let line = v
     let start = match mbt_compat::str_find(line, "CORETRACE ") {
@@ -368,14 +370,14 @@ pub fn Replay::parse(log : String) -> Replay {
 pub fn Replay::keep_stations(self : Replay) -> Unit {
   // (a kept one by the id the run gave it, while the run had it: ids are given again after a client's reset)
   self.stations_own = true
-  let owner : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let owner : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
   for e in self.evs {
     guard e.msg is mbt_compat::MbtJson::Object(m) && !e.host && !is_step(e.msg) else { continue }
     guard id_of(m) is Some(id) else { continue }
     if e.out {
       match kind_of(m) {
         "subscribe" if name_of(m) == "stations" => {
-          let t : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match mbt_compat::ordered_map_get_mapkey(m, "subscribe") {
+          let t : collections::OrderedMap[String, mbt_compat::MbtJson] = match mbt_compat::ordered_map_get_mapkey(m, "subscribe") {
             Some(mbt_compat::MbtJson::Object(t)) => t
             _ => mbt_compat::ordered_map_new()
           }
@@ -909,7 +911,7 @@ pub fn Replay::sent_bytes(self : Replay, name : String, key : String, value : St
 ///|
 /// A file handed to the core whole beside a call (`composer.add`'s `files`, each `blob.hostBytes: [start, length]` of
 /// the bytes beside it) whose `key` passes `ok`: its bytes.
-fn handed_part(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], bytes : Option[Bytes], ok : (String) -> Bool, key : String) -> Option[Bytes] {
+fn handed_part(p : collections::OrderedMap[String, mbt_compat::MbtJson], bytes : Option[Bytes], ok : (String) -> Bool, key : String) -> Option[Bytes] {
   let all = match bytes {
     Some(b) => b
     Option::None => return Option::None
@@ -1477,7 +1479,7 @@ fn Replay::out(self : Replay, text : String) -> Unit {
       }
     }
     if is_sensitive_sub {
-      let with_keep : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = m.copy()
+      let with_keep : collections::OrderedMap[String, mbt_compat::MbtJson] = m.copy()
       with_keep.set("keep", mbt_compat::MbtJson::True)
       let want_keep = sig(with_keep, refers)
       for i in self.first_out..<self.evs.length() {
@@ -1503,7 +1505,7 @@ fn Replay::out(self : Replay, text : String) -> Unit {
       Some(mbt_compat::MbtJson::Object(p)) if p.contains("vault") => {
         let p_without = p.copy()
         p_without.remove("vault")
-        let without_vault : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = m.copy()
+        let without_vault : collections::OrderedMap[String, mbt_compat::MbtJson] = m.copy()
         without_vault.set("params", mbt_compat::MbtJson::Object(p_without))
         let want_old = sig(without_vault, refers)
         for i in self.first_out..<self.evs.length() {
@@ -1676,7 +1678,7 @@ fn Replay::live(self : Replay, msg : mbt_compat::MbtJson) -> Option[mbt_compat::
     Some(then) =>
     match self.ids.get(then) {
       Some(now) => {
-        let copy : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_1672 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1672.next)() { Some((k, v)) => {
           copy.set(k, if k == "id" { mbt_compat::MbtJson::Number(now.to_double(), Option::None) } else { v })
         }, None => break } } }
@@ -1688,7 +1690,7 @@ fn Replay::live(self : Replay, msg : mbt_compat::MbtJson) -> Option[mbt_compat::
 }
 
 ///|
-fn id_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Int] {
+fn id_of(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Int] {
   match m.get("id") {
     Some(mbt_compat::MbtJson::Number(d, _)) => Some(d.to_int())
     _ => Option::None
@@ -1697,7 +1699,7 @@ fn id_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Int]
 
 ///|
 /// The id an unsubscription or a cancel names, as recorded.
-fn ref_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Int] {
+fn ref_of(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Int] {
   let kind = kind_of(m)
   if kind == "unsubscribe" || kind == "cancel" {
     id_of(m)
@@ -1707,7 +1709,7 @@ fn ref_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Int
 }
 
 ///|
-fn kind_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn kind_of(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   if m.contains("subscribe") {
     "subscribe"
   } else if m.contains("call") {
@@ -1723,7 +1725,7 @@ fn kind_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
 
 ///|
 /// A call's name, a subscription's topic.
-fn name_of(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn name_of(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   match (m.get("call"), mbt_compat::ordered_map_get_mapkey(m, "subscribe")) {
     (Some(String(s)), _) => s
     (_, Some(.Object(t))) =>
@@ -1749,12 +1751,12 @@ fn twin_topic(name : String) -> Bool {
 ///|
 /// What an ask is, whatever its id: its message without the id, keys in order; an unsubscription or a cancel with the
 /// run's id of what it names (`refers`).
-fn sig(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], refers : Option[Int], ignore_compact? : Bool, ignore_summary? : Bool, ignore_part? : Bool) -> String {
+fn sig(m : collections::OrderedMap[String, mbt_compat::MbtJson], refers : Option[Int], ignore_compact? : Bool, ignore_summary? : Bool, ignore_part? : Bool) -> String {
   let ignore_compact = match ignore_compact { Some(__mbt_v) => __mbt_v, None => false }
   let ignore_summary = match ignore_summary { Some(__mbt_v) => __mbt_v, None => false }
   let ignore_part = match ignore_part { Some(__mbt_v) => __mbt_v, None => false }
 
-  let copy : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   { let __mbt_mit_1750 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1750.next)() { Some((k, v)) => {
     // (asked as more of another of its subscriptions: answered whole as the tape's one is;
     // `auth` on calls and `conn`/`authGen`/`vaultGen` on subscribes are ignored against older tapes)
@@ -1810,7 +1812,7 @@ fn canon(j : mbt_compat::MbtJson) -> String {
 /// How many of the run's calls `call` have had their answer (an `ok` or an `error`: a stream's end) given here: what a
 /// scripted run's `answered CALL` lines count (the k-th answer from the start).
 pub fn Replay::answers_given(self : Replay, call : String) -> Int {
-  let asked : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let asked : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   let mut n = 0
   for e in self.evs {
     guard e.msg is mbt_compat::MbtJson::Object(m) && m.get("id") is Some(mbt_compat::MbtJson::Number(id, _)) else { continue }
@@ -1855,7 +1857,7 @@ pub fn Replay::nth_call_at(self : Replay, call : String, n : Int) -> (Option[Dou
 /// test times a motion the answer starts from, as the tape has it at this pace, not as the app says it. None while
 /// none is given.
 pub fn Replay::given_at(self : Replay, call : String) -> Option[Double] {
-  let asked : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let asked : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   let mut at : Option[Double] = Option::None
   for e in self.evs {
     guard e.msg is mbt_compat::MbtJson::Object(m) && m.get("id") is Some(mbt_compat::MbtJson::Number(id, _)) else { continue }

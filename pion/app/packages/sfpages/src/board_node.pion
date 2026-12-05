@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -38,8 +39,8 @@ enum BoardKey {
   DraftKey(String)
   ChatKey(String)
 }
-impl mbt_compat::MbtHash for BoardKey {
-  fn hash_combine(self : BoardKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for BoardKey {
+  fn hash_combine(self : BoardKey, hasher : collections::Hasher) -> Unit {
     match self {
       .DraftKey(__v0) => { hasher.combine_int(0); __v0.hash_combine(hasher); }
       .ChatKey(__v0) => { hasher.combine_int(1); __v0.hash_combine(hasher); }
@@ -51,7 +52,7 @@ pub fn BoardKey::hash(self : BoardKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for BoardKey {
+impl collections::MapKey for BoardKey {
   fn key_hash(self : BoardKey) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -77,7 +78,7 @@ struct BoardOwn {
   stations : () -> Array[sfbase::StationChoice]
   items_by : signals::KeyedList[String, sfbase::ChatItem]
   items : () -> Array[sfbase::ChatItem]
-  drafts_by : () -> mbt_compat::OrderedMap[String, sfbase::BoardDraft]
+  drafts_by : () -> collections::OrderedMap[String, sfbase::BoardDraft]
   stations_by : signals::KeyedList[String, sfbase::StationChoice]
   me : () -> String
   mut columns : () -> Array[(String, String)]
@@ -249,14 +250,14 @@ fn board_columns(own : BoardOwn, items : Array[sfbase::ChatItem], drafts : Array
         .Unclassified => cols.push(("project:", unclass))
         sfbase::ProjectFilter::All => {
           cols.push(("project:", unclass))
-          let present : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+          let present : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
           for i in items {
             match i.project {
               Some(p) if p != "" => present.set(p, true)
               _ => ()
             }
           }
-          let emitted : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+          let emitted : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
           for p in sfbase::board_project_order(own.src, ws) {
             if mbt_compat::ordered_map_contains_mapkey(present, p) && !mbt_compat::ordered_map_contains_mapkey(emitted, p) {
               emitted.set(p, true)
@@ -373,13 +374,13 @@ fn board_cards(col : String, items : Array[sfbase::ChatItem], drafts : Array[sfb
 fn board_archive_settled(src : sfbase::Source, items : Array[sfbase::ChatItem]) -> Unit {
   let gone = sfbase::board_archivable_settled(items)
   guard gone.length() > 0 else { return }
-  let asked : Array[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = []
+  let asked : Array[collections::OrderedMap[String, mbt_compat::MbtJson]] = []
   for i in gone {
     if mbt_compat::opt_map(sfbase::board_pick.untracked(), fn(p) { sfbase::row_is(i, p) }).unwrap_or(false) {
       sfbase::board_pick.set(Option::None)
     }
     leave_archived(i)
-    let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(i.station)), ("session", mbt_compat::MbtJson::String(i.session)), ("archived", mbt_compat::MbtJson::True)])
+    let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(i.station)), ("session", mbt_compat::MbtJson::String(i.session)), ("archived", mbt_compat::MbtJson::True)])
     match i.thread {
       Some(th) => params.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
       Option::None => ()
@@ -485,7 +486,7 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
   let cards_now = signals::computed_ref(fn(_) {
     let all = items()
     let ds = drafts()
-    let out : mbt_compat::OrderedMap[String, Array[BoardKey]] = mbt_compat::ordered_map_new()
+    let out : collections::OrderedMap[String, Array[BoardKey]] = mbt_compat::ordered_map_new()
     for c in raw_columns_now.get() {
       out.set(c.0, board_cards(c.0, all, ds, own.me))
     }
@@ -1358,8 +1359,8 @@ enum ColRow {
   CardRow(BoardKey)
   EmptyRow
 }
-impl mbt_compat::MbtHash for ColRow {
-  fn hash_combine(self : ColRow, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for ColRow {
+  fn hash_combine(self : ColRow, hasher : collections::Hasher) -> Unit {
     match self {
       .CardRow(__v0) => { hasher.combine_int(0); __v0.hash_combine(hasher); }
       .EmptyRow => hasher.combine_int(1)
@@ -1371,7 +1372,7 @@ pub fn ColRow::hash(self : ColRow) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for ColRow {
+impl collections::MapKey for ColRow {
   fn key_hash(self : ColRow) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -1413,7 +1414,7 @@ fn board_add_room(b : view::View, own : BoardOwn, tips : sf::TipLayer) -> Unit {
 /// key is held it is the send arrow and starts it at once, as ⌘Enter does. Made again for each draft and each station:
 /// its draft is that one's, its files go up to that station.
 fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -> Unit {
-  let card_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let card_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let dispatching = fn() {
     let primary = match ui::keys_system() { 0 | 1 => ui::mod_cmd; _ => ui::mod_ctrl }
     (ui::key_modifiers() & primary) != 0
@@ -1650,7 +1651,7 @@ fn board_chips_node(v : view::View, src : sfbase::Source, ws : () -> String) -> 
   }, loc="src/sfpages/board_node.mbt:1756:16-1770:5@stillfail")
   let across = view::Scroll::across()
   // (each chip's node by its column, what is brought into sight)
-  let chips : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let chips : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   // (what is left of a way into sight: drawn so much further back toward where it was, none as it ends)
   let left = motion::NodeWay::new(0.0)
   v.box(fn(holder) {
@@ -1938,7 +1939,7 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
   let title = fn() {
     mbt_compat::opt_map(d(), fn(d) { if d.title == "" { mbt_compat::opt_map(mbt_compat::arr_get(d.files, 0), fn(f) { f.name }).unwrap_or("") } else { d.title } }).unwrap_or("")
   }
-  let card_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let card_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (started from `from` in the window: its chat's card flies in from there, board_chat_card's)
   let start_from = fn(from : (Double, Double, Double, Double)) {
     match signals::untracked(d) {
@@ -2202,7 +2203,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
     }
   }
   // (as it was last listed: a card leaving keeps its words)
-  let last : mbt_compat::Ref[Option[sfbase::ChatItem]] = mbt_compat::ref_new(signals::untracked(found))
+  let last : signals::Ref[Option[sfbase::ChatItem]] = mbt_compat::ref_new(signals::untracked(found))
   let item = fn() {
     match found() {
       Some(i) => {
@@ -2279,7 +2280,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   let menu_on = fn() { menu_open.get() }
   let pressing = mbt_compat::ref_new(false)
   let whole = WholeHeld::new(src, item_now, fn() { pressing.v || menu_on() })
-  let card_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let card_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let menu_ok = fn() { mbt_compat::opt_map(item(), row_menu_offered).unwrap_or(false) }
   // (its menu, once its whole row is answered, whole: right clicked at the pointer; held long from the card, felt)
   let open_menu = fn(x : Double, y : Double, held : Bool) {
@@ -2536,8 +2537,8 @@ enum CardMark {
   Updating
   Opened
 }
-impl mbt_compat::MbtHash for CardMark {
-  fn hash_combine(self : CardMark, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for CardMark {
+  fn hash_combine(self : CardMark, hasher : collections::Hasher) -> Unit {
     match self {
       .Pinned => hasher.combine_int(0)
       .Unplugged => hasher.combine_int(1)
@@ -2551,7 +2552,7 @@ pub fn CardMark::hash(self : CardMark) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for CardMark {
+impl collections::MapKey for CardMark {
   fn key_hash(self : CardMark) -> Int {
     mbt_compat::mbt_hash(self)
   }

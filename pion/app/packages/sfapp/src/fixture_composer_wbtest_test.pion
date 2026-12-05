@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "settings"
 import "sffixture"
+import "signals"
 
 ///|
 test "the fixture sends each quote's own file as the core does" {
@@ -21,7 +22,7 @@ test "the fixture sends each quote's own file as the core does" {
   (src.call)("composer.quote", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String("q2")), ("fileId", mbt_compat::MbtJson::String("f2")), ("quote", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("second"))]))), ("attachment", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("second.png")), ("path", mbt_compat::MbtJson::String("/second.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4041000000000000UL.reinterpret_as_int64()), Option::None))])))])), fn(_) { })
   (src.call)("composer.quote", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String("q3")), ("quote", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("words only"))])))])), fn(_) { })
   (src.call)("composer.quote", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String("q4")), ("fileId", mbt_compat::MbtJson::String("f4")), ("quote", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String("first again"))]))), ("attachment", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("first.png")), ("path", mbt_compat::MbtJson::String("/first.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))])))])), fn(_) { })
-  let answer : mbt_compat::Ref[Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]] = mbt_compat::ref_new(Option::None)
+  let answer : signals::Ref[Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]] = mbt_compat::ref_new(Option::None)
   (src.call)("composer.take", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key))])), fn(r) { answer.v = Some(r) })
   let sent = match answer.v {
     Some(Ok(v)) => Some(v)

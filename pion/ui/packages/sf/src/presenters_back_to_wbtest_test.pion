@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 
 // Two steps further in from a panel of nodes, each a panel of nodes its button opens as its panel closes (a preset's
@@ -84,7 +85,7 @@ test "two steps further in, with a mouse at Large: back to the first dialog in o
 /// further in (depths 3 and 4) whose button calls `panel_back(to=target)`: back stops at depth 2 instead of unwinding
 /// past the dialog to depth 1.
 fn panels_nested_four_deep(said : Array[String]) -> (Anchor) -> Unit {
-  let target : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
+  let target : signals::Ref[Int] = mbt_compat::ref_new(1)
   fn(from) {
     let step = fn(title : String, words : String, button : String, press : () -> Unit, gone : String, at : Anchor, close_first : Bool) {
       panel_nodes(title, fn(v, _) {

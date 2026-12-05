@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -23,7 +24,7 @@ test "a screen's JSON: its topics by name and params, its calls answered, its pa
     #| "calls": [{"call": "draft.get", "params": {"key": "b"}, "ok": "B"}, {"call": "draft.get", "params": {"key": "a"}, "ok": "A"}]}
   ))
   { let __mbt_aa_1 = src.topic("notify", mbt_compat::ordered_map_new()).get().value; let __mbt_aa_2 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at fixture_json_wbtest.mbt:12") } }
-  let chat : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c1"))])
+  let chat : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c1"))])
   { let __mbt_aa_3 = settings::text(src.topic("chat", chat).get().value, "title"); let __mbt_aa_4 = "整理发布清单"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at fixture_json_wbtest.mbt:14") } }
   // another chat's: none (a page that waits for it, as over a core that has not said it yet)
   chat.set("session", mbt_compat::MbtJson::String("s-c2"))

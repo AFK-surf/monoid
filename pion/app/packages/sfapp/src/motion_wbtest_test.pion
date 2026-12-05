@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "motion"
@@ -99,7 +100,7 @@ test "Home: a new chat its station makes keeps its row (its clientKey): it neith
     let tv = base.topic(name, params).get().snapshot()
     match (name, tv.value) {
       ("chats", Some(.Object(v))) => {
-        let row : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(if made.get() { "c20" } else { "k-20" })), ("clientKey", mbt_compat::MbtJson::String("k-20")), ("session", mbt_compat::MbtJson::String(if made.get() { "s-c20" } else { "k-20" })), ("title", mbt_compat::MbtJson::String("新会话的第一句")), ("agents", mbt_compat::MbtJson::Array([])), ("unread", mbt_compat::MbtJson::False), ("mine", mbt_compat::MbtJson::True), ("lastActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow"))])
+        let row : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(if made.get() { "c20" } else { "k-20" })), ("clientKey", mbt_compat::MbtJson::String("k-20")), ("session", mbt_compat::MbtJson::String(if made.get() { "s-c20" } else { "k-20" })), ("title", mbt_compat::MbtJson::String("新会话的第一句")), ("agents", mbt_compat::MbtJson::Array([])), ("unread", mbt_compat::MbtJson::False), ("mine", mbt_compat::MbtJson::True), ("lastActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow"))])
         if !made.get() {
           row.set("pending", mbt_compat::MbtJson::True)
         }

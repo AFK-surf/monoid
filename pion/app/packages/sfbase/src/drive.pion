@@ -429,7 +429,7 @@ pub struct Dragged {
 /// files read by the host), outside any build; whether it is done, and what stops it waiting. Made in a handler of the
 /// hand's or the host's, where nothing reads and no owner is set: what waits is no part of what reads now, let go only
 /// by its stop (the files' page's drag: sfpages' files_drag.mbt).
-pub fn drive_when(ready : () -> Bool, go : () -> Unit) -> (mbt_compat::Ref[Bool], () -> Unit) {
+pub fn drive_when(ready : () -> Bool, go : () -> Unit) -> (signals::Ref[Bool], () -> Unit) {
   let done = mbt_compat::ref_new(false)
   let owner = signals::set_owner(Option::None)
   let stop = signals::effect(fn() {

@@ -133,7 +133,7 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
       line(p)
       return
     }
-    let held : mbt_compat::Ref[Option[T]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[T]] = mbt_compat::ref_new(Option::None)
     let open = fn() -> T {
       match held.v {
         Some(h) if decided() => h

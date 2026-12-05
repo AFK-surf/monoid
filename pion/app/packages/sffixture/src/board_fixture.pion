@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 
@@ -74,7 +75,7 @@ pub fn board_prefs_seed(mode : String) -> Unit {
 
 ///|
 /// The board's prefs into the prefs' value `o`.
-pub fn board_prefs_into(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn board_prefs_into(o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   { let __mbt_mit_68 = mbt_compat::ordered_map_iter_lazy(board_prefs); while true { match (__mbt_mit_68.next)() { Some((k, m)) => {
     if k != "boardDrafts" {
       o.set(k, mbt_compat::MbtJson::Object(m))
@@ -102,7 +103,7 @@ pub fn board_drafts_set(params : mbt_compat::MbtJson) -> Unit {
   let m = match mbt_compat::ordered_map_get_mapkey(board_prefs, "boardDrafts") {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       board_prefs.set("boardDrafts", m)
       m
     }
@@ -125,7 +126,7 @@ pub fn board_prefs_set(params : mbt_compat::MbtJson) -> Unit {
         let m = match mbt_compat::ordered_map_get_mapkey(board_prefs, k) {
           Some(m) => m
           Option::None => {
-            let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             board_prefs.set(k, m)
             m
           }
@@ -157,7 +158,7 @@ fn board_answered(session : String) -> Bool {
 ///|
 /// The board's rows, as the core lists them (one day: today, then yesterday's).
 pub fn board_days(f : Fixture) -> Array[mbt_compat::MbtJson] {
-  let at_work = fn(id : String, title : String, station : String, ago : String, words : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let at_work = fn(id : String, title : String, station : String, ago : String, words : String, more : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     let m = more.copy()
     m.set("state", mbt_compat::MbtJson::String("run"))
     m.set("stage", mbt_compat::MbtJson::String("run"))
@@ -168,7 +169,7 @@ pub fn board_days(f : Fixture) -> Array[mbt_compat::MbtJson] {
     row(id, title, station, ago, m)
   }
   // (a chat that waited, answered here: at work on it)
-  let waits = fn(id : String, title : String, station : String, ago : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], then : String) {
+  let waits = fn(id : String, title : String, station : String, ago : String, more : collections::OrderedMap[String, mbt_compat::MbtJson], then : String) {
     if board_answered("s-" + id) {
       let m = more.copy()
       for k in ["decision", "stateLead", "stateLeadText", "stateRest", "stateText", "state", "tone", "stage"] {
@@ -242,7 +243,7 @@ fn board_many_rows() -> Array[mbt_compat::MbtJson] {
   let claude = agent("anthropic", "claude")
   let sub = agent("anthropic", "claude-subagent")
   let codex = agent("openai", "codex")
-  let bare = fn(more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let bare = fn(more : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     let m = more.copy()
     m.set("stationName", mbt_compat::MbtJson::String("tokyo-mac-studio-0"))
     m.set("stationIcon", mbt_compat::MbtJson::String(""))
@@ -261,7 +262,7 @@ fn board_many_rows() -> Array[mbt_compat::MbtJson] {
   ]
   for k, a in asks {
     let id = "m-w\{k}"
-    let more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("state", mbt_compat::MbtJson::String("block")), ("stage", mbt_compat::MbtJson::String("wait")), ("tone", mbt_compat::MbtJson::String("wait")), ("stateText", mbt_compat::MbtJson::String("要你帮忙：" + a.1)), ("stateLead", mbt_compat::MbtJson::String("need")), ("stateRest", mbt_compat::MbtJson::String(a.1)), ("agents", if k == 0 { mbt_compat::MbtJson::Array([claude, sub]) } else { mbt_compat::MbtJson::Array([claude]) }), ("people", mbt_compat::MbtJson::Array([if k == 3 { uma } else { zuo }])), ("creator", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(if k == 3 { "uma@example.com" } else { "zuo@example.com" })), ("via", mbt_compat::MbtJson::String("cloud"))])))])
+    let more : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("state", mbt_compat::MbtJson::String("block")), ("stage", mbt_compat::MbtJson::String("wait")), ("tone", mbt_compat::MbtJson::String("wait")), ("stateText", mbt_compat::MbtJson::String("要你帮忙：" + a.1)), ("stateLead", mbt_compat::MbtJson::String("need")), ("stateRest", mbt_compat::MbtJson::String(a.1)), ("agents", if k == 0 { mbt_compat::MbtJson::Array([claude, sub]) } else { mbt_compat::MbtJson::Array([claude]) }), ("people", mbt_compat::MbtJson::Array([if k == 3 { uma } else { zuo }])), ("creator", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(if k == 3 { "uma@example.com" } else { "zuo@example.com" })), ("via", mbt_compat::MbtJson::String("cloud"))])))])
     if k == 3 {
       more.set("stationName", mbt_compat::MbtJson::String("Office-Host-2"))
       more.set("stationIcon", mbt_compat::MbtJson::String(""))
@@ -402,7 +403,7 @@ pub fn fixture_board_call(f : Fixture, name : String, params : mbt_compat::MbtJs
 /// read), what went wrong for them, then what is unread (给设置页加一个深色模式开关).
 pub fn board_marks() -> mbt_compat::MbtJson {
   let item = fn(kind : String, session : String, title : String, text : String, what : String, station : String, at : Double) {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(if station == "ws1/st1" { "Willow" } else { "Maple" })), ("session", mbt_compat::MbtJson::String("s-" + session)), ("thread", mbt_compat::MbtJson::Number(mbt_compat::utf16_len(session).to_double(), Option::None)), ("title", mbt_compat::MbtJson::String(title)), ("text", mbt_compat::MbtJson::String(text)), ("what", mbt_compat::MbtJson::String(what)), ("at", mbt_compat::MbtJson::Number(at, Option::None))])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(if station == "ws1/st1" { "Willow" } else { "Maple" })), ("session", mbt_compat::MbtJson::String("s-" + session)), ("thread", mbt_compat::MbtJson::Number(mbt_compat::utf16_len(session).to_double(), Option::None)), ("title", mbt_compat::MbtJson::String(title)), ("text", mbt_compat::MbtJson::String(text)), ("what", mbt_compat::MbtJson::String(what)), ("at", mbt_compat::MbtJson::Number(at, Option::None))])
     m
   }
   let c1 = item("wait", "c1", "整理发布清单", "等 林 决定 · 要不要把旧的截图也一起换掉？", "要不要把旧的截图也一起换掉？", "ws1/st1", 6.0)

@@ -8,11 +8,13 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -37,7 +39,7 @@ fn exp_at(mode : String, w : Double, h : Double, platform? : Int) -> (ui::Tester
 ///|
 /// The switches of 实验性功能 turned on (`on`) or off as the core is asked, at rest.
 fn exp_set(t : ui::Tester, src : sfbase::Source, ids : Array[String], on : Bool) -> Unit {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for id in ids {
     m.set(id, if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null })
   }
@@ -75,7 +77,7 @@ fn exp_top(t : ui::Tester, w : String) -> Double {
 test "设置: 实验性功能 the device's last row, under 本机缓存 and over 关于, 已开 N 项 as some are on, on a small screen's page and a large one's sidebar" {
   for large in [false, true] {
     let (t, src) = if large {
-      let held : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+      let held : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
       let t = wide_tester([], mode="settings", h=1200.0, before=fn(s) { held.v = Some(s) })
       t.key(ui::key_of_char(','), mods=ui::mod_cmd)
       t.run_for(ui::move_most_ms)
@@ -414,7 +416,7 @@ test "实验性功能 agyFileInput: non-manager workspace row is read-only disab
     if name == "workspace" {
       match snap.value {
         Some(mbt_compat::MbtJson::Object(m)) => {
-          let next : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let next : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           { let __mbt_mit_399 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_399.next)() { Some((k, v)) => {
             next.set(k, v)
           }, None => break } } }

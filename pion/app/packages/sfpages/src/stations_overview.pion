@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -30,7 +31,7 @@ pub fn stations_overview_summary(stations : Array[mbt_compat::MbtJson], rigs : A
     return ""
   }
   let mut online = 0
-  let known : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let known : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for st in stations {
     if settings::flag(Some(st), "online") {
       online += 1

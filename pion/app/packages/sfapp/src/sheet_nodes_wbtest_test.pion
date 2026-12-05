@@ -120,7 +120,7 @@ test "小屏: a sheet whose body is nodes, its top dragged down a little: back w
 test "小屏: a sheet whose body is nodes: drawn by the window's tree, read out a dialog by its title; what its body is given closes it, its gone not told" {
   let t = phone_tester()
   let gone = mbt_compat::ref_new(0)
-  let close_it : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let close_it : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   sf::panel_nodes("节点面板", from=.Unanchored, gone=fn() { gone.v += 1 }, fn(v, close) {
     close_it.v = close
     ink_node(v, 40.0, 36.0, body_ink)
@@ -408,7 +408,7 @@ test "小屏: a sheet whose body is nodes let go short of its line: closed flick
 ///|
 test "小屏: a panel of nodes a panel of nodes closes for is a page of the same sheet: it slides in as the first slides off, the sheet going to its height; back slides the first back, made once and kept" {
   let t = phone_tester()
-  let made : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let made : signals::Ref[Int] = mbt_compat::ref_new(0)
   sf::panel_nodes("第一页", from=.Unanchored, fn(v, close) {
     made.v += 1
     ink_node(v, 40.0, 36.0, body_ink)

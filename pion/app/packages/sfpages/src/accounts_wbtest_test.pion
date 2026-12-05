@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -2349,8 +2350,8 @@ test "批量管理 set_max_sessions_many validation, skip, partial failure, stil
   // 2. Batch set_max_sessions_many via ⋯ menu: invalid input sends 0 RPCs; valid input skips unsupported API key row;
   //    blank sends null; partial failure keeps failed selection; still_here=false suppresses toast.
   let asked : Array[(String, mbt_compat::MbtJson)] = []
-  let fail_id : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let hold_cb : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let fail_id : signals::Ref[String] = mbt_compat::ref_new("")
+  let hold_cb : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let win_w : signals::Signal[Double] = signals::signal(1100.0, same=fn(a, b) { a == b })
   let t = setting_tester(.ProfilesManage(""), 1100.0, platform=0, h=800.0, width=fn() { win_w.get() }, over=fn(base) {
     let s = with_share_auto(base)
@@ -2729,7 +2730,7 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
   }
   let chip_box_for = fn(t : ui::Tester, text_label : String) -> Array[ui::Laid] {
     let boxes = t.boxes_held()
-    let by_idx : mbt_compat::OrderedMap[Int, ui::Laid] = mbt_compat::ordered_map_new()
+    let by_idx : collections::OrderedMap[Int, ui::Laid] = mbt_compat::ordered_map_new()
     for b in boxes {
       by_idx.set(b.index, b)
     }
@@ -4322,7 +4323,7 @@ fn __mbt_local_signing_in_page_made_over_16(__mbt_cap_16_fields : Array[(String,
         for f in __mbt_cap_16_fields {
           copy.set(f.0, f.1)
         }
-        let login : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("profile", mbt_compat::MbtJson::String("cc"))])
+        let login : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("profile", mbt_compat::MbtJson::String("cc"))])
         for f in __mbt_cap_16_job {
           login.set(f.0, f.1)
         }

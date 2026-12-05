@@ -194,7 +194,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       sfbase::show_chosen()
     }
     // (what the list under it finds, for the field's ↑ ↓ and Enter: told once the list is made, read as a key is pressed)
-    let found : mbt_compat::Ref[() -> Array[sfpages::SettingsRow]] = mbt_compat::ref_new(fn() { [] })
+    let found : signals::Ref[() -> Array[sfpages::SettingsRow]] = mbt_compat::ref_new(fn() { [] })
     // Without the back row, keep the field below the sidebar's upper corners.
     q.box(fn(k) {
       sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band } else { settings_search_band }) }, loc="src/sfdesk/settings_frame.mbt:200:7-200:137@stillfail")

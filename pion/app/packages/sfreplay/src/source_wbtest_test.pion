@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fcbe1176f6a8882c6f8e7cd838958bdb25c94bd3a8f27cc1e81c24ee46058846
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -69,9 +70,9 @@ test "a run from before the stations' rows: the app's rows, a station and a part
   ))
   r.keep_stations()
   r.attach()
-  let rows_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
-  let one_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a"))])
-  let part_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("part", mbt_compat::MbtJson::String("profiles"))])
+  let rows_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
+  let one_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a"))])
+  let part_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("part", mbt_compat::MbtJson::String("profiles"))])
   // (nothing yet: no value, none made)
   { let __mbt_aa_12 = (src.topic_read)("station", one_p).value is None; if !(__mbt_aa_12) { panic("assertion failed at source_wbtest.mbt:59: expected true") } }
   (src.topic_read)("stations", rows_p) |> ignore
@@ -114,9 +115,9 @@ test "a run from before the accounts' rows: the list's rows and one account read
   ))
   r.keep_stations()
   r.attach()
-  let all_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
-  let one_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/b")), ("id", mbt_compat::MbtJson::String("p2"))])
-  let key_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("key", mbt_compat::MbtJson::String("sub:claude:a@x"))])
+  let all_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w"))])
+  let one_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/b")), ("id", mbt_compat::MbtJson::String("p2"))])
+  let key_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("key", mbt_compat::MbtJson::String("sub:claude:a@x"))])
   // (nothing yet: no value, none made)
   { let __mbt_aa_32 = (src.topic_read)("profile", one_p).value is None; if !(__mbt_aa_32) { panic("assertion failed at source_wbtest.mbt:110: expected true") } }
   (src.topic_read)("profile", key_p) |> ignore
@@ -159,8 +160,8 @@ test "a run from before the connects' rows: one connect and its choice's session
   ))
   r.keep_stations()
   r.attach()
-  let all_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::False)])
-  let one_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("id", mbt_compat::MbtJson::String("c1"))])
+  let all_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::False)])
+  let one_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("station", mbt_compat::MbtJson::String("w/a")), ("id", mbt_compat::MbtJson::String("c1"))])
   // (nothing yet: no value, none made)
   { let __mbt_aa_54 = (src.topic_read)("connect", one_p).value is None; if !(__mbt_aa_54) { panic("assertion failed at source_wbtest.mbt:157: expected true") } }
   (src.topic_read)("connectCandidates", one_p) |> ignore

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -37,10 +38,10 @@ import "view"
 /// 更新日志 made once in node `v`, as wide as `width` says (narrow where none is given).
 pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   // (how many changes of each tab are asked, by its part ("" none chosen): the page's own, a page at first)
-  let limits : signals::Signal[mbt_compat::OrderedMap[String, Int]] = signals::signal(mbt_compat::ordered_map_new())
+  let limits : signals::Signal[collections::OrderedMap[String, Int]] = signals::signal(mbt_compat::ordered_map_new())
   let limit_of = fn(part : String) { mbt_compat::ordered_map_get_mapkey(limits.get(), part).unwrap_or(changelog_page) }
-  let asked_of = fn(part : String, limit : Int) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("limit", mbt_compat::MbtJson::Number(limit.to_double(), Option::None))])
+  let asked_of = fn(part : String, limit : Int) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("limit", mbt_compat::MbtJson::Number(limit.to_double(), Option::None))])
     if part != "" {
       p.set("part", mbt_compat::MbtJson::String(part))
     }
@@ -51,11 +52,11 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     let part = changelog_part.get()
     asked_of(part, limit_of(part))
   }
-  let read = fn(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { (core.topic)("changelog", p).get() }
+  let read = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) { (core.topic)("changelog", p).get() }
   let answered = fn(r : settings::Read) { r.value is Some(_) || r.error is Some(_) }
   // (what was last shown that the core had answered: shown while what is asked now has not come, as chats_shown keeps
   // a list's rows for a page more; let go of, no longer read, once it has)
-  let showing : signals::Signal[Option[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]]] = signals::signal(Option::None)
+  let showing : signals::Signal[Option[collections::OrderedMap[String, mbt_compat::MbtJson]]] = signals::signal(Option::None)
   let shown = fn() {
     let a = asked()
     if answered(read(a)) {
@@ -129,9 +130,9 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   // (each day by which it is, the core's (`day`: where the device is, whatever else it lists or the list leaves off),
   // each change by its version (a change the same change whatever is said of it); one made up by where it is. Worked
   // out once for each value: what each block of them is, and where on its day's card a change is)
-  let listed : signals::Computed[(Array[String], mbt_compat::OrderedMap[String, ListedPart])] = signals::computed(fn(_) {
+  let listed : signals::Computed[(Array[String], collections::OrderedMap[String, ListedPart])] = signals::computed(fn(_) {
     let keys = []
-    let parts : mbt_compat::OrderedMap[String, ListedPart] = mbt_compat::ordered_map_new()
+    let parts : collections::OrderedMap[String, ListedPart] = mbt_compat::ordered_map_new()
     for i, d in days() {
       let dk = day_key(d, i)
       keys.push("day/" + dk)
@@ -192,7 +193,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   v.grow(.Is(1.0), loc="src/sfpages/changelog_node.mbt:187:3-187:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/changelog_node.mbt:187:3-187:44@stillfail") |> ignore
   // (where each part's list was scrolled to, kept while the page is: each as it was left, as the old view's lists by
   // their keys were till the page left the stack)
-  let scrolls : mbt_compat::OrderedMap[String, view::Scroll] = mbt_compat::ordered_map_new()
+  let scrolls : collections::OrderedMap[String, view::Scroll] = mbt_compat::ordered_map_new()
   // (the part whose changes show as it is, the first where none is said: what its page and where it was scrolled to
   // are by; another chosen, its page once the core has answered it)
   v.pick(fn() { mbt_compat::arr_get(tab_parts.get(), shown_at.get()).unwrap_or("") }, fn(pv, part) {

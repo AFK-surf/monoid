@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "sfbase"
@@ -28,7 +29,7 @@ import "ui"
 /// where they say more than its workspace or station): the client's messages out, what a run's trace keeps.
 fn ahead_phone(ms : Double, said : Array[String]) -> ui::Tester {
   new_run()
-  let names : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let names : collections::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
   let heard = fn(h : String) {
     guard h.starts_with("out ") else { return }
     let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(h, start=4)) { Ok(__mbt_ok_148) => __mbt_ok_148, Err(_) => return }

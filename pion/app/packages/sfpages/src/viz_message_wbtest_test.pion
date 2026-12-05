@@ -13,6 +13,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 ///|
@@ -158,7 +159,7 @@ test "a chart the core will not make shows as its code" {
 /// A .mbui widget placed in a message (message_viz_node, as nodes), 360 wide on a phone, its file read through `held`:
 /// answered as the test says, at once where `at_once` gives what it reads (then the widget there as it is made). What it
 /// cannot read drawn as a line naming the file.
-fn viz_node_tester(held : mbt_compat::Ref[Option[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit]], at_once? : Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> ui::Tester {
+fn viz_node_tester(held : signals::Ref[Option[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit]], at_once? : Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> ui::Tester {
   sfbase::reset()
   reset()
   settings::reset()
@@ -206,7 +207,7 @@ fn viz_node_tester(held : mbt_compat::Ref[Option[(Result[(mbt_compat::MbtJson, B
 ///|
 test "a .mbui widget placed in a message, made as nodes: its breathing place stays, fading where it stood, as the widget or its file's card comes in its place, never gone in the frame the file comes; read already as it is made, the widget there at once" {
   for ok in [true, false] {
-    let held : mbt_compat::Ref[Option[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
     let t = viz_node_tester(held)
     t.run_for(ui::move_most_ms)
     let words = if ok { "小看板卡片" } else { "读不了：board.mbui" }
@@ -228,7 +229,7 @@ test "a .mbui widget placed in a message, made as nodes: its breathing place sta
     }
   }
   // read already as it is made: the widget in the first frame, nothing waited for
-  let held : mbt_compat::Ref[Option[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[(Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let t = viz_node_tester(held, at_once=Ok((mbt_compat::MbtJson::Null, mbt_compat::utf8_encode(viz_node_widget))))
   t.draw()
   { let __mbt_aa_38 = signin_seen(t, "小看板卡片"); let __mbt_aa_39 : String = "read as it is made, the widget not there whole at once"; if !(__mbt_aa_38 == Some(1.0)) { panic("assert_eq failed at viz_message_wbtest.mbt:242" + ": " + __mbt_aa_39) } }

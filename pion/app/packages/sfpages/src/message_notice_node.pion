@@ -378,7 +378,7 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// made again while that lasts says 已复制 till its end.
 fn notice_copy_node(v : view::View, m : () -> sfbase::Message, ink : () -> ui::Color, copied : sf::LiveMap[String, Double]) -> Unit {
   let said = signals::signal(false, same=fn(a, b) { a == b })
-  let off : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let off : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let said_from = fn(at : Double) {
     (off.v)()
     if v.cause_at() < at + sf::copied_ms {

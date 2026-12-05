@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -235,7 +236,7 @@ test "the mark of an agent's work: at work's spokes before it while something ru
     })
     t.draw()
     t.run_for(ui::move_most_ms)
-    let seen : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+    let seen : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
     let mut ms = 0.0
     while ms < 8.0 * sf::spoke_step_ms {
       t.run_for(view::resident_step_ms)

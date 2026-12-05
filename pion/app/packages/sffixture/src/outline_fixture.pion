@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 
@@ -215,7 +216,7 @@ fn outline_asked(params : mbt_compat::MbtJson) -> Option[(String, Double)] {
 fn outline_item_of(m : mbt_compat::MbtJson, found : Option[String]) -> mbt_compat::MbtJson {
   let v = Some(m)
   let kind = settings::text(v, "authorKind")
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(settings::number(v, "seq"), Option::None)), ("mine", (if settings::flag(v, "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("author", mbt_compat::MbtJson::String(settings::text(v, "author"))), ("by", settings::field(v, "by").unwrap_or(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))), ("clock", mbt_compat::MbtJson::String(outline_clock(settings::text(mbt_compat::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(settings::number(v, "seq"), Option::None)), ("mine", (if settings::flag(v, "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("author", mbt_compat::MbtJson::String(settings::text(v, "author"))), ("by", settings::field(v, "by").unwrap_or(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))), ("clock", mbt_compat::MbtJson::String(outline_clock(settings::text(mbt_compat::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))])
   match found {
     Some(snippet) => {
       o.set("agent", (if (kind == "agent") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
@@ -249,7 +250,7 @@ fn outline_people(f : Fixture) -> Array[(Int, mbt_compat::MbtJson)] {
 ///|
 /// The fixture's `chatOutline` {station, thread}: the index of what people said, by the day (each its key, its
 /// heading, its messages' seqs, oldest first), how many, whether someone other than the viewer said one.
-pub fn fixture_outline(f : Fixture, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_outline(f : Fixture, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   match (match outline_asked(mbt_compat::MbtJson::Object(params)) { Some((_, __mbt_fpat_3)) if __mbt_fpat_3 == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
   let said = outline_people(f)
   let names = outline_days_of_mode(f)
