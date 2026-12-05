@@ -62,8 +62,11 @@ fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String) -> 
   let _ = owner.nudging.remove(key)
   match owner.active.get(key) {
     Some(run) => {
+      let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key,run.turn)
       host_runtime::cancel(run.stop)
+      // (asked again: its process ended now, not after STOP_GRACE_MS: own-process.ts `abort`)
+      if again { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
       // (a wait stopped lets its process go too: the actor's `stop_waiting`, its agent disposed)
@@ -206,7 +209,13 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
     told.push(base_codec::json_obj([("type",base_codec::json_str("jobRemoved")),("id",base_codec::json_str(id)),("session",k)]))
   }
   jobs.forget(ids)
-  events.changed(told)
+  // (as store.ts `clearEndedJobs` tells it: the session, each job gone and the workload, once any went)
+  if ids.length() > 0 {
+    let all = [base_codec::json_obj([("type",base_codec::json_str("session")),("key",k)])]
+    for t in told { all.push(t) }
+    all.push(base_codec::json_obj([("type",base_codec::json_str("workload"))]))
+    events.changed(all)
+  }
   Ok(ids)
 }
 
@@ -246,22 +255,37 @@ fn sees_ws_of(row_ws : base_codec::Json, ws : String, home : Bool) -> Bool {
   match row_ws { Str(w) => w == ws; Null => home; _ => false }
 }
 
-// The keys a person asks of (`keys`: those named, none for all) that they see among those cut off (hub.ts).
+// The keys a person asks of (`keys`: those named, none for all) that they see among those cut off (hub.ts), newest
+// active first.
 fn interrupted_asked(db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool, gone_too~ : Bool = false) -> Array[String] {
   let wanted : Array[String] = []
   let named = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
     Ok(j) => match prop(j,"keys") { Arr(items) => { for x in items { match x { Str(k) if k != "" => wanted.push(k); _ => () } }; true }; _ => false }
     Err(_) => false
   }
-  let out : Array[String] = []
+  let found : Array[(Int64,String)] = []
   for key in owner.interrupted.keys() {
     if named && !wanted.contains(key) { continue }
     match interrupted_row(db,key) {
-      Some(row) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { out.push(key) }
-      // (one that can no longer be taken up is let go, whoever asks: a dismissal counts it, hub.ts)
-      None => { let _ = owner.interrupted.remove(key); if gone_too { out.push(key) } }
+      Some(row) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { found.push((int_column(row,"last_active_at"),key)) }
+      // (one that can no longer be taken up is let go: by a resume whoever asks; a dismissal lets go and counts one of
+      // the asker's workspace or gone from here, hub.ts `dismissInterrupted`)
+      None => if !gone_too { let _ = owner.interrupted.remove(key) } else {
+        match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+          Ok(Some(row)) if !sees_ws_of(sql_db::row_val(row,"ws"),ws,home) => ()
+          Err(_) => ()
+          _ => found.push((0L,key))
+        }
+      }
     }
   }
+  // (newest active first, as hub.ts `resumeInterrupted` sorts them: insertion, they are few)
+  for i in 1..<found.length() {
+    let mut j = i
+    while j > 0 && found[j-1].0 < found[j].0 { let t = found[j-1]; found[j-1] = found[j]; found[j] = t; j = j - 1 }
+  }
+  let out : Array[String] = []
+  for f in found { out.push(f.1) }
   out
 }
 

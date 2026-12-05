@@ -70,10 +70,15 @@ fn add_to_chat(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEve
   if key == "" || !session_here(db,key) || !session_seen(db,ask.viewer,key) { return said(404,"unknown session " + key) }
   if surface != "chat" { return said(400,"no still.fail chat " + id.to_string()) }
   let tid = sql_db::int64_to_json(id)
-  let same = match db.first("SELECT (SELECT ws FROM sessions WHERE key = ts.session) IS (SELECT ws FROM sessions WHERE key = ?2) AS same FROM thread_sessions ts WHERE ts.thread = ?1 ORDER BY ts.rowid LIMIT 1",[tid,base_codec::json_str(key)]) {
-    Ok(Some(r)) => match sql_db::row_val(r,"same") { Num(n,_) => n != 0.0; _ => true }
-    Ok(None) => true
-    Err(e) => return said(500,e.message)
+  // (its first member's workspace, as `wsOf` takes it: a session of none, or gone, the home workspace's; no check on a
+  // station in no workspace)
+  let same = match home_workspace(w,owner.data) {
+    None => true
+    Some(home) => match db.first("SELECT COALESCE((SELECT ws FROM sessions WHERE key = ts.session), ?3) = COALESCE((SELECT ws FROM sessions WHERE key = ?2), ?3) AS same FROM thread_sessions ts WHERE ts.thread = ?1 ORDER BY ts.joined_at, ts.rowid LIMIT 1",[tid,base_codec::json_str(key),base_codec::json_str(home)]) {
+      Ok(Some(r)) => match sql_db::row_val(r,"same") { Num(n,_) => n != 0.0; _ => true }
+      Ok(None) => true
+      Err(e) => return said(500,e.message)
+    }
   }
   if !same { return said(400,"session " + key + " is in another workspace than the chat") }
   match join_chat(db,id,key,clock_now_ms(w)) {

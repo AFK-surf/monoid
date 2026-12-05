@@ -230,6 +230,9 @@ test("sessions a restart cut off are offered to be taken up again or let be, of 
     assert.deepEqual(new Set(overview.interrupted.items.map((i: any) => i.key)), new Set(keys));
     assert.equal((await askOn(conns.joined)("GET", "/overview")).json.interrupted, undefined, "another workspace's are none of theirs");
     assert.deepEqual((await askOn(conns.joined)("POST", "/sessions/dismiss-interrupted", {})).json, { ok: true, dismissed: 0 });
+    // (one that can no longer be taken up is still its workspace's: another's members neither let it go nor count it)
+    assert.equal((await ask("POST", `/sessions/${keys[0]}/archive`)).status, 200);
+    assert.deepEqual((await askOn(conns.joined)("POST", "/sessions/dismiss-interrupted", { keys: [keys[0]] })).json, { ok: true, dismissed: 0 });
     assert.deepEqual((await ask("POST", "/sessions/dismiss-interrupted", { keys: [keys[0]] })).json, { ok: true, dismissed: 1 });
     assert.deepEqual((await ask("POST", "/sessions/resume-interrupted", {})).json, { ok: true, resumed: 1 });
     await given("taken up again", () => one<{ kind: string; ended_at: number | null }>("SELECT kind, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1", keys[1]!)?.kind === "resume", station.err);
