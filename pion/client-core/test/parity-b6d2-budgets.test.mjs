@@ -1472,6 +1472,34 @@ test("one more archived chat counts only its station while the archive shows ten
   } finally { sql.close(); }
 });
 
+test("archive reads a newer read-only account without chat_station_archive", async () => {
+  const label = "archive-forward";
+  const { sql } = await listFixture(label, ["maple"], 0, 10);
+  try {
+    sql.run("INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) VALUES (?, 1, 'kept', 1, 1, ?, '{}')", [station, now]);
+    sql.exec("DROP INDEX chat_station_archive; PRAGMA user_version = 1000");
+  } finally { sql.close(); }
+
+  const future = nodeSql(path.join(dir, label + ".sqlite"));
+  try {
+    future.exec("PRAGMA query_only = ON");
+    assert.deepEqual(future.all("SELECT name FROM sqlite_master WHERE name IN ('chat_archive', 'chat_archived_at', 'chat_station_archive') ORDER BY name"),
+      [["chat_archive"], ["chat_archived_at"]]);
+    const opened = await pion.call(future, "budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+    assert.equal(opened.count.writes, 0);
+    const frame = await pion.call(future, "core.wire", { msg: { id: 30, subscribe: { topic: "archive", scope: workspace, limit: 10 } } });
+    assert.equal(frame.count.writes, 0);
+    assert.equal(frame.ok.value?.total, 1, JSON.stringify(frame.ok));
+    assert.deepEqual(listItems(frame.ok.value).map(r => r.id), ["kept"]);
+  } finally { future.close(); }
+});
+
+function assertArchiveSeek(sql, query, args) {
+  const plan = sql.all("EXPLAIN QUERY PLAN " + query, args).map(r => r[3]).join("\n");
+  assert.match(plan, /\bchat_station_archive\b.*\(station=\?/);
+  assert.doesNotMatch(plan, /TEMP B-TREE/i);
+}
+
 test("an archive window walks chat_station_archive for ten of 1000 and 2000 equally dated chats", async () => {
   for (const size of [1000, 2000]) {
     const { sql } = await listFixture("archive-tie-" + size, ["maple"], 0, 10);
@@ -1484,9 +1512,9 @@ test("an archive window walks chat_station_archive for ten of 1000 and 2000 equa
       const host = { ...sql, all(q, args) {
         const rows = sql.all(q, args);
         if (/^SELECT id, thread, archived_at/.test(q)) {
-          const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => r[3]).join("\n");
-          assert.match(plan, /\bchat_station_archive\b.*\(station=\?/);
-          assert.doesNotMatch(plan, /TEMP B-TREE/i);
+          assertArchiveSeek(sql, q, args);
+          sql.exec("ANALYZE");
+          assertArchiveSeek(sql, q, args);
           windows.push(rows.map(r => r[1]));
         }
         return rows;
@@ -1536,6 +1564,9 @@ db.execute(query, args).fetchall()
 print(steps)
 `, path.join(dir, label + ".sqlite")], { input: JSON.stringify(windows[0]), encoding: "utf8" });
       steps.push(Number(count));
+      assertArchiveSeek(sql, ...windows[0]);
+      sql.exec("ANALYZE");
+      assertArchiveSeek(sql, ...windows[0]);
     } finally { sql.close(); }
   }
   if (process.env.CORE_PERF_PRINT) console.log({ archiveWindowSteps: steps });

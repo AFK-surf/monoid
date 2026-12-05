@@ -899,7 +899,7 @@ pub fn project_archive(
     let sql_q = "SELECT id, thread, archived_at, session, title, " +
     "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
     "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END " +
-    "FROM chat INDEXED BY chat_station_archive WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
+    "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
     let cap = if words.length() == 0 && limit > 0 { limit } else { -1 }
     match db.all(sql_q, params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
