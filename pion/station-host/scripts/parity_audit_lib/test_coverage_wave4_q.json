@@ -244,27 +244,27 @@
     },
     {
       "ts_file": "station/test/screen-pace.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen latency reports a median and omits foreign clock timestamps"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sizing waits for sustained traffic and preserves original quality"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sharpening waits for actual quality recovery and observes a cooldown"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen startup rate uses the actual selected path and honors the user's cap"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen loss uses sent packet deltas before and after a change of path"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Pacer/Sizer/Sharpener/FrameLatency/LoopStall congestion control, bitrate ramp/cut, and resolution downsize/upsize hysteresis"],
-      "notes": "Screen congestion control (screen-pace.ts) is not yet ported to Pion."
+      "missing_assertions": ["Node's exact LoopStall hints and full congestion ramp matrix"],
+      "notes": "Production tests cover acknowledgement pacing, fail-open deadlines, latency, delayed resize and sharpening. The real member wire checks loss reports on both direct and launcher mesh paths."
     },
     {
       "ts_file": "station/test/screen-service.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service quotes its binary and names the requesting Windows user"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"}],
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service quotes its binary and names the requesting Windows user"}, {"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service overview projects installation, capture state and member authority independently"}, {"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service verifies installation and distinguishes timeout from declined UAC"}],
       "bugs_fixed": [],
-      "missing_assertions": ["screen-service specific overview, install/uninstall, re-entry, PUT /screen-service manager role gate, and ASK_MS timeout"],
-      "notes": "Binary single-quote quoting and Windows user naming (screen_service_test) plus shared UAC elevation workflow and exit-4 cancellation (elevation_test) are covered; screen-service route/timeout specifics remain to be ported."
+      "missing_assertions": ["A native Windows installer process proceeding through UAC and being killed at ASK_MS"],
+      "notes": "The service's own tests exercise management and payload gates, concurrent requests, overview fields, exact install/uninstall commands, and installer outcome mapping."
     },
     {
       "ts_file": "station/test/screens.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}],
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/desktop_clipboard_test.pion", "test": "desktop clipboard preserves private marks and drops them for older clients"}, {"file": "pion/station-host/host_connects/src/desktop_clipboard_test.pion", "test": "only the desktop driver can get or set a clipboard"}, {"file": "pion/station-host/host_connects/src/desktop_mic_test.pion", "test": "only the desktop driver may feed the recording's active microphone epoch"}, {"file": "pion/station-host/host_connects/src/desktop_cursor_test.pion", "test": "the desktop sends the custom cursor image before the pointer that names it"}, {"file": "pion/station-host/host_connects/src/desktop_cursor_test.pion", "test": "desktop cursor frames ignore invalid coordinates and images"}, {"file": "pion/station-host/host_connects/src/desktop_viewport_test.pion", "test": "a native screen view crops and restores its original bounds"}, {"file": "pion/station-host/host_connects/src/desktop_viewport_test.pion", "test": "only a Helper-listed window can be selected by a viewer"}, {"file": "pion/station-host/host_connects/src/desktop_audio_test.pion", "test": "desktop audio waits for an acknowledged frame and honors mute"}, {"file": "pion/station-host/host_connects/src/desktop_audio_test.pion", "test": "desktop audio checks the offered codec and packet dimensions"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen latency reports a median and omits foreign clock timestamps"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sizing waits for sustained traffic and preserves original quality"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sharpening waits for actual quality recovery and observes a cooldown"}],
       "bugs_fixed": [],
-      "missing_assertions": ["GET /screens member fields/404/events, 90+ screen view streaming, ack pacing, exclusive control takeover, private clipboard marks, pointer lock, virtual gamepad, and mic epoch tests"],
-      "notes": "Desktop screen registry enumeration and CoreSimulator booted discovery/wire release are covered; full streaming/control/privacy/gamepad suite remains to be ported."
+      "missing_assertions": ["Unmapped Node screenshot, per-source event, and screen stream edge cases"],
+      "notes": "Real member tests exercise screen discovery, events, driver handoff, view isolation, X11 and Wayland input, QUIC H.264, browser gamepad and clipboard, and PCM/Opus and microphone sessions."
     },
     {
       "ts_file": "station/test/seen-devices.test.ts",
@@ -372,35 +372,35 @@
     },
     {
       "ts_file": "station/test/signin-outcome-outbox.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in denial closes immediately and its queued edit replays once"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in rolls back the changed request and closed card if the outbox insert fails"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "queued sign-in results preserve the previous station's card and later text-only edit"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "sign-in progress replays in order with only the card's public fields"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Sign-in denial handover write, pending vault decision open state, transactional rollback, credential-free progress replay, and reissued sign-in card migration"],
-      "notes": "Async CardOutcomeWorker sign-in outcome replay harness is not yet ported."
+      "missing_assertions": ["Reissued card rollback and cross-process takeover with a live previous writer"],
+      "notes": "The host tests verify immediate close, ordered credential-free replay, transactional rollback, and keeping the previous host's text and card changes. The live site sign-in test checks that the pending keep resolves on the original card."
     },
     {
       "ts_file": "station/test/signin-save-builder.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}],
       "bugs_fixed": [],
-      "missing_assertions": ["SigninSaveBuilder waiting for previous station even when index complete and retrying persisted decision after worker stop"],
-      "notes": "Async SigninSaveBuilder worker orchestration is not yet ported."
+      "missing_assertions": ["Previous process and interrupted builder assertions through the launcher"],
+      "notes": "The sessions actor starts after acquiring the run lock. It reuses the native bounded index builder and preserves a pending vault decision when its card transaction fails."
     },
     {
       "ts_file": "station/test/signin-save-index.test.ts",
       "status": "partial",
       "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}],
       "bugs_fixed": [],
-      "missing_assertions": ["SQLITE_READ authorizer forbidding base-table scan during installSigninSaveIndex, 5000-row UDF visited-row counter (<=3), and production installSigninSaveIndex/signinForSave store wrappers"],
-      "notes": "Real SQLite builders_core::signin_save_step resumable batches, bidirectional EXCEPT diff, recursive triggers OFF/ON, and production SIGNIN_SAVE_RESUME_SAME_STATUS_SQL EXPLAIN QUERY PLAN asserting exact `(session=? AND status=? AND rowid>?)` seek verified (killed by rowid+0 mutation)."
+      "missing_assertions": ["SQLite authorizer and 5000-row UDF step-counter instrumentation"],
+      "notes": "The under-test host installs the production triggers and uses its exact covering lookup. Real SQLite fixtures cover bounded resume, recursive triggers on/off, and the builder's rowid seek plan."
     },
     {
       "ts_file": "station/test/sim-chrome.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator drops the original upload if install or launch fails"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator logs retain the newest lines and include the requested sequence"}],
       "bugs_fixed": [],
-      "missing_assertions": ["iOS Simulator PDF /Rotate page sizing, digitizer display selection, case piece geometry, PNG rotation, and concurrent picture rendering"],
-      "notes": "iOS Simulator chrome rendering (sim-chrome.ts) is not yet ported to Pion."
+      "missing_assertions": ["Dedicated deterministic PDF rotation and concurrent asset render stress fixtures"],
+      "notes": "The native iOS 27 fixture compares Xcode assets, screen geometry and mask transparency with the Node path."
     },
     {
       "ts_file": "station/test/sim-debug.test.ts",

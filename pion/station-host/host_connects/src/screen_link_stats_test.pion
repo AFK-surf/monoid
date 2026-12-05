@@ -1,0 +1,25 @@
+import "base_codec"
+
+fn screen_path_sample(id : String, ip : String, relay : String, rtt : Int, sent : Int, lost : Int, selected : Bool) -> base_codec::Json {
+  base_codec::json_obj([input_word("id",id),input_word("ip",ip),input_word("relay",relay),input_int("rttMs",rtt),
+    input_int("txPackets",sent),input_int("lostPackets",lost),("selected",base_codec::json_bool(selected))])
+}
+
+test "screen startup rate uses the actual selected path and honors the user's cap" {
+  let direct = screen_path_sample("local","127.0.0.1:1","",8,20,0,false)
+  let relay = screen_path_sample("relay","","https://relay.example.test",20,20,0,true)
+  debug_assert(screen_start_rate([],0) == 1500000.0,"no path starts at the ordinary rate")
+  debug_assert(screen_start_rate([direct],0) == 25000000.0,"direct LAN starts at the LAN rate")
+  debug_assert(screen_start_rate([direct,relay],0) == 4000000.0,"a selected relay wins over the direct candidate")
+  debug_assert(screen_start_rate([direct],2000000) == 2000000.0,"the user cap wins over the startup rate")
+}
+
+test "screen loss uses sent packet deltas before and after a change of path" {
+  let stats = ScreenLinkStats::new(None)
+  let row = fn(id : String, sent : Int, lost : Int) -> Array[base_codec::Json] { [screen_path_sample(id,"127.0.0.1:1","",8,sent,lost,true)] }
+  debug_assert(stats.loss_share(row("first",100,5),0.0).is_none(),"the first cumulative sample only sets a floor")
+  debug_assert(stats.loss_share(row("first",105,6),1000.0) == Some(0.0),"a handful of traffic is not reported as a loss spike")
+  debug_assert(stats.loss_share(row("first",200,10),2000.0) == Some(5.0),"loss is the total packet delta over the window")
+  debug_assert(stats.loss_share(row("other",800,100),3000.0) == Some(5.0),"counters from two paths are not subtracted")
+  debug_assert(stats.loss_share(row("other",900,101),62001.0) == Some(1.0),"samples age out of the one-minute window")
+}

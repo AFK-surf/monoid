@@ -4,6 +4,18 @@ import "mesh_door"
 import "mesh_wire"
 import "station_common"
 
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); Closing }
+
+struct MemberCall {
+  conn : Int64
+  step : MemberStep
+}
+
+fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
+  let id = self.issue(call)
+  self.members.calls.set(id,MemberCall::{conn:conn,step:step})
+}
+
 fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kind : String, body : String, zstd : Bool = false) -> Unit {
   // (the plane's own answer to a keyed write: member_once.pion)
   let key = stream_key(door.conn, sid)
@@ -64,6 +76,7 @@ fn clock_now_ms_host() -> Int64 { host_shim::wall_ms() }
 
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
 fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
+  if let Some(authority) = self.members.authority { authority.notify() }
   self.hub_recheck(secs)
   self.rescue_trust_changed(clock_monotonic_us() / 1000L)
   for conn in self.members.doors.keys() {
@@ -76,6 +89,10 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
   }
   self.peer_duplex_check(secs)
   self.peer_exchanges_check(secs)
+}
+
+pub fn PlaneInbox::watch_member_authority(self : PlaneInbox, to : RosterLatch) -> Bool {
+  self.input.send(WatchMemberAuthority(to))
 }
 
 pub fn MemberAsk::read_more(self : MemberAsk) -> Bool {

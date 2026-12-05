@@ -181,9 +181,16 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
     size_t at = sizeof argc;
     while (at < size && raw[at] != '\0') at++;
     while (at < size && raw[at] == '\0') at++;
+    size_t argv_at = at;
     for (int i = 0; i < argc && at < size; i++) {
         while (at < size && raw[at] != '\0') at++;
         at++;
+    }
+    if (what == 2) {
+        if (at > size || at - argv_at > (size_t)cap) { free(raw); return -1; }
+        memcpy(buf, raw + argv_at, at - argv_at);
+        free(raw);
+        return (int)(at - argv_at);
     }
     /* (the environment after argv, past any padding) */
     while (at < size && raw[at] == '\0') at++;
@@ -221,3 +228,25 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
 #endif
 }
 #endif
+
+/* Verify exactly one argument without handing argv (which can contain credentials) to the caller. */
+int host_proc_has_arg(int pid, const char *wanted) {
+#ifdef __APPLE__
+    if (!wanted || !*wanted) return 0;
+    char *args = malloc(65536);
+    if (!args) return 0;
+    int n = host_proc_said(pid, 2, args, 65536);
+    int found = 0;
+    if (n > 0 && args[n - 1] == '\0') {
+        for (int i = 0; i < n; i += (int)strlen(args + i) + 1) {
+            if (strcmp(args + i, wanted) == 0) { found = 1; break; }
+        }
+    }
+    free(args);
+    return found;
+#else
+    (void)pid;
+    (void)wanted;
+    return 0;
+#endif
+}

@@ -61,7 +61,7 @@ fn VaultDoor::lasts_of(self : VaultDoor, ws : String, vault : String, item : Str
   out
 }
 
-pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[UseAsked, String] {
+pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, browser : () -> Bool = fn() -> Bool { false }) -> Result[UseAsked, String] {
   let wanted = field(args, "item").trim()
   let reason = field(args, "reason").trim()
   if wanted == "" { return Err("item is required: its id or name from secret_list") }
@@ -82,7 +82,7 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
   let modes = arr(found, "modes")
   let mode = match field(args, "mode") { "" => if modes.length() > 0 { modes[0] } else { "" }; m => m }
   if !modes.contains(mode) { return Err("「" + name + "」 is given only by " + modes.join(", ") + ".") }
-  if mode == "browser" { return Err("This station has no browser for a sign-in to go into.") }
+  if mode == "browser" && !browser() { return Err("This station has no browser for a sign-in to go into.") }
   let hosts : Array[String] = []
   for h in arr(args, "hosts") { hosts.push(jscase::lower(h.trim())) }
   let now = clock_now_ms(w)

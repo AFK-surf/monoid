@@ -133,3 +133,9 @@ test "a member's stream coming back is told its viewer's overview as it is now; 
   debug_assert(!gone_on && lost.contains("event: missed"), "from where the log no longer goes: told it missed something")
   db.close()
 }
+
+test "an overview follows the connection's admitted role when the same device reconnects" {
+  let member = viewer_of("w1",true,"member")
+  let watcher = host_mesh::Viewer::{..member,role:"viewer"}
+  debug_assert(overview_key(member,"en") != overview_key(watcher,"en"),"overview request privileges follow the connection")
+}

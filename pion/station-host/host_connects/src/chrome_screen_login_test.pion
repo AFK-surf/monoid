@@ -1,0 +1,33 @@
+import "base_codec"
+
+test "browser fill repeats the real page's origin check after matching the focused field" {
+  let login = ChromeScreenLogin::new()
+  login.listening = true
+  login.report("password",false)
+  let mut url = "https://site.example.test/login"
+  let scripts : Array[String] = []
+  let cdp = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    match method {
+      "Page.getFrameTree" => Ok(base_codec::json_obj([("frameTree",base_codec::json_obj([("frame",base_codec::json_obj([input_word("id","frame"),input_word("url",url)]))]))]))
+      "Page.createIsolatedWorld" => Ok(base_codec::json_obj([input_int("executionContextId",1)]))
+      "Runtime.evaluate" => { scripts.push(tab_string(base_codec::json_obj(params),"expression")); Ok(base_codec::json_obj([])) }
+      _ => Err("unexpected command")
+    }
+  }
+  let port = chrome_screen_login(login,cdp)
+  debug_assert((port.take)().contains("\"host\":\"site.example.test\""),"the host is read from Chromium's real main frame")
+  let fill = base_codec::json_obj([input_word("host","site.example.test"),input_word("password","fixture")])
+  url = "https://other.example.test/login"
+  (port.fill)(fill,fn() { true })
+  url = "https://site.example.test/login"
+  (port.fill)(fill,fn() { false })
+  debug_assert(scripts.length() == 0,"navigation or loss of control before the fill prevents all script injection")
+  (port.fill)(fill,fn() { true })
+  debug_assert(scripts.length() == 1 && scripts[0].contains("location.origin !== expectedOrigin") && scripts[0].contains("https://site.example.test"),"only the authorized isolated page is filled")
+}
+
+test "browser fill rejects nontext and lets an empty text field be filled" {
+  debug_assert(chrome_login_fill_words(base_codec::json_obj([input_word("host","example.test"),input_int("username",2)])).is_none(),"the client cannot pass a nontext credential")
+  debug_assert(chrome_login_fill_words(base_codec::json_obj([input_word("host","example.test"),input_word("username","")])).is_some(),"clearing the field is a permitted explicit fill")
+  debug_assert(chrome_login_fill_words(base_codec::json_obj([input_word("host","example.test")])).is_none(),"a fill must name at least one field")
+}

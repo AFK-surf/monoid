@@ -27,8 +27,15 @@ struct DesktopVideoOptions {
   height : Int
   fps : Int
   bitrate : Int
+  quality : String
   gamut : Bool
   chroma : Bool
+  audio : Bool
+  opus : Bool
+  private_clip : Bool
+  binary_cursor : Bool
+  custom_cursor : Bool
+  gamepad_mouse : Bool
 }
 
 fn desktop_side(doc : base_codec::Json, key : String, otherwise : Int) -> Int {
@@ -46,10 +53,33 @@ fn desktop_video_options(doc : base_codec::Json) -> DesktopVideoOptions {
   let peek = station_common::json_bool_field(doc,"peek").unwrap_or(false)
   let fps = station_common::json_int_field(doc,"fps").unwrap_or(0)
   let rate = station_common::json_int_field(doc,"bitrate").unwrap_or(0)
+  let quality = tab_string(doc,"quality")
   DesktopVideoOptions::{codecs,peek,width:desktop_side(doc,"maxWidth",1920),height:desktop_side(doc,"maxHeight",1080),
-    fps:if !peek && [15,30,60,90,120].contains(fps) { fps } else { 0 },bitrate:if !peek && rate >= 1000000 && rate <= 100000000 { rate } else { 0 },
+    fps:if !peek && [15,30,60,90,120].contains(fps) { fps } else { 0 },bitrate:if !peek && rate >= 1000000 && rate <= 100000000 { rate } else { 0 },quality,
     gamut:station_common::json_str_field(doc,"gamut") == Some("p3"),chroma:!peek && station_common::json_bool_field(doc,"chroma444").unwrap_or(false),
+    audio:!peek && station_common::json_bool_field(doc,"audio").unwrap_or(false),opus:station_common::json_bool_field(doc,"opus").unwrap_or(false),
+    private_clip:station_common::json_bool_field(doc,"privateClip").unwrap_or(false),
+    binary_cursor:station_common::json_bool_field(doc,"binaryCursor").unwrap_or(false),
+    custom_cursor:station_common::json_bool_field(doc,"customCursor").unwrap_or(false),
+    gamepad_mouse:!peek && station_common::json_bool_field(doc,"gamepadMouse").unwrap_or(false),
   }
+}
+
+fn screen_video_pace(pace : ScreenPacer, config : String, options : DesktopVideoOptions) -> Unit {
+  let doc = match base_codec::json_parse(config) { Ok(doc) => doc; Err(_) => return }
+  let width = station_common::json_int_field(doc,"width").unwrap_or(0)
+  let height = station_common::json_int_field(doc,"height").unwrap_or(0)
+  let pixels = width.to_double()*height.to_double()
+  let own = pace_max(1000000.0,pixels*3.0)
+  let cap = if tab_string(doc,"codec") == "jpeg" { 4000000.0 }
+  else if options.peek { own }
+  else if options.bitrate > 0 { options.bitrate.to_double() }
+  else {
+    let per_pixel = match options.quality { "smooth" => 6.0; "qhd" | "uhd" | "original" => 20.0; _ => 16.0 }
+    let scale = if options.fps > 60 { pace_min(1.6,1.0+(options.fps-60).to_double()/120.0) } else { 1.0 }
+    pace_max(own,pace_min(100000000.0,pixels*per_pixel*scale))
+  }
+  pace.configure(width,height,cap)
 }
 
 let NO_DESKTOP_CODEC : String = "the desktop and viewer have no common codec"
