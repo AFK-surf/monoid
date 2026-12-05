@@ -8,14 +8,6 @@ import "station_drivers"
 import "station_sessions"
 import "station_store"
 
-struct PendingInput {
-  table : String
-  thread : base_codec::Json
-  n : base_codec::Json
-  choices : Array[Map[String,base_codec::Json]]
-  newest : String
-}
-
 struct Running {
   mut progress_post : Bool
   mut pending : Option[PendingInput]
@@ -53,6 +45,7 @@ struct TurnOwner {
   assets : String
   site_instructions : String
   failed_input : Map[String,String]
+  notices : InboxNotices
   quota_generation : Map[String,String]
   warm : Map[String,WarmRunner]
   // The runners left running (by the process before, or let go here), by id: when each is ended unless its session went
@@ -130,84 +123,6 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   match comma_bridge {
     Some(cb) if data != "" => comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
     _ => ()
-  }
-  Ok(())
-}
-
-fn acknowledge(w : World, db : sql_db::Db, key : String, run : Running) -> Result[Unit,sql_db::SqlError] {
-  let pending = match run.pending { Some(p) => p; None => return Ok(()) }
-  let now = sql_db::int64_to_json(clock_now_ms(w))
-  let k = base_codec::json_str(key)
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let _ = t.run("UPDATE "+pending.table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,pending.thread,pending.n])?
-    for choice in pending.choices {
-      let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
-    }
-    Ok(())
-  })?
-  run.pending = None
-  Ok(())
-}
-
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
-  let rows = match db.all("WITH pending AS (SELECT session,thread,n,0 letter FROM deliveries WHERE delivered_at IS NULL UNION ALL SELECT session,thread,n,1 letter FROM letter_deliveries WHERE delivered_at IS NULL) SELECT s.*,p.letter,p.thread,p.n,t.channel,t.thread_ts,CASE p.letter WHEN 1 THEN l.text ELSE m.text END incoming FROM pending p JOIN sessions s ON s.key=p.session AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LEFT JOIN entries m ON p.letter=0 AND m.thread=p.thread AND m.n=p.n LEFT JOIN letters l ON p.letter=1 AND l.thread=p.thread AND l.n=p.n ORDER BY COALESCE(l.at,m.at),p.n",[]) {
-    Ok(xs) => xs
-    Err(err) => return Err(err.message)
-  }
-  let latest : Map[String,String] = Map::new()
-  for row in rows {
-    let identity = [sql_db::row_val(row,"letter"),sql_db::row_val(row,"thread"),sql_db::row_val(row,"n")]
-    latest.set(text_column(row,"key"),base_codec::json_stringify(base_codec::json_arr(identity)))
-  }
-  for row in rows {
-    let key = text_column(row,"key")
-    if owner.rooms.held(key) { continue }
-    let newest = latest[key]
-    if owner.failed_input.get(key) == Some(newest) { continue }
-    let running = owner.active.get(key)
-    match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
-    let rt = text_column(row,"runtime")
-    if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    if running.is_none() && owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) { continue }
-    let text = text_column(row,"incoming")
-    let address = text_column(row,"channel") + "/" + text_column(row,"thread_ts")
-    let message = "<message thread=\"" + address + "\">\n" + text + "\n</message>"
-    let (prefix,told) = choices(db,base_codec::json_str(key))?
-    let prompt = user_line(prefix+message)
-    let turn = new_id(w)
-    if turn == "" { return Err("cannot allocate turn id") }
-    let keyarg = base_codec::json_str(key)
-    let thread = sql_db::row_val(row,"thread")
-    let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",thread)])
-    e.app.gen().counters.now = clock_now_ms(w).to_double()
-    let id = base_codec::json_str(turn)
-    if running.is_none() {
-      let _ = owner.nudging.remove(key)
-      cancel_waiting(owner,key)
-      e.store("startTurnFor",[id,keyarg,base_codec::json_str("message"),by])?
-    }
-    let table = match sql_db::row_val(row,"letter") { Num(n,_) if n == 1.0 => "letter_deliveries"; _ => "deliveries" }
-    let pending = PendingInput::{table:table,thread:thread,n:sql_db::row_val(row,"n"),choices:told,newest:newest}
-    match running {
-      Some(r) => {
-        cancel_waiting(owner,key)
-        if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
-      }
-      None => match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
-        Err(err) => { owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener)? }
-        Ok(_) => {
-          let tid_live = match thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          let trig_ts : Option[String] = match db.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [thread, sql_db::row_val(row, "n")]) {
-            Ok(Some(tr)) => optional(text_column(tr, "ts"))
-            _ => None
-          }
-          owner.active[key].pending = Some(pending)
-          owner.active[key].thread_id = tid_live
-          owner.active[key].trigger_ts = trig_ts.unwrap_or("")
-          group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, tid_live, "working", trigger_ts=trig_ts)
-        }
-      }
-    }
   }
   Ok(())
 }

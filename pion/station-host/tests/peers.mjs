@@ -63,6 +63,8 @@ done
 url=$(printf '%s' "$cfg" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\n' "$line" >> .fixture-prompts.jsonl
+  case "$line" in *'Hold this turn'*) cat .hold-notices >/dev/null ;; esac
   printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   curl -sS --max-time 8 "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"verified by the child"}}}' >/dev/null
   printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
@@ -79,6 +81,8 @@ done
       socket.close();
       await once(socket, "close");
       await writeFile(join(dir, "BUILD"), build);
+      await mkdir(join(dir, "agent"), { recursive: true });
+      await writeFile(join(dir, "agent/PROJECTS.jsonl"), '{"name":"Fixture Project","updatedAt":1}\n');
       await mkdir(join(dir, "homes/local"), { recursive: true });
       await writeFile(join(dir, "homes/local/.credentials.json"), "{}");
       const profiles = [{ id: "local", runtime: "claude", home: "homes/local" }];
@@ -256,6 +260,17 @@ done
     assert.match(list, /CHAT\/[^ ]+ "Remote contract chat" \[unclassified\]/);
     assert.doesNotMatch(list, /Private other workspace/);
     assert.match(await call("search", { station: "beta", query: "Remote contract chat", kinds: ["chat"] }), /Remote contract chat/);
+    const allSearch = await call("search", { query: "Peer", kinds: ["chat", "message"] });
+    assert.match(allSearch, /## alpha \(this station\)[\s\S]*Peer test/);
+    assert.match(allSearch, /## beta[\s\S]*Peer message marker/);
+    for (const station of ["SeLf", "AlPhA", alpha.id.toUpperCase()]) {
+      const ownSearch = await call("search", { station, query: "Peer", kinds: ["chat", "message"] });
+      assert.match(ownSearch, /## alpha \(this station\)[\s\S]*Peer test/);
+      assert.doesNotMatch(ownSearch, /## beta|Peer message marker/);
+    }
+    await call("chat_create", { station: "AlPhA", key: "own-alias", for: "person", title: "Own station alias", text: "Use this station." });
+    assert.equal(row(alpha, "SELECT count(*) n FROM sessions WHERE title='Own station alias'").n, 1);
+    assert.equal(row(beta, "SELECT count(*) n FROM sessions WHERE title='Own station alias'").n, 0);
     assert.match(await call("search", { station: "beta", query: "Peer Search Marker" }), /reference\.txt/);
     assert.match(await call("skill_read", { station: "beta", name: "peer-contract" }), /Sample peer skill/);
     assert.match(await call("skill_read", { station: "beta", name: "peer-contract", file: "REFERENCE" }), /Sample reference file/);
@@ -278,7 +293,21 @@ done
     assert.equal((await mcp("chat_read", { chat: otherLink })).isError, true);
     assert.equal((await mcp("session_history", { chat: otherLink })).isError, true);
     assert.equal((await mcp("chat_archive", { chat: otherLink })).isError, true);
+    const archiveDb = new DatabaseSync(join(beta.dir, "stillfail.db"), { timeout: 5000 });
+    try {
+      archiveDb.exec("CREATE TABLE IF NOT EXISTS password_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL)");
+      const insert = archiveDb.prepare("INSERT INTO password_requests(id,ws,session,owner,status,at,body) VALUES(?,'team',?,'lin@example.com',?,1,?)");
+      insert.run("p_pending_fixture", betaChat.key, "pending", '{"id":"p_pending_fixture","status":"pending","ws":"team","owner":"lin@example.com"}');
+      insert.run("p_granted_fixture", betaChat.key, "granted", '{"id":"p_granted_fixture","status":"granted","ws":"team","owner":"lin@example.com"}');
+    } finally { archiveDb.close(); }
     assert.match(await call("chat_archive", { chat: betaLink }), /^Archived /);
+    await until(() => {
+      const pending = row(beta, "SELECT status,body FROM password_requests WHERE id='p_pending_fixture'");
+      assert.equal(pending.status, "withdrawn");
+      assert.equal(JSON.parse(pending.body).archivePendingNotify, undefined);
+      const granted = row(beta, "SELECT body FROM password_requests WHERE id='p_granted_fixture'");
+      assert.ok(JSON.parse(granted.body).revokedAt > 0);
+    });
     assert.match(await call("chat_archive", { chat: betaLink }), /^Already archived/);
 
     function row(host, sql, ...args) {
@@ -303,6 +332,16 @@ done
     const parent = row(alpha, "SELECT key FROM sessions WHERE token=?", token).key;
     const parentLink = `${origin}/w/team/s/${alpha.id}/chats/${encodeURIComponent(parent)}`;
     const parentThread = row(alpha, "SELECT id FROM threads WHERE home=?", parent).id;
+    const parentRoom = row(alpha, "SELECT workspace FROM sessions WHERE key=?", parent).workspace;
+    const visibleCount = () => row(alpha, "SELECT count(*) n FROM entries WHERE thread=?", parentThread).n;
+    const visibleBeforeNotices = visibleCount();
+    const prompts = async () => (await readFile(join(parentRoom, ".fixture-prompts.jsonl"), "utf8")).trim().split("\n")
+      .map((line) => JSON.parse(line).message.content.map((part) => part.text).join("\n"));
+    const localClassified = JSON.parse(await call("chat_configure", { chat: "self", project: "Fixture Project", tags: ["local"] }));
+    assert.ok(localClassified.updated);
+    const localThread = row(alpha, "SELECT project,tags FROM threads WHERE id=?", parentThread);
+    assert.equal(localThread.project, "Fixture Project");
+    assert.deepEqual(JSON.parse(localThread.tags), ["local"]);
     const file = join(sampleHome, "reference.txt");
     const staged = join(beta.dir, "remote", "staged");
     await mkdir(staged, { recursive: true });
@@ -326,7 +365,12 @@ done
     await until(() => {
       const turn = row(beta, "SELECT outcome,detail,declared FROM turns WHERE session_key=? ORDER BY started_at DESC LIMIT 1", child.key);
       assert.equal(row(alpha, "SELECT state FROM opened_chats WHERE child=?", child.key).state, "all_done", JSON.stringify(turn));
-      assert.match(row(alpha, "SELECT text FROM entries WHERE thread=? AND text LIKE 'The chat you lead,%'", parentThread).text, /ended its turn all_done: verified by the child/);
+      assert.equal(visibleCount(), visibleBeforeNotices);
+    });
+    await until(async () => {
+      const notice = (await prompts()).find((prompt) => prompt.includes('The chat you lead, "Remote child"'));
+      assert.match(notice, /<message via="station" from="station" ts="\d+\.\d+">[\s\S]*ended its turn all_done: verified by the child/);
+      assert.equal(visibleCount(), visibleBeforeNotices);
     });
     await call("chat_create", options);
     assert.equal(row(beta, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE 'Led by %'", childThread).n, 1);
@@ -366,7 +410,13 @@ done
     await call("chat_configure", { chat: childLink, for: "person" });
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
-    await call("chat_configure", { chat: childLink, for: "me" });
+    const combined = JSON.parse(await call("chat_configure", { chat: childLink, for: "me", project: "Fixture Project", tags: ["remote", "old"] }));
+    assert.ok(combined.configuration.updated || combined.classification.updated);
+    const edited = JSON.parse(await call("chat_configure", { chat: childLink, tags_add: ["new"], tags_remove: ["old"] }));
+    assert.deepEqual(edited.tags, ["remote", "new"]);
+    const remoteThread = row(beta, "SELECT project,tags FROM threads WHERE id=?", childThread);
+    assert.equal(remoteThread.project, "Fixture Project");
+    assert.deepEqual(JSON.parse(remoteThread.tags), ["remote", "new"]);
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
     const backToken = row(beta, "SELECT token FROM sessions WHERE key=?", emptyChat).token;
@@ -375,6 +425,35 @@ done
     const { key: reverse, model, effort, speed, fast, context } = madeOnAlpha;
     assert.deepEqual({ model, effort, speed, fast, context }, { model: "claude-sonnet-4-5", effort: "low", speed: "standard", fast: 0, context: 100000 });
     await until(() => assert.equal(row(beta, "SELECT state FROM opened_chats WHERE child=?", reverse).state, "all_done"));
+
+    const hold = join(parentRoom, ".hold-notices");
+    execFileSync("mkfifo", [hold]);
+    const postParent = (text) => request(`/admin-api/threads/${parentThread}/messages`, { text });
+    await postParent("Hold this turn");
+    await until(async () => assert.ok((await prompts()).some((prompt) => prompt.includes("Hold this turn"))));
+    await postParent("Mark the parent as already steered");
+    await until(() => assert.ok(row(alpha, "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=? AND e.text=?", parent, "Mark the parent as already steered").delivered_at));
+    await postParent("Batch visible message one");
+    await postParent("Batch visible message two");
+    await call("session_send", { to: parentLink, text: "Batch letter" }, child.token, beta);
+    const beforeBatchNotices = visibleCount();
+    for (const n of [1, 2, 3]) {
+      const key = `queued-notice-${n}`;
+      await call("chat_create", { station: "beta", key, for: "me", title: `Queued notice ${n}`, text: "Finish while the parent is busy." });
+      await until(() => assert.equal(row(alpha, "SELECT state FROM opened_chats WHERE parent=? AND key=?", parent, key).state, "all_done"));
+    }
+    assert.equal(visibleCount(), beforeBatchNotices);
+    await writeFile(hold, "");
+    await until(async () => {
+      const batches = (await prompts()).filter((prompt) => /The chat you lead, "Queued notice [123]"/.test(prompt));
+      assert.equal(batches.length, 1);
+      assert.equal((batches[0].match(/<message via="station" from="station" ts="\d+\.\d+">/g) ?? []).length, 3);
+      for (const n of [1, 2, 3]) assert.ok(batches[0].includes(`The chat you lead, "Queued notice ${n}"`));
+      for (const text of ["Batch visible message one", "Batch visible message two", "Batch letter"]) assert.ok(batches[0].includes(text), batches[0]);
+      assert.equal(row(alpha, "SELECT count(*) n FROM deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
+      assert.equal(row(alpha, "SELECT count(*) n FROM letter_deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
+      assert.equal(visibleCount(), beforeBatchNotices);
+    });
 
     const fifo = join(beta.dir, "normal-task");
     execFileSync("mkfifo", [fifo]);
@@ -416,6 +495,11 @@ done
       const result = await task({ action: "get", key: "second-small" });
       assert.equal(result.job.state, "exited");
       assert.equal(result.job.exitCode, 0);
+    });
+    await until(async () => {
+      const receipt = (await prompts()).find((prompt) => prompt.includes("Remote task second-small on "));
+      assert.match(receipt, /<message via="station" from="station" ts="\d+\.\d+">/);
+      assert.equal(row(alpha, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE 'Remote task %'", parentThread).n, 0);
     });
     const complete = new DatabaseSync(join(beta.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {

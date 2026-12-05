@@ -22,7 +22,7 @@ fn wt_test_owner(d : String) -> TurnOwner {
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) },
     inbox_changed: false,
     assets: "",
-    failed_input: Map::new(),
+    notices: InboxNotices::new(), failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),

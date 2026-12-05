@@ -93,29 +93,37 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   if ws == "" || ws=="*" { return Err("workspace required") }
   if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args) }
   if call.name=="chat_read" || call.name=="session_history" { return peer_read_tool(w,call,cloud,ws,args) }
+  if call.name=="search" { return peer_search(call,cloud,home,ws,args) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request_ws = Some(ws)
   if call.name=="chat_create" { return create_peer_chat(w,call,plane,cloud,ws,args) }
   if call.name=="session_send" { return send_a_peer_letter(call,plane,cloud,ws,args) }
-  if call.name == "search" {
-    let station = workspace_station(call.plane,request_ws,field(args,"station"))?
-    if station == "" { return Err("choose another station by its name or id") }
-    let ask = base_codec::json_obj([
-      ("method",base_codec::json_str("search.query")),("query",prop(args,"query")),("kinds",prop(args,"kinds")),("limit",prop(args,"limit")),
-    ])
-    let found = plane.ask(request_ws,station,ask,None)?
-    return Ok(format_search_mcp(field(args,"query"),found.result))
+  let given = field(args,"chat").trim()
+  let own = field(cloud,"station")
+  let (station,chat) = match remote_chat_reference(given,own) {
+    Some((where,station)) if where==ws => (station,given)
+    Some(_) => return Err("that chat is not shared with your workspace")
+    None => {
+      let key = moved_read_key(given,own,ws)
+      let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let moved = handed_to(db,call.session,field(cloud,"workspace"),key)
+      db.close()
+      match moved { Some((station,where)) if where==ws => (station,key); _ => return Err("give the link to a chat on another station") }
+    }
   }
-  let chat = field(args,"chat")
-  let (where,station) = match remote_chat_reference(chat,field(cloud,"station")) { Some(v) => v; None => return Err("give the link to a chat on another station") }
-  if where != ws { return Err("that chat is not shared with your workspace") }
+  let classifying = call.name=="chat_configure" && has_classification(args)
+  let classification = if classifying { Some(classified_request(call.session,chat,args)) } else { None }
+  if classifying && !has_chat_settings(args) {
+    let classified = plane.ask(request_ws,station,classification.unwrap_or(base_codec::json_null()),None)?
+    return Ok(classified.result)
+  }
   let method = if call.name=="chat_archive" { "session.archive" } else { "session.configure" }
   let fields : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),
   ]
   if method == "session.configure" {
     let change : Array[(String,base_codec::Json)] = []
-    for key in ["runtime","model","effort","profile","profiles","fast","speed","context","repick"] {
+    for key in CHAT_SETTING_FIELDS {
       match base_codec::json_get(args,key) { Some(v) => change.push((key,v)); None => () }
     }
     if change.length() > 0 { fields.push(("change",base_codec::json_obj(change))) }
@@ -142,7 +150,17 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   if method=="session.configure" && field(args,"for")!="" {
     remember_peer_leader(call,station,field(args,"for"),answer.json())?
   }
-  text_from_peer(answer)
+  let text = text_from_peer(answer)?
+  match classification {
+    None => Ok(text)
+    Some(request) => {
+      let config = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
+      match plane.ask(request_ws,station,request,None) {
+        Ok(classed) => Ok(base_codec::json_stringify(combined_configuration(config,classed.json())))
+        Err(e) => Err("session settings saved, but classification failed on "+station+": "+e)
+      }
+    }
+  }
 }
 
 fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {

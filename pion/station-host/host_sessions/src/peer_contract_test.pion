@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "sql_db"
 import "station_jobs"
 import "station_store"
 
@@ -66,4 +67,24 @@ test "opener notices report terminal states and keep an ordinary wait silent" {
   debug_assert(opener_state("",Some("runner exited"),"") == Some(("failed","runner exited")),"failure")
   debug_assert(opener_state("",Some("agent stopped"),"") == Some(("stopped","")),"stop")
   debug_assert(opener_state("waiting",None,"").is_none(),"wait")
+}
+
+test "classification writes a known project and tag changes to the admitted thread" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db,1).is_ok(),"schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:fixture','ember','fixture','claude','local','.','fixture',1,1,'team')",[]).is_ok(),"chat")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,tags) VALUES(1,'chat','CHAT','1',1,'chat:fixture','[\"old\"]')",[]).is_ok(),"thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:fixture','ember',1)",[]).is_ok(),"membership")
+  let args = base_codec::json_obj([
+    ("chat",base_codec::json_str("chat:fixture")),
+    ("project",base_codec::json_str("Fixture Project")),
+    ("tags_add",base_codec::json_arr([base_codec::json_str("new")])),
+    ("tags_remove",base_codec::json_arr([base_codec::json_str("old")])),
+  ])
+  let cloud = base_codec::json_obj([("workspace",base_codec::json_str("team"))])
+  debug_assert(classify_one(db,cloud,"other",args,["Fixture Project"]).is_err(),"other workspace cannot classify")
+  debug_assert(classify_one(db,cloud,"team",args,["Fixture Project"]).is_ok(),"classify")
+  let thread = match db.first("SELECT project,tags FROM threads WHERE id=1",[]) { Ok(Some(r)) => r; _ => panic("missing thread") }
+  debug_assert(text_column(thread,"project")=="Fixture Project" && text_column(thread,"tags")=="[\"new\"]","both fields persisted")
+  db.close()
 }

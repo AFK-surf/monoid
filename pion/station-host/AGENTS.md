@@ -158,7 +158,7 @@ back for a handoff here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
-the peers' `handover.*`, `move.*`, `session.read`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
+the peers' `handover.*`, `move.*`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
 `handover_*.pion`: Node's request names and shapes (no packs; `move.back` is a told step both ways, `move_told.pion`:
 answered `under` at once, its end told by `move.told`, since a Node station answers a request in 30 s at most and its
 show of the chat waits on that turn). A chat moved `withNeeds` is checked as this workspace's first, then has the login

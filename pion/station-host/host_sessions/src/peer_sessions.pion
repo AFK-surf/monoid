@@ -48,11 +48,7 @@ fn Remoting::peer_session(self : Remoting, w : World, owner : TurnOwner, waits :
   let cloud = self.cloud_state()
   let result = match method {
     "session.archive" => match archive_for_peer(w,self,owner,cloud,ws,field(request,"chat").trim()) {
-      Ok(v) => {
-        for key in owner.archived { cancel_waiting(owner,key); self.archived(key) }
-        owner.archived.clear()
-        Ok(peer_text(v))
-      }
+      Ok(v) => Ok(peer_text(v))
       Err(e) => Err(e)
     }
     "session.configure" => peer_configure(w,self,owner,cloud,ws,req.peer,request)

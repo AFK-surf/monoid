@@ -17,6 +17,19 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
+fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
+  match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
+}
+
+fn drain_archived(w : World, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService]) -> Unit {
+  for key in owner.archived {
+    cancel_waiting(owner,key)
+    remoting.archived(key)
+    release_archived_passwords(passwords,key,clock_now_ms(w))
+  }
+  owner.archived.clear()
+}
+
 pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
@@ -53,7 +66,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) })}
+    let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) })}
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
@@ -236,8 +249,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if auto_iv > 0L && now_tick - last_auto >= auto_iv {
           last_auto = now_tick
           autoarchive_pass(w, db, jobs, owner, data, now_tick)
-          for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
-          owner.archived.clear()
+          drain_archived(w,owner,remoting,passwords)
         }
         for item in term_ev.drain() {
           let (ws, body) = item
@@ -300,6 +312,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           None => ()
           Some(Sys(id, _)) if id == MESH_WAKE => {
             remoting.drain(w, s, engine, owner, waits)
+            drain_archived(w,owner,remoting,passwords)
             owner.borrow.renew(owner)
             owner.borrow.homes_made(w,data)
             // (a copy placed anew: shown as it is now, and what its host knows of its account asked again)
@@ -341,8 +354,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
-              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
-              owner.archived.clear()
+              drain_archived(w,owner,remoting,passwords)
               ask.answer(r.status,"application/json",r.body)
               if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             }
@@ -582,7 +594,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   cancel_waiting(owner,key)
                   match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
                     (gone,Ok(outcome)) => {
-                      match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () }
+                      owner.notices.clear(key)
+                      release_archived_passwords(passwords,key,clock_now_ms(w))
                       tell_removed(copies,db,key,gone)
                       reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
                     }
@@ -593,6 +606,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
                 Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said(code,err) }
                 Evict(key) => {
+                  owner.notices.clear(key)
                   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                   match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                   reply(200,"{}")
@@ -649,8 +663,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
-              owner.archived.clear()
+              drain_archived(w,owner,remoting,passwords)
               let _ = done.send(r)
               if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             }
@@ -673,10 +686,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener) }; _ => () }
             Some(Written(key,turn)) => match owner.active.get(key) {
-              Some(r) if r.turn==turn => match acknowledge(w,db,key,r) { Err(err) => io_eprintln(w,err.message); _ => { let _=owner.failed_input.remove(key) } }
+              Some(r) if r.turn==turn => match acknowledge(w,db,owner.notices,key,r) {
+                Err(err) => io_eprintln(w,err.message)
+                Ok(_) => {
+                  let _ = owner.failed_input.remove(key)
+                  if !r.unread && owner.notices.pending.contains(key) { remoting.notified=true }
+                }
+              }
               _ => ()
             }
-            Some(Read(key,turn)) => match owner.active.get(key) { Some(r) if r.turn == turn => { r.unread = false }; _ => () }
+            Some(Read(key,turn)) => match owner.active.get(key) {
+              Some(r) if r.turn==turn => {
+                r.unread=false
+                if r.pending.is_none() && owner.notices.pending.contains(key) { remoting.notified=true }
+              }
+              _ => ()
+            }
             Some(Ended(key,turn,error)) => {
               match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => continue }
               match owner.warm.get(key) { Some(r) => r.idle_at = clock_monotonic_us()/1000L; None => () }

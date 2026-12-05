@@ -1,3 +1,4 @@
+import "station_common"
 import "base_codec"
 import "sql_db"
 import "station_sessions"
@@ -131,6 +132,12 @@ fn project_change_tags(args : base_codec::Json, key : String, strict : Bool) -> 
 }
 
 fn classify_one(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : base_codec::Json, known : Array[String]) -> Result[base_codec::Json,sql_db::SqlError] {
+  db.tx(fn(tx : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+    classify_one_in_tx(tx,cloud,ws,ask,known)
+  })
+}
+
+fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : base_codec::Json, known : Array[String]) -> Result[base_codec::Json,sql_db::SqlError] {
   if !(ask is Obj(_)) { return Err(reject("item must be an object")) }
   let chat = field(ask,"chat").trim()
   if chat == "" { return Err(reject("chat is required")) }
@@ -147,37 +154,85 @@ fn classify_one(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : ba
   if name != "" && !known.contains(name) && !local_project_exists(db,field(cloud,"workspace"),ws,name)? {
     return Err(reject("unknown project "+name))
   }
-  db.tx(fn(tx : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
-    let thread = peer_thread(tx,cloud,ws,chat)?
-    let id = sql_db::row_val(thread,"id")
-    let before_project = sql_db::row_val(thread,"project")
-    let project = match new_project { Some(v) => base_codec::json_str(v); None => before_project }
-    let before_tags = match base_codec::json_parse(text_column(thread,"tags")) { Ok(v) => string_items(v); Err(_) => [] }
-    let after_tags : Array[String] = []
-    match tags {
-      Some(replace) => { for tag in replace { after_tags.push(tag) } }
-      None => {
-        let drop = remove.unwrap_or([])
-        for tag in before_tags { if !drop.contains(tag) { after_tags.push(tag) } }
-        for tag in add.unwrap_or([]) {
-          if !after_tags.contains(tag) {
-            if after_tags.length() >= station_store::MAX_THREAD_TAGS { return Err(reject("at most 3 tags are allowed")) }
-            after_tags.push(tag)
-          }
+  let thread = peer_thread(db,cloud,ws,chat)?
+  let id = sql_db::row_val(thread,"id")
+  let before_project = sql_db::row_val(thread,"project")
+  let project = match new_project { Some(v) => base_codec::json_str(v); None => before_project }
+  let before_tags = match base_codec::json_parse(text_column(thread,"tags")) { Ok(v) => string_items(v); Err(_) => [] }
+  let after_tags : Array[String] = []
+  match tags {
+    Some(replace) => { for tag in replace { after_tags.push(tag) } }
+    None => {
+      let drop = remove.unwrap_or([])
+      for tag in before_tags { if !drop.contains(tag) { after_tags.push(tag) } }
+      for tag in add.unwrap_or([]) {
+        if !after_tags.contains(tag) {
+          if after_tags.length() >= station_store::MAX_THREAD_TAGS { return Err(reject("at most 3 tags are allowed")) }
+          after_tags.push(tag)
         }
       }
     }
-    let old = before_tags.join("\x00")
-    let changed = base_codec::json_stringify(project) != base_codec::json_stringify(before_project) || after_tags.join("\x00") != old
-    let locked = sql_db::row_val(thread,"project_locked") is Num(n,_) && n == 1.0
-    if changed && locked { return Err(reject("this chat's classification is locked by a member")) }
-    let tag_json : Array[base_codec::Json] = []
-    for tag in after_tags { tag_json.push(base_codec::json_str(tag)) }
-    let tag_array = base_codec::json_arr(tag_json)
-    if changed {
-      let stored = if after_tags.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(tag_array)) }
-      let _ = tx.run("UPDATE threads SET project=?1,tags=?2 WHERE id=?3",[project,stored,id])?
-    }
-    Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
+  }
+  let old = before_tags.join("\x00")
+  let changed = base_codec::json_stringify(project) != base_codec::json_stringify(before_project) || after_tags.join("\x00") != old
+  let locked = sql_db::row_val(thread,"project_locked") is Num(n,_) && n == 1.0
+  if changed && locked { return Err(reject("this chat's classification is locked by a member")) }
+  let tag_json : Array[base_codec::Json] = []
+  for tag in after_tags { tag_json.push(base_codec::json_str(tag)) }
+  let tag_array = base_codec::json_arr(tag_json)
+  if changed {
+    let stored = if after_tags.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(tag_array)) }
+    let _ = db.run("UPDATE threads SET project=?1,tags=?2 WHERE id=?3",[project,stored,id])?
+  }
+  Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
+}
+
+let CLASSIFICATION_FIELDS : Array[String] = ["project","tags","tags_add","tags_remove"]
+let CHAT_SETTING_FIELDS : Array[String] = ["runtime","model","effort","profile","profiles","fast","speed","context","repick","preset"]
+
+fn has_classification(args : base_codec::Json) -> Bool {
+  for key in CLASSIFICATION_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }
+  false
+}
+
+fn has_chat_settings(args : base_codec::Json) -> Bool {
+  if base_codec::json_get(args,"for").is_some() { return true }
+  for key in CHAT_SETTING_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }
+  false
+}
+
+fn classified_request(caller : String, chat : String, args : base_codec::Json) -> base_codec::Json {
+  let fields = [("method",base_codec::json_str("thread.classify")),("session",base_codec::json_str(caller)),("chat",base_codec::json_str(chat))]
+  for key in CLASSIFICATION_FIELDS {
+    match base_codec::json_get(args,key) { Some(v) => fields.push((key,v)); None => () }
+  }
+  base_codec::json_obj(fields)
+}
+
+fn combined_configuration(config : base_codec::Json, classed : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("updated",base_codec::json_bool(prop(config,"updated") is Bool(true) || prop(classed,"updated") is Bool(true))),
+    ("configuration",config),("classification",classed),
+  ])
+}
+
+fn classified_here(w : World, db : sql_db::Db, owner : TurnOwner, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let home = field(cloud,"workspace")
+  let ws = workspace.unwrap_or(home)
+  if ws=="*" { return Err(reject("workspace required")) }
+  let name = field(args,"chat").trim()
+  let reference = if name=="" || station_common::ascii_lower(name)=="self" { caller } else { name }
+  let request = classified_request(caller,reference,args)
+  let known = public_project_names(w,owner.data,home,ws)
+  if !has_chat_settings(args) { return classify_one(db,cloud,ws,request,known) }
+  let thread = peer_thread(db,cloud,ws,reference)?
+  let key = text_column(thread,"home")
+  if key=="" { return Err(reject("that conversation has no chat to configure")) }
+  let result = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+    let config = configure_rows(w,t,key,Some(caller),args)?
+    let classed = classify_one_in_tx(t,cloud,ws,request,known)?
+    Ok(combined_configuration(config,classed))
   })
+  if result.is_ok() { told_session(owner,key) }
+  result
 }

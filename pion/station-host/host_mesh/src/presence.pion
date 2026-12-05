@@ -344,6 +344,13 @@ pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String,
   false
 }
 
+// Starts each request before the caller waits. Replies use the peer's index.
+pub fn PlaneInbox::ask_batch(self : PlaneInbox, ws : Option[String], peers : Array[String], request : base_codec::Json, replies : ReplyQueue) -> Unit {
+  for i in 0..<peers.length() {
+    let _ = self.ask_to(ws,peers[i],request,None,Reply::{queue:replies,token:i.to_int64(),wake:0L})
+  }
+}
+
 // `ask_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::ask(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> Result[PeerAnswer,String] {
   let queue = ReplyQueue::new(1)
