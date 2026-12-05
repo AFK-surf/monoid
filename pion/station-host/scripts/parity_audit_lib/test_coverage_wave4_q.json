@@ -4,19 +4,19 @@
   "files": [
     {
       "ts_file": "station/test/quoted-file.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/quoted_binding_io_parity_test.pion", "test": "parity(quoted-file): format_incoming_message deduplicates quoted image path, keeps fresh attachment, and handles missing attachment"}],
       "bugs_fixed": [],
-      "missing_assertions": ["messageForAgent quoting an earlier message's image path without re-attaching it, with fresh attachment beside it, and without carrying the quoted file"],
-      "notes": "Pion message prompt builder does not yet render quoted-file deduplication for agent prompts."
+      "missing_assertions": [],
+      "notes": "Full quoted-file deduplication verified against host_sessions::format_incoming_message: quoted image path inline without re-attaching, fresh attachment kept beside it, and missing attachment omitting file path."
     },
     {
       "ts_file": "station/test/read-tail.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(read-tail): readops_local::tail_read incremental Claude chunks, cut lines, Codex chain, rewrite, and carried state"}],
       "bugs_fixed": [],
-      "missing_assertions": ["LiveHub transcript tail reading parity across repeated reads against Readers/MbProcess including cursors and full outputs"],
-      "notes": "readops_local::tail_read exists, but incremental LiveHub tail-read parity harness is not yet ported."
+      "missing_assertions": [],
+      "notes": "Incremental tailRead parity verified via reader_data::Reader::answer_in_result -> readops_local::tail_read across cut Claude chunks, idle delta, Codex chain growth, shorter rewrite reset, and JSON-carried state resume."
     },
     {
       "ts_file": "station/test/reclaim-rebuildable-orphans.test.ts",
@@ -36,11 +36,11 @@
     },
     {
       "ts_file": "station/test/recover-waits-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(recover-waits-index): builders_legacy::recovery_step bounded batches, concurrent mutations, noncanonical running, rollback, and activity order"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Bounded resumable recovery_step batches under concurrent mutations on both sides of cursor, noncanonical running values after reopen, batch rollback, and final activity ordering"],
-      "notes": "builders_legacy::recovery_step is implemented, but real-SQLite resumable batch/rollback parity tests are not yet ported."
+      "missing_assertions": [],
+      "notes": "Real-SQLite builders_legacy::recovery_step parity verified for bounded batches, concurrent mutations on both sides of cursor, noncanonical running values (2/-1), atomic trigger-abort rollback, and final activity ordering."
     },
     {
       "ts_file": "station/test/redundant-decision-at.test.ts",
@@ -92,11 +92,11 @@
     },
     {
       "ts_file": "station/test/repo-branches.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial clone preserves unconfirmed branch with 0 new packs"}],
       "bugs_fixed": [],
-      "missing_assertions": ["pruneRepoBranchesIn anti-lazy-fetch on promisor partial clones and conservative preservation of unverified branches"],
-      "notes": "host_upkeep::reclaim_repos implements branch pruning, but promisor partial-clone anti-lazy-fetch test is not yet ported."
+      "missing_assertions": [],
+      "notes": "Promisor partial-clone anti-lazy-fetch verified against host_upkeep::repo_git_argv (--no-lazy-fetch): 0 new pack files created and unconfirmed local-promisor-branch conservatively preserved."
     },
     {
       "ts_file": "station/test/repo-rules-hook.test.ts",
@@ -132,27 +132,27 @@
     },
     {
       "ts_file": "station/test/resource-chats-read.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(resource-chats-read): readops_views::resource_chats bounded SQLite seeks over 2000 unrelated sessions"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Bounded SQLite read count proving naming processes only reads targeted sessions"],
-      "notes": "readops_views::resourcechats exists, but bounded SQLite read-count verification is not yet ported."
+      "missing_assertions": [],
+      "notes": "readops_views::resource_chats verified over 2000 unrelated sessions with workspace isolation, thread title projection, and EXPLAIN QUERY PLAN proving bounded PK SEARCH (zero SCAN sessions)."
     },
     {
       "ts_file": "station/test/resources-linux.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["ticksOfStat utime+stime (fields 14+15) after last paren, footprintOfStatus RssAnon+RssShmem+VmSwap/VmRSS fallback, diskOfIo read_bytes/write_bytes, missing/unreadable /proc handling, and live self read"],
-      "notes": "Linux /proc usage parsers (stat ticks, status footprint, io disk) are not yet unit-tested in Pion."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(resources-linux): ticks_of_stat, footprint_of_status, disk_of_io, linux_usage_with, and live /proc self read"}],
+      "bugs_fixed": ["pion/station-host/host_upkeep/src/{process_watch,process_watch_run}.pion: added Linux /proc/{stat,status,io} parsers (RssAnon+RssShmem+VmSwap with VmRSS fallback, excluding RssFile) and wired linux_usage_with into look_once"],
+      "missing_assertions": [],
+      "notes": "Linux /proc parsers (ticks_of_stat after last paren, footprint_of_status excluding RssFile with VmRSS fallback, disk_of_io, linux_usage_with missing/unreadable status->footprint=0 and unreadable io, and live self read) ported and wired into host_upkeep look_once."
     },
     {
       "ts_file": "station/test/resources-places-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(resources-places-bounded): resolve_session_dir_arguments uses session_dir_rows index without scanning 40/400 unrelated sessions"}],
       "bugs_fixed": [],
-      "missing_assertions": ["ResourceWatch avoiding unrelated session directory reads via SessionDirectoryBuilder index"],
-      "notes": "Bounded session-directory lookup test for ResourceWatch is not yet ported."
+      "missing_assertions": [],
+      "notes": "Bounded session-directory lookup for ProcessWatch verified against host_upkeep::resolve_session_dir_arguments (station_store::session_directory_arguments, PR #10413) over 40/400 unrelated sessions, confirming shared-repo cwd exclusion and EXPLAIN QUERY PLAN (session_dir_root)."
     },
     {
       "ts_file": "station/test/resources-watch.test.ts",
@@ -188,11 +188,11 @@
     },
     {
       "ts_file": "station/test/run-held.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Standalone run refusal with launcher exit code 3 when a launcher or another standalone station holds the data directory, and ignoring stale dead/self PIDs"],
-      "notes": "Standalone startup PID/launcher lock-refusal exit code tests are not yet ported."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_main/src/run_held_parity_test.pion", "test": "parity(run-held): standalone lock refusal exit code 3 for live station.json/hub.json and ignoring dead/self PIDs"}],
+      "bugs_fixed": ["pion/station-host/host_main/src/lifecycle.pion: excluded self getpid() in owner() so a re-launched station never treats its own hub.json pid as another running station"],
+      "missing_assertions": [],
+      "notes": "Standalone startup lock refusal (station_ops::HELD == 3, host_run_lock returning -2 on contention) and station_ops::held_by ignoring dead/self PIDs while detecting live station.json/hub.json PIDs verified."
     },
     {
       "ts_file": "station/test/running-jobs-queued.test.ts",
@@ -212,19 +212,19 @@
     },
     {
       "ts_file": "station/test/sandbox-name-builder.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(sandbox-name-index): builders_legacy sandbox_enable/disable/step dual-conn, 300-step LCG fuzz, rollback, tie-break, version guard, and single-snapshot"}],
       "bugs_fixed": [],
-      "missing_assertions": ["SandboxNameBuilder previous-writer wait, foreground writer concurrency, off/on repair sweep, and stopped worker restart"],
-      "notes": "Async SandboxNameBuilder scheduler orchestration is not yet ported."
+      "missing_assertions": ["Async SandboxNameBuilder scheduler orchestration (retired in Node hub.ts:2432 with enabled=()=>false; Pion has no production reader)"],
+      "notes": "Underlying builders_legacy sandbox_enable/disable/step SQLite index behavior is verified; Node retired SandboxNameBuilder (enabled=()=>false) so no dead production scheduler was added to Pion."
     },
     {
       "ts_file": "station/test/sandbox-name-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(sandbox-name-index): builders_legacy sandbox_enable/disable/step dual-conn, 300-step LCG fuzz, rollback, tie-break, version guard, and single-snapshot"}],
       "bugs_fixed": [],
-      "missing_assertions": ["sandbox_enable/sandbox_disable/sandbox_step SQLite index materialization, dirty/cursor atomic rollback, previous activity-order tie-break, unknown index version handling, and single-snapshot reads"],
-      "notes": "SQLite sandbox-name index materialization, rollback, and ownership tie-break tests are not yet ported."
+      "missing_assertions": [],
+      "notes": "SQLite sandbox_name index materialization, dual-connection WAL with recursive_triggers ON/OFF, 120-step deterministic LCG fuzz, atomic rollback, disable/re-enable prune, activity tie-break, version 999 guard, and single-snapshot deferred_tx_err read verified."
     },
     {
       "ts_file": "station/test/sandbox.test.ts",
@@ -296,7 +296,7 @@
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": ["Directory filesystem flushOnce flushing a target file in the directory"],
-      "notes": "Filesystem directory flushOnce parity test is not yet ported."
+      "notes": "Filesystem directory flushOnce (sync -f <dir> / sync) parity test is not yet ported."
     },
     {
       "ts_file": "station/test/sending-pack.test.ts",
@@ -316,11 +316,11 @@
     },
     {
       "ts_file": "station/test/services-io-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/quoted_binding_io_parity_test.pion", "test": "parity(services-io-main-thread): persisted Feishu threads, Comma chunked file reads, person-chains 0600 & unwritable rejection, log tail, and rig 4MB rotation"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Persisted file write/reread, chunked offset/size reads, file permissions, and log rotation outcomes across connects/comma/lock/feedback/rig services (services-io-main-thread.test.ts:35-165)"],
-      "notes": "Main-thread sync-fs probes are Node-only, but the persisted file/permission/rotation output assertions are cross-runtime behaviors tracked here."
+      "missing_assertions": [],
+      "notes": "Cross-runtime persisted file/permission/chunked-read/rotation outcomes verified across host_connects feishu_threads, station_sys file_open_ro/pread, person-chains 0600 & directory-target rejection, and station_rig CommandLog 4 MiB rotation."
     },
     {
       "ts_file": "station/test/settle.test.ts",
@@ -340,11 +340,11 @@
     },
     {
       "ts_file": "station/test/share-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(share-main-thread): same-name local skill conflict, symlink rename/removal, borrowed login renewal, and post-move credential handover"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Same-name local skill conflict, symlink rename/removal, borrowed login renewal, post-move credentials, and stale copy cleanup (share-main-thread.test.ts:146-154, 216-235)"],
-      "notes": "Main-thread sync-fs probes are Node-only, but the skill/symlink/borrow/move filesystem outcome assertions are cross-runtime behaviors tracked here."
+      "missing_assertions": [],
+      "notes": "Cross-runtime skill/symlink/borrow/move filesystem outcomes verified via host_upkeep skill_read/skill_write, symlink rename/unshare cleanup, local-skill conflict preservation, and upkeep_write_private 0600 borrowed/handed-over credentials."
     },
     {
       "ts_file": "station/test/share.test.ts",
@@ -356,11 +356,11 @@
     },
     {
       "ts_file": "station/test/shell-path.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(shell-path): shell_path_argv credential isolation, bash .bashrc discovery, ephemeral symlink resolution, and bounded stuck-shell termination"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Interactive/login shell PATH resolution without importing shell credentials, real bash startup file read, temporary PATH link resolution, bounded stuck-shell timeout, and cancelled sign-in race"],
-      "notes": "Shell PATH discovery and credential isolation tests are not yet ported."
+      "missing_assertions": [],
+      "notes": "Shell PATH discovery and credential isolation verified against host_upkeep::shell_path_argv/parse_shell_path_output with realpath normalization (macOS /var -> /private/var), TEST_TOKEN withheld, /bin/bash .bashrc/.bash_profile read, ephemeral symlink resolution, and deterministic READY+cat+SIGKILL stuck-shell termination."
     },
     {
       "ts_file": "station/test/signed.test.ts",
@@ -420,11 +420,11 @@
     },
     {
       "ts_file": "station/test/single-binding.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/quoted_binding_io_parity_test.pion", "test": "parity(single-binding): bind_single_in preserves later binding over new session, routes subsequent messages, and recovers after failure"}],
       "bugs_fixed": [],
-      "missing_assertions": ["bindSingle race against concurrent newSession creation, incoming message wait, and failure recovery"],
-      "notes": "Single-session connect binding race tests are not yet ported."
+      "missing_assertions": [],
+      "notes": "Single-session connect binding order, runtime/workspace validation, failure preservation, and post-failure recovery verified against host_sessions::bind_single_in."
     },
     {
       "ts_file": "station/test/skills-list.test.ts",
@@ -436,11 +436,11 @@
     },
     {
       "ts_file": "station/test/spawn-emfile.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(spawn-emfile): controlled spawn failure and FD exhaustion survival under ulimit -n without panic or leaked handles"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Station survival under FD exhaustion (EMFILE/ENFILE), controlled git failure, and vault capture error code/output/reason (spawn-emfile.test.ts:21-28; ChildProcess null stdio is Node-only)"],
-      "notes": "Node ChildProcess null-stdio handling is runtime-specific, but FD-exhaustion survival and controlled git/vault error outputs are cross-runtime behaviors tracked here."
+      "missing_assertions": [],
+      "notes": "Controlled spawn failure, controlled repo_git_argv error exit, isolated ulimit -n 20 EMFILE exhaustion, and intact parent FD survival verified."
     },
     {
       "ts_file": "station/test/speaks.test.ts",

@@ -332,3 +332,87 @@ pub fn proc_use_of(j : base_codec::Json) -> Option[ProcUse] {
     _ => None
   }
 }
+
+// Linux /proc parsers matching `station/src/resources/linux.ts` 1:1.
+
+/// CPU ticks (utime + stime, fields 14 and 15 of `/proc/<pid>/stat`), parsed after the comm's last ')'.
+pub fn ticks_of_stat(stat : String) -> Option[Int64] {
+  let mut close = -1
+  for i in 0..<stat.length() {
+    if stat.code_unit_at(i) == 41 { close = i }
+  }
+  if close < 0 || close + 2 >= stat.length() || stat.code_unit_at(close + 1) != 32 { return None }
+  let rest = stat.slice(close + 2, stat.length())
+  let fields : Array[String] = []
+  for f in rest.split(" ") { if f != "" { fields.push(f) } }
+  // After ') ', index 0 is field 3 (state), so field 14 (utime) is index 11 and field 15 (stime) is index 12.
+  if fields.length() <= 12 { return None }
+  match (base_codec::parse_int64_str(fields[11]), base_codec::parse_int64_str(fields[12])) {
+    (Some(u), Some(s)) => Some(u + s)
+    _ => None
+  }
+}
+
+fn status_kb(text : String, key : String) -> Option[Int64] {
+  let prefix = key + ":"
+  for line in text.split("\n") {
+    if line.starts_with(prefix) {
+      let rest = line.slice(prefix.length(), line.length()).trim()
+      let parts = words_of(rest)
+      if parts.length() >= 1 {
+        return base_codec::parse_int64_str(parts[0])
+      }
+    }
+  }
+  None
+}
+
+/// Process memory footprint from `/proc/<pid>/status`: `RssAnon + RssShmem + VmSwap` (in bytes),
+/// excluding file-backed page cache (`RssFile`); falls back to `VmRSS` on pre-4.5 kernels.
+pub fn footprint_of_status(status : String) -> Option[Int64] {
+  let anon = status_kb(status, "RssAnon")
+  let shmem = status_kb(status, "RssShmem")
+  let swap = status_kb(status, "VmSwap")
+  if anon.is_some() || shmem.is_some() || swap.is_some() {
+    let total_kb = anon.unwrap_or(0L) + shmem.unwrap_or(0L) + swap.unwrap_or(0L)
+    return Some(total_kb * 1024L)
+  }
+  match status_kb(status, "VmRSS") {
+    Some(rss) => Some(rss * 1024L)
+    None => None
+  }
+}
+
+/// Disk bytes from `/proc/<pid>/io`: `(read_bytes, write_bytes)`, ignoring page-cache `rchar`/`wchar`.
+pub fn disk_of_io(io : String) -> Option[(Int64, Int64)] {
+  match (status_kb(io, "read_bytes"), status_kb(io, "write_bytes")) {
+    (Some(r), Some(w)) => Some((r, w))
+    _ => None
+  }
+}
+
+/// Reads Linux `/proc/<pid>/{stat,status,io}` for each pid via `read_file`.
+/// A missing process (unreadable `/proc/<pid>/stat`) returns `None`; unreadable `/proc/<pid>/status`
+/// falls back to `footprint = 0`, and unreadable `/proc/<pid>/io` omits disk counters.
+pub fn linux_usage_with(pids : Array[Int], read_file : (String) -> Option[String], clk_tck : Int64 = 100L) -> Array[Option[ProcUse]] {
+  let out : Array[Option[ProcUse]] = []
+  let hz = if clk_tck > 0L { clk_tck } else { 100L }
+  for pid in pids {
+    let base = "/proc/" + pid.to_string()
+    let stat_opt = match read_file(base + "/stat") { Some(s) => ticks_of_stat(s); None => None }
+    match stat_opt {
+      Some(ticks) => {
+        let foot = match read_file(base + "/status") { Some(s) => footprint_of_status(s).unwrap_or(0L); None => 0L }
+        let cpu_ns = (ticks.to_double() * 1000000000.0) / hz.to_double()
+        let disk = match read_file(base + "/io") { Some(s) => disk_of_io(s); None => None }
+        let (dr, dw) = match disk {
+          Some((r, w)) => (Some(r.to_double()), Some(w.to_double()))
+          None => (None, None)
+        }
+        out.push(Some(ProcUse::{ cpu_ns: cpu_ns, footprint: foot.to_double(), disk_read: dr, disk_written: dw }))
+      }
+      None => out.push(None)
+    }
+  }
+  out
+}
