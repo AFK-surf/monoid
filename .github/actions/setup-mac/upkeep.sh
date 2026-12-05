@@ -1,8 +1,8 @@
 #!/bin/sh
 # Disk cleanup for persistent self-hosted runners on macos-ci (Mini1).
-# Removes stale MoonBit cache units, native cache versions over budget, old runner logs, timed-out temp directories,
-# old Xcode and Homebrew caches, and Shutdown iOS Simulator wallpaper caches.
-# setup-mac and the mbui-moonbit action run it once an hour, or at each job start below 15 GiB free.
+# Removes stale Pion caches/toolchains, native cache versions over budget, old runner logs, timed-out temp directories
+# (including /tmp/sft-*), old Xcode/Homebrew/build caches, and Shutdown iOS Simulator wallpaper caches.
+# setup-mac runs it once an hour, or at each job start below 25 GiB free.
 # Mini1 ran out of space in a burst of merges (ENOSPC, 44253499545 and 44252522547, 2026-11-18).
 #   upkeep.sh [checkout]      (default: the current directory; its scripts/native.ts trims the native cache)
 set -u
@@ -31,6 +31,64 @@ if [ -f "$checkout/scripts/native.ts" ]; then
   fi
 fi
 
+# Pion CAS (~/.cache/pion/cas): remove abandoned staging dirs untouched for > 1 h and stale CAS files older than 2 days.
+pion_cas="$HOME/.cache/pion/cas"
+if [ -d "$pion_cas" ]; then
+  for stage in "$pion_cas/ssa_tmp" "$pion_cas/ws_stage" "$pion_cas/pins"; do
+    [ -d "$stage" ] || continue
+    [ -z "$(find "$stage" -mmin -60 -print 2>/dev/null | head -n 1)" ] || continue
+    rm -rf "$stage" 2>/dev/null || true
+  done
+  find "$pion_cas" -type f -mtime +2 -delete 2>/dev/null || true
+  find "$pion_cas" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+fi
+
+# Old Pion toolchains (~/.cache/pion-*-toolchain*): keep active TOOLCHAIN pins and anything touched within a day.
+active_pins=""
+for pin_file in "$checkout/pion/station/TOOLCHAIN" "$checkout/pion/app/TOOLCHAIN" "$checkout/pion/app/TOOLCHAIN_SEED"; do
+  [ -f "$pin_file" ] || continue
+  pin=$(tr -d ' \t\r\n' < "$pin_file" 2>/dev/null || true)
+  [ -n "$pin" ] && active_pins="${active_pins}${pin}
+"
+done
+for tc_root in "$HOME/.cache/pion-station-toolchain" "$HOME/.cache/pion-ui-toolchain" "$HOME/.cache/pion-ui-toolchain-mac"; do
+  [ -d "$tc_root" ] || continue
+  find "$tc_root" -mindepth 1 -maxdepth 1 -type d -mtime +1 2>/dev/null |
+    while IFS= read -r old; do
+      base=$(basename "$old")
+      if [ -n "$active_pins" ] && printf '%s' "$active_pins" | grep -qxF -- "$base"; then
+        continue
+      fi
+      [ -z "$(find "$old" -mmin -60 -print 2>/dev/null | head -n 1)" ] || continue
+      rm -rf "$old" 2>/dev/null || true
+    done
+done
+
+# Old Pion git checkouts (~/.cache/pion/git/checkouts): keep revs referenced by any pion.lock or touched within a day.
+pion_checkouts="$HOME/.cache/pion/git/checkouts"
+if [ -d "$pion_checkouts" ]; then
+  active_revs=""
+  if [ -d "$checkout/pion" ]; then
+    active_revs=$(find "$checkout/pion" -name 'pion.lock' -type f -exec sed -n 's/^rev = "\([0-9a-f]\{40\}\)"$/\1/p' {} + 2>/dev/null | sort -u)
+  fi
+  find "$pion_checkouts" -mindepth 1 -maxdepth 1 -type d -mtime +1 2>/dev/null |
+    while IFS= read -r old; do
+      base=$(basename "$old")
+      if [ -n "$active_revs" ] && printf '%s\n' "$active_revs" | grep -qxF -- "$base"; then
+        continue
+      fi
+      [ -z "$(find "$old" -mmin -60 -print 2>/dev/null | head -n 1)" ] || continue
+      chmod -R u+w "$old" 2>/dev/null || true
+      rm -rf "$old" 2>/dev/null || true
+    done
+fi
+
+# Stale build cache files untouched for 3 days (~/Library/Caches/stillfail-build).
+if [ -d "$HOME/Library/Caches/stillfail-build" ]; then
+  find "$HOME/Library/Caches/stillfail-build" -type f -mtime +3 -delete 2>/dev/null || true
+  find "$HOME/Library/Caches/stillfail-build" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+fi
+
 # Delete Xcode builds, Homebrew downloads and simulator logs untouched for a day. Delete a directory only when nothing
 # in it changed in the last hour: a build keeps its directory's mtime while files under it change.
 for top in "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/Homebrew/downloads" "$HOME/Library/Logs/CoreSimulator"; do
@@ -50,18 +108,26 @@ for diag in "$HOME"/actions-runner*/_diag; do
 done
 
 # Delete temp directories left behind when a CI job hits its timeout.
-find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 \( \
-  -name 'selfhost-side-*' -o \
-  -name 'release-delta-old-*' -o \
-  -name 'stillfail-native-*' -o \
-  -name 'stillfail-prebuild-*' -o \
-  -name 'stillfail-store-sync-*' -o \
-  -name 'download-artifact.*' \
-\) -mmin +240 -exec rm -rf {} + 2>/dev/null || true
+# station/test/setup-env.mjs creates /tmp/sft-* directly (ignoring macOS $TMPDIR).
+sys_tmp=${UPKEEP_TMP_ROOT:-/tmp}
+tmp_primary=${TMPDIR:-/tmp}
+for tmp_root in "$tmp_primary" "$sys_tmp"; do
+  [ -d "$tmp_root" ] || continue
+  find "$tmp_root" -mindepth 1 -maxdepth 1 \( \
+    -name 'sft-*' -o \
+    -name 'selfhost-side-*' -o \
+    -name 'release-delta-old-*' -o \
+    -name 'stillfail-native-*' -o \
+    -name 'stillfail-prebuild-*' -o \
+    -name 'stillfail-store-sync-*' -o \
+    -name 'download-artifact.*' \
+  \) -mmin +240 -exec rm -rf {} + 2>/dev/null || true
+  [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && break
+done
 
 # Delete CoreSimulator temp directories whose simulator UUID no longer exists.
 devs="$HOME/Library/Developer/CoreSimulator/Devices"
-for simtmp in /private/var/tmp/com.apple.CoreSimulator.SimDevice.*; do
+for simtmp in "${UPKEEP_SIM_VAR_TMP:-/private/var/tmp}"/com.apple.CoreSimulator.SimDevice.*; do
   [ -d "$simtmp" ] || continue
   [ -n "$(find "$simtmp" -maxdepth 0 -mmin +240 2>/dev/null)" ] || continue
   uuid=${simtmp##*.SimDevice.}
@@ -73,7 +139,7 @@ done
 # Delete unavailable simulator devices and PosterBoard wallpaper caches on Shutdown devices (state == 1).
 # Skip without waiting if an iOS test holds ~/.mbui-ios-sim.lock.
 lock=${MBUI_IOS_LOCK:-$HOME/.mbui-ios-sim.lock}
-if mkdir "$lock" 2>/dev/null; then
+if [ "${UPKEEP_SKIP_SIMCTL:-0}" != 1 ] && mkdir "$lock" 2>/dev/null; then
   (
     trap 'rm -rf "$lock" 2>/dev/null || true' EXIT INT TERM
     printf 'setup-mac upkeep\npid %s\n' "$$" > "$lock/owner" 2>/dev/null || true
@@ -89,3 +155,23 @@ if mkdir "$lock" 2>/dev/null; then
 fi
 
 echo "disk after upkeep: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
+free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+if [ "${free_kb:-0}" -lt 26214400 ]; then
+  summary=""
+  for d in \
+    "$HOME/stillfail-ci" \
+    "$HOME/Library/Caches/stillfail-native" \
+    "$HOME/Library/Caches/stillfail-build" \
+    "$HOME/.cache/pion" \
+    "$HOME/.cache/pion-station-toolchain" \
+    "$HOME/.cache/pion-ui-toolchain" \
+    "$HOME/.cache/pion-ui-toolchain-mac" \
+    "$HOME/.cargo" \
+    "$HOME/Library/Developer/CoreSimulator" \
+    "$HOME/Library/pnpm"; do
+    [ -d "$d" ] || continue
+    mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
+    [ -n "$mb" ] && summary="${summary} ${d#"$HOME"/}=${mb}MB"
+  done
+  [ -n "$summary" ] && echo "upkeep low-disk breakdown:${summary}"
+fi
