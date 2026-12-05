@@ -155,7 +155,7 @@ test "parity(screen-input): wheel with command, combined mods, right-modifier du
   debug_assert(j_int(w.mac[8], "keycode") == 122 && j_int(w.mac[8], "flags") == fn_flag, "F1 carries fn flag")
 }
 
-test "parity(screen-input): release drops button at exact pointer with held flags, modifiers in order, and emits nothing for non-modifier keys" {
+test "parity(screen-input): member handoff release drops button, modifiers, and still-down regular keys; helper close omits regular keys" {
   let w = CapturedWires::new()
   let pipe = test_capture(w)
   let inp = ScreenInput::new()
@@ -163,11 +163,17 @@ test "parity(screen-input): release drops button at exact pointer with held flag
   let shift = 131072
   inp.release(pipe)
   debug_assert(w.mac.length() == 0, "idle release emits nothing")
-  // Non-modifier KeyC alone must emit 0 release ops (matching Node MacInput/WinInput).
+  // Already-released regular key must not be re-emitted on member handoff release.
   send_key(inp, pipe, "down", "KeyC", 0)
+  send_key(inp, pipe, "up", "KeyC", 0)
   w.clear()
   inp.release(pipe)
-  debug_assert(w.mac.length() == 0, "non-modifier key emits 0 ops on release")
+  debug_assert(w.mac.length() == 0, "already-released key emits 0 ops on release")
+  // Desktop helper close (`release_helper`) releases only buttons and modifiers, not bare regular keys.
+  send_key(inp, pipe, "down", "KeyC", 0)
+  w.clear()
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 0, "helper close emits 0 ops for bare non-modifier key")
   send_key(inp, pipe, "down", "MetaLeft", 4)
   send_key(inp, pipe, "down", "ShiftLeft", 12)
   send_ptr(inp, pipe, "down", 0.2, 0.3, 1)
@@ -201,4 +207,34 @@ test "parity(screen-input): release drops button at exact pointer with held flag
   w.clear()
   inp.release(pipe)
   debug_assert(w.mac.length() == 0, "second release emits nothing")
+}
+
+test "parity(screen-input): member handoff releases an interrupted Ctrl+C on both Simulator and macOS wires" {
+  let w = CapturedWires::new()
+  let pipe = test_capture(w)
+  let inp = ScreenInput::new()
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  send_key(inp, pipe, "down", "KeyC", 2)
+  let down = sim.convert(w.portal[0])
+  debug_assert(down.length() == 2 && j_int(down[0], "usage") == 224 && j_int(down[1], "usage") == 6, "sim emits Ctrl+C")
+  debug_assert(j_int(w.mac[0], "keycode") == 8 && j_int(w.mac[0], "flags") == 262144 && station_common::json_bool_field(w.mac[0], "down") == Some(true), "mac KeyC down with ctrl")
+  w.clear()
+  inp.release(pipe)
+  debug_assert(w.mac.length() == 1 && w.portal.length() == 1, "single release up emitted")
+  debug_assert(j_int(w.mac[0], "keycode") == 8 && j_int(w.mac[0], "flags") == 262144 && station_common::json_bool_field(w.mac[0], "down") == Some(false), "mac KeyC up with ctrl")
+  let ups : Array[base_codec::Json] = []
+  for event in w.portal {
+    for op in sim.convert(event) {
+      ups.push(op)
+    }
+  }
+  debug_assert(ups.length() == 2, "up count=" + ups.length().to_string() + " retained KeyC bits=" + sim.temporary.get("KeyC").unwrap_or(-1).to_string())
+  debug_assert(
+    j_int(ups[0], "usage") == 6 &&
+    j_int(ups[1], "usage") == 224 &&
+    tab_string(ups[0], "type") == "up" &&
+    tab_string(ups[1], "type") == "up" &&
+    sim.temporary.get("KeyC").is_none(),
+    "C and Ctrl up",
+  )
 }

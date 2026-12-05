@@ -237,10 +237,10 @@
     {
       "ts_file": "station/test/screen-input.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): macOS click/drag with shift carry shift, shift up clears flag, and Linux mouse payload has no macOS fields"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): wheel with command, combined mods, right-modifier dual keycodes, and Arrow/Fn flags"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): release drops button at exact pointer with held flags, modifiers in order, and emits nothing for non-modifier keys"}],
-      "bugs_fixed": ["pion/station-host/host_connects/src/screen_input.pion: propagated held macOS modifier flags on mouse/scroll/key/release, isolated Linux mouse JSON array from macOS fields, added macOS Arrow (numericPad|fn) and Fn key flags, and restricted held/release tracking to modifier keys in deterministic order", "pion/station-host/host_connects/src/desktop_keycodes.pion: added missing MetaRight, ShiftRight, AltRight, ControlRight, and CapsLock macOS/Linux keycode mappings"],
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): macOS click/drag with shift carry shift, shift up clears flag, and Linux mouse payload has no macOS fields"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): wheel with command, combined mods, right-modifier dual keycodes, and Arrow/Fn flags"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): member handoff release drops button, modifiers, and still-down regular keys; helper close omits regular keys"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): member handoff releases an interrupted Ctrl+C on both Simulator and macOS wires"}],
+      "bugs_fixed": ["pion/station-host/host_connects/src/screen_input.pion: propagated held macOS modifier flags on mouse/scroll/key/release, isolated Linux mouse JSON array from macOS fields, added macOS Arrow (numericPad|fn) and Fn key flags, preserved held regular key/mods for member handoff release(), and separated release_helper() for helper close", "pion/station-host/host_connects/src/desktop_keycodes.pion: added missing MetaRight, ShiftRight, AltRight, ControlRight, and CapsLock macOS/Linux keycode mappings"],
       "missing_assertions": ["Windows WinInput scancode/release parity and HelperView suppressing release writes after pipe close"],
-      "notes": "Full macOS/Linux/portal wire payload parity, dual keycodes, Arrow/Fn flags, and exact release coordinates/order verified with mutation negative controls; Windows WinInput and HelperView remain to be ported."
+      "notes": "Verified macOS modifier flags (mouse/scroll/key/Arrow/Fn), Linux mouse payload isolation, dual keycodes for the 5 added keys, member handoff release of interrupted Ctrl+C on Simulator/macOS, and helper-close release semantics; Windows WinInput and HelperView pipe-close remain to be ported."
     },
     {
       "ts_file": "station/test/screen-pace.test.ts",
@@ -253,18 +253,18 @@
     {
       "ts_file": "station/test/screen-service.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"}],
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service quotes its binary and names the requesting Windows user"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"}],
       "bugs_fixed": [],
-      "missing_assertions": ["screen-service specific overview, install/uninstall, re-entry, PUT /screen-service manager role gate, askScript single-quote escaping, and ASK_MS timeout"],
-      "notes": "Shared Windows UAC elevation workflow and exit-4 cancellation are covered in host_upkeep::elevation_test; screen-service specific route/service tests remain to be ported."
+      "missing_assertions": ["screen-service specific overview, install/uninstall, re-entry, PUT /screen-service manager role gate, and ASK_MS timeout"],
+      "notes": "Binary single-quote quoting and Windows user naming (screen_service_test) plus shared UAC elevation workflow and exit-4 cancellation (elevation_test) are covered; screen-service route/timeout specifics remain to be ported."
     },
     {
       "ts_file": "station/test/screens.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"}],
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}],
       "bugs_fixed": [],
       "missing_assertions": ["GET /screens member fields/404/events, 90+ screen view streaming, ack pacing, exclusive control takeover, private clipboard marks, pointer lock, virtual gamepad, and mic epoch tests"],
-      "notes": "Desktop screen registry enumeration is covered; full streaming/control/privacy/gamepad suite remains to be ported."
+      "notes": "Desktop screen registry enumeration and CoreSimulator booted discovery/wire release are covered; full streaming/control/privacy/gamepad suite remains to be ported."
     },
     {
       "ts_file": "station/test/seen-devices.test.ts",
@@ -404,11 +404,11 @@
     },
     {
       "ts_file": "station/test/sim-debug.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator drops the original upload if install or launch fails"}],
       "bugs_fixed": [],
       "missing_assertions": ["iOS Simulator installed/running apps listing, log tailing/restart/buffer bounds, and turn movie capture"],
-      "notes": "iOS Simulator debug tooling (sim-debug.ts) is not yet ported to Pion."
+      "notes": "CoreSimulator app install/launch upload cleanup and member-wire location/finger release are covered in simulator_test; installed apps listing, log tailing, and movie capture remain to be ported."
     },
     {
       "ts_file": "station/test/sim-mask.test.ts",
