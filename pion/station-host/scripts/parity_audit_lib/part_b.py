@@ -386,9 +386,10 @@ def validate_ledgers(
                         pf_rel.startswith("pion/")
                         or pf_rel in pion_covered_node_tests
                         or (pf_rel.startswith("station/side/pion-station-") and pf_rel.endswith(".test.ts"))
+                        or pf_rel == "station/side/pion-scale-gate.test.ts"
                     )
                     if not is_pion_root:
-                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/, station/side/pion-station-*.test.ts, or a direct Pion-running station/test)")
+                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/, station/side/pion-station-*.test.ts, station/side/pion-scale-gate.test.ts, or a direct Pion-running station/test)")
                         continue
                 elif pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
                     errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")

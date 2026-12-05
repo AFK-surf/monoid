@@ -56,7 +56,7 @@ test("members' usage, processes, settings, link previews and mode: Node's answer
       return { status: r.status, text, json };
     };
     const config = () => JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
-    const db = () => new DatabaseSync(join(a.data, "stillfail.db"));
+    const db = () => new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
 
     // A chat to own a process and calls.
     const opened = await ask(owner, "POST", "/sessions", { runtime: "claude", profile: "p" });
@@ -353,7 +353,7 @@ test("automatic decisions refresh, settings, policy, review and host_15m workloa
 
     // Seed one finished all_done session into the station's initialized SQLite store so review has real work.
     const now = Date.now();
-    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       db.exec("PRAGMA busy_timeout = 5000");
       db.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('s-done','web','web','Finished task','codex','p-dec',?,'tok-dec-1',0,?,?,NULL)").run(profHome, now - 60_000, now - 5_000);

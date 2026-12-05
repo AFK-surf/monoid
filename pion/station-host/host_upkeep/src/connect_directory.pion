@@ -134,12 +134,14 @@ pub fn directory_page(w : World, data : String, ws : String, after : String, siz
   let keys : Array[String] = []
   for c in directory_of(w,data,ws) { let k = claim_cursor(c); if k > after && !by.contains(k) { by.set(k,c); keys.push(k) } }
   keys.sort()
-  let all : Array[base_codec::Json] = []
-  for k in keys { match by.get(k) { Some(c) => all.push(c); None => () } }
+  // (only the page's claims taken out, never every one after the cursor again)
   let n = if size < 1 { 1 } else { size }
-  if all.length() <= n { return (all,"") }
   let page : Array[base_codec::Json] = []
-  for i in 0..<n { page.push(all[i]) }
+  for k in keys {
+    if page.length() >= n { break }
+    match by.get(k) { Some(c) => page.push(c); None => () }
+  }
+  if keys.length() <= n { return (page,"") }
   (page,claim_cursor(page[n - 1]))
 }
 

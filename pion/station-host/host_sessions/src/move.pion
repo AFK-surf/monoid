@@ -67,6 +67,13 @@ pub struct MoveHandle {
   pending : Mutex[Map[String,String]]
   // This machine's own logins as their CLIs say (read at start, kept, read again behind: never a peer's question's wait).
   logins : host_upkeep::MachineLogins
+  // Woken as the rosters may have changed: a station come, or its addresses known (`rosters_changed`).
+  rosters : host_mesh::RosterLatch
+  // The connect directory's exchanges under way, by station: one asked meanwhile waits for it and has its word
+  // (`exchange_directory`); and each station's `connect.directory` whose answer was not waited for to its end, still
+  // taking one of that station's ordinary exchanges (`ask_directory`), so none is asked beside it.
+  exchanging : Mutex[Map[String,Array[Channel[Bool]]]]
+  unanswered : Mutex[Map[String,host_mesh::ReplyQueue]]
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -163,6 +170,7 @@ pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done 
 }
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
+  self.rosters.close()
   self.logins.stop()
   self.asks.close()
   self.peers.close()
@@ -173,10 +181,14 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
+  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new())}
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
   spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
+  // (a station come into a roster or its addresses known after this one fenced: told this one's connect directory on
+  // the turns' thread, not only once heard from, which two that both started at once may never be)
+  spawn(s,fn() -> Unit { while h.rosters.wait() { h.note("rosters","") } })
+  let _ = plane.watch_rosters_latch(h.rosters)
   // (which hand-overs' files the mesh writes as they come: only those begun here and still taking them, so a request of
   // any other has nothing of it written, as handover.ts reads none of its bytes)
   let gate = host_mesh::SpoolGate::new()
@@ -506,12 +518,26 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
   self.settle_all(w,data,plane,box,"")
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
+  let mut settle_at = clock_now_ms(w) + wait
   while true {
-    let next = match self.turns.recv_timeout(wait) {
+    // (and a station a directory exchange failed with, asked again when its retry is due: connect_claims.pion)
+    let retry_at = self.retries_due(w,data,plane,box)
+    let now = clock_now_ms(w)
+    let until = if retry_at >= 0L && retry_at < settle_at { retry_at } else { settle_at }
+    let next = match self.turns.recv_timeout(if until > now { until - now } else { 0L }) {
       Ok(n) => n
-      Err(_) => { self.settle_all(w,data,plane,box,""); wait = if wait < 900000L { wait * 2L } else { 900000L }; continue }
+      Err(_) => {
+        if clock_now_ms(w) >= settle_at {
+          self.settle_all(w,data,plane,box,"")
+          wait = if wait < 900000L { wait * 2L } else { 900000L }
+          settle_at = clock_now_ms(w) + wait
+        }
+        continue
+      }
     }
-    wait = 60000L
+    // (a turn or a station asking starts the settling's backoff over; what the peers' thread or a retry left does not,
+    // or a station down for good would have it settled every minute)
+    match next { Some(Pending) => (); _ => { wait = 60000L; settle_at = clock_now_ms(w) + wait } }
     let lang = host_upkeep::config_lang(w,data)
     match next {
       Some(Go(to,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
