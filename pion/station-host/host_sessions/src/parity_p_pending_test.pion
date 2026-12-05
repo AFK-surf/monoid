@@ -126,16 +126,19 @@ test "parity(pasted-messages): role=page quote maps its own screenshot among mul
   db.close()
 }
 
-test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_target defers Unprepared sessions, resolves Key(Some/None), and uses bounded PENDING_SAID_SQL" {
+test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_target defers Unprepared in read snapshot, auto-prepares via edits_maintenance, and uses bounded PENDING_SAID_SQL" {
   let db = si_open_store()
   debug_assert(db.exec(
     "DROP INDEX IF EXISTS entries_edits;" +
     "DROP INDEX IF EXISTS entries_target;" +
     "DROP VIEW IF EXISTS merged;" +
     "CREATE TABLE legacy_edit_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,old_index INTEGER NOT NULL,cursor_thread INTEGER,cursor_n INTEGER,end_thread INTEGER,end_n INTEGER) WITHOUT ROWID;" +
+    "CREATE TABLE legacy_edit_build(thread INTEGER NOT NULL,target INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,target,n)) WITHOUT ROWID;" +
     "CREATE TABLE legacy_edit_dirty(thread INTEGER NOT NULL,n INTEGER NOT NULL,old_target INTEGER,PRIMARY KEY(thread,n)) WITHOUT ROWID;" +
+    "CREATE TABLE legacy_edit_targets(thread INTEGER NOT NULL,target INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,target,n)) WITHOUT ROWID;" +
+    "CREATE INDEX legacy_edit_targets_by_key ON legacy_edit_targets(thread,n,target);" +
     "INSERT INTO legacy_edit_meta VALUES(1,1,0,0,NULL,NULL,1,1000);" +
-    "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, m.text, m.attachments, m.quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, NULL AS edited_at, m.letter FROM entries m CROSS JOIN legacy_edit_meta lm WHERE lm.id=1 AND m.kind='message';",
+    "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (CASE WHEN (SELECT scanned FROM legacy_edit_meta WHERE id=1)=0 THEN (SELECT x.n FROM entries x WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.n DESC LIMIT 1) ELSE (SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n ORDER BY s.n DESC LIMIT 1) END) WHERE m.kind = 'message';",
   ).is_ok(), "install unscanned legacy schema")
   debug_assert(!(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => true }), "legacy DB must report merged_read_ready = false")
 
@@ -174,10 +177,12 @@ test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_ta
   // s1 has old edited n=1 (Unprepared) + tail n=990; s2 has short thread n=1 (Key(None)); s3 has tail edited n=990 (Key(Some)).
   let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,990,'s1',NULL),(2,1,'s2',NULL),(1,990,'s3',NULL)", [])
 
-  let before = match pending_batches(db, InboxNotices::new()) {
-    Ok(bs) => bs
-    Err(e) => panic("pending_batches on legacy DB failed: " + e.message)
+  // 1) Pure read snapshot (pending_batches_read) defers Unprepared s1 and flags has_unprepared=true, while delivering s2 & s3.
+  let (before, has_unprepared) = match pending_batches_read(db, InboxNotices::new()) {
+    Ok(v) => v
+    Err(e) => panic("pending_batches_read on legacy DB failed: " + e.message)
   }
+  debug_assert(has_unprepared, "must report has_unprepared=true for s1")
   let mut saw_s1 = false
   let mut saw_s2 = false
   let mut saw_s3 = false
@@ -199,18 +204,14 @@ test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_ta
   debug_assert(!saw_s1, "Unprepared session s1 must NOT deliver stale orig-1 while legacy edit lookup is pending")
   debug_assert(saw_s2 && saw_s3, "unaffected sessions s2 and s3 must still be delivered")
 
-  // Once entries_edits + native merged view are ready, s1 delivers n=1 with corrected-old + notes.txt and n=990 in order.
-  debug_assert(db.exec(
-    "CREATE INDEX entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL;" +
-    "DROP VIEW merged;" +
-    station_store::MERGED_VIEW_SQL,
-  ).is_ok(), "restore native entries_edits + merged view")
-  debug_assert(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => false }, "merged_read_ready now true")
-
+  // 2) Production pending_batches auto-drives builders_legacy::edits_maintenance outside the read snapshot
+  //    (zero manual DDL, zero external builder call) and converges to deliver s1's latest edited text + attachment in order.
   let after = match pending_batches(db, InboxNotices::new()) {
     Ok(bs) => bs
-    Err(e) => panic("pending_batches after ready failed: " + e.message)
+    Err(e) => panic("pending_batches auto-prepare failed: " + e.message)
   }
+  debug_assert(p_count_int(db, "SELECT scanned AS c FROM legacy_edit_meta WHERE id=1", []) == 1, "edits_maintenance completed legacy scan")
+  debug_assert(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => false }, "merged_read_ready now true without manual DDL")
   let mut s1_after : Option[InputBatch] = None
   for b in after {
     if text_column(b.session, "key") == "s1" { s1_after = Some(b) }
@@ -227,7 +228,7 @@ test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_ta
         "s1 n=990 follows in order: " + b.messages[1],
       )
     }
-    None => panic("expected s1 batch once edit index is ready")
+    None => panic("expected s1 batch after automatic edits_maintenance")
   }
   db.close()
 }
@@ -251,28 +252,33 @@ test "parity(pending-snapshot): pending_batches reads deliveries, edits, and let
   let _ = db_reader.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
 
   let db_writer = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // NO outer read transaction on db_reader: db_writer commits edit n=1 + new n=3 + letter-2 mid-call after said keys are fetched.
+  debug_assert(db_reader.autocommit(), "db_reader starts in autocommit mode without outer tx")
+  let (during, _) = match pending_batches_read(
+    db_reader,
+    InboxNotices::new(),
+    on_said=Some(fn() -> Unit {
+      let w_res = db_writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,4,'edit',1,NULL,'person','u1','v1-edited',25)", [])?
+        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','3.1','person','u1','v3',30)", [])?
+        let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,3,'s1',NULL)", [])?
+        let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,attachments,at,letter) VALUES(1,2,'l.2','agent','peer','letter-2','',35,'{}')", [])?
+        let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,2,'s1',NULL)", [])?
+        Ok(())
+      })
+      debug_assert(w_res.is_ok(), "concurrent writer commit succeeded")
+    }),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("pending_batches_read failed: " + e.message)
+  }
+  // Must see the exact consistent 3-item pre-commit snapshot (never torn v1-edited or letter-2 without v3).
+  debug_assert(during.length() == 1 && during[0].messages.length() == 3, "mid-call snapshot must see 3 pre-commit items, got " + during[0].messages.length().to_string())
+  debug_assert(during[0].messages[0].contains("v1") && !during[0].messages[0].contains("v1-edited"), "n=1 must stay pre-commit v1: " + during[0].messages[0])
+  debug_assert(during[0].messages[1].contains("letter-1") && during[0].messages[2].contains("v2"), "letter-1 and v2 preserved in pre-commit snapshot")
+  debug_assert(db_reader.autocommit(), "pending_batches_read releases its savepoint cleanly")
 
-  // Hold a WAL read snapshot on db_reader while db_writer atomically edits n=1 and appends n=3 + letter-2.
-  let snap_ok = db_reader.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Bool, String] {
-    let b1 = match pending_batches(db_reader, InboxNotices::new()) { Ok(v) => v; Err(e) => return Err(e.message) }
-    let w_res = db_writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,4,'edit',1,NULL,'person','u1','v1-edited',25)", [])?
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','3.1','person','u1','v3',30)", [])?
-      let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,3,'s1',NULL)", [])?
-      let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,attachments,at,letter) VALUES(1,2,'l.2','agent','peer','letter-2','',35,'{}')", [])?
-      let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,2,'s1',NULL)", [])?
-      Ok(())
-    })
-    match w_res { Ok(_) => (); Err(e) => return Err(e.message) }
-    // Still inside the same WAL snapshot: must see the consistent 3-item pre-commit view, never torn v1-edited without v3.
-    let b2 = match pending_batches(db_reader, InboxNotices::new()) { Ok(v) => v; Err(e) => return Err(e.message) }
-    let ok1 = b1.length() == 1 && b1[0].messages.length() == 3 && b1[0].messages[0].contains("v1") && !b1[0].messages[0].contains("v1-edited")
-    let ok2 = b2.length() == 1 && b2[0].messages.length() == 3 && b2[0].messages[0].contains("v1") && !b2[0].messages[0].contains("v1-edited") && b2[0].messages[1].contains("letter-1") && b2[0].messages[2].contains("v2")
-    Ok(ok1 && ok2)
-  })
-  debug_assert(snap_ok == Ok(true), "nested WAL read snapshot must stay consistent across concurrent writer commit")
-
-  // Standalone pending_batches sees the complete post-commit view and releases its savepoint cleanly.
+  // Next standalone pending_batches sees the complete 5-item post-commit view.
   let after = match pending_batches(db_reader, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(after.length() == 1 && after[0].messages.length() == 5, "post-commit sees all 5 items")
   debug_assert(after[0].messages[0].contains("v1-edited") && after[0].messages[3].contains("v3") && after[0].messages[4].contains("letter-2"), "post-commit sees edit + new delivery + new letter")

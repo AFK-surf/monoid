@@ -204,115 +204,143 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 
 let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  db.savepoint_swallow_err("pending_batches_read", fn(sp_db : sql_db::Db) -> Result[Array[InputBatch],sql_db::SqlError] {
-    let edits_ready = match builders_legacy::merged_read_ready(sp_db) {
-      Ok(b) => b
-      Err(builders_core::StepError::Sql(e)) => return Err(e)
-      Err(_) => false
-    }
-    let said = sp_db.all(PENDING_SAID_SQL, [])?
-    let unprepared_keys : Map[String, Bool] = Map::new()
-    for row in said {
-      let key = text_column(row, "key")
-      if unprepared_keys.contains(key) { continue }
-      let thr = sql_db::row_val(row, "thread")
-      let nval = sql_db::row_val(row, "n")
-      let merged_row = if edits_ready {
-        sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM merged WHERE thread=?1 AND n=?2", [thr, nval])?
-      } else {
-        match builders_legacy::bounded_edit_key(sp_db, thr, nval) {
-          Ok(builders_legacy::EditKey::Key(Some(ek))) => sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM entries WHERE thread=?1 AND n=CAST(?2 AS INTEGER)", [thr, base_codec::json_str(ek)])?
-          Ok(builders_legacy::EditKey::Key(None)) => None
-          Ok(builders_legacy::EditKey::Unprepared) => { unprepared_keys.set(key, true); None }
-          Err(builders_core::StepError::Sql(e)) => return Err(e)
-          Err(_) => { unprepared_keys.set(key, true); None }
-        }
+fn pending_batches_read(
+  db : sql_db::Db,
+  notices : InboxNotices,
+  on_said : Option[() -> Unit] = None,
+) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
+  db.savepoint_swallow_err(
+    "pending_batches_read",
+    fn(sp_db : sql_db::Db) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
+      let edits_ready = match builders_legacy::merged_read_ready(sp_db) {
+        Ok(b) => b
+        Err(builders_core::StepError::Sql(e)) => return Err(e)
+        Err(_) => false
       }
-      match merged_row {
-        Some(ed) => {
-          row.set("incoming", sql_db::row_val(ed, "text"))
-          row.set("incoming_attachments", sql_db::row_val(ed, "attachments"))
-          row.set("incoming_quotes", sql_db::row_val(ed, "quotes"))
-        }
-        None => ()
-      }
-    }
-    let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
-    let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
-    let letters = match sp_db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
-      Ok(rows) => rows
-      Err(e) if e.message.contains("no such column: l.attachments") => sp_db.all(letters_head + "'' AS incoming_attachments" + letters_tail, [])?
-      Err(e) => return Err(e)
-    }
-    let keys : Array[String] = []
-    let said_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
-    let letters_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
-    for row in said {
-      let key = text_column(row,"key")
-      if unprepared_keys.contains(key) { continue }
-      match said_by_key.get(key) {
-        Some(xs) => xs.push(row)
-        None => { keys.push(key); said_by_key.set(key,[row]) }
-      }
-    }
-    for row in letters {
-      let key = text_column(row,"key")
-      if unprepared_keys.contains(key) { continue }
-      match letters_by_key.get(key) {
-        Some(xs) => xs.push(row)
-        None => {
-          if !said_by_key.contains(key) { keys.push(key) }
-          letters_by_key.set(key,[row])
-        }
-      }
-    }
-    let by_key : Map[String,InputBatch] = Map::new()
-    let ordered : Array[InputBatch] = []
-    for key in keys {
-      let s_rows = said_by_key.get(key).unwrap_or([])
-      let l_rows = letters_by_key.get(key).unwrap_or([])
-      let mut i = 0
-      let mut j = 0
-      while i < s_rows.length() || j < l_rows.length() {
-        let row = if j >= l_rows.length() || (i < s_rows.length() && pending_row_at(s_rows[i]) <= pending_row_at(l_rows[j])) {
-          let r = s_rows[i]
-          i = i + 1
-          r
+      let said = sp_db.all(PENDING_SAID_SQL, [])?
+      match on_said { Some(f) => f(); None => () }
+      let unprepared_keys : Map[String, Bool] = Map::new()
+      for row in said {
+        let key = text_column(row, "key")
+        if unprepared_keys.contains(key) { continue }
+        let thr = sql_db::row_val(row, "thread")
+        let nval = sql_db::row_val(row, "n")
+        let merged_row = if edits_ready {
+          sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM merged WHERE thread=?1 AND n=?2", [thr, nval])?
         } else {
-          let r = l_rows[j]
-          j = j + 1
-          r
-        }
-        let batch = match by_key.get(key) {
-          Some(b) => b
-          None => {
-            let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
-            by_key.set(key,b)
-            ordered.push(b)
-            b
+          match builders_legacy::bounded_edit_key(sp_db, thr, nval) {
+            Ok(builders_legacy::EditKey::Key(Some(ek))) => sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM entries WHERE thread=?1 AND n=CAST(?2 AS INTEGER)", [thr, base_codec::json_str(ek)])?
+            Ok(builders_legacy::EditKey::Key(None)) => None
+            Ok(builders_legacy::EditKey::Unprepared) => { unprepared_keys.set(key, true); None }
+            Err(builders_core::StepError::Sql(e)) => return Err(e)
+            Err(_) => { unprepared_keys.set(key, true); None }
           }
         }
-        batch.add_delivery(row)
-      }
-    }
-    for key in notices.pending.keys() {
-      if unprepared_keys.contains(key) { continue }
-      let row = match by_key.get(key) {
-        Some(batch) => { batch.add_notices(notices.pending[key]); continue }
-        None => sp_db.first("SELECT s.* FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?
-      }
-      match row {
-        Some(s) => {
-          let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
-          b.add_notices(notices.pending[key])
-          ordered.push(b)
+        match merged_row {
+          Some(ed) => {
+            row.set("incoming", sql_db::row_val(ed, "text"))
+            row.set("incoming_attachments", sql_db::row_val(ed, "attachments"))
+            row.set("incoming_quotes", sql_db::row_val(ed, "quotes"))
+          }
+          None => ()
         }
-        None => notices.clear(key)
       }
+      let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
+      let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
+      let letters = match sp_db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
+        Ok(rows) => rows
+        Err(e) if e.message.contains("no such column: l.attachments") => sp_db.all(letters_head + "'' AS incoming_attachments" + letters_tail, [])?
+        Err(e) => return Err(e)
+      }
+      let keys : Array[String] = []
+      let said_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
+      let letters_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
+      for row in said {
+        let key = text_column(row,"key")
+        if unprepared_keys.contains(key) { continue }
+        match said_by_key.get(key) {
+          Some(xs) => xs.push(row)
+          None => { keys.push(key); said_by_key.set(key,[row]) }
+        }
+      }
+      for row in letters {
+        let key = text_column(row,"key")
+        if unprepared_keys.contains(key) { continue }
+        match letters_by_key.get(key) {
+          Some(xs) => xs.push(row)
+          None => {
+            if !said_by_key.contains(key) { keys.push(key) }
+            letters_by_key.set(key,[row])
+          }
+        }
+      }
+      let by_key : Map[String,InputBatch] = Map::new()
+      let ordered : Array[InputBatch] = []
+      for key in keys {
+        let s_rows = said_by_key.get(key).unwrap_or([])
+        let l_rows = letters_by_key.get(key).unwrap_or([])
+        let mut i = 0
+        let mut j = 0
+        while i < s_rows.length() || j < l_rows.length() {
+          let row = if j >= l_rows.length() || (i < s_rows.length() && pending_row_at(s_rows[i]) <= pending_row_at(l_rows[j])) {
+            let r = s_rows[i]
+            i = i + 1
+            r
+          } else {
+            let r = l_rows[j]
+            j = j + 1
+            r
+          }
+          let batch = match by_key.get(key) {
+            Some(b) => b
+            None => {
+              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
+              by_key.set(key,b)
+              ordered.push(b)
+              b
+            }
+          }
+          batch.add_delivery(row)
+        }
+      }
+      for key in notices.pending.keys() {
+        if unprepared_keys.contains(key) { continue }
+        let row = match by_key.get(key) {
+          Some(batch) => { batch.add_notices(notices.pending[key]); continue }
+          None => sp_db.first("SELECT s.* FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?
+        }
+        match row {
+          Some(s) => {
+            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
+            b.add_notices(notices.pending[key])
+            ordered.push(b)
+          }
+          None => notices.clear(key)
+        }
+      }
+      Ok((ordered, unprepared_keys.length() > 0))
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+}
+
+fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, has_unprepared) = pending_batches_read(db, notices)?
+  if !has_unprepared || !db.autocommit() { return Ok(batches) }
+  // Outside the read snapshot: drive bounded legacy edit preparation (matching member_reads::bring_on),
+  // then re-read in a fresh snapshot once ready so deferred sessions deliver their latest edited text.
+  let mut ready = false
+  for _ in 0..<4096 {
+    match builders_legacy::edits_maintenance(db) {
+      Ok(true) => { ready = true; break }
+      Ok(false) => ()
+      Err(builders_core::StepError::Sql(e)) => return Err(e)
+      Err(_) => break
     }
-    Ok(ordered)
-  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  }
+  if !ready { return Ok(batches) }
+  let (after, _) = pending_batches_read(db, notices)?
+  Ok(after)
 }
 
 fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Result[Option[CmftPrepared], String] {
