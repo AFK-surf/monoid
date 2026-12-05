@@ -257,6 +257,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     next_proxy_id: AtomicInt::new(1),
   }
   scope(w, fn(owners : Scope) -> Unit {
+    let read_indexes_bg = host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token)
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let workload = host_sessions::WorkloadSampler::new()
     let elevation : Option[host_upkeep::ElevationDoor] = if station_sys::os_name() == "win32" {
@@ -422,6 +423,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     xshare.stop()
     move_items.stop()
     admin_pool.stop()
+    read_indexes_bg.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

@@ -134,9 +134,8 @@ fn dec_policy_to_opts_json(opts : ImmArray[DecisionPolicyOpt]) -> Array[base_cod
   arr
 }
 
-fn dec_read_policy_row(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> (Int64, DecisionPolicy, Option[(Int64, String, base_codec::Json)]) {
+fn dec_read_policy_for_key(db : sql_db::Db, key : Option[String]) -> (Int64, DecisionPolicy, Option[(Int64, String, base_codec::Json)]) {
   ensure_archive_policy_table(db)
-  let key = policy_ws_key(w, data, ws)
   let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let (def_text, def_opts_json) = default_policy_json()
   let parse_opts = fn(xs : Array[base_codec::Json]) -> ImmArray[DecisionPolicyOpt] {
@@ -168,6 +167,10 @@ fn dec_read_policy_row(w : World, db : sql_db::Db, data : String, ws : Option[St
     _ => ()
   }
   (0L, DecisionPolicy::{ policy: def_text, options: parse_opts(def_opts_json) }, None)
+}
+
+fn dec_read_policy_row(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> (Int64, DecisionPolicy, Option[(Int64, String, base_codec::Json)]) {
+  dec_read_policy_for_key(db, policy_ws_key(w, data, ws))
 }
 
 fn dec_policy_question(p : DecisionPolicy) -> ChoiceQuestion {

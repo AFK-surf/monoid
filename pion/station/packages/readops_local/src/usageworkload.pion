@@ -10,6 +10,8 @@ import "sql_db"
 
 let WORKLOAD_QUARTER_MS : Int64 = 900000L
 let JOB_ENDED_TIME_PENDING_MSG : String = "job ended time lookup pending"
+pub let JOB_ENDED_BY_TIME_FROM_SQL : String = " FROM job_ended_by_time e CROSS JOIN jobs j ON j.id = e.id"
+pub let JOB_ENDED_BY_TIME_WHERE_SQL : String = " WHERE e.ended_at > ?1 AND j.started_at < ?2"
 
 struct Span64 {
   start_ms : Int64
@@ -477,10 +479,11 @@ pub fn usage_workload(
       match complete_val {
         Some(v) if v == 1L =>
         ended_select +
-        " FROM job_ended_by_time e CROSS JOIN jobs j ON j.id = e.id" +
+        JOB_ENDED_BY_TIME_FROM_SQL +
         sess_join +
         rr_join +
-        " WHERE e.ended_at > ?1 AND j.started_at < ?2 AND COALESCE(j.watch, 0) = 0 AND j.port IS NULL AND " +
+        JOB_ENDED_BY_TIME_WHERE_SQL +
+        " AND COALESCE(j.watch, 0) = 0 AND j.port IS NULL AND " +
         job_vis_2
         _ => return Err(readops_core::refused(503, JOB_ENDED_TIME_PENDING_MSG))
       }
