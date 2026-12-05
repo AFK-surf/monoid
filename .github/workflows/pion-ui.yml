@@ -1302,6 +1302,7 @@ jobs:
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 \
+            --include-file-substr home_wbtest \
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
             --include-file-substr chat_bar_node_wbtest \
