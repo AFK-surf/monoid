@@ -1315,3 +1315,22 @@ test("DriveKept part_bytes backfills and tracks replacements, moves, and removal
     db.close();
   }
 });
+
+test("copies settings bypass the real SQLite changing table while the call waits", async () => {
+  const db = nodeSql(":memory:");
+  try {
+    await pion.open(db);
+    const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const station = workspace + "/st1";
+    const call = {
+      id: 1,
+      call: "copies.setSettings",
+      params: { station, s3: [{ id: "example", secretAccessKey: "test-secret" }] },
+    };
+    const actual = await pion.call(db, "l5real.pendingCopiesSettings", { workspace, station, call });
+    assert.deepEqual(actual, { waiting: true, changing: 0, requests: ["PUT /copies/settings"], replied: true });
+    assert.deepEqual(db.all("SELECT count(*) FROM changing"), [[0]]);
+  } finally {
+    db.close();
+  }
+});
