@@ -466,13 +466,23 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                 // c.selectable), before what it holds is made)
                 ui::words_picked(p)
                 if kind == "home" {
-                  p.reacts(fn() {
-                    mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(ws) { settings::lock_waiting(core, ws.id) }).unwrap_or(false)
-                  }, fn(waiting) {
-                    home_waiting.set(waiting)
-                  })
+                  let tips = sf::TipLayer::new(fn() { Option::None })
+                  p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.mbt:588:9-588:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.mbt:588:9-588:50@stillfail") |> ignore
+                  bar_built_node(p, fn() { .Home })
+                  p.pick(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(ws) { settings::lock_waiting(core, ws.id) }).unwrap_or(false) }, fn(q, waiting) {
+                    if home_waiting.untracked() != waiting {
+                      home_waiting.set(waiting)
+                    }
+                    q.grow(.Is(1.0), loc="src/sfapp/narrow_shell.mbt:595:11-595:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.mbt:595:11-595:52@stillfail") |> ignore
+                    if waiting {
+                      lock_gate_node(q, src, core)
+                    } else {
+                      home_node(q, src, tips, stint, serial=serial, shown=fn() { sfbase::app.nav.shows(serial) })
+                    }
+                  }, loc="src/sfapp/narrow_shell.mbt:590:9-601:11@stillfail")
+                } else {
+                  f(p, core, here, frame, stint, acts, serial)
                 }
-                f(p, core, here, frame, stint, acts, serial)
               }
               Option::None => ()
             }
@@ -482,12 +492,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
           // Home's top bar and search overlay stay mounted on `outer` across workspace switches so the workspace
           // switcher liquid-glass pill stays alive for the 610ms popover close morph and top-bar pills never remount.
           if kind == "home" {
-            outer.show(fn() { sfbase::workspace_in_view(src).0 is Some(_) }, at_once=true, fn(chrome) {
-              chrome
-              .over(.Is(true), loc="src/sfapp/home_node.mbt:168:5-169:20@stillfail")
-              .alpha(.By(fn() { if !home_waiting.get() && sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfapp/home_node.mbt:126:3-129:78@stillfail")
-              |> ignore
-              let workspace = fn() { sfbase::workspace_in_view(src).0 }
+            let workspace = fn() { sfbase::workspace_in_view(src).0 }
+            outer.show(fn() { workspace() is Some(_) }, at_once=true, fn(bar) {
               let view = fn() {
                 if home_waiting.get() {
                   Option::None
@@ -508,33 +514,40 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                   }
                 }
               }
-              let away = sfpages::search_away_node(chrome)
-              let home_reveal = first_reveal_progress_node(chrome)
-              chrome.box(fn(bar) {
-                bar
-                .over(.Is(true), loc="src/sfapp/home_node.mbt:168:5-169:20@stillfail")
-                .lies_along(.Is(.Start), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
-                .offset(.By(fn() { if home_waiting.get() { (0.0, 0.0) } else { (0.0, -10.0 * (1.0 - home_reveal())) } }), loc="src/sfapp/home_node.mbt:168:5-171:63@stillfail")
-                .alpha(.By(fn() {
-                  if home_waiting.get() {
-                    1.0
-                  } else if serial != 0 && sfbase::app.nav.is_swapping_out(serial) {
-                    0.0
-                  } else {
-                    1.0 - away()
-                  }
-                }), loc="src/sfapp/home_node.mbt:168:5-172:105@stillfail")
-                |> ignore
-                home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, view, chats_err=chats_err, bell=fn() { !home_waiting.get() }, shown=fn() { sfbase::app.nav.shows(serial) })
-              }, loc="src/sfapp/home_node.mbt:167:3-175:5@stillfail")
-              |> ignore
-              chrome.show(fn() { !home_waiting.get() && sfpages::search_on_lists() }, fn(s) {
-                if serial != 0 {
-                  tab_body_comes_in(s, serial)
+              let away = sfpages::search_away_node(bar)
+              let home_reveal = first_reveal_progress_node(bar)
+              let bar_ws_gen = mbt_compat::ref_new(0)
+              bar
+              .over(.Is(true), loc="src/sfapp/home_node.mbt:168:5-169:20@stillfail")
+              .lies_along(.Is(.Start), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
+              .lays_anew(.Is(0.0), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
+              .offset(.By(fn() { if home_waiting.get() { (0.0, 0.0) } else { (0.0, -10.0 * (1.0 - home_reveal())) } }), loc="src/sfapp/home_node.mbt:168:5-171:63@stillfail")
+              .alpha(.By(fn() {
+                if home_waiting.get() {
+                  1.0
+                } else if sfbase::first_page_waits.get() || (serial != 0 && sfbase::app.nav.is_swapping_out(serial)) {
+                  0.0
+                } else {
+                  1.0 - away()
                 }
-                sfpages::search_page_node(s, src, workspace, fn() { status_top_now(s.window_w()) }, .Whole)
-              }, loc="src/sfapp/home_node.mbt:177:3-182:5@stillfail")
+              }), loc="src/sfapp/home_node.mbt:168:5-172:105@stillfail")
+              |> ignore
+              // (non-popover workspace switch is an epistemic page switch: lay the persistent bar out anew in that frame
+              // while keeping popover-driven switches strictly judged frame-by-frame during the 610ms liquid-glass morph)
+              bar.reacts(fn() { mbt_compat::opt_map(workspace(), fn(w) { w.id }) }, fn(_) {
+                if !signals::untracked(sf::presenter_visible) {
+                  bar_ws_gen.v = bar_ws_gen.v + 1
+                  bar.lays_anew(.Is(bar_ws_gen.v.to_double()), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail") |> ignore
+                }
+              }, at_start=false)
+              home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, view, chats_err=chats_err, bell=fn() { !home_waiting.get() }, shown=fn() { sfbase::app.nav.shows(serial) })
             }, loc="src/sfapp/home_node.mbt:167:3-175:5@stillfail")
+            outer.show(fn() { workspace() is Some(_) && !home_waiting.get() && sfpages::search_on_lists() }, fn(s) {
+              if serial != 0 {
+                tab_body_comes_in(s, serial)
+              }
+              sfpages::search_page_node(s, src, workspace, fn() { status_top_now(s.window_w()) }, .Whole)
+            }, loc="src/sfapp/home_node.mbt:177:3-182:5@stillfail")
           }
           // (a place of the bottom bar's: its top bar mounted on `outer` so push/pop slides it with the page,
           // while root tab switches keep the glass & settings gear stationary and cross-fade only title/actions)
@@ -584,21 +597,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // sees that instead (lock_gate_node)
     // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
     // sees that instead (lock_gate_node)
-    sfbase::Page::Home =>
-    made_at("home", place, fn(p, core, _here, _frame, stint, _acts, serial) {
-      let tips = sf::TipLayer::new(fn() { Option::None })
-      p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.mbt:588:9-588:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.mbt:588:9-588:50@stillfail") |> ignore
-      bar_built_node(p, fn() { .Home })
-      p.pick(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { settings::lock_waiting(core, w.id) }).unwrap_or(false) }, fn(q, waiting) {
-        // (all of the page's room, the lock's page and Home alike)
-        q.grow(.Is(1.0), loc="src/sfapp/narrow_shell.mbt:595:11-595:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.mbt:595:11-595:52@stillfail") |> ignore
-        if waiting {
-          lock_gate_node(q, src, core, has_bar=false)
-        } else {
-          home_node(q, src, tips, stint, serial=serial, shown=fn() { sfbase::app.nav.shows(serial) }, has_bar=false)
-        }
-      }, loc="src/sfapp/narrow_shell.mbt:590:9-601:11@stillfail")
-    })
+    sfbase::Page::Home => made_at("home", place, fn(_p, _core, _here, _frame, _stint, _acts, _serial) { () })
     .Settings | .Setting(settings::Route::Home) =>
     made("settings", fn(p, core, here, frame, stint, _acts) {
       sfpages::settings_home_node(p, core, here, fn(r) { (core.push)(r) }, on_back=core.pop, frame=frame, stint=stint, bars=fn() {

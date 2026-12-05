@@ -679,3 +679,44 @@ test "home workspace switch keeps top-bar switcher pill alive for liquid close r
   switch_and_check("星火工作室", "个人", "home long->short")
   switch_and_check("个人", "星火工作室", "home short->long")
 }
+
+///|
+test "workspace switch from syncing workspace to idle workspace clears previous sync status" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let busy = sffixture::fixture("home-syncing")
+  let src : sfbase::Source = { ..base, topic_read: fn(n, p) {
+    if n == "chats" && settings::text(Some(mbt_compat::MbtJson::Object(p)), "scope") == "ws1" {
+      busy.topic(n, p).get().snapshot()
+    } else {
+      base.topic(n, p).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(3000.0)
+  let label = "正在同步 · 还剩 12 个对话"
+  if t.query(.Status, label=label) is None {
+    panic("initial sync status missing on syncing workspace")
+  }
+  let (x, y) = mbt_compat::opt_unwrap(t.find("星火工作室"))
+  t.press_at(x, y)
+  t.release(x, y)
+  t.run_for(650.0)
+  let (tx, ty) = ws_at(t, "个人", "sync-clear")
+  t.press_at(tx, ty)
+  t.release(tx, ty)
+  t.run_for(650.0)
+  if t.query(.Button, label="个人") is None {
+    panic("workspace switch to 个人 did not complete")
+  }
+  if t.query(.Status, label=label) is Some(_) {
+    panic("previous workspace sync status still visible on idle workspace at +650ms")
+  }
+  let faults = t.audit()
+  if faults != [] {
+    panic("audit failed after syncing->idle workspace switch: " + faults.join("; "))
+  }
+  if t.corner_faults() != [] {
+    panic("corner_faults failed after syncing->idle workspace switch")
+  }
+}

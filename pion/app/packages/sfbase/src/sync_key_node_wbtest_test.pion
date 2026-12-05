@@ -234,3 +234,40 @@ test "sync key node: along_row expands and collapses enclosing pill width smooth
     }
   }
 }
+
+///|
+test "sync key node: reset_on change clears previous workspace sync status without playing completion tick" {
+  let words = "正在同步 · 还剩 12 个对话"
+  for along in [false, true] {
+    let key = signals::signal("ws1|")
+    let syncing : signals::Signal[Option[String]] = signals::signal(Some(words))
+    let t = ui::Tester::new(fn(_c) { }, w=240.0, h=100.0)
+    ui::set_view_app(fn(root) {
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      root.box(fn(b) {
+        b.row(.Is(true)) |> ignore
+        sync_key_node(b, tips, 34.0, 20.0, fn() { syncing.get() }, along_row=along, reset_on=fn() { key.get() })
+      })
+      |> ignore
+    })
+    t.draw()
+    t.run_for(sf::later_ms + motion::presence_in_ms + 50.0)
+    if !sync_key_said(t, words) {
+      panic("expected sync status visible before reset_on switch")
+    }
+    // Switch from syncing key A to idle key B: status must clear without playing A's completion tick.
+    key.set("ws2|")
+    syncing.set(Option::None)
+    t.draw()
+    if sync_key_said(t, words) {
+      panic("old sync status must clear immediately on reset_on switch")
+    }
+    t.run_for(650.0)
+    if sync_key_said(t, words) {
+      panic("old sync status must stay gone at +650ms after reset_on switch")
+    }
+    if t.audit() != [] {
+      panic("unexpected audit faults after reset_on switch: " + t.audit().join("; "))
+    }
+  }
+}
