@@ -41,7 +41,7 @@
 - Keep the Apple native jobs and Xcode or simulator tasks on their existing Mac pools. A branch's `check-mac`
   runs on GitHub's `macos-26` (main's too with `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a
   job uses those parts, `natives-mac-reader` only for `check-mac` and `mac-build`, and `natives-mac-shell-station` /
-  `natives-mac-station-pion` only when `station=true`. On main, those four jobs — and
+  `natives-mac-station-pion` only when `station=true` or `mac-build` runs (`mac_build_macos=true` or `release_smoke=true`). On main, those four jobs — and
   `workflows/stable.yml`'s `station-natives-mac` — on the self-hosted Macs put what the store lacks in the store (`native.ts ensure --publish-store`, the `production`
   environment's Cloudflare token), never in the release: `gh release upload` from Shanghai timed out at the job's 5
   minutes. GitHub's `macos-26`, or a run without the token, still uses `--publish`. Android release builds

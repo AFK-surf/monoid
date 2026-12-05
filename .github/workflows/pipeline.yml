@@ -96,6 +96,7 @@ jobs:
       station_windows_test: ${{ steps.plan.outputs.station_windows_test }}
       side_core: ${{ steps.plan.outputs.side_core }}
       cold_start: ${{ steps.plan.outputs.cold_start }}
+      mac_build_macos: ${{ steps.plan.outputs.mac_build_macos }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
@@ -139,9 +140,11 @@ jobs:
           else
             want="$BRANCH_NATIVES $BRANCH_WIN_READER $BRANCH_HARNESS"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              want="$want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+              want="$want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+            elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
+              want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
-            if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
+            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             all=$(node scripts/native.ts missing $want)
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -158,8 +161,13 @@ jobs:
           else
             missing_want="$BRANCH_NATIVES"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64"
+              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
+              missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
+              missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
+            elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
+              missing_want="$missing_want screen-linux:linux-x64 station-pion:linux-x64"
+              missing_win=""
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
             else
@@ -171,9 +179,9 @@ jobs:
             missing_harness=""
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
             missing_harness=$(printf '%s\n' $missing_harness | xargs)
-            if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
+            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
             else missing_mac=""; fi
-            if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
+            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
             else missing_mac_reader=""; fi
             # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight
             # natives-mac parts built on GitHub macos-26 instead of Mini1) remain missing from Mini1's cache.
@@ -1342,7 +1350,7 @@ jobs:
       - name: Full check (station, core)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
           # `Changelog: none`, the parts said).
@@ -1490,7 +1498,7 @@ jobs:
         run: |
           range='${{ needs.plan.outputs.range }}'
           if [ "$range" = all ]; then changed=$(git ls-files); else changed=$(git diff --name-only "$range"); fi
-          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then changed=$(git ls-files); fi
+          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
           touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
           status=0
           if touches '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/)'; then
@@ -1549,7 +1557,7 @@ jobs:
       - name: Full check (ts)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
@@ -1611,7 +1619,7 @@ jobs:
       - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # (exec: the runner's signal when the job's time is up reaches the check, which says what was still running)
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
@@ -1644,7 +1652,7 @@ jobs:
       - name: The core's tests, slice ${{ matrix.shard }} of 3
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qv -e '^\.github/workflows/mbui-' -e '^\.github/workflows/preview\.yml$'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);
@@ -1677,28 +1685,41 @@ jobs:
         run: sh .github/deploy.sh --dry-run $([ '${{ needs.plan.outputs.api }}' = true ] && echo api) ${{ needs.plan.outputs.parts }}
 
   # A branch: the TypeScript station's bundle main would release, built with the prebuilt native parts (unsigned,
-  # nothing sent). On GitHub's macos-15 (free for a public repository): unsigned, it needs nothing of macos-ci's (main's
-  # signed builds stay there, with its keychain). (The apps' builds are this workflow's desktop job's and preview.yml's.)
+  # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
+  # linux-x64 and darwin-arm64 branch natives restored) unless this branch rebuilt pion-reader:darwin-arm64
+  # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
+  # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
   mac-build:
     needs: [plan, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
-    runs-on: macos-15
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') }}
+    runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
-      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - if: runner.os == 'Linux'
+        run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - if: runner.os == 'macOS'
+        run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+        with:
+          targets: ${{ runner.os == 'macOS' && 'darwin-arm64' || 'linux-x64,darwin-arm64' }}
+          manifests: "${{ needs.plan.outputs.branch_manifests }}"
       - name: The TypeScript station's bundle (darwin-arm64)
         env:
           GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
         run: |
           pnpm install --frozen-lockfile --prefer-offline > /dev/null
           (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
-          sh scripts/station-bundle.sh "$RUNNER_TEMP/station" darwin-arm64
-          STATION_BUNDLE="$RUNNER_TEMP/station/stillfail/station" node --disable-warning=ExperimentalWarning --import ./station/test/setup-env.mjs --test --test-timeout=30000 station/test/station-bundle-builders.test.ts
+          if [ "${{ runner.os }}" = macOS ]; then
+            sh scripts/station-bundle.sh "$RUNNER_TEMP/station" darwin-arm64
+            STATION_BUNDLE="$RUNNER_TEMP/station/stillfail/station" node --disable-warning=ExperimentalWarning --import ./station/test/setup-env.mjs --test --test-timeout=30000 station/test/station-bundle-builders.test.ts
+          else
+            sh scripts/station-bundle.sh "$RUNNER_TEMP/station-linux" linux-x64
+            STATION_BUNDLE="$RUNNER_TEMP/station-linux/stillfail/station" node --disable-warning=ExperimentalWarning --import ./station/test/setup-env.mjs --test --test-timeout=30000 station/test/station-bundle-builders.test.ts
+            STILLFAIL_STATION_BUILT=1 sh scripts/station-bundle.sh "$RUNNER_TEMP/station" darwin-arm64
+          fi
           du -sh "$RUNNER_TEMP/station/stillfail"
 
   # A branch: the real client core (client/core-ts on Node, an empty data directory) cold started under the pure-Pion web
@@ -1862,7 +1883,7 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
-          pionc check --json pion/station-host
+          # Workspace unit tests typecheck all packages and warm CAS (no separate serial `pionc check`, matching Linux `station-host`).
           pionc test --json pion/station-host
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
@@ -1872,17 +1893,16 @@ jobs:
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
           bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
-          pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" & p_up=$!
+          (pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" && node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin") & p_up=$!
           rc=0
           wait "$p_rt" || { echo "FAILED: tests/runtime"; rc=1; }
           wait "$p_st" || { echo "FAILED: tests/streams"; rc=1; }
           wait "$p_hc" || { echo "FAILED: host_connects/tests"; rc=1; }
           wait "$p_pt" || { echo "FAILED: host_mesh presence tools"; rc=1; }
           wait "$p_bin" || { echo "FAILED: build host_main"; rc=1; }
-          wait "$p_up" || { echo "FAILED: build host_upkeep"; rc=1; }
+          wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
-          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
