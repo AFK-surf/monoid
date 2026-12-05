@@ -44,7 +44,8 @@ fn SearchStamps::cancel_wake(self : SearchStamps) -> Unit {
 }
 
 fn topic_has_minute_words(t : protocol::Topic) -> Bool {
-  t.name == "search" || t.name == "chatSearch" || t.name == "profiles" || t.name == "profilesOverview"
+  t.name == "search" || t.name == "chatSearch" || t.name == "profiles" || t.name == "profilesOverview" ||
+  t.name == "linkPreview" || t.name == "filePeek"
 }
 
 /// Update words about time while a page shows them. These reads are local to SQLite.
@@ -71,11 +72,17 @@ fn ClientCore::topic_clock_follow(self : ClientCore, showing : Bool = false) -> 
   let now = self.station_clock().now
   let delay = (60000L - now % 60000L).to_int()
   self.search_stamps.wake = Some(self.rt.fork_quiet_named("views:minute", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    // timer: the minute changes the times in words of search results and account quota refills.
+    // timer: the minute changes the times in words of search results, peek cards and account quota refills.
     effect::sleep_later_k(delay, true, fn(slept : effect::Exit[Unit]) -> Unit {
       if slept is effect::Exit::Succeeded(_) {
         self.search_stamps.wake = None
         self.refresh_search_times()
+        for name in ["linkPreview", "filePeek"] {
+          for pair in self.refresh_topic_with_topics(name, include=fn(t : protocol::Topic) -> Bool { self.card_words_due(t) }) {
+            let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
+            self.emit_wire_out(json, bytes=bytes)
+          }
+        }
         for name in ["profiles", "profilesOverview"] {
           self.push_topic_changes(name)
         }
@@ -101,15 +108,17 @@ fn SearchStamps::at(self : SearchStamps, at : Int64, c : present::PresentClock) 
     ("full", base_codec::json_str(views::format_absolute_time(at, c.offset_min))),
   ])
   // A day or more old uses only the local date, as `present.ts`'s stamp does.
-  let until = if c.now - at >= 86400000L {
-    (views::local_day(c.now, c.offset_min) + 1L) * 86400000L - c.offset_min.to_int64() * 60000L
-  } else {
-    (c.now / 60000L + 1L) * 60000L
-  }
   if self.times.length() >= 2048 && self.times.get(at).is_none() { self.times.clear() }
-  let stamp = SearchStamp::{ until, words }
+  let stamp = SearchStamp::{ until: stamp_words_until(at, c), words }
   self.times.set(at, stamp)
   stamp
+}
+
+fn stamp_words_until(at : Int64, c : present::PresentClock) -> Int64 {
+  if c.now - at >= 86400000L {
+    return (views::local_day(c.now, c.offset_min) + 1L) * 86400000L - c.offset_min.to_int64() * 60000L
+  }
+  (c.now / 60000L + 1L) * 60000L
 }
 
 fn ClientCore::refresh_search_times(self : ClientCore) -> Unit {

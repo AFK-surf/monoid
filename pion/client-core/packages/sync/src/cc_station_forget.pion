@@ -34,6 +34,7 @@ fn ClientCore::forget_station_memory(self : ClientCore, st : String) -> Unit {
   self.forget_chat_pages(st + "\u{01}")
   self.drop_md_stores_for([st])
   self.station_links.remove(st)
+  self.link_cards.drop_stations([st])
   self.profile_pace.remove(st)
 }
 

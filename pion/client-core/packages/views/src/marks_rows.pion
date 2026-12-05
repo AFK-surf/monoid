@@ -19,14 +19,11 @@ struct MarkedRow {
 }
 
 fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
-  viewer : ViewerMarks, lang : String) -> Option[MarkedRow] {
+  lang : String) -> Option[MarkedRow] {
   let raw = parse_json_or_null(sql::col_text(r, 2))
   if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
   let agents = j_arr(raw, "agents")
-  let mine = j_bool(raw, "mine") || match base_codec::json_get(raw, "creator") {
-    Some(v) => is_viewer_person(v, viewer)
-    None => false
-  }
+  let mine = j_bool(raw, "mine")
   let unread = match sql::col_opt_int64(r, 3) {
     Some(v) => v != 0L
     None => j_bool(raw, "unread")
@@ -34,7 +31,7 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   let state = row_state(agents)
   let decision = decision_for_viewer(raw, me)
   let failed = mine && state == Some("failed") && started_by(raw, me)
-  let done = mine && unread && state != Some("run") && state != Some("block")
+  let done = mine && unread && state != Some("run") && state != Some("block") && state != Some("failed")
   let tone = if decision.is_some() { Some("wait") } else if failed { Some("alert") } else if done { Some("done") } else { None }
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   let text = match j_opt_str(raw, "stateText") {
@@ -117,7 +114,7 @@ fn MarksMemo::set_viewer(self : MarksMemo, viewer : String, email : String, lang
 }
 
 fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
-  me : base_codec::Json, viewer : ViewerMarks, lang : String) -> sql::SqlResult[Array[MarkedRow]] {
+  me : base_codec::Json, lang : String) -> sql::SqlResult[Array[MarkedRow]] {
   let prior = self.stations.get(station)
   let st = prior.unwrap_or(MarksStation::{ rows: Map::new(), dirty: Map::new(), ordered: [] })
   let dirty = st.dirty.keys()
@@ -145,7 +142,7 @@ fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
     }
   }
   for r in held {
-    match read_marked_row(station, r, me, viewer, lang) {
+    match read_marked_row(station, r, me, lang) {
       Some(row) => { st.rows.set(row.id, row); changed = true }
       None => ()
     }

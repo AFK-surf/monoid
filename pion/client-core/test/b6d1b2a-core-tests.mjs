@@ -236,6 +236,56 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("workspace marks keep a read decision and dismiss only the matching failure", async () => {
+    const sql = openDb("marks-decisions.db");
+    const pion = getPion();
+    const station = "ws/st";
+    const email = "lin@example.com";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }],
+      })]);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email, openAccount: true });
+      const chat = (id, thread, extra = {}) => ({
+        id, thread, session: id, title: id, mine: true, unread: true, lastActiveAt: 120_000 + thread, agents: [], ...extra,
+      });
+      const options = [{ label: "Continue" }, { label: "Stop" }];
+      const decision = chat("waiting", 1, { decision: {
+        seq: 4, card: { type: "options", options, assignee: email }, message: { seq: 4, authorKind: "agent", text: "Proceed?" },
+      } });
+      const failed = (id, thread, creator, endedAt) => chat(id, thread, {
+        creator: { email: creator }, agents: [
+          { key: id, runtime: "claude", process: "cold", pending: 0, lastTurn: { kind: "message", outcome: "failed", endedAt } },
+        ],
+      });
+      const own = failed("own-failure", 2, email, 17);
+      await pion.call(sql, "budget.snapshot", { chats: [decision, own, failed("peer-failure", 3, "other@example.com", 19)] });
+      const wire = msg => pion.call(sql, "core.wire", { msg });
+      const subscribe = { topic: "workspaceMarks" };
+      const first = (await wire({ id: 21, subscribe })).value;
+      const items = value => value.workspaces.ws.items.map(item => [item.kind, item.session]);
+      assert.deepEqual(items(first), [["alert", "own-failure"], ["wait", "waiting"]]);
+      assert.equal(first.workspaces.ws.items[0].failure, "ws/st/own-failure@17");
+      await pion.call(sql, "budget.snapshot", { chats: [{ ...decision, unread: false }] });
+      const read = (await wire({ id: 22, subscribe })).value;
+      assert.deepEqual(items(read), items(first));
+      assert.equal(read.badge, 2);
+      pion.ran = [];
+      assert.ok("ok" in await wire({ id: 11, call: "prefs.set", params: { failsGone: { ws: ["ws/st/own-failure@17"] } } }));
+      const dismissed = (await wire({ id: 23, subscribe })).value;
+      assert.deepEqual(items(dismissed), [["wait", "waiting"]]);
+      assert.equal(dismissed.badge, 1);
+      assert.ok(pion.ran.every(q => !/\bFROM\s+(?:json_each.+\bJOIN\s+)?chat\b/.test(q)), "dismissing a failure reads no chat rows");
+      await pion.call(sql, "budget.snapshot", { chats: [failed("own-failure", 2, email, 22)] });
+      const failedAgain = (await wire({ id: 24, subscribe })).value;
+      assert.deepEqual(items(failedAgain), items(first));
+      assert.equal(failedAgain.workspaces.ws.items[0].failure, "ws/st/own-failure@22");
+    } finally {
+      sql.close();
+    }
+  });
+
   test("profiles and profilesOverview share the same kept station rows", async () => {
     const sql = openDb("profile-rows.db");
     try {
@@ -442,6 +492,67 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("kept quota window kinds and lengths give the same pools in each language", async () => {
+    const station = "ws/st";
+    const now = Date.UTC(2026, 9, 6, 10);
+    const languages = ["ja", "ko", "zh-TW", "en"];
+    const answers = new Map();
+    for (const mode of ["kind", "minutes", "neither"]) {
+      const sql = openDb(`profile-windows-${mode}.db`);
+      const pion = getPion();
+      try {
+        await pion.open(sql);
+        sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+          id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }],
+        })]);
+        const windows = [
+          { label: "burst-short", usedPercent: 90, resetsAt: now + 2 * 3_600_000 },
+          { label: "weekly-allocation", usedPercent: 40, resetsAt: now + 55 * 3_600_000 },
+        ].map((window, i) => ({
+          ...window,
+          minutes: mode === "minutes" ? [300, 10080][i] : null,
+          ...(mode === "kind" ? { kind: ["rolling", "weekly"][i] } : {}),
+        }));
+        sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
+          id: "st", name: "Studio", online: true, profiles: [{
+            id: "one", name: "Claude", runtime: "claude", access: { kind: "subscription" }, enabled: true,
+            quota: { state: "ok", windows },
+          }],
+        })]);
+        await pion.call(sql, "budget.open", {
+          workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true, startMs: now,
+        });
+        const wire = msg => pion.call(sql, "core.wire", { msg });
+        for (const language of languages) {
+          assert.ok("ok" in await wire({ id: 11, call: "prefs.set", params: { language } }));
+          const { value: list } = await wire({ id: 12, subscribe: { topic: "profiles", scope: "ws" } });
+          const sent = list.items[0].profile.quota.windows;
+          assert.equal(sent.length, 2);
+          for (const window of sent) {
+            assert.equal("kind" in window, false);
+            assert.equal("minutes" in window, false);
+          }
+          const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
+          assert.equal(key, `pion/1/${language}/accounts`);
+          const kept = JSON.parse(rows)[0].row.quota.windows;
+          assert.deepEqual(kept.map(w => [w.kind, w.minutes ?? null]), windows.map(w => [w.kind, w.minutes]));
+          const { value: overview } = await wire({ id: 13, subscribe: { topic: "profilesOverview", scope: "ws" } });
+          const pool = overview.pools.find(p => p.title === "Claude");
+          assert.ok(pool?.traj.length, `${language}/${mode} projects its kept quota pool`);
+          answers.set(`${language}/${mode}`, { nowPct: pool.nowPct, traj: pool.traj });
+          await wire({ id: 12, unsubscribe: true });
+          await wire({ id: 13, unsubscribe: true });
+        }
+      } finally {
+        sql.close();
+      }
+    }
+    for (const language of languages) {
+      assert.deepEqual(answers.get(`${language}/kind`), answers.get(`${language}/minutes`), language);
+      assert.notDeepEqual(answers.get(`${language}/kind`), answers.get(`${language}/neither`), language);
+    }
+  });
+
   test("the same stored chat can appear in search with a share action and in the sidebar without it", async () => {
     const sql = openDb("search-shape.db");
     try {
@@ -468,6 +579,75 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.equal("mayShare" in listed.find(row => row.id === "run"), false);
         putChat(sql, "another", { session: "another", title: "Example too", agents: [] });
       }
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("subscribed peek cards refresh their time words from the last station reply", async () => {
+    const sql = openDb("peek-time.db");
+    const pion = getPion();
+    const station = "ws/st";
+    const now = Date.UTC(2026, 9, 6, 23, 58, 20);
+    const pull = "https://github.com/example/project/pull/1";
+    const run = "https://github.com/example/project/actions/runs/2";
+    const path = "example.txt";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }],
+      })]);
+      await pion.call(sql, "budget.open", {
+        workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true, startMs: now,
+      });
+      const wire = msg => pion.call(sql, "core.wire", { msg });
+      assert.ok("ok" in await wire({ id: 10, call: "prefs.set", params: { language: "en" } }));
+      await pion.call(sql, "budget.stationReplies", { station, workspace: "ws", replies: [
+        { path: "/link-preview?url=" + encodeURIComponent(pull), body: {
+          kind: "github_pull_request", url: pull, repository: "example/project", number: 1, title: "Review", updatedAt: now - 120_000,
+        } },
+        { path: "/link-preview?url=" + encodeURIComponent(run), body: {
+          kind: "github_actions_run", url: run, repository: "example/project", number: 2, title: "Build", startedAt: now - 120_000,
+        } },
+        { path: "/sessions/key/peek?path=" + path, body: {
+          path, name: path, size: 20, mtime: now - 36 * 3_600_000, type: "text/plain", kind: "text",
+        } },
+      ] });
+      const topics = [
+        { topic: "linkPreview", station, url: pull },
+        { topic: "linkPreview", station, url: run },
+        { topic: "filePeek", station, key: "key", path },
+      ];
+      const ids = [21, 22, 23];
+      const values = new Map();
+      for (const [i, subscribe] of topics.entries()) {
+        const frame = await wire({ id: ids[i], subscribe, keyed: false });
+        if (frame?.value) values.set(frame.id, frame.value);
+      }
+      const advance = async ms => (await pion.call(sql, "budget.advance", { ms })).filter(f => ids.includes(f.id));
+      for (const f of await advance(0)) if (f.value) values.set(f.id, f.value);
+      const recent = values.get(21);
+      const running = values.get(22);
+      const older = values.get(23);
+      const changed = async (frame, before) => {
+        if (frame?.value !== undefined) return frame.value;
+        assert.ok(Array.isArray(frame?.delta), JSON.stringify(frame));
+        return pion.call(sql, "collections.applyKeyed", { value: before, ops: frame.delta });
+      };
+      assert.equal(typeof recent.time.updatedAt.ago, "string");
+      assert.equal(typeof running.elapsed, "string");
+      assert.equal(typeof older.time.mtime.ago, "string");
+      assert.deepEqual(await advance(39_000), []);
+      const minute = await advance(1_000);
+      assert.deepEqual(minute.map(f => f.id).sort(), [21, 22]);
+      assert.notEqual((await changed(minute.find(f => f.id === 21), recent)).time.updatedAt.ago, recent.time.updatedAt.ago);
+      assert.notEqual((await changed(minute.find(f => f.id === 22), running)).elapsed, running.elapsed);
+      const midnight = (await advance(60_000)).find(f => f.id === 23);
+      const nextDay = await changed(midnight, older);
+      assert.notEqual(nextDay.time.mtime.ago, older.time.mtime.ago);
+      assert.ok("ok" in await wire({ id: 14, call: "prefs.set", params: { language: "ja" } }));
+      const reworded = (await advance(0)).find(f => f.id === 23);
+      assert.notEqual((await changed(reworded, nextDay)).time.mtime.ago, nextDay.time.mtime.ago);
     } finally {
       sql.close();
     }

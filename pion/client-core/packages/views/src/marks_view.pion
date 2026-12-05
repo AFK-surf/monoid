@@ -197,7 +197,6 @@ pub fn project_workspace_marks(
     me_fields.push(("email", base_codec::json_str(viewer_email)))
   }
   let me_json = base_codec::json_obj(me_fields)
-  let marks_helper = ViewerMarks::new(viewer_email)
 
   let kept = if db.is_read_only() { MarksMemo::new() } else { memo.unwrap_or(MarksMemo::new()) }
   kept.set_viewer(viewer_id, viewer_email, lang)
@@ -301,7 +300,7 @@ pub fn project_workspace_marks(
     for st in st_addrs {
       let name = st_names.get(st).unwrap_or(st)
       inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
-      match kept.of_station(db, st, me_json, marks_helper, lang) {
+      match kept.of_station(db, st, me_json, lang) {
         sql::SqlResult::Ok(marked) => rows.push(marked)
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }

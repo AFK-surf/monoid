@@ -692,6 +692,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.profiles_overview.clear()
   self.search_stamps.clear()
   self.search_stamps.cancel_wake()
+  self.link_cards.clear_shown()
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
   self.chat_pages.clear()

@@ -8,6 +8,28 @@ import "sync"
 import "wire"
 
 fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, world : World) -> String {
+  if op == "budget.stationReplies" {
+    let replies : Map[String, Bytes] = Map::new()
+    for response in get_arr(args, "replies") {
+      replies.set(j_s(response, "path"), base_codec::json_stringify(get_json(response, "body")).to_bytes())
+    }
+    let transport = sync::StationTransport::{
+      request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+        let body = if method == "GET" { replies.get(path) } else { None }
+        k(effect::Exit::Succeeded(match body {
+          Some(bytes) => sync::HttpReply::{ status: 200, headers: [], body: bytes }
+          None => sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }
+        }))
+      },
+      stream_k: fn(_path : String, _headers : Array[(String, String)], _chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      },
+    }
+    let st = j_s(args, "station")
+    sess.core.attach_station_transport(st, transport, workspace=j_s(args, "workspace"))
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "budget.cachedChat" {
     let sh = make_real_sqlite_shell(sess.rt, world)
     let db = match sql::Sql::open(sh, "budget") {
