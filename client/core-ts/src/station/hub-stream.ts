@@ -11,7 +11,7 @@ import type { Host } from "../host.ts";
 import { SseParser } from "../sse.ts";
 import { concat, type WireReply } from "./wire.ts";
 
-export type HubInbound = { frame: HubStreamFrame; grantedAtArrival: number; wireBytes: number };
+export type HubInbound = { frame: HubStreamFrame; grantedAtArrival: number; wireBytes: number } | { eof: CoreError };
 type Send = (frame: HubStreamFrame) => Effect.Effect<void, CoreError>;
 const SSE_BYTES = 8 * 1024 * 1024;
 const SSE_FRAMES = 1024;
@@ -42,6 +42,7 @@ export class HubTransfer {
   #gotHead = false;
   #sentFin = false;
   #gotFin = false;
+  #remoteEnded = false;
   #error: CoreError | null = null;
   #made: SseParser | null;
   readonly ready = Deferred.makeUnsafe<void>();
@@ -56,7 +57,7 @@ export class HubTransfer {
   }
 
   finished(): boolean {
-    return this.#error !== null || (this.#gotFin && this.#sentFin);
+    return this.#error !== null || (this.#gotFin && (this.#sentFin || this.#remoteEnded));
   }
 
   fail(error: CoreError): void {
@@ -68,6 +69,12 @@ export class HubTransfer {
     Queue.shutdownUnsafe(this.#body);
     Queue.shutdownUnsafe(this.#inbound);
     this.#releaseCold();
+  }
+
+  eof(error: CoreError): void {
+    this.#remoteEnded = true;
+    Queue.offerUnsafe(this.#inbound, { eof: error });
+    this.#wroteMore();
   }
 
   reset(code: HubResetCode, reason: string): Effect.Effect<void> {
@@ -108,7 +115,7 @@ export class HubTransfer {
     });
     return Effect.gen(function* () {
       let at = 0;
-      while (at < body.length) {
+      while (at < body.length && !self.#remoteEnded) {
         if (self.#sendCredit === 0) {
           yield* Effect.raceFirst(Deferred.await(self.#wakeWriter), Deferred.await(self.#failed));
           continue;
@@ -125,7 +132,7 @@ export class HubTransfer {
         at = end;
         wrote?.(at);
       }
-    });
+    }).pipe(Effect.catchIf(() => self.#remoteEnded, () => Effect.void));
   }
 
   enqueueFrame(frame: HubStreamFrame): Effect.Effect<void> {
@@ -143,16 +150,20 @@ export class HubTransfer {
     });
   }
 
-  receiveFrames(host: Host, decoder: Semaphore.Semaphore): Effect.Effect<never> {
+  receiveFrames(host: Host, decoder: Semaphore.Semaphore): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
       for (;;) {
-        const { frame, wireBytes, grantedAtArrival } = yield* Queue.take(self.#inbound);
+        const next = yield* Queue.take(self.#inbound);
+        if ("eof" in next) {
+          self.fail(next.eof);
+          return;
+        }
         self.#inboundFrames--;
-        self.#inboundBytes -= wireBytes;
-        yield* self.#takeFrame(frame, grantedAtArrival, host, decoder);
+        self.#inboundBytes -= next.wireBytes;
+        yield* self.#takeFrame(next.frame, next.grantedAtArrival, host, decoder);
       }
-    });
+    }).pipe(Effect.ensuring(Effect.sync(() => Queue.shutdownUnsafe(self.#inbound))));
   }
 
   #takeFrame(frame: HubStreamFrame, grantedAtArrival: number, host: Host, decoder: Semaphore.Semaphore): Effect.Effect<void> {
@@ -208,7 +219,7 @@ export class HubTransfer {
         self.#releaseCold();
         self.#wroteMore();
         Queue.offerUnsafe(self.#body, null);
-        if (self.#sentFin) Queue.shutdownUnsafe(self.#inbound);
+        if (self.finished()) Queue.shutdownUnsafe(self.#inbound);
       }
     });
   }
@@ -229,13 +240,13 @@ export class HubTransfer {
           if (bytes === null) return Effect.void;
           self.#queued -= bytes.length;
           self.#frames--;
-          if (self.priority !== 0 || self.#gotFin) return Effect.void;
+          if (self.priority !== 0 || self.#gotFin || self.#remoteEnded) return Effect.void;
           self.#consumed += bytes.length;
           if (self.#consumed < WIN_STEP) return Effect.void;
           const credit = self.#consumed;
           self.#consumed = 0;
           self.#receiveCredit += credit;
-          return self.#send({ kind: "WIN", id: self.id, flags: 0, credit });
+          return self.#send({ kind: "WIN", id: self.id, flags: 0, credit }).pipe(Effect.catchIf(() => self.#remoteEnded, () => Effect.void));
         }),
       );
     });

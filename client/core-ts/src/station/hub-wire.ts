@@ -198,9 +198,10 @@ class SharedHubLink {
   readonly #stationsReq = new Map<string, string>();
   readonly #online = new Map<string, Set<string>>();
   readonly #streams = new Map<number, HubTransfer>();
+  readonly #draining = new Set<HubTransfer>();
   readonly #cold = Semaphore.makeUnsafe(8);
   readonly #opening = Semaphore.makeUnsafe(1);
-  readonly #decoder = Semaphore.makeUnsafe(1);
+  #decoder = Semaphore.makeUnsafe(1);
   readonly counts = { dials: 0, sent: 0, heard: 0 };
 
   constructor(url: string, host: Host, runner: Runner, key: ClientHubPqKey, workspaces: string[], opts: { token?: string; account?: string; readOnly?: boolean }) {
@@ -254,23 +255,32 @@ class SharedHubLink {
 
   close(): void {
     const fiber = this.#fiber;
-    this.#closed(new CoreError("hub_down", "hub link closed"));
+    const failure = new CoreError("hub_down", "hub link closed");
+    this.#closed(failure);
+    for (const stream of this.#draining) stream.fail(failure);
+    this.#draining.clear();
     if (fiber !== null) this.#runner.fork(Fiber.interrupt(fiber));
   }
 
-  #closed(failure: CoreError): void {
+  #closed(failure: CoreError, remoteEOF = false): void {
     this.#generation++;
     const ready = this.#ready;
     this.#ready = null;
     this.#fiber = null;
     this.#socket = null;
+    this.#decoder = Semaphore.makeUnsafe(1);
     this.#negotiated = false;
     this.#stationsReq.clear();
     this.#online.clear();
     this.#ids = 0;
     this.#ping = null;
     if (ready !== null) Deferred.doneUnsafe(ready, Effect.fail(failure));
-    for (const stream of this.#streams.values()) stream.fail(failure);
+    for (const stream of this.#streams.values()) {
+      if (remoteEOF && !stream.finished()) {
+        this.#draining.add(stream);
+        stream.eof(failure);
+      } else stream.fail(failure);
+    }
     this.#streams.clear();
   }
 
@@ -319,7 +329,11 @@ class SharedHubLink {
       let helloSentAt: number | null = null;
       for (;;) {
         const message = yield* Effect.mapError(sock.take, asCoreError);
-        if (message === null || sock !== self.#socket) return;
+        if (sock !== self.#socket) return;
+        if (message === null) {
+          self.#closed(new CoreError("hub_down", "hub websocket disconnected"), true);
+          return;
+        }
         self.counts.heard++;
         self.#heardAt = self.#host.monotonicMs();
         if (typeof message !== "string") {
@@ -443,7 +457,9 @@ class SharedHubLink {
         }).pipe(Effect.flatMap((bytes) => self.#send(sock, bytes)));
         const inbound = yield* Queue.unbounded<HubInbound>();
         const stream = new HubTransfer(id, events !== null, events?.cold === true, send, yield* Queue.unbounded<Uint8Array | null, CoreError>(), inbound);
-        yield* Effect.forkScoped(stream.receiveFrames(self.#host, self.#decoder));
+        yield* Effect.forkScoped(stream.receiveFrames(self.#host, self.#decoder).pipe(
+          Effect.ensuring(Effect.sync(() => self.#draining.delete(stream))),
+        ));
         self.#streams.set(id, stream);
         const drop = () => Effect.suspend(() => {
           if (self.#streams.get(id) === stream) self.#streams.delete(id);

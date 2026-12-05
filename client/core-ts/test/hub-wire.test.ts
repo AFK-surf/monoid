@@ -103,6 +103,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
   const runners: Runner[] = [];
   const wires: HubStationWire[] = [];
   let sendClient: ((frame: Uint8Array) => void) | undefined;
+  let endClient: (() => void) | undefined;
   t.after(() => {
     for (const w of wires) w.closeAll();
     for (const r of runners) r.shutdown();
@@ -125,6 +126,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
           (socket) => Effect.sync(() => socket.close()),
         );
         sendClient = (frame) => socket.send(frame);
+        endClient = () => { Queue.offerUnsafe(inbox, null); };
         return {
           take: Queue.take(inbox),
           send: (frame: WsFrame) => Effect.sync(() => {
@@ -154,6 +156,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
   return {
     hub, counts, station, events, makeWire, issue, time, attach,
     clientFrame(frame: HubStreamFrame) { assert.ok(sendClient); sendClient(encodeHubStream(frame)); },
+    remoteEof() { assert.ok(endClient); endClient(); },
     locked() { locked = true; for (const fn of listeners) fn(); },
     revoked(id: string) { revocations = [{ kind: "sub", id, at: Math.floor(Date.now() / 1000) }]; for (const fn of listeners) fn(); },
     unlog: () => unlog,
@@ -462,6 +465,41 @@ test("the TS client checks queued compressed response data against its arrival w
     assert.ok(result._tag === "Failure" && result.failure instanceof CoreError && result.failure.code === "hub_protocol");
     assert.ok(f.counts.some(({ frame, role }) => role === "client" && frame.kind === "WIN"));
     assert.ok(f.counts.some(({ frame, role }) => role === "client" && frame.kind === "RST" && frame.code === HUB_RESET.PROTOCOL_ERROR));
+  })));
+});
+
+test("a complete compressed Hub reply is delivered before remote WebSocket EOF", { timeout: 3000 }, (t) => {
+  const decoding = Deferred.makeUnsafe<void>();
+  const resume = Deferred.makeUnsafe<void>();
+  const f = fixture(t, false, false, () => Effect.succeed({
+    push: (chunk: Uint8Array) => Effect.gen(function* () {
+      yield* Deferred.succeed(decoding, undefined);
+      yield* Deferred.await(resume);
+      return { bytes: zstdDecompressSync(chunk), whole: true };
+    }),
+  }));
+  const opened = Deferred.makeUnsafe<number>();
+  f.station.onBinaryFrame((bytes) => {
+    const frame = decodeHubStream(bytes);
+    if (frame?.kind === "OPEN") Deferred.doneUnsafe(opened, Effect.succeed(frame.id));
+  });
+  const wire = f.makeWire(f.issue());
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reading = yield* Effect.forkScoped(Effect.gen(function* () {
+      const reply = yield* wire.request(ST, head("/ways"), EMPTY_HUB_BODY);
+      return { status: reply.status, body: Buffer.from(yield* readAll(reply.body)).toString() };
+    }));
+    const id = yield* Deferred.await(opened);
+    const body = "the full response".repeat(100);
+    f.station.sendBinary(encodeHubStream({
+      kind: "RES", id, flags: FLAG_FIN | FLAG_ZSTD,
+      meta: { status: 200, headers: [] }, body: zstdCompressSync(Buffer.from(body)),
+    }));
+    yield* Deferred.await(decoding);
+    f.remoteEof();
+    yield* Effect.promise(() => settle(f.hub));
+    yield* Deferred.succeed(resume, undefined);
+    assert.deepEqual(yield* Fiber.join(reading), { status: 200, body });
   })));
 });
 
