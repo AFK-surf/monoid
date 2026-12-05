@@ -1,0 +1,125 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+test "decision config validation and request/parse for jev and chat_logprobs" {
+  let ok_cfg = DecisionConfig::{ provider: "chat_logprobs", endpoint: "http://127.0.0.1:8080/v1/chat/completions", model: "gpt-4o-mini", api_key: "k", session_header: false, threshold: 0.85 }
+  debug_assert(validate_decision_config(ok_cfg).is_ok(), "loopback http allowed")
+  let bad_remote = DecisionConfig::{ ..ok_cfg, endpoint: "http://example.com/v1/chat/completions" }
+  debug_assert(validate_decision_config(bad_remote).is_err(), "remote http rejected")
+  let bad_query = DecisionConfig::{ ..ok_cfg, endpoint: "https://api.openai.com/v1/chat/completions?a=1" }
+  debug_assert(validate_decision_config(bad_query).is_err(), "query rejected")
+  let bad_thresh = DecisionConfig::{ ..ok_cfg, threshold: 0.4 }
+  debug_assert(validate_decision_config(bad_thresh).is_err(), "threshold < 0.5 rejected")
+
+  let q = completion_question()
+  let ds_cfg = DecisionConfig::{ ..ok_cfg, model: "deepseek-chat" }
+  match decision_request_json(ds_cfg, q, base_codec::json_obj([])) {
+    Ok(ds_req) => {
+      let mt = match base_codec::json_get(ds_req, "max_tokens") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+      debug_assert(mt == 1, "deepseek max_tokens")
+      debug_assert(base_codec::json_get(prop(ds_req, "thinking"), "type") is Some(Str("disabled")), "deepseek thinking disabled")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+
+  // Criteria sorted alphabetically: A=agent_work, B=complete, C=human_needed, D=uncertain.
+  let raw_lp = match base_codec::json_parse("{\"model\":\"gpt-4o-mini\",\"choices\":[{\"logprobs\":{\"content\":[{\"top_logprobs\":[{\"token\":\"B\",\"logprob\":-0.05},{\"token\":\"A\",\"logprob\":-3.5}]}]}}]}") {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
+  }
+  match parse_decision_response(ok_cfg, q, raw_lp) {
+    Ok(parsed) => {
+      debug_assert(parsed.selected == "complete", "selected complete")
+      debug_assert(parsed.source == "token_logprobs", "source token_logprobs")
+      debug_assert(parsed.probabilities.get("complete").unwrap_or(0.0) > 0.9, "complete probability > 0.9")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+
+  // Low probability mass (<0.95) must be rejected.
+  let raw_low = match base_codec::json_parse("{\"choices\":[{\"logprobs\":{\"content\":[{\"top_logprobs\":[{\"token\":\"B\",\"logprob\":-0.5}]}]}}]}") {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
+  }
+  debug_assert(parse_decision_response(ok_cfg, q, raw_low).is_err(), "low mass rejected")
+
+  // Jev native response.
+  let jev_cfg = DecisionConfig::{ ..ok_cfg, provider: "jev", endpoint: "https://api.typesafe.ai/v1/systemone" }
+  let raw_jev = match base_codec::json_parse("{\"answers\":{\"decision\":{\"type\":\"choice\",\"probabilities\":{\"agent_work\":0.02,\"complete\":0.95,\"human_needed\":0.02,\"uncertain\":0.01}}}}") {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
+  }
+  match parse_decision_response(jev_cfg, q, raw_jev) {
+    Ok(parsed_jev) => {
+      debug_assert(parsed_jev.selected == "complete", "jev selected complete")
+      debug_assert(parsed_jev.source == "native", "jev source native")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+}
+
+test "decision model priority ordering and policy validation" {
+  let sorted = sort_dedup_decision_models(["glm-4", "gpt-4o-mini", "jev-latest", "qwen-flash", "gpt-4o-mini", "deepseek-flash"])
+  debug_assert(sorted[0] == "jev-latest", "jev first")
+  debug_assert(sorted[1] == "qwen-flash", "qwen flash")
+  debug_assert(sorted[2] == "deepseek-flash", "deepseek flash")
+  debug_assert(sorted[3] == "gpt-4o-mini", "mini")
+  debug_assert(sorted[4] == "glm-4", "glm last")
+  debug_assert(sorted.length() == 5, "deduped")
+
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let good = match base_codec::json_parse("{\"policy\":\"Archive done chats\",\"options\":[{\"name\":\"Done\",\"rubric\":\"Finished\",\"archive\":true},{\"name\":\"Open\",\"rubric\":\"Ongoing\",\"archive\":false}]}") {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
+  }
+  match dec_checked_policy(good, words) {
+    Ok(pol) => {
+      debug_assert(pol.options.length() == 2, "two options")
+      debug_assert(pol.options[0].id == "option_1", "auto id 1")
+      debug_assert(pol.options[1].id == "option_2", "auto id 2")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+  let no_keep = match base_codec::json_parse("{\"policy\":\"x\",\"options\":[{\"name\":\"A\",\"rubric\":\"r\",\"archive\":true},{\"name\":\"B\",\"rubric\":\"r\",\"archive\":true}]}") {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
+  }
+  debug_assert(dec_checked_policy(no_keep, words).is_err(), "no keep rejected")
+}
+
+test "WorkloadSampler records host beats and flushes real host_15m rows" {
+  let path = "/tmp/stillfail-wl-test-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  match sql_db::Db::create(path) {
+    Ok(db) => {
+      let _ = station_store::init_schema(db)
+      let sampler = WorkloadSampler::new()
+      let base_at = 1796452200000L
+      let c1 = Some(station_jobs::CpuSample::{ total_ms: 10000L, idle_ms: 8000L, at_ms: base_at })
+      let c2 = Some(station_jobs::CpuSample::{ total_ms: 20000L, idle_ms: 14000L, at_ms: base_at + 10000L })
+      let _ = sampler.note_sample(base_at, true, 4, c1, Some((4000000000L, 8000000000L)), true)
+      let due = sampler.note_sample(base_at + 10000L, true, 4, c2, Some((4000000000L, 8000000000L)), true)
+      debug_assert(due, "due on first beat")
+      let wrote = sampler.drain_to_db(db, base_at + 10000L)
+      debug_assert(wrote, "wrote host_15m")
+      match db.first("SELECT cpu_up_ms, mem_up_ms, cpus, mem_total_kib FROM host_15m LIMIT 1", []) {
+        Ok(Some(row)) => {
+          let cu = match sql_db::row_val(row, "cpu_up_ms") { Num(v, _) => v.to_int64(); _ => -1L }
+          let mu = match sql_db::row_val(row, "mem_up_ms") { Num(v, _) => v.to_int64(); _ => -1L }
+          let cp = match sql_db::row_val(row, "cpus") { Num(v, _) => v.to_int(); _ => -1 }
+          debug_assert(cu == 10000L, "cpu_up_ms")
+          debug_assert(mu == 10000L, "mem_up_ms")
+          debug_assert(cp == 4, "cpus")
+        }
+        _ => debug_assert(false, "expected host_15m row")
+      }
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(path)
+}
