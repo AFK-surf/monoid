@@ -464,37 +464,98 @@ pub fn moved_lacking_of(ws : String, chains : Array[(String, Array[form::Json])]
 }
 
 fn ClientCore::moved_kept_hashes(self : ClientCore, ws : String) -> Result[Map[String, Bool], String] {
-  let c = native_lock_crypto()
-  let out : Map[String, Bool] = Map::new()
+  let p = self.lock_read_part(ws)
+  let raw = match store::get_workspace_pref(self.db, ws, "lockBodies") {
+    sql::SqlResult::Ok(None) => {
+      p.kept_bodies_memo = None
+      return Ok(Map::new())
+    }
+    sql::SqlResult::Ok(Some(s)) => {
+      match p.kept_bodies_memo {
+        Some((cached_raw, cached_map)) => if cached_raw == s { return Ok(cached_map) }
+        None => ()
+      }
+      s
+    }
+    sql::SqlResult::Err(e) => {
+      p.kept_bodies_memo = None
+      return Err("lockBodies not read: " + e.to_string())
+    }
+  }
   let bs = match self.moved_bodies_held(ws) {
     Ok(b) => b
-    Err(e) => return Err(e)
+    Err(e) => {
+      p.kept_bodies_memo = None
+      return Err(e)
+    }
   }
+  let c = native_person_crypto()
+  let out : Map[String, Bool] = Map::new()
   for i in 0..<bs.length() {
+    p.body_hashes_computed += 1
     match lock::body_hash(bs[i], c) {
       Ok(h) => out.set(h, true)
       Err(_) => ()
     }
   }
+  p.kept_bodies_memo = Some((raw, out))
   Ok(out)
+}
+
+fn ClientCore::moved_stored_log_hashes(self : ClientCore, ws : String) -> Result[Map[String, Map[String, Bool]], String] {
+  let p = self.lock_read_part(ws)
+  let raw = match store::get_workspace_pref(self.db, ws, "lockLogs") {
+    sql::SqlResult::Ok(None) => {
+      p.kept_logs_memo = None
+      return Ok(Map::new())
+    }
+    sql::SqlResult::Ok(Some(s)) => {
+      match p.kept_logs_memo {
+        Some((cached_raw, cached_by)) => if cached_raw == s { return Ok(cached_by) }
+        None => ()
+      }
+      s
+    }
+    sql::SqlResult::Err(e) => {
+      p.kept_logs_memo = None
+      return Err("lockLogs not read: " + e.to_string())
+    }
+  }
+  let held = match self.moved_logs_held(ws) {
+    Ok(l) => l
+    Err(e) => {
+      p.kept_logs_memo = None
+      return Err(e)
+    }
+  }
+  let c = native_person_crypto()
+  let by : Map[String, Map[String, Bool]] = Map::new()
+  for i in 0..<held.length() {
+    let l = held[i]
+    let m : Map[String, Bool] = Map::new()
+    for j in 0..<l.entries.length() {
+      m.set(lock_entry_hash(l.entries[j], c), true)
+    }
+    for j in 0..<l.aside.length() {
+      m.set(lock_entry_hash(l.aside[j], c), true)
+    }
+    by.set(l.genesis, m)
+  }
+  p.kept_logs_memo = Some((raw, by))
+  Ok(by)
 }
 
 /// Of the logs a station says it keeps (`[genesis, head]` each) and the bodies (by hash), those this device holds none
 /// of (`lackedOf`): a log whose head there is the hash of no entry held here of it, a body of a hash no body held here
 /// is of. The account's own person's log is never asked here.
 pub fn ClientCore::moved_lacked_of(self : ClientCore, ws : String, heads : Array[(String, String)], hashes : Array[String]) -> Result[(Array[String], Array[String]), String] {
-  let c = native_lock_crypto()
   let own = self.personal_root()
   let logs : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   if heads.length() > 0 {
-    let held = match self.moved_logs_of(ws, true) {
-      Ok(l) => l
+    let by = match self.moved_stored_log_hashes(ws) {
+      Ok(m) => m
       Err(e) => return Err(e)
-    }
-    let by : Map[String, Array[form::Json]] = Map::new()
-    for i in 0..<held.length() {
-      by.set(held[i].0, held[i].1)
     }
     for i in 0..<heads.length() {
       let (g, head) = heads[i]
@@ -502,16 +563,7 @@ pub fn ClientCore::moved_lacked_of(self : ClientCore, ws : String, heads : Array
         continue
       }
       let has = match by.get(g) {
-        Some(es) => {
-          let mut f = false
-          for j in 0..<es.length() {
-            if lock_entry_hash(es[j], c) == head {
-              f = true
-              break
-            }
-          }
-          f
-        }
+        Some(m) => m.contains(head)
         None => false
       }
       if !has {

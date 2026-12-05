@@ -784,6 +784,7 @@ pub struct PendingLockEntry {
   pub role : String
   pub at_ms : Int64
   pub mut state : String
+  pub mut what : Option[String]
   pub mut why : Option[String]
   pub mut cloud_mirrored : Bool
   pub mut tries : Int
@@ -842,6 +843,7 @@ pub fn LockPendingQueue::submit(
     role: pending_role(entry, act),
     at_ms: now_ms,
     state: "waiting",
+    what: None,
     why: None,
     cloud_mirrored: false,
     tries: 0,
@@ -1005,6 +1007,7 @@ pub fn project_safe_mode(
   station_waiting : Bool = false,
   station_left : Bool = false,
   station_needs_app : Bool = false,
+  removed_out_text : Option[String] = None,
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1050,6 +1053,14 @@ pub fn project_safe_mode(
 
   match eff {
     None => {
+      let pending_rows : Array[base_codec::Json] = []
+      let empty_label = stations_text([], lang)
+      for i in 0..<inp.pending.items.length() {
+        let p = inp.pending.items[i]
+        if p.act.length() > 0 {
+          pending_rows.push(pending_row_json(p, [], empty_label, lang))
+        }
+      }
       return SafeModeView::{
         available: inp.available,
         locked: false,
@@ -1078,8 +1089,8 @@ pub fn project_safe_mode(
         },
         signers: 0,
         protected_stations: 0,
-        pending_rows: [],
-        pending_text: None,
+        pending_rows: pending_rows,
+        pending_text: if pending_rows.length() > 0 { Some(i18n::tr(lang, "core-misc.lock.pending.header")) } else { None },
         root_text: None,
         on_again_text: None,
         members_json: [],
@@ -1150,7 +1161,7 @@ pub fn project_safe_mode(
       // Law B: compute explicit recovery guidance for every unconfirmed / non-signing state.
       let mut waiting = false
       let mut unsigned = false
-      let out_text : Option[String] = None
+      let out_text : Option[String] = removed_out_text
       let mut needs_app_text : Option[String] = None
       let mut state_text : Option[String] = None
       let mut confirm_text : Option[String] = None
@@ -1174,13 +1185,12 @@ pub fn project_safe_mode(
           } else {
             i18n::tr(lang, "core-misc.lock.reboundMember")
           })
-        } else if station_left && station_needs_app {
+        } else if out_text.is_none() && station_left && station_needs_app {
           needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
         } else if !is_member {
-          // Out of the lock with who took them out and when unknown here (`lock.ts` `outText`): it waits, as one not
-          // in the lock does, and asks by hand.
+          // Out of the lock (`lock.ts` `outText`): waits (never told to install an app first, which lets nobody back in).
           waiting = true
-        } else if !station_left && inp.device_kind == "web" && !viewer_has_app {
+        } else if out_text.is_none() && !station_left && inp.device_kind == "web" && !viewer_has_app {
           needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
         } else if inp.no_device_answered && is_app {
           waiting = true
@@ -1193,7 +1203,7 @@ pub fn project_safe_mode(
         if inp.signer_unsaid {
           state_text = Some(i18n::tr(lang, "core-misc.lock.signerUnsaid"))
           confirm_text = Some(i18n::tr(lang, "core-misc.vault.confirm"))
-        } else {
+        } else if inp.personal_unbound || inp.personal_standing != "member" {
           unsigned = true
         }
       }
@@ -1259,7 +1269,30 @@ pub fn project_safe_mode(
       let pending_rows : Array[base_codec::Json] = []
       let station_label = stations_text(waiting_station_names, lang)
       for i in 0..<inp.pending.items.length() {
-        pending_rows.push(pending_row_json(inp.pending.items[i], waiting_station_names, station_label, lang))
+        let p = inp.pending.items[i]
+        if p.act.length() == 0 {
+          continue
+        }
+        let out_key = if form_str_lv(p.entry, "kind") == Some("station.remove") {
+          match form::json_field(form::json_field(Some(p.entry), "body"), "key") {
+            Some(form::Json::Str(k)) => Some(k)
+            _ => None
+          }
+        } else {
+          None
+        }
+        match out_key {
+          Some(k) => {
+            let row_stations : Array[String] = []
+            for j in 0..<station_keys.length() {
+              if station_keys[j] != k {
+                row_stations.push(waiting_station_names[j])
+              }
+            }
+            pending_rows.push(pending_row_json(p, row_stations, stations_text(row_stations, lang), lang))
+          }
+          None => pending_rows.push(pending_row_json(p, waiting_station_names, station_label, lang))
+        }
       }
 
       // Build members list

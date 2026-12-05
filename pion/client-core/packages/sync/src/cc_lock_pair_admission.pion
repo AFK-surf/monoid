@@ -536,7 +536,7 @@ fn pair_sanitize_approved(
               let kept_vs : Array[base_codec::Json] = []
               for item in vs {
                 match pair_jstr(item, "ws") {
-                  Some(ws) => if ws_allowed(ws) || (personal_vault_ok && pair_conn_has_box_cert(y, met, ws)) {
+                  Some(ws) => if inn.contains(ws) || (personal_vault_ok && pair_conn_has_box_cert(y, met, ws)) {
                     kept_vs.push(item)
                   }
                   None => ()
@@ -806,26 +806,148 @@ fn plan_person_genesis(sub : String, device : String, now : Double) -> Option[(S
   }
 }
 
-/// A carried approver may show a code only once the stations they reached confirm they have no personal log.
-fn ClientCore::pair_read_beginning_approver(self : ClientCore, serve : PairServe, hello : base_codec::Json, sub : String) -> Unit {
-  serve.phase = 4
-  let continue_with = fn(ok : Bool) -> Unit {
-    if serve.phase != 4 {
-      return
+fn pair_hello_without_keys(j : base_codec::Json, drop : Array[String]) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        if !drop.contains(fs[i].0) {
+          out.push(fs[i])
+        }
+      }
+      base_codec::json_obj(out)
     }
-    if serve.epoch != self.account_epoch || sub != self.membership.effective_sub() {
-      self.pair_serve_over(serve)
-      return
-    }
-    serve.phase = 0
-    self.pair_served_hello(serve, Some(hello), began_checked=Some(ok))
+    _ => j
   }
-  // timer: the deadline for a new device waiting for a code while the approver reads the stations.
-  self.pair_after(5000, "pair approver lock", fn() -> Unit { continue_with(false) })
-  self.personal_refresh_k(self.personal_fence(), None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
-    match r {
-      Ok(read) => continue_with(self.personal_heard_none(true, read))
-      Err(_) => continue_with(false)
+}
+
+fn pair_hello_utf8_len(j : base_codec::Json) -> Int {
+  base_codec::json_stringify(j).to_bytes().length()
+}
+
+/// Builds a pairing `hello` message guaranteed to fit within `max_bytes` UTF-8 bytes (`buildPairHello` in `pair.ts`).
+pub fn build_pair_hello(
+  base_hello : base_codec::Json,
+  logs : Option[Array[(String, Array[base_codec::Json])]],
+  fallback_log : Option[Array[base_codec::Json]],
+  max_bytes : Int = PAIR_MAX_HELLO_BYTES,
+) -> Option[base_codec::Json] {
+  let mut out = pair_hello_without_keys(base_hello, ["log", "logs"])
+  let ws_items : Array[base_codec::Json] = []
+  let mut has_ws_arr = false
+  match base_codec::json_get(out, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      has_ws_arr = true
+      for i in 0..<xs.length() {
+        ws_items.push(xs[i])
+      }
+      out = with_field(out, "workspaces", Some(base_codec::json_arr(ws_items)))
     }
-  })
+    _ => ()
+  }
+  if pair_hello_utf8_len(out) > max_bytes {
+    out = pair_hello_without_keys(out, ["box", "boxCerts"])
+  }
+  while has_ws_arr && ws_items.length() > 0 && pair_hello_utf8_len(out) > max_bytes {
+    let _ = ws_items.pop()
+    out = with_field(out, "workspaces", Some(base_codec::json_arr(ws_items)))
+  }
+  if pair_hello_utf8_len(out) > max_bytes {
+    return None
+  }
+  match logs {
+    Some(all_logs) => {
+      let kept : Array[(String, Array[base_codec::Json])] = []
+      for i in 0..<all_logs.length() {
+        let cand_fields : Array[(String, base_codec::Json)] = []
+        for j in 0..<kept.length() {
+          cand_fields.push((kept[j].0, base_codec::json_arr(kept[j].1)))
+        }
+        cand_fields.push((all_logs[i].0, base_codec::json_arr(all_logs[i].1)))
+        let cand = with_field(out, "logs", Some(base_codec::json_obj(cand_fields)))
+        if pair_hello_utf8_len(cand) > max_bytes {
+          break
+        }
+        kept.push(all_logs[i])
+      }
+      if kept.length() == 1 {
+        let with_one = with_field(out, "log", Some(base_codec::json_arr(kept[0].1)))
+        if pair_hello_utf8_len(with_one) <= max_bytes {
+          out = with_one
+        }
+      } else if kept.length() > 1 {
+        let lfields : Array[(String, base_codec::Json)] = []
+        for j in 0..<kept.length() {
+          lfields.push((kept[j].0, base_codec::json_arr(kept[j].1)))
+        }
+        out = with_field(out, "logs", Some(base_codec::json_obj(lfields)))
+        let with_first = with_field(out, "log", Some(base_codec::json_arr(kept[0].1)))
+        if pair_hello_utf8_len(with_first) <= max_bytes {
+          out = with_first
+        }
+      }
+    }
+    None => match fallback_log {
+      Some(fl) => {
+        let with_fl = with_field(out, "log", Some(base_codec::json_arr(fl)))
+        if pair_hello_utf8_len(with_fl) <= max_bytes {
+          out = with_fl
+        }
+      }
+      None => ()
+    }
+  }
+  if pair_hello_utf8_len(out) <= max_bytes { Some(out) } else { None }
+}
+
+/// Scopes credentials and multi-account logs to a peer approver's workspaces (`buildPairHelloForPeer` in `pair.ts`).
+pub fn build_pair_hello_for_peer(
+  base_hello : base_codec::Json,
+  credentials : Array[base_codec::Json],
+  logs : Option[Array[(String, Array[base_codec::Json])]],
+  fallback_log : Option[Array[base_codec::Json]],
+  peer_workspaces : Array[String],
+  owner_of : (String) -> Option[String],
+  max_bytes : Int = PAIR_MAX_HELLO_BYTES,
+) -> Option[base_codec::Json] {
+  let scoped_creds : Array[base_codec::Json] = []
+  for i in 0..<credentials.length() {
+    match pair_jstr(credentials[i], "ws") {
+      Some(ws) => if peer_workspaces.contains(ws) { scoped_creds.push(credentials[i]) }
+      None => ()
+    }
+  }
+  let scoped_logs : Array[(String, Array[base_codec::Json])] = []
+  let seen_subs : Array[String] = []
+  match logs {
+    Some(all_logs) => {
+      for i in 0..<peer_workspaces.length() {
+        match owner_of(peer_workspaces[i]) {
+          Some(owner) => if !seen_subs.contains(owner) {
+            for j in 0..<all_logs.length() {
+              if all_logs[j].0 == owner {
+                seen_subs.push(owner)
+                scoped_logs.push(all_logs[j])
+              }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let scoped_fb = if scoped_logs.length() > 0 {
+    Some(scoped_logs[0].1)
+  } else if scoped_creds.length() > 0 && logs.is_none() {
+    fallback_log
+  } else {
+    None
+  }
+  build_pair_hello(
+    with_field(base_hello, "workspaces", Some(base_codec::json_arr(scoped_creds))),
+    if scoped_logs.length() > 0 { Some(scoped_logs) } else { None },
+    scoped_fb,
+    max_bytes=max_bytes,
+  )
 }

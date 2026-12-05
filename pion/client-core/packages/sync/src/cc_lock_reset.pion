@@ -432,6 +432,8 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   // (what stations said of the lock that ended let go of: no head of it left to stand for one not held, and the read
   // that ended it decided none, `known`)
   p.heads.clear()
+  p.kept_bodies_memo = None
+  p.kept_logs_memo = None
   p.known = true
   // (none held now, said so where a digest stood: the next lock held is a move of the authorization)
   self.lock_digest_by_ws.set(ws, LOCK_NONE_DIGEST)

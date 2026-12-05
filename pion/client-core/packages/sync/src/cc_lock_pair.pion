@@ -762,6 +762,45 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String) -> Option[base_codec::J
   Some(with_self(fs))
 }
 
+/// Enrich `pair` with `approversUnverifiedText` where personal approvers come from unpinned stations (`lock.ts:3965`).
+fn ClientCore::pair_with_unverified_text(self : ClientCore, ws : String, p : base_codec::Json) -> base_codec::Json {
+  if !self.personal_unverified_in() {
+    return p
+  }
+  let apps = match base_codec::json_get(p, "approvers") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return p
+  }
+  let ws_now = if ws.length() == 0 { self.workspace } else { ws }
+  let eff = self.held_effective_lock(ws_now)
+  let mut has_unlisted = false
+  for a in apps {
+    let id = match proto_str(a, "id") {
+      Some(x) => x
+      None => continue
+    }
+    let in_devices = match eff {
+      Some(e) => e.state.devices.contains(id)
+      None => false
+    }
+    if !in_devices {
+      has_unlisted = true
+      break
+    }
+  }
+  if !has_unlisted {
+    return p
+  }
+  match p {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      base_codec::json_obj_set(out, "approversUnverifiedText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified")))
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
 /// The `lock` topic's value with this device's try in its `me` (`lockView`'s `pair`), where it waits there (not in the
 /// lock, or an app in it that does not sign with this device's key).
 fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
@@ -776,7 +815,7 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
     match self.personal_pair_state() {
       Some(p) => {
-        base_codec::json_obj_set(fields, "pair", p)
+        base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
         if proto_str(p, "state") == Some("none") {
           base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
           base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
@@ -798,7 +837,7 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     return v
   }
   let pair = match self.pair_mine(ws) {
-    Some(p) => p
+    Some(p) => self.pair_with_unverified_text(ws, p)
     None => return v
   }
   let me_out : Array[(String, base_codec::Json)] = []

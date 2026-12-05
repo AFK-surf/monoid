@@ -439,7 +439,8 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
       return
     }
   }
-  let f = self.moved_read_fence(ws, genesis)
+  // (`readBound` runs before `moved`: its fence stands while the chain of `genesis` is held, moved or not)
+  let f = self.adopt_read_fence(ws, genesis)
   let stations = self.lock_stations(ws)
   if stations.length() == 0 {
     k()

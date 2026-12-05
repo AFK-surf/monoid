@@ -438,6 +438,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
         // (a vault's version told before the lock that takes it came: held now)
         self.vault_come(target_ws)
       }
+      self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
       Ok(v)
     }
   }

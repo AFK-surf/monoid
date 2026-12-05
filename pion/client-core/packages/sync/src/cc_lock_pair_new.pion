@@ -333,20 +333,28 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, S
     ("sign_key", match sign_key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
     ("build", base_codec::json_str(build)),
   ])
-  let log = self.pair_admission_log(y, creds_wss)
+  let log = match self.pair_admission_log(y, creds_wss) {
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    _ => None
+  }
   let personal = match carried_key {
     Some(key) => Some(base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(y.sub)])), ("key", base_codec::json_str(key))]))
     None => None
   }
-  let hello = with_field(with_field(hello, "log", log), "personal", personal)
+  let hello = with_field(hello, "personal", personal)
   // (its box certificates, of the workspaces it says, so a vault is handed over as it is let in)
   let hello = self.vault_hello_boxed(hello, y.boxed, fn(ws : String) -> Bool {
     got.get(ws).is_some() && y.approvers.contains(ws) && (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
   })
-  if creds.length() > 0 && base_codec::json_stringify(hello).to_bytes().length() <= PAIR_MAX_HELLO_BYTES {
-    Some(hello)
-  } else {
-    None
+  if creds.length() == 0 {
+    return None
+  }
+  match build_pair_hello(hello, None, log) {
+    Some(built) => match base_codec::json_get(built, "workspaces") {
+      Some(base_codec::Json::Arr(ws_kept)) => if ws_kept.length() > 0 && (only.is_some() || (ws_kept.length() == creds.length() && (log.is_none() || base_codec::json_get(built, "log").is_some()))) { Some(built) } else { None }
+      _ => None
+    }
+    None => None
   }
 }
 

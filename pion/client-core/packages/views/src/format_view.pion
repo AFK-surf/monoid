@@ -107,6 +107,11 @@ pub fn format_clock(ms : Int64, utc_offset_min : Int) -> String {
   pad2(h) + ":" + pad2(m)
 }
 
+pub fn format_date_clock(ms : Int64, utc_offset_min : Int, lang : String) -> String {
+  let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", pad2(h) + ":" + pad2(m))])
+}
+
 pub fn format_absolute_time(ms : Int64, utc_offset_min : Int) -> String {
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
   let s = rem_euclid(floor_div(ms, 1000.to_int64()), 60.to_int64()).to_int()

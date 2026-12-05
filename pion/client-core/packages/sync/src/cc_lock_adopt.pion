@@ -196,6 +196,9 @@ fn ClientCore::adopt_probe_k(self : ClientCore, ws : String, old_genesis : Strin
             StationLockReply::Unknown => not_reached()
           }
         } else {
+          if status == 403 || status == 409 {
+            let _ = self.note_lock_station_refusal(ws, id, j)
+          }
           match adopt_refusal_head(j) {
             Some(x) => {
               reached(x)
@@ -207,12 +210,15 @@ fn ClientCore::adopt_probe_k(self : ClientCore, ws : String, old_genesis : Strin
         // (its link refused this device as the request went: that refusal, as the station said it, is its word)
         StationSaid::NoAnswer(_) =>
         match refusal[0] {
-          Some(raw) => match adopt_refusal_head(raw) {
-            Some(x) => {
-              reached(x)
-              out.push(AdoptProbe::Head(id, x, None, []))
+          Some(raw) => {
+            let _ = self.note_lock_station_refusal(ws, id, raw)
+            match adopt_refusal_head(raw) {
+              Some(x) => {
+                reached(x)
+                out.push(AdoptProbe::Head(id, x, None, []))
+              }
+              None => not_reached()
             }
-            None => not_reached()
           }
           None => not_reached()
         }
@@ -386,7 +392,7 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
         }
         // (whom to ask, of the cloud's chain: its signing apps of this person's, or an owner's or admin's)
         let approvers : Array[String] = []
-        let ds = st.devices.values()
+        let ds = adopt_all_devices(st)
         for i in 0..<ds.length() {
           let d = ds[i]
           if d.kind != "app" || d.sign_key.is_none() {
@@ -565,26 +571,25 @@ fn ClientCore::adopt_root_later_of(self : ClientCore, a : PairAsking, later : Op
 }
 
 /// A root confirmed (`approve`'s root branch): the person asked once, this device's standing checked again, nothing
-/// written anywhere; the head held of that root said (`wsRoots`).
-fn ClientCore::adopt_approve_k(self : ClientCore, a : PairAsking, me : String, k : (base_codec::Json) -> Unit) -> Unit {
+/// written anywhere; the head held of that root said (`wsRoots`), or the workspace failure (`Err`) so `pair_serve_approve`
+/// applies the same retryable `user_cancelled` / `not_in_front` recovery as ordinary pairing.
+fn ClientCore::adopt_approve_k(
+  self : ClientCore,
+  a : PairAsking,
+  me : String,
+  k : (Result[(String, base_codec::Json), Option[(String, protocol::CoreError)]]) -> Unit,
+) -> Unit {
   let (ws, genesis, req) = match a.adopt_root {
     Some(x) => x
     None => {
-      k(base_codec::json_obj([("t", base_codec::json_str("approved")), ("workspaces", base_codec::json_arr([])), ("failed", base_codec::json_arr([]))]))
+      k(Err(None))
       return
     }
-  }
-  let failed = fn(e : protocol::CoreError) -> Unit {
-    k(base_codec::json_obj([
-      ("t", base_codec::json_str("approved")),
-      ("workspaces", base_codec::json_arr([])),
-      ("failed", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(ws)), ("error", base_codec::json_str(e.message)), ("code", base_codec::json_str(e.code))])])),
-    ]))
   }
   self.ask_person_k(i18n::tr(self.lang, "core-misc.lock.reason.adoptApprove", [("name", self.lock_device_text(a.kind, a.label, false))]), fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
     match asked {
       Err(e) => {
-        failed(e)
+        k(Err(Some((ws, e))))
         return
       }
       Ok(_) => ()
@@ -621,13 +626,8 @@ fn ClientCore::adopt_approve_k(self : ClientCore, a : PairAsking, me : String, k
       None => None
     }
     match head {
-      Some(hj) => k(base_codec::json_obj([
-        ("t", base_codec::json_str("approved")),
-        ("workspaces", base_codec::json_arr([base_codec::json_str(ws)])),
-        ("failed", base_codec::json_arr([])),
-        ("wsRoots", base_codec::json_obj([(ws, hj)])),
-      ]))
-      None => failed(self.adopt_changed())
+      Some(hj) => k(Ok((ws, base_codec::json_obj([(ws, hj)]))))
+      None => k(Err(Some((ws, self.adopt_changed()))))
     }
   })
 }
@@ -861,9 +861,16 @@ fn ClientCore::adopt_commit_k(
         p.ends += 1
         p.carried.clear()
         p.shown.clear()
+        let c_sh = native_lock_crypto()
+        for i in 0..<best.length() {
+          p.shown.set(lock_entry_hash(best[i], c_sh), true)
+        }
         p.forks.clear()
         p.unreachable.clear()
+        p.kept_bodies_memo = None
+        p.kept_logs_memo = None
         self.clear_reset_genesis(ws)
+        self.clear_lock_pending(ws)
         self.keep_pinned(ws, ad.expected, agreed)
         self.pair_told(false, true)
         k(Ok(()))

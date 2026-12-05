@@ -156,8 +156,8 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
             }
           })
         })
-      } else if ws == self.workspace {
-        let _ = self.lock_pending.dismiss_failed(pid)
+      } else {
+        self.dismiss_lock_pending(ws, pid)
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
