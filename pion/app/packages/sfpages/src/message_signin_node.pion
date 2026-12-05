@@ -232,6 +232,8 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
         // asked, the person's step, left, over) let go of)
         if still() {
           signin_send(core, station, now(), username, password, "")
+        } else {
+          signin_steps.remove(id())
         }
       })
       None => ()
