@@ -289,3 +289,43 @@ test "xshare local multi-workspace: chat_read and session_send respect local cha
   }
   x.db.close()
 }
+
+test "xshare R3: locked thread delivery never falls into unshared home thread, worker checks per-chat read_grants, and save failure rolls back" {
+  let (dir, x, plane, _) = xs_harness("r3-sec")
+  xs_session(x.db, "s_multi", None, "lin@example.com")
+  let th_home = xs_thread(x.db, "50.0", Some("s_multi"), ["s_multi"])
+  let th_shared = xs_thread(x.db, "51.0", None, ["s_multi"])
+  debug_assert(x.db.run("UPDATE threads SET title='Private Home' WHERE id=?1", [sql_db::int64_to_json(th_home)]).is_ok(), "home title")
+  debug_assert(x.db.run("UPDATE threads SET title='Shared Thread' WHERE id=?1", [sql_db::int64_to_json(th_shared)]).is_ok(), "shared title")
+  let st_good = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-good")), ("name", base_codec::json_str("Good"))])])
+  debug_assert(x.share("s_multi", [("w-ext", "Ext", st_good)], true, "lin@example.com", Some(th_shared)).is_ok(), "share non-home thread")
+
+  // P1-1: peer_letter_thread with only_thread=Some(th_shared) selects strictly th_shared, never unshared th_home.
+  let row = match peer_letter_thread(x.db, "s_multi", "w1", "w1", only_thread=Some(th_shared)) { Ok(r) => r; Err(e) => panic(e.message) }
+  debug_assert(station_store::json_i64(sql_db::row_val(row, "id")) == Some(th_shared), "locked to shared thread")
+  debug_assert(text_column(row, "title") == "Shared Thread", "never leaks Private Home title")
+
+  // P2-1: st-evil authorized for another chat in w-ext (so plane.reaches is true) STILL fails xwork_still_allowed on s_multi.
+  xs_session(x.db, "s_other", None, "alice@example.com")
+  let th_other = xs_thread(x.db, "52.0", Some("s_other"), ["s_other"])
+  let st_evil = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-evil")), ("name", base_codec::json_str("Evil"))])])
+  debug_assert(x.share("s_other", [("w-ext", "Ext", st_evil)], true, "alice@example.com", Some(th_other)).is_ok(), "share s_other")
+  let evil_job = XWork::{ req: host_mesh::PeerRequest::local("w1", "st-evil", "{}", plane), chat: "s_multi", thread: th_shared, as_ws: "w-ext", target_ws: "w1", write: false, via_grant: false, grant: None }
+  debug_assert(plane.reaches("st-evil", "w-ext"), "st-evil is reached via s_other")
+  debug_assert(!xwork_still_allowed(host_shim::wall_ms(), x.db, plane, evil_job), "per-chat read_grants blocks st-evil on s_multi")
+  let good_job = XWork::{ req: host_mesh::PeerRequest::local("w1", "st-good", "{}", plane), chat: "s_multi", thread: th_shared, as_ws: "w-ext", target_ws: "w1", write: false, via_grant: false, grant: None }
+  debug_assert(xwork_still_allowed(host_shim::wall_ms(), x.db, plane, good_job), "st-good allowed on s_multi")
+
+  // P2-3: if state.json write fails, share() returns Err and preserves previous authorization + SQLite intact.
+  let (dir_ro, x_ro, _, _) = xs_harness("r3-fail")
+  xs_session(x_ro.db, "c1", None, "lin@example.com")
+  let th_c1 = xs_thread(x_ro.db, "60.0", Some("c1"), ["c1"])
+  // Block <dir_ro>/xshare by creating a regular file at that path so write_private fails.
+  debug_assert(station_sys::write_file_mode(dir_ro + "/xshare", "block".to_bytes(), 384, false), "block xshare dir")
+  debug_assert(x_ro.share("c1", [("w-ext", "Ext", st_good)], true, "lin@example.com", Some(th_c1)).is_err(), "save failure returns Err")
+  debug_assert(x_ro.state.hosted.get("c1").is_none(), "in-memory hosted rolled back on save failure")
+  debug_assert(station_store::chat_share(x_ro.db, "c1", host_shim::wall_ms()) is Ok(None), "SQLite untouched on save failure")
+  let _ = dir
+  x_ro.db.close()
+  x.db.close()
+}

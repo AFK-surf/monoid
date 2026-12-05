@@ -108,9 +108,62 @@ fn XShares::share(self : XShares, chat : String, to : Array[(String, String, bas
     if !xs_is_id(ws) || ws == own { return Err("to: other workspaces, each {workspace, name, stations}") }
     given.push((ws, name, xs_stations_of(stations)?))
   }
+  let named : Array[(String, String)] = []
+  for g in given { let (ws, name, _) = g; let n = xs_text(base_codec::json_str(name), 80); named.push((ws, if n == "" { ws } else { n })) }
   // Store client-supplied initial stations strictly per-chat on `hosted[chat].guests` so sharing one chat never
   // widens or overwrites the guest roster of other chats shared with the same workspace.
-  if given.length() > 0 {
+  // Keep SQLite and state.json consistent (fail-closed on revoke; rollback state on write/SQLite error).
+  if given.length() == 0 {
+    let threads = match station_store::set_chat_share(self.db, chat, named, write, by, thread, self.now()) {
+      Ok(th) => th
+      Err(e) => return Err(e.message)
+    }
+    match self.state.hosted.get(chat) {
+      Some(h) => { h.guests.keys.clear(); h.guests.vals.clear() }
+      None => ()
+    }
+    self.views_changed([chat], threads)
+    self.lapse_later()
+    self.sync_reach()
+    self.save_strict()?
+    self.reconcile()
+  } else {
+    let had_hosted = self.state.hosted.get(chat).is_some()
+    let prev_guests : Array[(String, String, Array[(String, String)])] = []
+    match self.state.hosted.get(chat) {
+      Some(h) => {
+        for ws in h.guests.keys {
+          match h.guests.get(ws) {
+            Some(g) => {
+              let sts : Array[(String, String)] = []
+              for id in g.stations.keys { sts.push((id, g.stations.get(id).unwrap_or(id))) }
+              prev_guests.push((ws, g.name, sts))
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    let restore = fn() -> Unit {
+      if !had_hosted {
+        self.state.hosted.remove(chat)
+      } else {
+        match self.state.hosted.get(chat) {
+          Some(h) => {
+            h.guests.keys.clear()
+            h.guests.vals.clear()
+            for pg in prev_guests {
+              let (ws, name, sts) = pg
+              let kept : Kept[String] = Kept::new()
+              for s in sts { let (id, n) = s; kept.set(id, n) }
+              h.guests.set(ws, Guest::{ name: name, stations: kept })
+            }
+          }
+          None => ()
+        }
+      }
+    }
     let hosted = match self.state.hosted.get(chat) {
       Some(h) => h
       None => { let h = Hosted::{ version: 0L, hash: "", told: Kept::new(), from: "", stale_from: Kept::new(), guests: Kept::new() }; self.state.hosted.set(chat, h); h }
@@ -123,22 +176,18 @@ fn XShares::share(self : XShares, chat : String, to : Array[(String, String, bas
       for s in stations { let (id, n) = s; kept.set(id, n) }
       hosted.guests.set(ws, Guest::{ name: name, stations: kept })
     }
-  } else {
-    match self.state.hosted.get(chat) {
-      Some(h) => { h.guests.keys.clear(); h.guests.vals.clear() }
-      None => ()
+    match self.save_strict() {
+      Ok(_) => ()
+      Err(e) => { restore(); return Err(e) }
     }
+    match station_store::set_chat_share(self.db, chat, named, write, by, thread, self.now()) {
+      Ok(threads) => self.views_changed([chat], threads)
+      Err(e) => { restore(); self.save(); return Err(e.message) }
+    }
+    self.lapse_later()
+    self.sync_reach()
+    self.reconcile()
   }
-  self.save()
-  let named : Array[(String, String)] = []
-  for g in given { let (ws, name, _) = g; let n = xs_text(base_codec::json_str(name), 80); named.push((ws, if n == "" { ws } else { n })) }
-  match station_store::set_chat_share(self.db, chat, named, write, by, thread, self.now()) {
-    Ok(threads) => self.views_changed([chat], threads)
-    Err(e) => return Err(e.message)
-  }
-  self.lapse_later()
-  self.sync_reach()
-  self.reconcile()
   match station_store::chat_share(self.db, chat, self.now()) {
     Ok(Some(now)) => {
       let shown : Array[base_codec::Json] = []
@@ -185,7 +234,8 @@ fn XShares::trust(self : XShares, workspace : String, name : String, station : S
   let n = xs_text(base_codec::json_str(name), 80)
   self.state.hosts.set(as_ws + "/" + station + "/" + workspace, Host::{ workspace: workspace, name: if n == "" { workspace } else { n }, station_name: xs_text(base_codec::json_str(station_name), 80), as_ws: as_ws })
   let _ = self.listed.remove(as_ws + "/" + station + "/" + workspace)
-  self.save()
+  self.save_strict()?
+  self.sync_reach()
   self.reconcile()
   Ok(())
 }

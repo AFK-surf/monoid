@@ -103,4 +103,23 @@ test "outside: reach shrink wakes plane, outside_still checks outside_as and put
   // Discovery notification (`xshare.changed`, outside_as == "") stays allowed while station is a full member of w1.
   q.outside_as = ""
   debug_assert(outside_still(store, inbox.reach, q, OUT_SECS), "xshare.changed without outside_as remains allowed")
+
+  // P2-1: per-chat read_grants shrink wakes plane.
+  inbox.reach_read([("st-guest", "w9", "chatA"), ("st-guest", "w9", "chatB")])
+  debug_assert(inbox.input.try_recv() is Err(_), "growing read_grants sends no ReachShrunk")
+  debug_assert(inbox.can_read("st-guest", "w9", "chatA") && inbox.can_read("st-guest", "w9", "chatB"), "both readable")
+  inbox.reach_read([("st-guest", "w9", "chatA")])
+  debug_assert(inbox.input.try_recv() is Ok(Some(ReachShrunk)), "shrinking read_grants wakes plane")
+  debug_assert(inbox.can_read("st-guest", "w9", "chatA") && !inbox.can_read("st-guest", "w9", "chatB"), "chatB revoked")
+
+  // P2-2: owed only allows outbound `xshare.changed { gone: true }`, never other outbound asks.
+  inbox.reach([], owed=[("st-far", "w2")])
+  debug_assert(outside_target(store, inbox.reach, Some("w2"), "st-far", OUT_SECS, allow_owed=false).is_none(), "owed never permits normal outbound ask")
+  debug_assert(outside_target(store, inbox.reach, Some("w2"), "st-far", OUT_SECS, allow_owed=true) == Some("w2"), "owed permits outbound gone notice")
+  let out_normal = exchange_for("st-far", "w2", Bytes::new(), None, None, Some(Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }), -1L, Write, 0L)
+  out_normal.outside = true
+  out_normal.outside_owed = false
+  debug_assert(!outside_still(store, inbox.reach, out_normal, OUT_SECS), "normal outbound exchange cut even when owed")
+  out_normal.outside_owed = true
+  debug_assert(outside_still(store, inbox.reach, out_normal, OUT_SECS), "outbound gone notice allowed while owed")
 }

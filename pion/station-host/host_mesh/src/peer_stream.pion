@@ -723,14 +723,13 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   }
   for id in self.net.active.keys() {
     let q = match self.net.active.get(id) { Some(v) => v; None => continue }
-    if q.stage is Reply || q.stage is ReplyBody || q.stage is End { continue }
+    if q.stage is End || ((q.stage is Reply || q.stage is ReplyBody) && !q.outside_reply_ok) { continue }
     if q.stage is Handle {
-      if q.outside && revoked(q) {
-        match q.req_cancelled { Some(flag) => flag.store(1); None => () }
-      }
+      if q.outside && revoked(q) { match q.req_cancelled { Some(flag) => flag.store(1); None => () } }
       continue
     }
     if !revoked(q) { continue }
+    q.body = None
     q.cancel_reason = "peer membership changed"
     host_runtime::cancel(q.cancel)
     // Retain a late-connect slot until completion so its arriving native handle is always closed.

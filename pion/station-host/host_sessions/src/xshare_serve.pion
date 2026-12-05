@@ -282,7 +282,7 @@ fn XShares::roster_of(self : XShares, peer : String, workspace : String, request
     updated = true
   }
   if !updated { return Err("this station shares no chat with your workspace") }
-  self.save()
+  self.save_strict()?
   self.sync_reach()
   self.reconcile()
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -363,13 +363,14 @@ fn XShares::notice_trusted(self : XShares, req : host_mesh::PeerRequest, as_ws :
 
 // ── the thread reading and writing for other workspaces' stations ──
 
-// Re-checks that the specific share or reply grant authorizing `job` is still live right before side effects or reply.
+// Re-checks that the specific share (including per-chat guest roster) or reply grant authorizing `job` is still live
+// right before side effects or reply.
 fn xwork_still_allowed(now : Int64, db : sql_db::Db, plane : host_mesh::PlaneInbox, job : XWork) -> Bool {
   if job.req.is_cancelled() { return false }
   if job.via_grant {
     return plane.can_put(job.req.peer, job.as_ws, job.target_ws, job.chat, now)
   }
-  if !plane.reaches(job.req.peer, job.as_ws) { return false }
+  if !plane.reaches(job.req.peer, job.as_ws) || !plane.can_read(job.req.peer, job.as_ws, job.chat) { return false }
   if job.write && !plane.can_put(job.req.peer, job.as_ws, job.target_ws, job.chat, now) { return false }
   match station_store::chat_share(db, job.chat, now) {
     Ok(Some(s)) => s.with(job.as_ws) && (!job.write || s.write) && s.thread == Some(job.thread)
@@ -394,7 +395,8 @@ fn run_xwork(w : World, data : String, plane : host_mesh::PlaneInbox, jobs : Cha
     }
     if method == "session.message" {
       db.close()
-      match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req) {
+      let (only_th, share_as) = if job.via_grant { (None, "") } else { (Some(job.thread), job.as_ws) }
+      match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req, only_thread=only_th, share_as=share_as) {
         Ok(v) => {
           req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
           if box.send(Request::Moved("")) { wake() }

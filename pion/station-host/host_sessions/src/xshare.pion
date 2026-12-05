@@ -270,9 +270,16 @@ fn XShares::now(self : XShares) -> Int64 { match self.w { Some(w) => clock_now_m
 
 fn XShares::log(self : XShares, msg : String) -> Unit { match self.w { Some(w) => io_eprintln(w, msg); None => () } }
 
-fn XShares::save(self : XShares) -> Unit {
+fn XShares::save_strict(self : XShares) -> Result[Unit, String] {
   self.dirty = true
-  match write_xstate(self.data, self.state) { Err(e) => self.log("xshare: chat shares not written: " + e); Ok(_) => () }
+  match write_xstate(self.data, self.state) {
+    Ok(_) => Ok(())
+    Err(e) => { self.log("xshare: chat shares not written: " + e); Err("chat shares not written: " + e) }
+  }
+}
+
+fn XShares::save(self : XShares) -> Unit {
+  let _ = self.save_strict()
 }
 
 fn XShares::home(self : XShares) -> String { self.world.home }
@@ -356,8 +363,24 @@ fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String,
   out
 }
 
+fn XShares::read_grants(self : XShares) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for cs in self.shares() {
+    let (chat, share) = cs
+    if share.thread.is_none() { continue }
+    for t in share.to {
+      match self.state.chat_guest_stations(chat, t.workspace) {
+        Some(g) => { for st in g.stations.keys { out.push((st, t.workspace, chat)) } }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
 fn XShares::sync_reach(self : XShares) -> Unit {
   self.plane.reach(self.state.reach_pairs(), owed=self.state.owed_pairs())
+  self.plane.reach_read(self.read_grants())
   self.plane.reach_put(self.put_grants())
 }
 

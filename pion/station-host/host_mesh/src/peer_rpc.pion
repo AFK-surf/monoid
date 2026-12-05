@@ -383,6 +383,10 @@ struct Exchange {
   // Caller workspace (`as`) and `session.put` target session (`to`) for inbound outside exchanges, checked on revoke.
   mut outside_as : String
   mut outside_put_to : String
+  // True only for outbound `xshare.changed { gone: true }` removal notices permitted via `Reaches.owed`.
+  mut outside_owed : Bool
+  // True when replying with an `Ok(...)` payload for an outside request (cut in Reply/ReplyBody on revoke; errors still finish).
+  mut outside_reply_ok : Bool
   mut req_cancelled : Option[AtomicInt]
 }
 
@@ -484,7 +488,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_put_to:"",req_cancelled:None,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_put_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
   }
 }
 
@@ -649,8 +653,10 @@ fn Plane::start_body_duplex(self : Plane, q : Exchange, now : Int64) -> Unit {
 fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false,allow_rig : Bool=false) -> Result[Unit,(String,Bool)] {
   let store=self.client.store
   let method=station_common::json_str_field(request,"method").unwrap_or("")
-  // (a station of another workspace a chat is shared with or from, asked in its workspace: outside.pion)
-  let outside=outside_target(store,self.inbox.reach,wanted,id,secs)
+  // (a station of another workspace a chat is shared with or from, asked in its workspace: outside.pion;
+  // `owed` only permits outbound `xshare.changed { gone: true }` removal notices, never other queued asks)
+  let outside_owed=method=="xshare.changed" && base_codec::json_get(request,"gone") is Some(Bool(true))
+  let outside=outside_target(store,self.inbox.reach,wanted,id,secs,allow_owed=outside_owed)
   let (ws,peer,used_rig)=match outside {
     Some(ws) => (ws,outside_peer(store,id,secs),false)
     None => match resolve_ask_target(store,self.client.key.id,wanted,id,method,secs,allow_lock_off,allow_rig) { Ok(v) => v; Err(e) => return Err((e,false)) }
@@ -668,7 +674,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
   q.priority=priority
   q.background=background
-  q.source=source; q.allow_lock_off=allow_lock_off; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some()
+  q.source=source; q.allow_lock_off=allow_lock_off; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
   self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
   Ok(())
 }
@@ -750,8 +756,8 @@ fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]
   let checked=if q.outside { match result { Ok(_) if !outside_still(self.client.store,self.inbox.reach,q,secs) => Err("peer membership changed"); _ => result } }
   else { still_admitted(self.client.store,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer) }
   match checked {
-    Ok(a) => self.reply(q,station_mesh::encode_peer_answer_ok(a.json(),a.raw.is_some(),true),a.bytes())
-    Err(e) => self.reply(q,station_mesh::encode_peer_answer_err(e,true),None)
+    Ok(a) => { q.outside_reply_ok = q.outside; self.reply(q,station_mesh::encode_peer_answer_ok(a.json(),a.raw.is_some(),true),a.bytes()) }
+    Err(e) => { q.outside_reply_ok = false; self.reply(q,station_mesh::encode_peer_answer_err(e,true),None) }
   }
 }
 
@@ -1011,11 +1017,27 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let head=q.frame.head.unwrap_or(base_codec::json_null())
       if q.answer.is_some() || q.listed.is_some() { self.answer_head(q,head,secs) } else { self.request_head(q,head,now,secs) }
     }
-    Reply => match q.body {
-      Some(b) if b.length()>0 => self.exchange(q,ReplyBody,mesh_door::direct_istream_write(q.stream,b))
-      _ => self.exchange(q,End,mesh_door::direct_istream_finish(q.stream))
+    Reply => {
+      if q.outside_reply_ok && !outside_still(self.client.store,self.inbox.reach,q,secs) {
+        q.body=None
+        if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
+        self.end_exchange(q,Err("peer membership changed"))
+        return true
+      }
+      match q.body {
+        Some(b) if b.length()>0 => self.exchange(q,ReplyBody,mesh_door::direct_istream_write(q.stream,b))
+        _ => self.exchange(q,End,mesh_door::direct_istream_finish(q.stream))
+      }
     }
-    ReplyBody => { q.body=None; self.exchange(q,End,mesh_door::direct_istream_finish(q.stream)) }
+    ReplyBody => {
+      q.body=None
+      if q.outside_reply_ok && !outside_still(self.client.store,self.inbox.reach,q,secs) {
+        if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
+        self.end_exchange(q,Err("peer membership changed"))
+        return true
+      }
+      self.exchange(q,End,mesh_door::direct_istream_finish(q.stream))
+    }
     // Serve the connection's next stream; the asking station closes it once answered.
     End => {
       let next=exchange_for(q.peer,"",Bytes::new(0),None,None,None,q.connection,AcceptStream,now+(if q.outsider { ANSWER_MS } else { IDLE_MS }))

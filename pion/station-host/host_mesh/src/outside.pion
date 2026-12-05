@@ -10,18 +10,24 @@ pub let OUTSIDE_METHODS : Array[String] = [
 ]
 
 // The stations of other workspaces this one may ask, each with the workspace it is asked in (`station\nworkspace`),
-// `owed` (stations still owed an outbound `xshare.changed { gone: true }` removal notice — outbound dial only, never
-// inbound admission), and the specific `(peer, as_ws, target_ws, session)` targets authorized to spool outside
-// `session.put` bodies (`put_grants`: value `0L` for in-flight reply sends, else expiry timestamp in ms).
+// `owed` (stations still owed an outbound `xshare.changed { gone: true }` removal notice — outbound dial for that
+// method alone, never inbound admission or other outbound requests), `read_grants` (per-chat `(peer, as_ws, chat)`
+// authorization for outside reads/files), and `put_grants` (specific `(peer, as_ws, target_ws, session)` targets
+// authorized to spool outside `session.put` bodies: `0L` for in-flight reply sends, else expiry timestamp in ms).
 pub struct Reaches {
   pairs : Mutex[Map[String, Bool]]
   owed : Mutex[Map[String, Bool]]
+  read_grants : Mutex[Map[String, Bool]]
   put_grants : Mutex[Map[String, Int64]]
 }
 
-pub fn Reaches::new() -> Reaches { Reaches::{ pairs: Mutex::new(Map::new()), owed: Mutex::new(Map::new()), put_grants: Mutex::new(Map::new()) } }
+pub fn Reaches::new() -> Reaches {
+  Reaches::{ pairs: Mutex::new(Map::new()), owed: Mutex::new(Map::new()), read_grants: Mutex::new(Map::new()), put_grants: Mutex::new(Map::new()) }
+}
 
 fn reach_key(station : String, ws : String) -> String { station + "\n" + ws }
+
+fn read_grant_key(peer : String, as_ws : String, chat : String) -> String { peer + "\n" + as_ws + "\n" + chat }
 
 fn put_grant_key(peer : String, as_ws : String, target_ws : String, to : String) -> String {
   peer + "\n" + as_ws + "\n" + target_ws + "\n" + to
@@ -71,6 +77,29 @@ pub fn Reaches::can_dial(self : Reaches, station : String, ws : String) -> Bool 
   found
 }
 
+pub fn Reaches::set_read_grants(self : Reaches, grants : Array[(String, String, String)]) -> Bool {
+  let now : Map[String, Bool] = Map::new()
+  for g in grants {
+    let (peer, as_ws, chat) = g
+    if peer != "" && as_ws != "" && chat != "" { now.set(read_grant_key(peer, as_ws, chat), true) }
+  }
+  let prev = self.read_grants.lock()
+  let mut shrunk = false
+  for k in prev.keys() {
+    if !now.get(k).unwrap_or(false) { shrunk = true; break }
+  }
+  self.read_grants.set(now)
+  self.read_grants.unlock()
+  shrunk
+}
+
+pub fn Reaches::can_read(self : Reaches, peer : String, as_ws : String, chat : String) -> Bool {
+  let grants = self.read_grants.lock()
+  let found = grants.get(read_grant_key(peer, as_ws, chat)).unwrap_or(false)
+  self.read_grants.unlock()
+  found
+}
+
 // Replaces the set of authorized outside `session.put` targets `(peer, as_ws, target_ws, to_session, expires_at_ms)`.
 // Returns `true` when any previously authorized target was removed or its expiry tightened.
 pub fn Reaches::set_put_grants(self : Reaches, grants : Array[(String, String, String, String, Int64)]) -> Bool {
@@ -111,6 +140,11 @@ pub fn Reaches::can_put(self : Reaches, peer : String, as_ws : String, target_ws
 // Whether this station may ask `station` of workspace `ws` (not one of its own) anything: xshare/index.ts `reaches`.
 pub fn PlaneInbox::reaches(self : PlaneInbox, station : String, ws : String) -> Bool { self.reach.has(station, ws) }
 
+// Whether outside station `peer` acting for `as_ws` is authorized for specific chat `chat` (per-chat guest roster).
+pub fn PlaneInbox::can_read(self : PlaneInbox, peer : String, as_ws : String, chat : String) -> Bool {
+  self.reach.can_read(peer, as_ws, chat)
+}
+
 // Whether outside station `peer` acting for `as_ws` is pre-authorized to write (`session.put`) to `(target_ws, to)`.
 pub fn PlaneInbox::can_put(self : PlaneInbox, peer : String, as_ws : String, target_ws : String, to : String, now_ms : Int64) -> Bool {
   self.reach.can_put(peer, as_ws, target_ws, to, now_ms)
@@ -121,6 +155,14 @@ pub fn PlaneInbox::can_put(self : PlaneInbox, peer : String, as_ws : String, tar
 pub fn PlaneInbox::reach(self : PlaneInbox, pairs : Array[(String, String)], owed : Array[(String, String)] = []) -> Unit {
   self.reach.set_owed(owed)
   if self.reach.set(pairs) {
+    let _ = self.input.send(PlaneMessage::ReachShrunk)
+  }
+}
+
+// Per-chat read/file authorization triples `(peer, as_ws, chat)` now.
+// When the set shrinks, wakes the plane to cut revoked in-flight outside exchanges immediately.
+pub fn PlaneInbox::reach_read(self : PlaneInbox, grants : Array[(String, String, String)]) -> Unit {
+  if self.reach.set_read_grants(grants) {
     let _ = self.input.send(PlaneMessage::ReachShrunk)
   }
 }
@@ -155,11 +197,12 @@ fn outside_admits(store : station_cloud::CloudStore, self_id : String, served : 
 }
 
 // Whether `station` of workspace `ws` is asked as another workspace's (peer.ts `workspaceFor`): `ws` not one of this
-// station's, this station in one, and the part keeping the shares saying it reaches it (or owes it a removal notice).
-fn outside_target(store : station_cloud::CloudStore, reach : Reaches, wanted : Option[String], station : String, secs : Int64) -> Option[String] {
+// station's, this station in one, and the part keeping the shares saying it reaches it (or, strictly for an outbound
+// `xshare.changed { gone: true }` removal notice with `allow_owed`, owes it a removal notice).
+fn outside_target(store : station_cloud::CloudStore, reach : Reaches, wanted : Option[String], station : String, secs : Int64, allow_owed : Bool = false) -> Option[String] {
   let ws = match wanted { Some(w) if w != "" => w; _ => return None }
   if store.removed() || store.home().is_none() || store.membership(ws, secs.to_double()).is_some() { return None }
-  if reach.can_dial(station, ws) { Some(ws) } else { None }
+  if (if allow_owed { reach.can_dial(station, ws) } else { reach.has(station, ws) }) { Some(ws) } else { None }
 }
 
 // The addresses a station of another workspace is dialed at: those a workspace this station shares with it lists
@@ -210,7 +253,10 @@ fn outside_session_put_check(reach : Reaches, q : Exchange, env : station_mesh::
 // and still reaches the calling peer for its declared workspace (`outside_as`), plus write authorization for `session.put`.
 fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchange, secs : Int64) -> Bool {
   if store.removed() || store.home().is_none() { return false }
-  if q.answer.is_some() { return reach.can_dial(q.peer, q.workspace) && store.membership(q.workspace, secs.to_double()).is_none() }
+  if q.answer.is_some() {
+    let ok = if q.outside_owed { reach.can_dial(q.peer, q.workspace) } else { reach.has(q.peer, q.workspace) }
+    return ok && store.membership(q.workspace, secs.to_double()).is_none()
+  }
   if store.rig_in(q.workspace).is_some() || store.membership(q.workspace, secs.to_double()).is_none() { return false }
   if q.outside_as != "" && !reach.has(q.peer, q.outside_as) { return false }
   if q.outside_put_to != "" && !reach.can_put(q.peer, q.outside_as, q.workspace, q.outside_put_to, secs * 1000L) { return false }
