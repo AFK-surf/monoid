@@ -92,7 +92,14 @@ fn ClientCore::drive_watch_station_back(self : ClientCore, st : String) -> Unit 
   let keys = self.drive_folders.watches.keys()
   for i in 0..<keys.length() {
     match self.drive_folders.watches.get(keys[i]) {
-      Some(w) => if w.fiber.is_none() && topic_text(w.topic, "station") == st { self.drive_watch_open(keys[i], w) }
+      Some(w) =>
+      if w.fiber.is_none() && topic_text(w.topic, "station") == st {
+        // A folder shown while the station was down never got its first list or change notification.
+        if w.opened == 0 && self.drive_folders.held.get(keys[i]).is_none() {
+          self.drive_shown(w.topic)
+        }
+        self.drive_watch_open(keys[i], w)
+      }
       None => ()
     }
   }

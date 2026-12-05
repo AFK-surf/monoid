@@ -1,0 +1,145 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+test "B6e-2a drive: writes refresh only affected folders before answering and report a conflict" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), station)
+  let _ = dr_sub(core, 1, "Season 1")
+  let _ = dr_sub(core, 2, "Season 2")
+  let _ = rt.run_ready()
+  let empty = "{\"entries\":[]}"
+  station.answer(200, empty)
+  station.answer(200, empty)
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  let p = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\","
+  dl_must(dl_call(core, 3, "drive.mkdir", p + "\"path\":\"Season 1/Extras\"}") == "", "mkdir waits for the station")
+  let _ = rt.run_ready()
+  dl_must(station.seen[2] == "POST /drive/mkdir" && bytes_to_str(station.bodies[2]) == "{\"root\":\"/data\",\"path\":\"Season 1/Extras\"}", "mkdir request")
+  station.answer(200, "{\"name\":\"Extras\",\"dir\":true}")
+  let _ = rt.run_ready()
+  dl_must(station.seen.length() == 4 && station.seen[3] == "GET /drive/list?root=%2Fdata&path=Season%201", "read just the touched shown folder")
+  dl_must(frame_of(ops_frames(core), 3).is_none(), "mkdir waits for the folder read")
+  let extras = "{\"entries\":[{\"name\":\"Extras\",\"dir\":true,\"size\":0,\"mtime\":1}]}"
+  station.answer(200, extras)
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  dl_must(frame_of(frames, 1).is_some() && frame_of(frames, 3).is_some(), "folder told and call answered")
+  dl_must(base_codec::json_stringify(frame_of(frames, 1).unwrap_or(base_codec::json_null())).contains("Extras"), "new entry shown")
+  let rename = p + "\"from\":\"Season 1/Extras\",\"to\":\"Season 2/Extras\"}"
+  let _ = dl_call(core, 4, "drive.rename", rename)
+  let _ = rt.run_ready()
+  dl_must(station.seen[4] == "POST /drive/rename", "rename between folders")
+  station.answer(409, "{\"code\":\"exists\",\"error\":\"Already exists\"}")
+  let _ = rt.run_ready()
+  dl_must(err_code(frame_of(ops_frames(core), 4)) == "exists" && station.seen.length() == 5, "conflict answers without a refresh")
+  let _ = dl_call(core, 5, "drive.rename", rename)
+  let _ = rt.run_ready()
+  station.answer(200, "{}")
+  let _ = rt.run_ready()
+  dl_must(station.seen.length() == 8 && station.seen[6].ends_with("path=Season%201") && station.seen[7].ends_with("path=Season%202"), "read source and destination")
+  station.answer(200, empty)
+  let _ = rt.run_ready()
+  dl_must(frame_of(ops_frames(core), 5).is_none(), "rename waits for both")
+  station.answer(200, extras)
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  dl_must(frame_of(frames, 2).is_some() && frame_of(frames, 5).is_some(), "destination told before rename answers")
+  let _ = dl_call(core, 6, "drive.remove", p + "\"path\":\"Season 2/Extras\",\"permanent\":false}")
+  let _ = rt.run_ready()
+  dl_must(station.seen[8] == "POST /drive/remove", "remove request")
+  station.answer(200, "{}")
+  let _ = rt.run_ready()
+  dl_must(station.seen.length() == 10 && station.seen[9].ends_with("path=Season%202"), "only refresh the containing folder")
+  station.answer(200, empty)
+  let _ = rt.run_ready()
+  dl_must(frame_of(ops_frames(core), 6).is_some(), "remove answered")
+}
+
+test "B6e-2a drive: a folder first shown while its station is down is read on reconnect" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let other = OPS_WS + "/st2"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st2\",\"name\":\"Osaka\"}]}", confirmed=Some(1000L))
+  let (first, _) = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"drive\",\"station\":\"" + other + "\",\"root\":\"/data\",\"path\":\"Desktop\"}}").unwrap_or(("", None))
+  dl_must(first.contains("\"code\":\"offline\""), "the folder initially says the station is down: " + first)
+  core.attach_station_transport(other, station.transport(), workspace=OPS_WS)
+  core.station_stream_opened(other, resumed=true)
+  let _ = rt.run_ready()
+  let mut listed = false
+  for request in station.seen {
+    if request == "GET /drive/list?root=%2Fdata&path=Desktop" {
+      listed = true
+    }
+  }
+  dl_must(listed, "the open folder is read as the station returns")
+}
+
+test "B6e-2a drive: reader preferences keep only the chosen fields and show their bounds" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let _ = ch_ok(core, 1, "prefs.set", "{\"reader\":{\"paper\":\"green\"}}")
+  let disk = match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(v) => v
+    _ => panic("read the stored prefs")
+  }
+  dl_must(base_codec::json_stringify(present::cj_at(disk, "reader")) == "{\"paper\":\"green\"}", "paper does not pick a size")
+  let _ = ch_ok(core, 2, "prefs.set", "{\"reader\":{\"size\":40,\"width\":\"wide\"}}")
+  let _ = ch_ok(core, 3, "prefs.set", "{\"reader\":{\"line\":1.93,\"paper\":\"nope\"}}")
+  let prefs = match core.prefs_view() {
+    sql::SqlResult::Ok(v) => present::cj_at(v, "reader")
+    _ => panic("read the shown prefs")
+  }
+  dl_must(present::cj_num(prefs, "size") == Some(32.0) && present::cj_num(prefs, "line") == Some(1.9) && present::cj_string(prefs, "paper") == Some("follow") && present::cj_string(prefs, "width") == Some("wide"), "one patch preserves earlier choices: " + base_codec::json_stringify(prefs))
+}
+
+test "B6e-2a drive: a silent folder request ends and a refresh recovers it" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), station)
+  dt_put_workspace(core)
+  let requests : Array[String] = []
+  let cut = [0]
+  let tr = StationTransport::{ stream_k: station.transport().stream_k, request_k: fn(
+    _method : String,
+    path : String,
+    _headers : Array[(String, String)],
+    _body : Bytes,
+    done : (effect::Exit[HttpReply]) -> Unit,
+  ) -> Unit {
+    requests.push(path)
+    if requests.length() == 1 {
+      effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        cut[0] += 1
+        match ex {
+          effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+          _ => done(effect::Exit::Interrupted)
+        }
+      })
+    } else if requests.length() == 2 {
+      done(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{\"error\":\"disk unavailable\",\"code\":\"io\"}".to_bytes() }))
+    } else {
+      done(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"entries\":[{\"name\":\"a.txt\",\"dir\":false,\"size\":1,\"mtime\":1}]}".to_bytes() }))
+    }
+  }}
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  let _ = dr_sub(core, 1, "Desktop")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  rq_step(rt, JSON_IDLE_MS + 1)
+  dl_must(cut[0] == 1 && err_code(frame_of(ops_frames(core), 1)) == "timeout", "the timeout ends waiting and tells the page")
+  let params = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"Desktop\"}"
+  let _ = dl_call(core, 2, "drive.refresh", params)
+  let _ = rt.run_ready()
+  let refused = frame_of(ops_frames(core), 1)
+  dl_must(err_code(refused) == "io", "the station error is shown: " + requests.join(" | ") + " " + base_codec::json_stringify(refused.unwrap_or(base_codec::json_null())))
+  let _ = dl_call(core, 3, "drive.refresh", params)
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  dl_must(base_codec::json_stringify(frame_of(frames, 1).unwrap_or(base_codec::json_null())).contains("a.txt") && frame_of(frames, 3).is_some(), "refresh recovers the folder before answering")
+}

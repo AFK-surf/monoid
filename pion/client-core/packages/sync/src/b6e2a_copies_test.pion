@@ -1,0 +1,38 @@
+import "effect"
+import "store"
+
+test "B6e-2a copies: restore goes to the chosen source and returns the station's refusal" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), station)
+  let p = "{\"station\":\"" + DL_ST + "\",\"origin\":\"" + OPS_ST_ID + "\",\"gen\":\"1-abcdef01\","
+  for row in [(1, "\"fromS3\":\"r2\"}", "{\"s3\":\"r2\"}"), (2, "\"fromStation\":\"old\"}", "{\"station\":\"old\"}")] {
+    let (id, source, body) = row
+    let _ = dl_call(core, id, "copies.restore", p + source)
+    let _ = rt.run_ready()
+    let n = id - 1
+    dl_must(station.seen[n] == "POST /copies/restore", "restore route")
+    dl_must(bytes_to_str(station.bodies[n]) == "{\"station\":\"" + OPS_ST_ID + "\",\"gen\":\"1-abcdef01\",\"from\":" + body + "}", "restore request body")
+    station.answer(409, "{\"code\":\"conflict\",\"error\":\"A restore is already running\"}")
+    let _ = rt.run_ready()
+    let frames = ops_frames(core)
+    dl_must(err_code(frame_of(frames, id)) == "conflict", "the station's refusal answers the original call")
+  }
+}
+
+test "B6e-2a copies: new S3 credentials go straight to the host, the overview shows only their mask" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), station)
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  let p = "{\"station\":\"" + DL_ST + "\",\"s3\":[{\"id\":\"r2\",\"accessKeyId\":\"test-access\",\"secretAccessKey\":\"test-secret\",\"encryptionKey\":\"test-encryption\"}]}"
+  let _ = dl_call(core, 1, "copies.setSettings", p)
+  let _ = rt.run_ready()
+  dl_must(core.local_outbox.total_outbox_count() == 0, "credentials never enter the outbox")
+  dl_must(station.seen[0] == "PUT /copies/settings" && bytes_to_str(station.bodies[0]).contains("test-secret"), "credentials reach the station")
+  station.answer(200, "{\"viewer\":{\"via\":\"mesh\"},\"connects\":[],\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"copies\":{\"to\":7,\"chats\":12,\"keepers\":[],\"backup\":{\"mode\":\"manual\",\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"bucket\":\"backups\",\"accessKeyMask\":\"test****1234\",\"keyFingerprint\":\"ab12cd34\",\"accessKeyId\":\"test-access\",\"secretAccessKey\":\"test-secret\",\"encryptionKey\":\"test-encryption\",\"to\":7,\"at\":1}]}}}")
+  let _ = rt.run_ready()
+  let (shown, _) = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + DL_ST + "\",\"part\":\"copies\"}}").unwrap_or(("", None))
+  dl_must(shown.contains("test****1234") && shown.contains("ab12cd34"), "projection comes through stationPart: " + shown)
+  dl_must(!shown.contains("test-secret") && !shown.contains("test-access") && !shown.contains("test-encryption"), "raw credentials are absent from the projection")
+}

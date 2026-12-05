@@ -325,6 +325,16 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
         protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body))
       }
     }
+    match (req.effect, ev) {
+      (OpEffect::Drive(root, paths), protocol::CoreEvent::Ok(_, _, _)) => {
+        self.drive_read_changed(canon, root, paths, fn() -> Unit {
+          self.reply_later(if still_readable() { ev } else { protocol::CoreEvent::Err(id, fence_err()) })
+          fk(effect::Exit::Succeeded(()))
+        })
+        return
+      }
+      _ => ()
+    }
     self.reply_later(ev)
     // (a file of the memory written, or refused for a version that moved on: the memory read again, `afterWrite`)
     if call_name == "memory.put" {

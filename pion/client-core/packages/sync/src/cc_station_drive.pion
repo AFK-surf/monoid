@@ -105,6 +105,39 @@ fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.drive_read(topic, fn() -> Unit { () })
 }
 
+/// A write refreshes the affected folders that are shown or held before the call answers (`afterWrite`).
+fn ClientCore::drive_read_changed(self : ClientCore, st : String, root : String, paths : Array[String], done : () -> Unit) -> Unit {
+  let topics : Array[protocol::Topic] = []
+  let seen : Map[String, Bool] = Map::new()
+  for path in paths {
+    if seen.get(path).is_some() {
+      continue
+    }
+    seen.set(path, true)
+    let topic = protocol::Topic::{
+      name: "drive",
+      params: [("station", base_codec::json_str(st)), ("root", base_codec::json_str(root)), ("path", base_codec::json_str(path))],
+    }
+    let key = protocol::topic_key(topic)
+    if self.topic_held_now(key) || self.drive_folders.held.get(key).is_some() {
+      topics.push(topic)
+    }
+  }
+  if topics.is_empty() {
+    done()
+    return
+  }
+  let remaining = [topics.length()]
+  for topic in topics {
+    self.drive_read(topic, fn() -> Unit {
+      remaining[0] -= 1
+      if remaining[0] == 0 {
+        done()
+      }
+    })
+  }
+}
+
 /// A folder read (`#drive`), `done` told once its read ended (taken, dropped or not sent: no station reached).
 fn ClientCore::drive_read(self : ClientCore, topic : protocol::Topic, done : () -> Unit) -> Unit {
   let st = topic_text(topic, "station")
@@ -116,7 +149,7 @@ fn ClientCore::drive_read(self : ClientCore, topic : protocol::Topic, done : () 
   let sent = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
     self.drive_took(topic, key, seq, got)
     done()
-  }, on_drop=done)
+  }, on_drop=done, bounded=true)
   if !sent {
     done()
   }
@@ -152,7 +185,12 @@ fn ClientCore::drive_took(self : ClientCore, topic : protocol::Topic, key : Stri
     }
     StationGot::NotAnswered(why) =>
     if self.drive_folders.held.get(key).is_none() {
-      self.drive_folders.refused.set(key, host_failure(self.lang, why))
+      let refused = if why == IDLE_TIMEOUT {
+        protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }
+      } else {
+        host_failure(self.lang, why)
+      }
+      self.drive_folders.refused.set(key, refused)
     } else {
       return
     }

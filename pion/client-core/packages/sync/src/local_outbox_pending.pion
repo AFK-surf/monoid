@@ -1163,6 +1163,7 @@ pub fn is_credential_changing_op(op_kind : String) -> Bool {
   op_kind == "feishu.createConnect" ||
   op_kind == "comma.createConnect" ||
   op_kind == "group.createConnect" ||
+  op_kind == "copies.setSettings" ||
   op_kind == "copies.testS3"
 }
 
@@ -1182,6 +1183,7 @@ pub fn is_credential_changing_path(path : String) -> Bool {
   (path.starts_with("/feishu/connects/") && path.ends_with("/secret")) ||
   path == "/comma/connects" ||
   path == "/group/connects" ||
+  path == "/copies/settings" ||
   path == "/copies/s3/test"
 }
 

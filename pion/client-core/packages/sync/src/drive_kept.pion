@@ -9,9 +9,7 @@
 // A file saved where the person keeps files is that file's copy on the device only where the host reads it back
 // (`Host.savedRead`, the host's `kept.read`): a host without it (the web, iOS, this core's runtime as yet) keeps what
 // was fetched, as the TypeScript core does there.
-// `part_bytes` (the TypeScript core's count of each file's parts, kept by triggers) is not made here: its triggers keep
-// it where the other core made it, and this core sums the parts (`ensurePartBytes` false: as the TypeScript core does
-// where it could not be written).
+// The shared `part_bytes` table keeps each file's count. See `drive_kept_counts.pion`.
 
 import "base_codec"
 import "sql"
@@ -117,6 +115,7 @@ pub fn outbox_kept_id(id : String) -> String {
 pub struct DriveKept {
   /// None: nothing to keep it in (no database, or one that would not open).
   mut sql : Option[sql::Sql]
+  part_bytes : Bool
   host : KeptHost
   now : () -> Int64
   /// Files a part of which is being written, how many: not let go meanwhile.
@@ -158,13 +157,15 @@ pub fn DriveKept::new(db : Option[sql::Sql], host : KeptHost, now : () -> Int64)
       }
     }
   }
-  DriveKept::{ sql: opened, host: host, now: now, writing: Map::new(), putting: Map::new() }
+  let part_bytes = match opened { Some(s) => ensure_kept_part_bytes(s); None => false }
+  DriveKept::{ sql: opened, part_bytes, host: host, now: now, writing: Map::new(), putting: Map::new() }
 }
 
 /// Nothing kept: a host without a database.
 pub fn DriveKept::none(now : () -> Int64) -> DriveKept {
   DriveKept::{
     sql: None,
+    part_bytes: false,
     host: KeptHost::{
       get_k: fn(_k : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(None)) },
       set_k: fn(_k : String, _b : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { k(Err("no storage")) },
@@ -594,7 +595,12 @@ fn DriveKept::trim_k(self : DriveKept, db : sql::Sql, kind : String, keep : Stri
       return
     }
   }
-  let rows = kept_rows(db, KEPT_OF_KIND, [kj_str(kind)])
+  let query = if self.part_bytes {
+    "SELECT k.id, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = ? ORDER BY k.used DESC, k.id"
+  } else {
+    KEPT_OF_KIND
+  }
+  let rows = kept_rows(db, query, [kj_str(kind)])
   let drop : Array[String] = []
   let mut total = 0L
   for i in 0..<rows.length() {

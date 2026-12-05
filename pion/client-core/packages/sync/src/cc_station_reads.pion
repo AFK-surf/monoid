@@ -67,6 +67,7 @@ fn ClientCore::station_get_k(
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
+  bounded : Bool = false,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -88,7 +89,7 @@ fn ClientCore::station_get_k(
       fk(effect::Exit::Succeeded(()))
       return
     }
-    (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let answer = fn(ex : effect::Exit[HttpReply]) -> Unit {
       self.status_end(waiting, match ex {
         effect::Exit::Succeeded(r) => r.body.length().to_int64()
         _ => 0L
@@ -130,7 +131,28 @@ fn ClientCore::station_get_k(
         on_drop()
       }
       fk(effect::Exit::Succeeded(()))
-    })
+    }
+    let headers = [("accept", "application/json")]
+    if bounded {
+      let status = [0]
+      let pieces : Array[Bytes] = []
+      read_within_k(
+        self.station_streams_of(st).unwrap_or(streams_over(tr)),
+        "GET", path, headers, Bytes::new(0),
+        fn(code : Int, _headers : Array[(String, String)]) -> Unit { status[0] = code },
+        fn(piece : Bytes) -> Unit { pieces.push(piece) },
+        fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => answer(effect::Exit::Succeeded(HttpReply::{ status: status[0], headers: [], body: join_pieces(pieces) }))
+            effect::Exit::Failed(error) => answer(effect::Exit::Failed(error))
+            effect::Exit::Interrupted => answer(effect::Exit::Interrupted)
+          }
+        },
+        json=true,
+      )
+    } else {
+      (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+    }
   })
   true
 }
