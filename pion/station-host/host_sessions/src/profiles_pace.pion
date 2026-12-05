@@ -455,10 +455,15 @@ fn validate_keyed_profile_input(body : base_codec::Json) -> Result[(String, Stri
     ])
     let dp = driver_profile_of_json(cand)
     let rts = resolved_profile_runtimes(cand)
-    // P1-2 R6: Distinguish unknown api-provider (400) from registered decision-only providers like Jev (`at.decision.is_some()`).
+    // P1-2 R6 & P2 R7: Distinguish unknown api-provider (400), enforce `!src.key_optional` key requirement, and allow registered decision-only providers like Jev (`at.decision.is_some()`).
     let has_decision = if kind == "api-provider" {
       match station_drivers::api_source(station_drivers::profile_via(dp)) {
-        Some((_, at)) => match at.decision { Some(d) => d != ""; None => false }
+        Some((src, at)) => {
+          if !src.key_optional && field(access, "key").trim() == "" {
+            return Err("access.key is required")
+          }
+          match at.decision { Some(d) => d != ""; None => false }
+        }
         None => return Err("unknown api-provider " + field(access, "provider").trim())
       }
     } else {

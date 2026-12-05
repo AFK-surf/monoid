@@ -36,11 +36,11 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
     Ok((rt, kind, _, _)) => debug_assert(rt == "" && kind == "anthropic-api", "anthropic-api omits runtime; runtimes derived via station_drivers")
     Err(e) => panic("anthropic-api without runtime should succeed: " + e)
   }
-  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])) {
+  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex")), ("key", base_codec::json_str("{\"type\":\"service_account\"}"))]))])) {
     Ok((rt, kind, label, _)) => debug_assert(rt == "" && kind == "api-provider" && label == "google-vertex", "google-vertex accepted without runtime")
     Err(e) => panic("google-vertex without runtime should succeed: " + e)
   }
-  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])).is_err(), "google-vertex rejects claude")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex")), ("key", base_codec::json_str("{\"type\":\"service_account\"}"))]))])).is_err(), "google-vertex rejects claude")
   // P1-1 R5: Accept client form protocols `chat_completions` and `responses`.
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("chat_completions"))]))])).is_ok(), "chat_completions protocol accepted")
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("responses"))]))])).is_ok(), "responses protocol accepted")
@@ -52,8 +52,10 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   let gv_prof = base_codec::json_obj([("id", base_codec::json_str("gv")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])
   let gv_rts = resolved_profile_runtimes(gv_prof)
   debug_assert(gv_rts.length() == 1 && gv_rts[0] == "agy", "google-vertex runtimes must be [agy]")
-  // P1-2 R6: Registered decision-only provider (Jev) accepted without chat runtimes; unknown provider rejected.
-  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("jev")), ("key", base_codec::json_str("sk-jev"))]))])).is_ok(), "registered decision-only provider jev accepted")
+  // P1-2 R6 & P2 R7: Jev missing key rejected (400), Jev with key accepted, key_optional provider (ollama) accepted without key, unknown provider rejected.
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("jev"))]))])).is_err(), "jev without key must be rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("jev")), ("key", base_codec::json_str("sk-jev"))]))])).is_ok(), "registered decision-only provider jev with key accepted")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("ollama")), ("endpoint", base_codec::json_str("http://127.0.0.1:11434/v1"))]))])).is_ok(), "key_optional provider ollama accepted without key")
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("unknown-provider-xyz")), ("key", base_codec::json_str("sk-x"))]))])).is_err(), "unknown api-provider rejected")
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_err(), "env without runtime rejected")
   // P1-3: keyed profile validation rejects missing key, wrong runtime/kind combo, bad protocol/endpoint.
