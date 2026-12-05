@@ -1,6 +1,7 @@
 // Chat subscription snapshots, `chat.place` memory, and open jobs.
 
 import "base_codec"
+import "protocol"
 import "sql"
 import "store"
 import "views"
@@ -190,6 +191,50 @@ pub fn ClientCore::close_chat_sub_snapshot(self : ClientCore, id : Int64) -> Uni
   self.prune_unused_failed_chat_peeks(ignore_sid=Some(id))
 }
 
+/// The `chat_windows` keys a `chat` topic names as its page told them (`chat.window`'s): its station's (else this
+/// core's) thread and session.
+fn ClientCore::chat_window_keys_of(self : ClientCore, topic : protocol::Topic) -> Array[String] {
+  let out : Array[String] = []
+  if topic.name != "chat" {
+    return out
+  }
+  let st = match topic.param("station") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+    _ => self.station
+  }
+  match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => out.push(st + ":t:" + n.to_int().to_string())
+    _ => ()
+  }
+  match topic.param("session") {
+    Some(base_codec::Json::Str(sk)) => if sk.length() > 0 { out.push(st + ":s:" + sk) }
+    _ => ()
+  }
+  out
+}
+
+/// Whether a `chat` subscription still held names chat window `key` (`views.ts` `stop`: let go of only once none does).
+fn ClientCore::chat_window_in_use(self : ClientCore, key : String) -> Bool {
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    if self.chat_window_keys_of(subs[i].1).contains(key) {
+      return true
+    }
+  }
+  false
+}
+
+/// A `chat` subscription let go of (`Unsubscribe`, `drop_router_sub`): the windows its page told for it let go of where
+/// no other subscription held names them, whether or not it ever answered (one let go of while it waited for its
+/// workspace's permissions holds no snapshot, `close_chat_sub_snapshot`).
+pub fn ClientCore::chat_windows_let_go(self : ClientCore, topic : protocol::Topic) -> Unit {
+  for key in self.chat_window_keys_of(topic) {
+    if !self.chat_window_in_use(key) {
+      self.chat_windows.remove(key)
+    }
+  }
+}
+
 /// Release the prior page on unsubscribe, subscription id reuse, or a change of destination.
 pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
   self.chat_sub_targets.remove(id)
@@ -216,7 +261,9 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
             }
           }
           if !in_use {
-            self.chat_windows.remove(snap.station + ":t:" + th.to_string())
+            if !self.chat_window_in_use(snap.station + ":t:" + th.to_string()) {
+              self.chat_windows.remove(snap.station + ":t:" + th.to_string())
+            }
             self.chat_pages.remove(chat_page_key(snap.station, th))
           }
         }
@@ -238,7 +285,7 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
               None => ()
             }
           }
-          if !in_use {
+          if !in_use && !self.chat_window_in_use(snap.station + ":s:" + sk) {
             self.chat_windows.remove(snap.station + ":s:" + sk)
           }
         }

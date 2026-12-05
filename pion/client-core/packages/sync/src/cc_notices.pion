@@ -27,7 +27,7 @@ pub struct NotifyShown {
 pub struct NoticesRun {
   heard : present::NoticesHeard
   pub show : Array[NotifyShown]
-  windows : Map[Int, FocusWindow]
+  windows : Map[Int64, FocusWindow]
 }
 
 pub fn NoticesRun::new() -> NoticesRun {

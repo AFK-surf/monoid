@@ -2,17 +2,20 @@
 // and many windows is one page here, each window's `client.focus` (`window`, 0 where it says none) a focus of its own
 // that another window's never changes; `closed: true` lets go of that window alone. What follows from all of them:
 // whether a page is in view (`seen`), in front (`#inFront`), the workspaces in view (`currentWorkspaces`), the chats
-// shown in front (`noticed`'s `looking`) and the stations shown (`focusedStations`).
+// shown in front (`noticed`'s `looking`), the stations shown (`focusedStations`) and the chat the sync raises. Not
+// here: `attend.ts`'s visits and the read marks a chat's end shown in front makes (`chat`'s `due`), which this core does
+// not carry for any window yet.
 
 import "base_codec"
 import "present"
+import "protocol"
 
-/// What one window shows (`attend.ts` `Focus`). `said_visible`: whether it ever said whether it is in view (one that
-/// never says is taken as looking, as before windows were told apart).
+/// What one window shows (`attend.ts` `Focus`: out of view until it says it is). `thread`: the chat it gave the sync
+/// to raise by `client.focus`'s own `thread`, else none.
 pub struct FocusWindow {
   mut visible : Bool
-  mut said_visible : Bool
   mut focused : Bool
+  mut thread : Option[Int]
   mut chat : Option[present::AttendChat]
   /// The workspace of its chat's station (`attend.ts` `workspaceOf`'s `ofAddress`).
   mut chat_ws : Option[String]
@@ -21,7 +24,7 @@ pub struct FocusWindow {
 }
 
 fn FocusWindow::new() -> FocusWindow {
-  FocusWindow::{ visible: false, said_visible: false, focused: false, chat: None, chat_ws: None, workspace: None }
+  FocusWindow::{ visible: false, focused: false, thread: None, chat: None, chat_ws: None, workspace: None }
 }
 
 /// `attend.ts` `workspaceOf`: the workspace it says, else its chat's.
@@ -32,16 +35,29 @@ fn FocusWindow::ws(self : FocusWindow) -> Option[String] {
   }
 }
 
-/// In view, or never said whether it is.
-fn FocusWindow::looks(self : FocusWindow) -> Bool {
-  self.visible || !self.said_visible
+/// `client.focus`'s params read as `attend-parse.ts` `parseAttend` reads them, before anything moves: `window` a `u32`
+/// (0 where it says none or `null`), `closed` a bool, and the rest of their kinds; else `invalid_params`.
+pub fn focus_params_check(lang : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+  match read_params(lang, params, [
+    param("visible", ParamKind::Bool, ParamMode::Opt),
+    param("focused", ParamKind::Bool, ParamMode::Opt),
+    param("chat", ParamKind::Value, ParamMode::Opt),
+    param("left", ParamKind::Value, ParamMode::Opt),
+    param("workspace", ParamKind::Str, ParamMode::Opt),
+    param("newChat", ParamKind::Str, ParamMode::Opt),
+    param("window", ParamKind::U32, ParamMode::Opt),
+    param("closed", ParamKind::Bool, ParamMode::Opt),
+  ]) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
 }
 
-/// `client.focus`'s `window` (0 where it says none or `null`).
-fn focus_window_of(params : base_codec::Json) -> Int {
+/// `client.focus`'s `window` (0 where it says none or `null`), the whole `u32`.
+fn focus_window_of(params : base_codec::Json) -> Int64 {
   match base_codec::json_get(params, "window") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 0
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
   }
 }
 
@@ -68,10 +84,13 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     }
   }
   match base_codec::json_get(params, "visible") {
-    Some(base_codec::Json::Bool(b)) => {
-      f.visible = b
-      f.said_visible = true
-    }
+    Some(base_codec::Json::Bool(b)) => f.visible = b
+    _ => ()
+  }
+  // (a chat raised by the call's own `thread`, as before windows: kept with its window)
+  match base_codec::json_get(params, "thread") {
+    Some(base_codec::Json::Num(n, _)) => f.thread = Some(n.to_int())
+    Some(base_codec::Json::Null) => f.thread = None
     _ => ()
   }
   match base_codec::json_get(params, "focused") {
@@ -123,16 +142,43 @@ fn ClientCore::focus_windows_all(self : ClientCore) -> Array[FocusWindow] {
   out
 }
 
-/// What every window says together: a page in view (`seen`), and whether any ever said so (`shown`).
+/// What every window says together: a page in view (`seen`), and whether any window says where it is (`shown`: none
+/// does, taken as looking).
 fn ClientCore::focus_windows_summed(self : ClientCore) -> Unit {
   let mut visible = false
-  let mut said = false
   for f in self.focus_windows_all() {
     visible = visible || f.visible
-    said = said || f.said_visible
   }
   self.attend_visible = visible
-  self.attend_focus_seen = said
+  self.attend_focus_seen = self.notices.windows.length() > 0
+}
+
+/// The chat of this core's station the sync raises (`SyncScheduler::focus_thread`): of a window in view and in front
+/// first, else of one in view (its own `thread`, else its chat's); none where no window in view shows one, so a window
+/// closed or left takes no other window's away.
+pub fn ClientCore::focus_sync_thread(self : ClientCore) -> Option[Int] {
+  let ws = self.focus_windows_all()
+  for front in [true, false] {
+    for f in ws {
+      if !f.visible || (front && !f.focused) {
+        continue
+      }
+      match f.thread {
+        Some(t) => return Some(t)
+        None => ()
+      }
+      match f.chat {
+        Some(c) => if c.station == self.station {
+          match c.thread {
+            Some(t) => return Some(t.to_int())
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  None
 }
 
 /// `attend.ts` `#inFront`: any window in view and in front.
@@ -159,10 +205,10 @@ pub fn ClientCore::focus_front_chats(self : ClientCore) -> Array[present::Attend
   out
 }
 
-/// Whether a window that looks shows a chat of station `addr` (`focusedStations`).
+/// Whether a window in view shows a chat of station `addr` (`focusedStations`).
 pub fn ClientCore::focus_shows_station(self : ClientCore, addr : String) -> Bool {
   for f in self.focus_windows_all() {
-    if f.looks() {
+    if f.visible {
       match f.chat {
         Some(c) => if c.station == addr { return true }
         None => ()
@@ -172,8 +218,8 @@ pub fn ClientCore::focus_shows_station(self : ClientCore, addr : String) -> Bool
   false
 }
 
-/// `attend.ts` `currentWorkspaces`: the workspaces of the windows that look, else of every window; sorted, none where
-/// no window says one.
+/// `attend.ts` `currentWorkspaces`: the workspaces of the windows in view, else of every window; sorted, none where no
+/// window says one.
 pub fn ClientCore::focus_workspaces(self : ClientCore) -> Array[String] {
   let shown = self.focus_workspaces_of(true)
   if shown.length() > 0 {
@@ -185,7 +231,7 @@ pub fn ClientCore::focus_workspaces(self : ClientCore) -> Array[String] {
 fn ClientCore::focus_workspaces_of(self : ClientCore, looking : Bool) -> Array[String] {
   let out : Array[String] = []
   for f in self.focus_windows_all() {
-    if looking && !f.looks() {
+    if looking && !f.visible {
       continue
     }
     match f.ws() {
