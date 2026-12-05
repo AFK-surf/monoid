@@ -1436,6 +1436,16 @@ test("what_agents_said_in_slack_is_read_as_their_transcripts_are_written_kept_pa
   d.putItems("transcript", "w/a", "k1", [], 0);
   await flush();
   assert.deepEqual(d.slackSaid("w/a", "k1"), []);
+  // Per-message agentIdentity is stored in slack_said and backfilled when upgrading from a pre-agent_identity table.
+  const opus = { model: "claude-opus-5-5", effort: "high", runtime: "claude" };
+  d.putItems("transcript", "w/a", "k1", [[1, { ...call("oc_demo1/om_1", "飞书旧回复", "c2"), agentIdentity: opus }]]);
+  await flush();
+  assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus]]);
+  db().run("DROP TABLE slack_said", []);
+  db().run("CREATE TABLE slack_said (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k))", []);
+  db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 1, 0, 1, 'c2', NULL, NULL, 2000, 'oc_demo1/om_1', '飞书旧回复', 0, 0)", []);
+  d = await again();
+  assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus]]);
   runner.shutdown();
 });
 

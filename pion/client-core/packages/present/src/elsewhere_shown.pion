@@ -197,7 +197,22 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
       // (a bot is said as its mention, `<@U…>`)
       let picture = if s.out { None } else { match s.user { Some(u) => hw_lookup(pictures, es_slack_id(u)); None => None } }
       let by = if s.out {
-        agent
+        match s.agent_identity {
+          Some(identity) => {
+            let model = cj_text(identity, "model")
+            let runtime = match cj_text(identity, "runtime") {
+              Some(r) => base_codec::json_str(r)
+              None => match base_codec::json_get(a.session, "runtime") { Some(v) => v; None => base_codec::Json::Null }
+            }
+            base_codec::json_obj([
+              ("name", base_codec::json_str(agent_label(model, cj_text(identity, "effort"), cx.lang))),
+              ("agent", base_codec::json_str(key)),
+              ("maker", cp_maker(model, cx.lang)),
+              ("runtime", runtime),
+            ])
+          }
+          None => agent
+        }
       } else {
         let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(elsewhere_sender_name(s, cx.bots, cx.members)))]
         match picture {

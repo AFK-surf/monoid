@@ -20,6 +20,7 @@ pub struct Said {
   pub text : String
   pub failed : Bool
   pub refused : Bool
+  pub agent_identity : Option[base_codec::Json]
 }
 
 /// What a transcript item says of Slack (`readItem`): nothing, what was said, or a call's result (its call's id,
@@ -507,6 +508,10 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
   if kind == Some("tool_call") {
     let tool = el_str(base_codec::json_get(e, "tool")).unwrap_or("")
     let text = el_str(base_codec::json_get(e, "text")).unwrap_or("")
+    let agent_identity = match base_codec::json_get(e, "agentIdentity") {
+      Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
     return match sending(tool, text) {
       None => ElsewhereRead::Nothing
       Some((to, words)) =>
@@ -523,6 +528,7 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
           text: markdown_of(words),
           failed: false,
           refused: false,
+          agent_identity,
         },
       ])
     }
@@ -566,6 +572,7 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
         text: rendered,
         failed: false,
         refused: false,
+        agent_identity: None,
       })
     }
     return if said.length() > 0 { ElsewhereRead::SaidThere(said) } else { ElsewhereRead::Nothing }
