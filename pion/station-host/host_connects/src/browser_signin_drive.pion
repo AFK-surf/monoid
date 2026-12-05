@@ -172,7 +172,7 @@ fn farview_signin_fill(w : World, tab : SigninTab, site : String, values : Signi
 
 pub fn ConnectsHandle::fill_signin_page(self : ConnectsHandle, w : World, session : String, target : String, site : String, origin : String, values : SigninValues, used : ImmArray[String], rule : Option[SigninLoginRule], stop : host_runtime::CancelToken) -> Result[SigninTyped,String] {
   let answer : Channel[Result[SigninTab,String]] = Channel::new(1)
-  if !self.browser.try_send(BrowserCmd::SigninTabFor(session,target,site,false,answer)) { return Err("the station's browser is busy or stopping") }
+  if !self.browser.try_send(BrowserCmd::SigninTabFor(session,target,site,answer)) { return Err("the station's browser is busy or stopping") }
   let tab = answer.recv().unwrap_or(Err("the station's browser stopped"))?
   if host_runtime::cancelled(stop) || host_runtime::cancelled(tab.stop) { return Err("the sign-in stopped") }
   let tab = SigninTab::{ ..tab, stop }

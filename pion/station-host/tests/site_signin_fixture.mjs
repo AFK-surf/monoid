@@ -77,10 +77,10 @@ window.fixtureRegister = async () => {
     }, signal: AbortSignal.timeout(2500) });
     await fetch("/site-passkey", { method: "POST", body: credential.id });
   } catch (e) {
-    await fetch("/site-passkey", { method: "POST", body: String(e) });
+    await fetch("/site-passkey", { method: "POST", body: String(e) + " focused=" + document.hasFocus() + " visibility=" + document.visibilityState });
   }
 };
-${req.url === "/site-signin-done" ? "fixtureRegister();" : ""}
+fixtureRegister();
 </script>` : "";
     res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Signed in</title>" + passkey);
     return true;
@@ -136,11 +136,12 @@ window.fixtureAssert = async () => {
   return false;
 }
 
-async function chromeTab(call, page, evaluate) {
+async function chromeTab(call, page, { evaluate, focusData, until } = {}) {
   const browser = await call("browser", { engine: "chrome" });
   const link = /DevTools for this chat: (ws:\/\/[^\s]+)/.exec(browser.content[0].text)?.[1];
   assert.ok(link, browser.content[0].text);
   const conn = new WebSocket(link, { handshakeTimeout: 8000 });
+  let releaseFocus;
   await once(conn, "open");
   try {
     const replies = on(conn, "message", { signal: AbortSignal.timeout(8000) });
@@ -160,6 +161,7 @@ async function chromeTab(call, page, evaluate) {
       assert.ok(targetId);
       const { sessionId } = await command(2, "Target.attachToTarget", { targetId, flatten: true });
       await command(3, "Page.enable", {}, sessionId);
+      if (focusData) releaseFocus = await focusChromeFixture(focusData, targetId);
       conn.send(JSON.stringify({ id: 4, method: "Page.navigate", params: { url: page }, sessionId }));
       for await (const [raw] of replies) {
         const reply = JSON.parse(raw);
@@ -169,11 +171,15 @@ async function chromeTab(call, page, evaluate) {
             await command(5, "Page.bringToFront", {}, sessionId);
             await command(6, "Runtime.evaluate", { expression: evaluate, awaitPromise: true }, sessionId);
           }
+          if (until) await until;
           return targetId;
         }
       }
     } finally { await replies.return(); }
-  } finally { conn.close(); }
+  } finally {
+    releaseFocus?.();
+    conn.close();
+  }
 }
 
 function mcp(origin, token) {
@@ -186,10 +192,10 @@ function mcp(origin, token) {
   };
 }
 
-async function verifySharedPasskey(member, db, origin, page, call, events, credential) {
+async function verifySharedPasskey(member, db, origin, page, data, call, events, credential) {
   async function assertion(inChat) {
     const heard = once(events, "site-passkey-asserted", { signal: AbortSignal.timeout(9000) });
-    const [[id]] = await Promise.all([heard, chromeTab(inChat, page + "/site-passkey-assert", "fixtureAssert()")]);
+    const [[id]] = await Promise.all([heard, chromeTab(inChat, page + "/site-passkey-assert", { evaluate: "fixtureAssert()", focusData: data })]);
     return id;
   }
   assert.equal(await assertion(call), credential, "a new tab in the same Chrome context can sign with the passkey");
@@ -292,6 +298,26 @@ export async function verifyExternalSignin({ member, other, origin, page, data, 
   } finally { db.close(); }
 }
 
+// Keep the test page focused through navigation on the isolated fixture Chrome.
+// The agents' DevTools gate cannot activate a user's browser tab.
+async function focusChromeFixture(data, targetId) {
+  const [port] = (await readFile(join(data, "browser", "profile", "DevToolsActivePort"), "utf8")).split("\n");
+  const native = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { handshakeTimeout: 8000 });
+  try {
+    await once(native, "open");
+    const received = once(native, "message", { signal: AbortSignal.timeout(8000) });
+    native.send(JSON.stringify({ id: 1, method: "Emulation.setFocusEmulationEnabled", params: { enabled: true } }));
+    const [raw] = await received;
+    const message = JSON.parse(raw);
+    assert.equal(message.id, 1);
+    assert.ok(message.result, JSON.stringify(message));
+    return () => native.close();
+  } catch (error) {
+    native.close();
+    throw error;
+  }
+}
+
 async function verifyOrdinaryPasskeys(member, origin, page, data, events) {
   const response = await adminCall(member, "POST", "/sessions", {}, Buffer.from(JSON.stringify({
     runtime: "claude", profile: "local", title: "Passkey before sign-in",
@@ -302,9 +328,9 @@ async function verifyOrdinaryPasskeys(member, origin, page, data, events) {
     const { token } = db.prepare("SELECT token FROM sessions WHERE key=?").get(JSON.parse(response.body).key);
     const call = mcp(origin, token);
     const registered = once(events, "site-passkey", { signal: AbortSignal.timeout(9000) });
-    const [[credential]] = await Promise.all([registered, chromeTab(call, page + "/site-passkey-register", "fixtureRegister()")]);
-    assert.match(credential, /^[A-Za-z0-9_-]{16,}$/, "a new Chrome chat can register a passkey before sign_in");
-    await verifySharedPasskey(member, db, origin, page, call, events, credential);
+    const [[credential]] = await Promise.all([registered, chromeTab(call, page + "/site-passkey-register", { focusData: data, until: registered })]);
+    assert.match(credential, /^[A-Za-z0-9_-]{16,}$/, "a visible Chrome page can register while it loads before sign_in");
+    await verifySharedPasskey(member, db, origin, page, data, call, events, credential);
   } finally { db.close(); }
 }
 
@@ -323,6 +349,7 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     const { token } = db.prepare("SELECT token FROM sessions WHERE key=?").get(session);
     const call = mcp(origin, token);
+    let releaseFocus;
     try {
       const sawPage = once(events, "site-page", { signal: AbortSignal.timeout(8000) });
       void sawPage.catch(() => {});
@@ -356,6 +383,7 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
       void submitted.catch(() => {});
       const registered = passkeyExpected ? once(events, "site-passkey", { signal: AbortSignal.timeout(12000) }) : null;
       void registered?.catch(() => {});
+      if (passkeyExpected) releaseFocus = await focusChromeFixture(data, tab);
       const keep = engine === "chrome";
       const filled = await action(member, engine === "chrome" ? "fill-for" : "fill", {
         username: "fixture", password: "local-only", keep, site: page, rule: { uri: page, match: 1 },
@@ -367,9 +395,10 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
       });
       assert.deepEqual(payload, ["fixture", "local-only"]);
       const credential = registered ? (await registered)[0] : "";
+      releaseFocus?.();
       if (passkeyExpected) {
         assert.match(credential, /^[a-zA-Z0-9_-]{20,}$/);
-        await verifySharedPasskey(member, db, origin, page, call, events, credential);
+        await verifySharedPasskey(member, db, origin, page, data, call, events, credential);
       }
       const finished = await signinState(db, data, session, "left");
       assert.doesNotMatch(finished.body, /local-only/);
@@ -418,6 +447,9 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
       const snapshot = JSON.parse(kept.value);
       assert.ok((snapshot.cookies ?? snapshot).some(cookie => cookie.name === "fixture_session" && cookie.value === "private-cookie"));
       if (engine === "chrome") await verifyArchivedSignin(member, db, data, origin, session, call, page, events);
-    } finally { db.close(); }
+    } finally {
+      releaseFocus?.();
+      db.close();
+    }
   }
 }

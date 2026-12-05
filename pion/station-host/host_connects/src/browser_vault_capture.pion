@@ -46,8 +46,8 @@ fn BrowserManager::browser_vault_state(self : BrowserManager, w : World, childre
   let context = if station { "" } else { self.chrome.context(w,children,chrome,session)? }
   let args = if context == "" { [] } else { [input_word("browserContextId",context)] }
   let cookies = chrome_cdp_call(w,chrome,"Storage.getCookies",base_codec::json_obj(args))?
-  let keys = match self.chrome.site_passkeys.get(context) {
-    Some(auth) => kept_site_passkeys(auth.keys)
+  let keys = match context_passkeys(self.chrome.site_passkeys,context) {
+    Some(held) => kept_site_passkeys(held)
     None => []
   }
   scoped_browser_state(login_rows(cookies,"cookies"),keys,sites.to_array(),if station { "The station's browser" } else { "This chat's browser" })

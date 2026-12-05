@@ -89,7 +89,9 @@ try {
   assert.match(await cli("status"), /0\.1\.0/);
   step("status answered on status.sock");
 
-  const admin = `http://127.0.0.1:${told.admin}/admin-api`;
+  // The fake launcher does not forward the public ports.
+  const { port: adminPort } = served.find(({ serving }) => serving === "admin");
+  const admin = `http://127.0.0.1:${adminPort}/admin-api`;
   const overview = await fetch(admin + "/overview", { signal: AbortSignal.timeout(10000) });
   assert.equal(overview.status, 200);
   assert.deepEqual((await overview.json()).screenService, {

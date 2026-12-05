@@ -12,7 +12,7 @@ enum BrowserCmd {
   OpenBrowserView(String,Bool,Bool,Channel[Result[BrowserViewOpen,(Int,String)]])
   AgentBrowserScreens(Channel[Result[ImmArray[BrowserScreenInfo],String]])
   OpenChrome(String,Channel[Result[ChromeProxyInfo,String]])
-  SigninTabFor(String,String,String,Bool,Channel[Result[SigninTab,String]])
+  SigninTabFor(String,String,String,Channel[Result[SigninTab,String]])
   CaptureBrowserState(String,ImmArray[String],Bool,Channel[Result[String,String]])
   OpenLoginPage(LoginPageAsk,Channel[Result[String,String]])
   SweepArchives
@@ -130,12 +130,11 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
       let result = if browser_live_session(browser.data_dir,session) { browser.chrome.proxy(w,proc_scope,session) } else { Err("no such chat session") }
       let _ = reply.send(result)
     }
-    SigninTabFor(session,id,site,prepare,reply) => {
+    SigninTabFor(session,id,site,reply) => {
       let result = if browser_live_session(browser.data_dir,session) { browser.signin_tab(w,session,id,site) } else { Err("no such chat session") }
       let _ = reply.send(match result {
         Ok(tab) if tab.agent == 0 => {
-          if prepare { browser.chrome.site_authenticator(w,proc_scope,tab.ws,tab.context) }
-          let keys = match browser.chrome.site_passkeys.get(tab.context) { Some(auth) => Some(auth.keys); None => None }
+          let keys = context_passkeys(browser.chrome.site_passkeys,tab.context)
           Ok(SigninTab::{..tab,keys})
         }
         other => other
@@ -183,7 +182,7 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     OpenBrowserView(_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
     AgentBrowserScreens(reply) => { let _ = reply.send(Err(error)) }
     OpenChrome(_,reply) => { let _ = reply.send(Err(error)) }
-    SigninTabFor(_,_,_,_,reply) => { let _ = reply.send(Err(error)) }
+    SigninTabFor(_,_,_,reply) => { let _ = reply.send(Err(error)) }
     CaptureBrowserState(_,_,_,reply) => { let _ = reply.send(Err(error)) }
     SweepArchives | SweepLoginPages => ()
     LoginScreens(_,reply) => { let _ = reply.send(Err(error)) }

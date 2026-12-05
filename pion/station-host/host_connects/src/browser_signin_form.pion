@@ -116,7 +116,7 @@ fn signin_look(w : World, tab : SigninTab) -> Result[base_codec::Json,String] {
 
 pub fn ConnectsHandle::find_signin_page(self : ConnectsHandle, w : World, session : String, target : String, site : String) -> Result[SigninPage,String] {
   let answer : Channel[Result[SigninTab,String]] = Channel::new(1)
-  if !self.browser.try_send(BrowserCmd::SigninTabFor(session,target,site,true,answer)) { return Err("the station's browser is busy or stopping") }
+  if !self.browser.try_send(BrowserCmd::SigninTabFor(session,target,site,answer)) { return Err("the station's browser is busy or stopping") }
   let tab = answer.recv().unwrap_or(Err("the station's browser stopped"))?
   let form = signin_look(w,tab)?
   let url = tab_string(form,"url")

@@ -128,7 +128,7 @@ async function gone(path) {
   }
 }
 
-let leftByNode;
+const leftByNode = new Set();
 try {
   let origin = await start();
   const { key, token: a } = await session(origin, "Farview A");
@@ -230,14 +230,22 @@ try {
     dir: join(data, "browser", "farview"),
     config: () => ({ dir, host: join(dir, "bin", "host.exe"), agent, engine: "farview", sessions: [] }),
   });
+  const primary = await former.endpoint(oldChat.key);
   const oldTab = await former.open(oldChat.key, fixture + "/fixture");
   const [, hash, tab] = /fv_([a-f0-9]{24})_(\d+)$/.exec(oldTab.id) ?? [];
-  assert.ok(hash && tab, oldTab.id);
+  assert.ok(hash && tab && primary.pid, oldTab.id);
   const inheritedFolder = join(data, "browser", "farview", hash);
-  leftByNode = JSON.parse(await readFile(join(inheritedFolder, "tabs", tab, "host.json"), "utf8")).pid;
+  const primaryRecord = join(inheritedFolder, "tabs", "0", "host.json");
+  leftByNode.add(primary.pid);
+  leftByNode.add(JSON.parse(await readFile(join(inheritedFolder, "tabs", tab, "host.json"), "utf8")).pid);
   former.close();
-  process.kill(leftByNode, 0);
+  for (const pid of leftByNode) process.kill(pid, 0);
   origin = await start();
+  const takenUp = await call(origin, oldChat.token, { engine: "farview", action: "endpoint" });
+  assert.equal(takenUp.isError ?? false, false, takenUp.content[0].text);
+  const replacement = JSON.parse(await readFile(primaryRecord, "utf8")).pid;
+  assert.notEqual(replacement, primary.pid);
+  process.kill(replacement, 0);
   const preserved = await call(origin, b, { engine: "farview" });
   assert.equal(preserved.isError ?? false, false, preserved.content[0].text);
   const otherMetadata = await readFile(join(otherFolder, "tabs", "0", "host.json"));
@@ -249,20 +257,23 @@ try {
   assert.equal(archiveInherited.status, 200, await archiveInherited.text());
   await gone(inheritedFolder);
   // The PID can still name a zombie until this Node parent reaps its child.
-  const processState = await runFile("ps", ["-o", "stat=", "-p", String(leftByNode)]).then(
-    ({ stdout }) => stdout.trim(),
-    error => { if (error.code === 1 && !error.stdout && !error.stderr) return ""; throw error; },
-  );
-  assert.ok(processState === "" || processState.startsWith("Z"), `inherited Farview is still running (${processState})`);
-  leftByNode = undefined;
+  for (const pid of leftByNode) {
+    const processState = await runFile("ps", ["-o", "stat=", "-p", String(pid)]).then(
+      ({ stdout }) => stdout.trim(),
+      error => { if (error.code === 1 && !error.stdout && !error.stderr) return ""; throw error; },
+    );
+    assert.ok(processState === "" || processState.startsWith("Z"), `inherited Farview ${pid} is still running (${processState})`);
+    leftByNode.delete(pid);
+  }
+  assert.throws(() => process.kill(replacement, 0), { code: "ESRCH" });
   process.kill(unrelated, 0);
   assert.equal(await readFile(join(otherFolder, "session"), "utf8"), otherKey);
 
 } finally {
   server.close();
   await stop();
-  if (leftByNode) {
-    try { process.kill(leftByNode, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  for (const pid of leftByNode) {
+    try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
   }
   await rm(data, { force: true, recursive: true });
 }

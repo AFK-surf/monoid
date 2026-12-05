@@ -46,15 +46,15 @@ fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_
 }
 
 fn ChromeHost::context(self : ChromeHost, w : World, s : Scope, p : ChromeProcess, session : String) -> Result[String,String] {
-  if let Some(id) = self.contexts.get(session) {
-    self.site_authenticator(w,s,p.ws,id)
-    return Ok(id)
-  }
+  self.ensure_site_authenticator(w,s,p.ws)?
+  if let Some(id) = self.contexts.get(session) { return Ok(id) }
   let result = chrome_cdp_call(w,p,"Target.createBrowserContext",base_codec::json_obj([("disposeOnDetach",base_codec::json_bool(false))]))?
   match station_common::json_str_field(result,"browserContextId") {
     Some(id) if id != "" => {
       self.contexts.set(session,id)
-      self.site_authenticator(w,s,p.ws,id)
+      let states = self.site_passkeys.lock()
+      states.set(id,Mutex::new(Map::new()))
+      self.site_passkeys.unlock()
       Ok(id)
     }
     _ => Err("Chrome did not create the chat's browser context")

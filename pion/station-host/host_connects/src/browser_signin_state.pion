@@ -7,7 +7,7 @@ fn site_cookie_domain(raw : String) -> String {
 // A chat's signed-in state only goes to the vault under the site that the member saw on their card.
 pub fn ConnectsHandle::capture_signin_state(self : ConnectsHandle, w : World, session : String, target : String, site : String) -> Result[String,String] {
   let reply : Channel[Result[SigninTab,String]] = Channel::new(1)
-  if !self.browser.try_send(BrowserCmd::SigninTabFor(session,target,site,false,reply)) { return Err("the station's browser is busy or stopping") }
+  if !self.browser.try_send(BrowserCmd::SigninTabFor(session,target,site,reply)) { return Err("the station's browser is busy or stopping") }
   let tab = reply.recv().unwrap_or(Err("the station's browser stopped"))?
   let mut rows : Array[base_codec::Json] = []
   let mut keys : Array[base_codec::Json] = []

@@ -27,9 +27,14 @@ fn FarviewTabProc::address(self : FarviewTabProc) -> String {
 fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, install : FarviewInstall, session : String, number : Int, address : String, window : Option[FarviewWindow] = None) -> Result[FarviewTabProc,String] {
   let relative = "browser/farview/"+browser_chat_dir_name(session)
   let chat_dir = self.data_dir+"/"+relative
-  let tab_dir = chat_dir+"/tabs/"+number.to_string()
+  let tab_relative = relative+"/tabs/"+number.to_string()
+  let tab_dir = self.data_dir+"/"+tab_relative
   let id = "fv_"+browser_chat_dir_name(session)+(if number == 0 { "" } else { "_"+number.to_string() })
   if !station_sys::mkdir_p(tab_dir) { return Err("cannot create Farview's tab directory") }
+  for previous in self.tabs.get(session).unwrap_or([]) {
+    if previous.number == number { previous.wait_ended()? }
+  }
+  reap_farview_record(self.data_dir,relative,tab_relative,session,install.host)?
   self.clean_inherited_farview(w,s,install,session,chat_dir)?
   if station_sys::write_atomic_under_nofollow(self.data_dir,relative+"/session",session.to_bytes()).is_err() { return Err("cannot record the chat's browser directory") }
   let url = if address != "" { address } else {
@@ -41,9 +46,6 @@ fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, in
   let token = host_runtime::CancelToken::new()
   let exited = AtomicInt::new(0)
   let done : Channel[Bool] = Channel::new(1)
-  for previous in self.tabs.get(session).unwrap_or([]) {
-    if previous.number == number { previous.wait_ended()? }
-  }
   let profile_id = match window { Some(window) => window.id; None => id }
   let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window)?
   let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done}

@@ -20,15 +20,28 @@ fn BrowserManager::reap_inherited_farview(self : BrowserManager, w : World, sess
     let (name,kind,_) = entry
     if kind == "dir" { dirs.push(root+"/tabs/"+name) }
   }
-  for relative in dirs {
-    if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data_dir,relative+"/host.json",16384L) {
-      if let Ok(host) = browser_proto::FarviewHostFile::from_json(raw.to_string().trim()) {
-        if host.pid > 1 {
-          let rc = hc_end_inherited_farview(host.pid,(self.data_dir+"/"+relative).as_cstr(),exe.as_cstr())
-          if rc != 0 { return Err("a Farview host left by the previous station did not exit") }
-        }
-      }
-    }
+  for relative in dirs { reap_farview_record(self.data_dir,root,relative,session,exe)? }
+  Ok(())
+}
+
+fn reap_farview_record(data : String, root : String, relative : String, session : String, exe : String) -> Result[Unit,String] {
+  let raw = match station_sys::read_file_under_nofollow_capped(data,relative+"/host.json",16384L) {
+    Ok(raw) => raw
+    Err(-2) => return Ok(())
+    Err(_) => return Err("could not read the previous Farview host record")
   }
+  let owner = station_sys::read_file_under_nofollow_capped(data,root+"/session",16384L)
+  if !(owner is Ok(bytes) && bytes.to_string().trim() == session) {
+    return Err("the previous Farview host record does not belong to this chat")
+  }
+  let host = match browser_proto::FarviewHostFile::from_json(raw.to_string().trim()) {
+    Ok(host) => host
+    Err(_) => return Err("the previous Farview host record is invalid")
+  }
+  let cwd = data+"/"+relative
+  let rc = hc_end_inherited_farview(host.pid,cwd.as_cstr(),exe.as_cstr())
+  let _ = cwd.length()
+  let _ = exe.length()
+  if rc != 0 { return Err("a Farview host left by the previous station did not exit") }
   Ok(())
 }

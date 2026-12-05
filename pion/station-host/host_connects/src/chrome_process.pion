@@ -18,13 +18,14 @@ struct ChromeHost {
   mut process : Option[ChromeProcess]
   contexts : Map[String,String]
   login_tabs : Map[String,ChromeLoginTab]
-  site_passkeys : Map[String,ChromeSiteAuthenticator]
+  mut site_auth : Option[ChromeSiteAuthenticator]
+  mut site_passkeys : Mutex[Map[String,Mutex[Map[String,String]]]]
   users : UserBrowserScreens
   stopping : host_runtime::CancelToken
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
-  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),site_passkeys:Map::new(),users,stopping}
+  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),users,stopping}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -38,8 +39,9 @@ fn ChromeHost::stop(self : ChromeHost) -> Unit {
   if let Some(process) = self.process { host_runtime::cancel(process.stop) }
   self.process = None
   self.contexts.clear()
-  for target in self.site_passkeys.keys() { host_runtime::cancel(self.site_passkeys[target].stop) }
-  self.site_passkeys.clear()
+  if let Some(auth) = self.site_auth { host_runtime::cancel(auth.stop) }
+  self.site_auth = None
+  self.site_passkeys = Mutex::new(Map::new())
   for id in self.login_tabs.keys() {
     let tab = self.login_tabs[id]
     clear_login_target(tab.life.shown,tab.target)
