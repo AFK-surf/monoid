@@ -389,11 +389,11 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           }, icon_size=20.0, loc="src/sfapp/home_node.mbt:429:11-434:29@stillfail")
         }, loc="src/sfapp/home_node.mbt:427:9-435:11@stillfail")
       }, loc="src/sfapp/home_node.mbt:287:23-436:9@stillfail")
-      left_pill.laid_nowhere(.By(fn() { !has_left() }), loc="src/sfapp/home_node.mbt:437:7-437:55@stillfail").shrink(.Is(1.0), loc="src/sfapp/home_node.mbt:437:7-437:71@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/home_node.mbt:437:7-437:96@stillfail") |> ignore
+      left_pill.laid_nowhere(.By(fn() { !has_left() }), loc="src/sfapp/home_node.mbt:437:7-437:55@stillfail") |> ignore
       row.box(fn(end) {
-        // (giving way, its name cut short: reserve room for settings + 4-em workspace title so left_pill shrinks and
-        // drops optional keys before squeezing the workspace name)
-        end.row(.Is(true), loc="src/sfapp/home_node.mbt:441:9-441:26@stillfail").grow(.Is(1.0), loc="src/sfapp/home_node.mbt:441:9-441:40@stillfail").shrink(.Is(1.0), loc="src/sfapp/home_node.mbt:441:9-441:56@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/home_node.mbt:441:9-441:77@stillfail").min_width(.Is(Some(170.0)), loc="src/sfapp/home_node.mbt:441:9-441:104@stillfail").gap(.Is(8.0), loc="src/sfapp/home_node.mbt:441:9-441:117@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/home_node.mbt:441:9-441:144@stillfail").lies_along(.Is(.End), loc="src/sfapp/home_node.mbt:441:9-441:164@stillfail")
+        // (giving way, its name cut short: auto basis lets row.fits() use kept_of (settings + 4-em workspace title)
+        // to drop left_pill optional keys first, while min_width(0.0) lets end yield smoothly once only required keys remain)
+        end.row(.Is(true), loc="src/sfapp/home_node.mbt:441:9-441:26@stillfail").grow(.Is(1.0), loc="src/sfapp/home_node.mbt:441:9-441:40@stillfail").shrink(.Is(1.0), loc="src/sfapp/home_node.mbt:441:9-441:56@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/home_node.mbt:441:9-441:104@stillfail").gap(.Is(8.0), loc="src/sfapp/home_node.mbt:441:9-441:117@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/home_node.mbt:441:9-441:144@stillfail").lies_along(.Is(.End), loc="src/sfapp/home_node.mbt:441:9-441:164@stillfail")
         |> ignore
         // the workspace's switcher: its mark, its name, what the others have waiting
         let open = fn(s : view::View) {
