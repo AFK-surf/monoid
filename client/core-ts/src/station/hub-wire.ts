@@ -11,7 +11,7 @@ import { laterSleep, type Runner } from "../runtime.ts";
 import { utf8 } from "../util.ts";
 import type { StationAddr } from "./addr.ts";
 import { BULK, BULK_LANE } from "./requests.ts";
-import { HubTransfer } from "./hub-stream.ts";
+import { HubTransfer, type HubInbound } from "./hub-stream.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -200,6 +200,7 @@ class SharedHubLink {
   readonly #streams = new Map<number, HubTransfer>();
   readonly #cold = Semaphore.makeUnsafe(8);
   readonly #opening = Semaphore.makeUnsafe(1);
+  readonly #decoder = Semaphore.makeUnsafe(1);
   readonly counts = { dials: 0, sent: 0, heard: 0 };
 
   constructor(url: string, host: Host, runner: Runner, key: ClientHubPqKey, workspaces: string[], opts: { token?: string; account?: string; readOnly?: boolean }) {
@@ -330,7 +331,7 @@ class SharedHubLink {
           const stream = self.#streams.get(address.id);
           if (stream === undefined) continue;
           if (frame === null) yield* stream.reset(HUB_RESET.PROTOCOL_ERROR, "invalid stream frame");
-          else yield* stream.takeFrame(frame, self.#host);
+          else yield* stream.enqueueFrame(frame);
           continue;
         }
         self.#rxBytes += utf8(message).length;
@@ -440,7 +441,9 @@ class SharedHubLink {
           try: () => encodeHubStream(frame),
           catch: () => new CoreError("hub_protocol", "cannot encode Hub stream frame"),
         }).pipe(Effect.flatMap((bytes) => self.#send(sock, bytes)));
-        const stream = new HubTransfer(id, events !== null, events?.cold === true, send, yield* Queue.unbounded<Uint8Array | null, CoreError>());
+        const inbound = yield* Queue.unbounded<HubInbound>();
+        const stream = new HubTransfer(id, events !== null, events?.cold === true, send, yield* Queue.unbounded<Uint8Array | null, CoreError>(), inbound);
+        yield* Effect.forkScoped(stream.receiveFrames(self.#host, self.#decoder));
         self.#streams.set(id, stream);
         const drop = () => Effect.suspend(() => {
           if (self.#streams.get(id) === stream) self.#streams.delete(id);

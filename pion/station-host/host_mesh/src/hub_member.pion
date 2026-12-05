@@ -22,7 +22,6 @@ struct HubMember {
   chunks : Array[Bytes]
   mut size : Int
   mut unpack_call : Int64
-  mut unpack_budget : Int
   mut fin_seen : Bool
   mut arrived : Bool
   mut inbound_size : Int
@@ -46,6 +45,7 @@ struct HubInbound {
 struct HubUnpack {
   stream : Int64
   wire : Int
+  budget : Int
   fin : Bool
   budget_limited : Bool
 }
@@ -75,14 +75,14 @@ fn Plane::hub_remove_member(self : Plane, id : Int64) -> Unit {
   let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
   let _ = self.hub.streams.remove(id)
   let _ = self.hub.members.remove(stream.token)
-  if stream.unpack_call != 0L { let _ = self.hub.unpacking.remove(stream.unpack_call) }
-  self.members.buffered -= stream.size + stream.inbound_size + stream.unpack_budget
+  // The shell still owns an in-flight decoder's wire bytes and output room until its completion.
+  let in_flight_wire = match self.hub.unpacking.get(stream.unpack_call) { Some(unpack) => unpack.wire; None => 0 }
+  self.members.buffered -= stream.size + stream.inbound_size - in_flight_wire
   if stream.arrived { self.stream_gone(stream.token) }
 }
 
 fn Plane::hub_close_members(self : Plane) -> Unit {
   for id in self.hub.streams.keys() { self.hub_remove_member(id) }
-  self.hub.unpacking.clear()
 }
 
 fn Plane::hub_expire_members(self : Plane, secs : Int64) -> Unit {
@@ -203,7 +203,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
   let token = self.serial
   let stream = HubMember::{
     id, token, viewer, expires, issued, sid, priority, meta, credit: station_mesh::HubCredit::new(), chunks: [], size: 0,
-    unpack_call: 0L, unpack_budget: 0, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
+    unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
     res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
   }
   self.hub.streams.set(id, stream)
@@ -257,10 +257,9 @@ fn Plane::hub_decode_body(self : Plane, stream : HubMember, now : Int64, secs : 
         return
       }
       self.members.buffered += most
-      stream.unpack_budget = most
       let call = self.hub_issue("zstd.unpack", [("most", base_codec::json_int(most))], Some(body))
       stream.unpack_call = call
-      self.hub.unpacking.set(call, HubUnpack::{ stream: stream.id, wire: body.length(), fin, budget_limited: most < credit })
+      self.hub.unpacking.set(call, HubUnpack::{ stream: stream.id, wire: body.length(), budget: most, fin, budget_limited: most < credit })
     } else {
       stream.inbound_size -= body.length()
       self.members.buffered -= body.length()
@@ -539,15 +538,13 @@ fn Plane::hub_codec_done(self : Plane, done : host_shim::ShellDone, now : Int64,
   }
   let unpack = match h.unpacking.get(done.id) { Some(value) => value; None => return false }
   let _ = h.unpacking.remove(done.id)
+  self.members.buffered -= unpack.wire + unpack.budget
   match h.streams.get(unpack.stream) {
-    Some(stream) => {
-      let most = stream.unpack_budget
-      self.members.buffered -= unpack.wire + most
+    Some(stream) if stream.unpack_call == done.id => {
       stream.inbound_size -= unpack.wire
       stream.unpack_call = 0L
-      stream.unpack_budget = 0
       match done.bytes {
-        Some(bytes) if done.error == "" && bytes.length() <= most => {
+        Some(bytes) if done.error == "" && bytes.length() <= unpack.budget => {
           self.hub_use_body(stream, bytes, unpack.fin, now, secs)
           self.hub_decode_body(stream, now, secs)
         }
@@ -555,7 +552,7 @@ fn Plane::hub_codec_done(self : Plane, done : host_shim::ShellDone, now : Int64,
         _ => self.hub_bad_frame(stream.id, stream.priority)
       }
     }
-    None => ()
+    _ => ()
   }
   true
 }

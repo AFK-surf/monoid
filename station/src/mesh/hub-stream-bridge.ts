@@ -235,6 +235,7 @@ export class HubStreamBridge {
       this.#reset(stream, HUB_RESET.PROTOCOL_ERROR, "request exceeds receive credit");
       return;
     }
+    const grantedAtArrival = stream.size + stream.receiveCredit;
     stream.queued += frame.body.length;
     stream.queuedFrames++;
     const fin = (frame.flags & FLAG_FIN) !== 0;
@@ -250,8 +251,10 @@ export class HubStreamBridge {
       stream.queued -= frame.body.length;
       stream.queuedFrames--;
       if (!this.#active(stream)) return;
+      if (stream.size + bytes.length > grantedAtArrival) {
+        return this.#reset(stream, HUB_RESET.PROTOCOL_ERROR, "request exceeds receive credit");
+      }
       stream.receiveCredit -= bytes.length;
-      if (stream.receiveCredit < 0) return this.#reset(stream, HUB_RESET.PROTOCOL_ERROR, "request exceeds receive credit");
       stream.size += bytes.length;
       if (stream.size > MAX_BODY) return this.#reset(stream, HUB_RESET.OVERFLOW, "request body too large");
       if (bytes.length !== 0) stream.chunks.push(bytes);
@@ -261,9 +264,10 @@ export class HubStreamBridge {
         stream.chunks.length = 0;
         await this.#answer(stream, body);
       } else if (stream.consumed >= HUB_STREAM_WINDOW / 2) {
-        this.#send({ kind: "WIN", id: stream.open.id, flags: 0, credit: stream.consumed });
-        stream.receiveCredit += stream.consumed;
+        const credit = stream.consumed;
         stream.consumed = 0;
+        stream.receiveCredit += credit;
+        this.#send({ kind: "WIN", id: stream.open.id, flags: 0, credit });
       }
     }).catch((e) => {
       log.warn("hub", "stream request failed", { error: String(e) });

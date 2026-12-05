@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Queue } from "effect";
+import { Cause, Deferred, Effect, Queue, type Semaphore } from "effect";
 import { Decompress } from "fzstd";
 import {
   EMPTY_HUB_BODY, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET, HUB_STREAM_CHUNK_MAX,
@@ -11,6 +11,7 @@ import type { Host } from "../host.ts";
 import { SseParser } from "../sse.ts";
 import { concat, type WireReply } from "./wire.ts";
 
+export type HubInbound = { frame: HubStreamFrame; grantedAtArrival: number; wireBytes: number };
 type Send = (frame: HubStreamFrame) => Effect.Effect<void, CoreError>;
 const SSE_BYTES = 8 * 1024 * 1024;
 const SSE_FRAMES = 1024;
@@ -27,10 +28,14 @@ export class HubTransfer {
   readonly #send: Send;
   readonly head = Deferred.makeUnsafe<HubResMeta, CoreError>();
   readonly #body: Queue.Queue<Uint8Array | null, CoreError>;
+  readonly #inbound: Queue.Queue<HubInbound>;
+  #inboundBytes = 0;
+  #inboundFrames = 0;
   readonly #failed = Deferred.makeUnsafe<never, CoreError>();
   #wakeWriter = Deferred.makeUnsafe<void>();
   #sendCredit = HUB_STREAM_WINDOW;
   #receiveCredit = HUB_STREAM_WINDOW;
+  #received = 0;
   #consumed = 0;
   #queued = 0;
   #frames = 0;
@@ -41,11 +46,12 @@ export class HubTransfer {
   #made: SseParser | null;
   readonly ready = Deferred.makeUnsafe<void>();
 
-  constructor(id: number, sse: boolean, cold: boolean, send: Send, body: Queue.Queue<Uint8Array | null, CoreError>) {
+  constructor(id: number, sse: boolean, cold: boolean, send: Send, body: Queue.Queue<Uint8Array | null, CoreError>, inbound: Queue.Queue<HubInbound>) {
     this.id = id;
     this.priority = sse ? FLAG_SSE_PRIO : 0;
     this.#send = send;
     this.#body = body;
+    this.#inbound = inbound;
     this.#made = cold ? new SseParser() : null;
   }
 
@@ -60,6 +66,7 @@ export class HubTransfer {
     Deferred.doneUnsafe(this.#failed, Effect.fail(error));
     Queue.failCauseUnsafe(this.#body, Cause.fail(error));
     Queue.shutdownUnsafe(this.#body);
+    Queue.shutdownUnsafe(this.#inbound);
     this.#releaseCold();
   }
 
@@ -114,13 +121,41 @@ export class HubTransfer {
           kind: "DATA", id: self.id, flags: self.priority | (final ? FLAG_FIN : 0), body: body.subarray(at, end),
         });
         self.#sentFin = final;
+        if (self.#sentFin && self.#gotFin) Queue.shutdownUnsafe(self.#inbound);
         at = end;
         wrote?.(at);
       }
     });
   }
 
-  takeFrame(frame: HubStreamFrame, host: Host): Effect.Effect<void> {
+  enqueueFrame(frame: HubStreamFrame): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.finished()) return Effect.void;
+      const wireBytes = "body" in frame ? frame.body.length : 0;
+      const capacity = this.priority === 0 ? HUB_STREAM_WINDOW : SSE_BYTES;
+      if (this.#inboundBytes + wireBytes > capacity || this.#inboundFrames >= SSE_FRAMES) {
+        return this.reset(HUB_RESET.OVERFLOW, "client frame queue full");
+      }
+      this.#inboundBytes += wireBytes;
+      this.#inboundFrames++;
+      Queue.offerUnsafe(this.#inbound, { frame, wireBytes, grantedAtArrival: this.#received + this.#receiveCredit });
+      return Effect.void;
+    });
+  }
+
+  receiveFrames(host: Host, decoder: Semaphore.Semaphore): Effect.Effect<never> {
+    const self = this;
+    return Effect.gen(function* () {
+      for (;;) {
+        const { frame, wireBytes, grantedAtArrival } = yield* Queue.take(self.#inbound);
+        self.#inboundFrames--;
+        self.#inboundBytes -= wireBytes;
+        yield* self.#takeFrame(frame, grantedAtArrival, host, decoder);
+      }
+    });
+  }
+
+  #takeFrame(frame: HubStreamFrame, grantedAtArrival: number, host: Host, decoder: Semaphore.Semaphore): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
       if (self.finished()) return;
@@ -142,14 +177,17 @@ export class HubTransfer {
 
       let bytes = frame.body;
       if (frame.flags & FLAG_ZSTD) {
-        const decoded = yield* Effect.result(unpackHubBody(host, bytes));
+        const decoded = yield* Effect.result(decoder.withPermit(unpackHubBody(host, bytes)));
         if (decoded._tag === "Failure") return yield* self.reset(HUB_RESET.PROTOCOL_ERROR, "invalid or oversized zstd frame");
         if (self.finished()) return;
         bytes = decoded.success;
       }
       if (self.priority === 0) {
+        if (self.#received + bytes.length > grantedAtArrival) {
+          return yield* self.reset(HUB_RESET.PROTOCOL_ERROR, "response exceeds receive credit");
+        }
+        self.#received += bytes.length;
         self.#receiveCredit -= bytes.length;
-        if (self.#receiveCredit < 0) return yield* self.reset(HUB_RESET.PROTOCOL_ERROR, "response exceeds receive credit");
       } else if (self.#queued + bytes.length > SSE_BYTES || self.#frames >= SSE_FRAMES) {
         return yield* self.reset(HUB_RESET.OVERFLOW, "client event queue full");
       }
@@ -170,6 +208,7 @@ export class HubTransfer {
         self.#releaseCold();
         self.#wroteMore();
         Queue.offerUnsafe(self.#body, null);
+        if (self.#sentFin) Queue.shutdownUnsafe(self.#inbound);
       }
     });
   }

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_shim"
 import "station_mesh"
 
 fn hub_test_plane() -> Plane {
@@ -14,7 +15,7 @@ fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, prio
   let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
-    chunks: [], size: 0, unpack_call: 0L, unpack_budget: 0, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
+    chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
     res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
   }
   p.hub.streams.set(id, st)
@@ -109,4 +110,22 @@ test "a Hub refusal before registering the member sends its HTTP status" {
   p.hub_res(1L, 0, 403, "application/json", "{\"error\":\"floor\"}".to_bytes(), true, early=true)
   let frame = hub_test_last(p)
   debug_assert(frame.flags == station_mesh::HUB_FIN && match frame.payload { Res(meta, _) => meta.status == 403; _ => false }, "a pre-registration denial reaches its caller")
+}
+
+test "Hub cancellation holds the decoder's memory until the shell answers" {
+  let p = hub_test_plane()
+  let st = hub_test_member(p, 1L, 200L, "POST")
+  let call = -200L
+  st.unpack_call = call
+  st.inbound_size = 12
+  st.size = 16
+  p.hub.unpacking.set(call, HubUnpack::{ stream: st.id, wire: 8, budget: 24, fin: false, budget_limited: false })
+  p.members.buffered = 52
+  p.hub_close_members()
+  debug_assert(p.hub.unpacking.contains(call) && p.members.buffered == 32, "the wire bytes and output room remain reserved")
+  let again = hub_test_member(p, 1L, 200L, "POST")
+  let done = host_shim::ShellDone::{ id: call, error: "", json: "", bytes: Some("decoded".to_bytes()) }
+  debug_assert(p.hub_codec_done(done, 0L, 100L), "late unpack result is consumed")
+  debug_assert(p.members.buffered == 0 && !p.hub.unpacking.contains(call), "completion returns exactly the remaining reservation")
+  debug_assert(again.size == 0 && again.inbound_size == 0, "a reused stream ID never receives the old result")
 }

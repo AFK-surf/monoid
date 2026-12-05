@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { zstdCompressSync } from "node:zlib";
-import { Effect, Exit, Queue, Scope } from "effect";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { Deferred, Effect, Exit, Fiber, Queue, Scope } from "effect";
 import {
   decodeHubStream, EMPTY_HUB_BODY, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET,
-  HUB_STREAM_DECOMPRESSED_MAX, HUB_STREAM_WINDOW, type HubStreamFrame,
+  HUB_STREAM_CHUNK_MAX, HUB_STREAM_DECOMPRESSED_MAX, HUB_STREAM_WINDOW, type HubStreamFrame,
 } from "../../../shared/hub-stream-frame.ts";
 import { Admin } from "../../../station/src/api/admin.ts";
 import { Events } from "../../../station/src/api/events.ts";
@@ -35,7 +35,7 @@ const head = (path: string, method = "GET", headers: [string, string][] = []): R
 const current = { value: 1 };
 const page = "x".repeat(24_000);
 
-function fixture(t: import("node:test").TestContext, real = true, compressRequest = false) {
+function fixture(t: import("node:test").TestContext, real = true, compressRequest = false, unzstd?: Host["unzstd"]) {
   const hub = new MockHub();
   const counts: { frame: HubStreamFrame; role: string }[] = [];
   hub.observeBinary = (frame, role) => counts.push({ frame, role });
@@ -113,7 +113,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
     const runner = new Runner();
     runners.push(runner);
     const host = {
-      nowMs: Date.now, monotonicMs: () => 0,
+      nowMs: Date.now, monotonicMs: () => 0, unzstd,
       websocketDuplex: () => Effect.gen(function* () {
         const inbox = yield* Queue.unbounded<WsFrame | null>();
         const socket = yield* Effect.acquireRelease(
@@ -395,6 +395,73 @@ test("the Node Station refuses zero and excess grants with a stream reset", (t) 
     yield* Effect.promise(() => settle(f.hub));
     const resets = f.counts.filter(({ frame, role }) => role === "station" && frame.kind === "RST" && frame.code === HUB_RESET.PROTOCOL_ERROR);
     assert.equal(resets.length, 2);
+  })));
+});
+
+test("the Node Station checks queued compressed request data against its arrival window", { timeout: 3000 }, (t) => {
+  const f = fixture(t);
+  const credential = f.issue();
+  const reset = Deferred.makeUnsafe<Extract<HubStreamFrame, { kind: "RST" }>>();
+  const observe = f.hub.observeBinary;
+  f.hub.observeBinary = (frame, role) => {
+    observe?.(frame, role);
+    if (role === "station" && frame.kind === "RST") Deferred.doneUnsafe(reset, Effect.succeed(frame));
+  };
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = f.makeWire(credential);
+    const ready = yield* wire.request(ST, head("/events"), EMPTY_HUB_BODY);
+    yield* taking(ready)("made");
+    const id = 201;
+    const request = head("/batch", "POST");
+    f.clientFrame({
+      kind: "OPEN", id, flags: 0, workspace: WS, station: ST.station,
+      meta: { ...request, credential, sse: false },
+      body: EMPTY_HUB_BODY,
+    });
+    const body = zstdCompressSync(Buffer.alloc(HUB_STREAM_CHUNK_MAX, 1));
+    for (let at = 0; at <= HUB_STREAM_WINDOW; at += HUB_STREAM_CHUNK_MAX) {
+      f.clientFrame({ kind: "DATA", id, flags: FLAG_ZSTD, body });
+    }
+    assert.equal((yield* Deferred.await(reset)).code, HUB_RESET.PROTOCOL_ERROR);
+    assert.ok(f.counts.some(({ frame, role }) => role === "station" && frame.kind === "WIN"));
+  })));
+});
+
+test("the TS client checks queued compressed response data against its arrival window", (t) => {
+  const decode = Deferred.makeUnsafe<void>();
+  const f = fixture(t, false, false, () => Effect.succeed({
+    push: (chunk: Uint8Array) => Effect.gen(function* () {
+      yield* Deferred.await(decode);
+      yield* Effect.yieldNow;
+      // Every test frame holds its header and one last block in the same push.
+      return { bytes: zstdDecompressSync(chunk), whole: true };
+    }),
+  }));
+  const wire = f.makeWire(f.issue());
+  const opened = Deferred.makeUnsafe<number>();
+  f.station.onBinaryFrame((bytes) => {
+    const frame = decodeHubStream(bytes);
+    if (frame?.kind === "OPEN") Deferred.doneUnsafe(opened, Effect.succeed(frame.id));
+  });
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reading = yield* Effect.forkScoped(Effect.result(Effect.gen(function* () {
+      const reply = yield* wire.request(ST, head("/ways"), EMPTY_HUB_BODY);
+      return yield* readAll(reply.body);
+    })));
+    const id = yield* Deferred.await(opened);
+    const send = (frame: HubStreamFrame) => f.station.sendBinary(encodeHubStream(frame));
+    send({ kind: "RES", id, flags: 0, meta: { status: 200, headers: [] }, body: EMPTY_HUB_BODY });
+    const body = zstdCompressSync(Buffer.alloc(HUB_STREAM_CHUNK_MAX, 1));
+    for (let at = 0; at <= HUB_STREAM_WINDOW; at += HUB_STREAM_CHUNK_MAX) {
+      send({ kind: "DATA", id, flags: FLAG_ZSTD, body });
+    }
+    yield* Effect.promise(() => settle(f.hub));
+    yield* Deferred.succeed(decode, undefined);
+    const result = yield* Fiber.join(reading);
+    yield* Effect.promise(() => settle(f.hub));
+    assert.ok(result._tag === "Failure" && result.failure instanceof CoreError && result.failure.code === "hub_protocol");
+    assert.ok(f.counts.some(({ frame, role }) => role === "client" && frame.kind === "WIN"));
+    assert.ok(f.counts.some(({ frame, role }) => role === "client" && frame.kind === "RST" && frame.code === HUB_RESET.PROTOCOL_ERROR));
   })));
 });
 
