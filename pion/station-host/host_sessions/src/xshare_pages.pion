@@ -164,25 +164,50 @@ fn XShares::share(self : XShares, chat : String, to : Array[(String, String, bas
         }
       }
     }
-    let hosted = match self.state.hosted.get(chat) {
-      Some(h) => h
-      None => { let h = Hosted::{ version: 0L, hash: "", told: Kept::new(), from: "", stale_from: Kept::new(), guests: Kept::new() }; self.state.hosted.set(chat, h); h }
+    let prev_write = match station_store::chat_share(self.db, chat, self.now()).unwrap_or(None) { Some(s) => s.write; None => false }
+    let tightening_write = prev_write && !write
+    let apply_guests = fn() -> Unit {
+      let hosted = match self.state.hosted.get(chat) {
+        Some(h) => h
+        None => { let h = Hosted::{ version: 0L, hash: "", told: Kept::new(), from: "", stale_from: Kept::new(), guests: Kept::new() }; self.state.hosted.set(chat, h); h }
+      }
+      hosted.guests.keys.clear()
+      hosted.guests.vals.clear()
+      for g in given {
+        let (ws, name, stations) = g
+        let kept : Kept[String] = Kept::new()
+        for s in stations { let (id, n) = s; kept.set(id, n) }
+        hosted.guests.set(ws, Guest::{ name: name, stations: kept })
+      }
     }
-    hosted.guests.keys.clear()
-    hosted.guests.vals.clear()
-    for g in given {
-      let (ws, name, stations) = g
-      let kept : Kept[String] = Kept::new()
-      for s in stations { let (id, n) = s; kept.set(id, n) }
-      hosted.guests.set(ws, Guest::{ name: name, stations: kept })
-    }
-    match self.save_strict() {
-      Ok(_) => ()
-      Err(e) => { restore(); return Err(e) }
-    }
-    match station_store::set_chat_share(self.db, chat, named, write, by, thread, self.now()) {
-      Ok(threads) => self.views_changed([chat], threads)
-      Err(e) => { restore(); self.save(); return Err(e.message) }
+    if tightening_write {
+      // Tighten write permission in SQLite first so a crash can never pair a new roster with an old writable share.
+      let threads = match station_store::set_chat_share(self.db, chat, named, write, by, thread, self.now()) {
+        Ok(th) => th
+        Err(e) => return Err(e.message)
+      }
+      apply_guests()
+      match self.save_strict() {
+        Ok(_) => ()
+        Err(e) => {
+          restore()
+          self.views_changed([chat], threads)
+          self.lapse_later()
+          self.sync_reach()
+          return Err(e)
+        }
+      }
+      self.views_changed([chat], threads)
+    } else {
+      apply_guests()
+      match self.save_strict() {
+        Ok(_) => ()
+        Err(e) => { restore(); return Err(e) }
+      }
+      match station_store::set_chat_share(self.db, chat, named, write, by, thread, self.now()) {
+        Ok(threads) => self.views_changed([chat], threads)
+        Err(e) => { restore(); self.save(); return Err(e.message) }
+      }
     }
     self.lapse_later()
     self.sync_reach()

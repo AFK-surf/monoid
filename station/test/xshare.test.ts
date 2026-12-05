@@ -2,7 +2,7 @@
 // its own workspace's roster, and the station transport as a direct call that checks what peer.ts checks (a station of
 // another workspace is asked only when this one shares chats with it or from it).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1455,4 +1455,51 @@ test("per-chat hosted[chat].guests isolation matches Pion state.json and never l
   assert.deepEqual(persisted.guests, {});
   assert.deepEqual(Object.keys(persisted.hosted.chatB.guests[W2].stations), [P]);
   assert.deepEqual(Object.keys(persisted.hosted.chatA.guests[W2].stations).sort(), [EVIL, EVIL2]);
+});
+
+test("mutating share/rosterOf propagate state.json write errors, rollback memory, and tighten SQLite before state write", async () => {
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-xshare-persist-"));
+  const shares = new Shares();
+  const x = new ChatShares({
+    data: dir,
+    store: shares as any,
+    cloud: w1.cloudFor(X),
+    ask: async () => ({ ok: true }),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: (r) => {
+      const m = String(r.method ?? "");
+      if (m === "session.read") return [String((r.args as any)?.chat ?? "")];
+      return [String(r.to ?? "")];
+    },
+    inbox: async () => ({ ok: true }),
+  });
+
+  await x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: P, name: "laptop" }] }], true, "lin@example.com");
+
+  // Block state.json with a directory so PrivateFile.write rejects with EISDIR.
+  const statePath = join(dir, "xshare", "state.json");
+  rmSync(statePath, { force: true });
+  mkdirSync(statePath);
+
+  await assert.rejects(
+    x.outside(P, { method: "xshare.roster", as: W2, stations: [{ id: P, name: "laptop" }, { id: Q, name: "injected" }] }, W1),
+  );
+  // In-memory roster rolled back: Q is not authorized.
+  await assert.rejects(
+    x.outside(Q, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+
+  // Tightening write: true -> false updates SQLite fail-closed BEFORE state.json write and rolls back roster on failure.
+  await assert.rejects(
+    x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: Q, name: "new" }] }], false, "lin@example.com"),
+  );
+  assert.equal(shares.chatShare("chatA")?.write, false);
+  await assert.rejects(
+    x.outside(Q, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+  await x.close();
 });

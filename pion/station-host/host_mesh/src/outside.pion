@@ -259,6 +259,7 @@ fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchang
   }
   if store.rig_in(q.workspace).is_some() || store.membership(q.workspace, secs.to_double()).is_none() { return false }
   if q.outside_as != "" && !reach.has(q.peer, q.outside_as) { return false }
+  if q.outside_chat != "" && !reach.can_read(q.peer, q.outside_as, q.outside_chat) { return false }
   if q.outside_put_to != "" && !reach.can_put(q.peer, q.outside_as, q.workspace, q.outside_put_to, secs * 1000L) { return false }
   true
 }

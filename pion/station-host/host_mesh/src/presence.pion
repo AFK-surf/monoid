@@ -153,7 +153,9 @@ pub enum PlaneMessage {
   // Methods, `describe`, the queue and its wake; those of the methods whose bytes are written into a file, where, and
   // the gate saying which requests' bytes are.
   Serve(String,String,PeerQueue,Int64,String,String,Option[SpoolGate])
-  Answered(Int64,Result[PeerAnswer,String])
+  Answered(Int64,Result[PeerAnswer,String],String)
+  // Binds the authorized chat key onto an in-flight inbound outside exchange for per-chat revocation checks.
+  OutsideChat(Int64,String)
   // Where requests of stations of other workspaces go (outside.pion `serve_outside`).
   ServeOutside(PeerQueue,Int64)
   // Outside reachability or put-grants shrunk: re-check active outside exchanges immediately.
@@ -761,7 +763,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Ask(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
       Ok(Some(AskFile(ws,peer,request,handle,size,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}))
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
-      Ok(Some(Answered(token,result))) => p.answered(token,result)
+      Ok(Some(Answered(token,result,chat))) => p.answered(token,result,chat)
+      Ok(Some(OutsideChat(token,chat))) => p.outside_chat(token,chat)
       Ok(Some(ServeOutside(queue,wake))) => p.net.outside = Some((queue,wake))
       Ok(Some(ReachShrunk)) => p.peer_exchanges_check(clock_now_ms(w)/1000L)
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)

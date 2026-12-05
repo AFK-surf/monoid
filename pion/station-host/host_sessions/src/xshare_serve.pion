@@ -123,7 +123,10 @@ fn XShares::outside(self : XShares, req : host_mesh::PeerRequest, request : base
     "xshare.list" => xs_reply(req, Ok(self.list(req.peer, here, guests)))
     "xshare.roster" => xs_reply(req, self.roster_of(req.peer, as_ws, request))
     "session.read" | "session.file" => match self.check(req.peer, guests, request, false, target_ws, false) {
-      Ok((chat, thread)) => self.work(XWork::{ req: req, chat: chat, thread: thread, as_ws: as_ws, target_ws: target_ws, write: false, via_grant: false, grant: None })
+      Ok((chat, thread)) => {
+        req.bind_chat(chat)
+        self.work(XWork::{ req: req, chat: chat, thread: thread, as_ws: as_ws, target_ws: target_ws, write: false, via_grant: false, grant: None })
+      }
       Err(e) => xs_refuse(req, e)
     }
     _ => match self.check(req.peer, guests, request, true, target_ws, handed.is_some()) {
@@ -264,10 +267,14 @@ fn XShares::roster_of(self : XShares, peer : String, workspace : String, request
     kept
   }
   let mut updated = false
+  let prev_hosted : Array[(String, String, Array[(String, String)])] = []
   for chat in self.state.hosted.keys {
     match self.state.hosted.get(chat) {
       Some(h) => match h.guests.get(workspace) {
         Some(g) if g.stations.has(peer) => {
+          let snap : Array[(String, String)] = []
+          for id in g.stations.keys { snap.push((id, g.stations.get(id).unwrap_or(id))) }
+          prev_hosted.push((chat, g.name, snap))
           h.guests.set(workspace, Guest::{ name: g.name, stations: make_kept() })
           updated = true
         }
@@ -276,13 +283,53 @@ fn XShares::roster_of(self : XShares, peer : String, workspace : String, request
       None => ()
     }
   }
+  let mut prev_legacy : Option[(String, Array[(String, String)])] = None
   if self.state.guest_has(workspace, peer) {
-    let name = match self.state.guests.get(workspace) { Some(g) => g.name; None => workspace }
-    self.state.guests.set(workspace, Guest::{ name: name, stations: make_kept() })
-    updated = true
+    let mut has_legacy_share = false
+    for pair in station_store::chat_shares(self.db, self.now()).unwrap_or([]) {
+      let (chat, share) = pair
+      let has_per_chat = match self.state.hosted.get(chat) { Some(h) => h.guests.get(workspace).is_some(); None => false }
+      if share.with(workspace) && !has_per_chat { has_legacy_share = true; break }
+    }
+    if has_legacy_share {
+      match self.state.guests.get(workspace) {
+        Some(g) => {
+          let snap : Array[(String, String)] = []
+          for id in g.stations.keys { snap.push((id, g.stations.get(id).unwrap_or(id))) }
+          prev_legacy = Some((g.name, snap))
+          self.state.guests.set(workspace, Guest::{ name: g.name, stations: make_kept() })
+          updated = true
+        }
+        None => ()
+      }
+    }
   }
   if !updated { return Err("this station shares no chat with your workspace") }
-  self.save_strict()?
+  match self.save_strict() {
+    Ok(_) => ()
+    Err(e) => {
+      for ph in prev_hosted {
+        let (chat, name, snap) = ph
+        match self.state.hosted.get(chat) {
+          Some(h) => {
+            let kept : Kept[String] = Kept::new()
+            for s in snap { let (id, n) = s; kept.set(id, n) }
+            h.guests.set(workspace, Guest::{ name: name, stations: kept })
+          }
+          None => ()
+        }
+      }
+      match prev_legacy {
+        Some((name, snap)) => {
+          let kept : Kept[String] = Kept::new()
+          for s in snap { let (id, n) = s; kept.set(id, n) }
+          self.state.guests.set(workspace, Guest::{ name: name, stations: kept })
+        }
+        None => ()
+      }
+      return Err(e)
+    }
+  }
   self.sync_reach()
   self.reconcile()
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -420,6 +467,7 @@ fn run_xwork(w : World, data : String, plane : host_mesh::PlaneInbox, jobs : Cha
       xs_refuse(req, "that chat is not shared with your workspace")
       continue
     }
-    match result { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v, None))); Err(e) => xs_refuse(req, e.message) }
+    let bound = if !job.via_grant && !job.write { job.chat } else { "" }
+    match result { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v, None)), outside_chat=bound); Err(e) => xs_refuse(req, e.message) }
   }
 }

@@ -164,8 +164,15 @@ pub fn PeerRequest::discard_spool(self : PeerRequest) -> Unit {
   }
 }
 
-pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String]) -> Unit {
-  let message = PlaneMessage::Answered(self.token, result)
+pub fn PeerRequest::bind_chat(self : PeerRequest, chat : String) -> Unit {
+  if self.outside && chat != "" {
+    let message = PlaneMessage::OutsideChat(self.token, chat)
+    let _ = self.inbox.input.send(move message)
+  }
+}
+
+pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String], outside_chat : String = "") -> Unit {
+  let message = PlaneMessage::Answered(self.token, result, outside_chat)
   let _ = self.inbox.input.send(move message)
 }
 
@@ -380,8 +387,9 @@ struct Exchange {
   mut outsider : Bool // of a station no workspace here admits: each request refused, nothing else of it served
   // With a station of another workspace a chat is shared with (outside.pion): asked by it, or of it.
   mut outside : Bool
-  // Caller workspace (`as`) and `session.put` target session (`to`) for inbound outside exchanges, checked on revoke.
+  // Caller workspace (`as`), authorized chat key (`outside_chat`) and `session.put` target (`to`) for inbound outside exchanges.
   mut outside_as : String
+  mut outside_chat : String
   mut outside_put_to : String
   // True only for outbound `xshare.changed { gone: true }` removal notices permitted via `Reaches.owed`.
   mut outside_owed : Bool
@@ -488,7 +496,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_put_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
   }
 }
 
@@ -748,10 +756,20 @@ fn Plane::described(self : Plane, workspace : String) -> base_codec::Json {
   out
 }
 
-fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]) -> Unit {
+fn Plane::outside_chat(self : Plane, token : Int64, chat : String) -> Unit {
+  let q = match self.net.waiting.get(token) { Some(q) => q; None => return }
+  if !q.outside || chat == "" { return }
+  q.outside_chat = chat
+  if !outside_still(self.client.store, self.inbox.reach, q, host_shim::wall_ms() / 1000L) {
+    match q.req_cancelled { Some(flag) => flag.store(1); None => () }
+  }
+}
+
+fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String],outside_chat : String = "") -> Unit {
   if self.hub_peer_answer(token,result,clock_monotonic_us()/1000L,host_shim::wall_ms()/1000L) { return }
   let q=match self.net.waiting.get(token) { Some(q) => q; None => return }
   let _=self.net.waiting.remove(token)
+  if q.outside && outside_chat != "" { q.outside_chat = outside_chat }
   let secs=host_shim::wall_ms()/1000L
   let checked=if q.outside { match result { Ok(_) if !outside_still(self.client.store,self.inbox.reach,q,secs) => Err("peer membership changed"); _ => result } }
   else { still_admitted(self.client.store,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer) }

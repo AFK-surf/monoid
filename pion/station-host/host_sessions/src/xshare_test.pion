@@ -329,3 +329,42 @@ test "xshare R3: locked thread delivery never falls into unshared home thread, w
   x_ro.db.close()
   x.db.close()
 }
+
+test "xshare R4: roster_of rolls back on save failure, ignores stale legacy guests, and share tightens SQLite before state write" {
+  let (dir, x, _, _) = xs_harness("r4-p2")
+  xs_session(x.db, "c1", None, "lin@example.com")
+  let th_c1 = xs_thread(x.db, "70.0", Some("c1"), ["c1"])
+  let st_good = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-good")), ("name", base_codec::json_str("Good"))])])
+  let st_new = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-new")), ("name", base_codec::json_str("New"))])])
+  debug_assert(x.share("c1", [("w-ext", "Ext", st_good)], true, "lin@example.com", Some(th_c1)).is_ok(), "initial writable share")
+
+  // Stale legacy top-level guests entry without any live legacy share cannot authorize roster_of.
+  let stale : Kept[String] = Kept::new()
+  stale.set("st-stale", "Stale")
+  x.state.guests.set("w-ext", Guest::{ name: "Ext", stations: stale })
+  let stale_req = base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-stale")), ("name", base_codec::json_str("Stale"))])]))])
+  debug_assert(x.roster_of("st-stale", "w-ext", stale_req).is_err(), "stale legacy guest rejected when all live shares have per-chat rosters")
+
+  // Replace state.json with a directory so save_strict() fails cleanly on rename.
+  let _ = station_sys::unlink(xstate_path(dir))
+  debug_assert(station_sys::mkdir_p(xstate_path(dir)), "block state.json with directory")
+
+  // roster_of failure rolls back in-memory hosted[c1].guests completely.
+  let roster_req = base_codec::json_obj([("stations", base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st-good")), ("name", base_codec::json_str("Good"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st-injected")), ("name", base_codec::json_str("Injected"))]),
+  ]))])
+  debug_assert(x.roster_of("st-good", "w-ext", roster_req).is_err(), "roster_of returns Err on save failure")
+  debug_assert(!x.state.chat_guest_has("c1", "w-ext", "st-injected"), "roster_of rolled back dirty in-memory station")
+  debug_assert(x.state.chat_guest_has("c1", "w-ext", "st-good"), "roster_of preserved original station")
+
+  // Tightening write (true -> false) tightens SQLite FIRST even if state.json write fails, and rolls back roster.
+  debug_assert(x.share("c1", [("w-ext", "Ext", st_new)], false, "lin@example.com", Some(th_c1)).is_err(), "tightening share returns Err on save failure")
+  match station_store::chat_share(x.db, "c1", host_shim::wall_ms()) {
+    Ok(Some(s)) => debug_assert(!s.write, "SQLite write tightened fail-closed before state write")
+    _ => panic("expected tightened share row in SQLite")
+  }
+  debug_assert(!x.state.chat_guest_has("c1", "w-ext", "st-new"), "new roster rolled back on save failure")
+  debug_assert(x.state.chat_guest_has("c1", "w-ext", "st-good"), "previous roster restored on save failure")
+  x.db.close()
+}

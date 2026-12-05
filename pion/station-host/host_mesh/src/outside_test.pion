@@ -104,13 +104,24 @@ test "outside: reach shrink wakes plane, outside_still checks outside_as and put
   q.outside_as = ""
   debug_assert(outside_still(store, inbox.reach, q, OUT_SECS), "xshare.changed without outside_as remains allowed")
 
-  // P2-1: per-chat read_grants shrink wakes plane.
+  // P2-1: per-chat read_grants shrink wakes plane and cuts outside_still for revoked outside_chat even while another chat stays shared.
+  inbox.reach([("st-guest", "w9")])
   inbox.reach_read([("st-guest", "w9", "chatA"), ("st-guest", "w9", "chatB")])
   debug_assert(inbox.input.try_recv() is Err(_), "growing read_grants sends no ReachShrunk")
   debug_assert(inbox.can_read("st-guest", "w9", "chatA") && inbox.can_read("st-guest", "w9", "chatB"), "both readable")
+  let q_chat = exchange_for("st-guest", "w1", Bytes::new(), None, None, None, -1L, Reply, 0L)
+  q_chat.outside = true
+  q_chat.outside_as = "w9"
+  q_chat.outside_chat = "chatB"
+  q_chat.outside_reply_ok = true
+  debug_assert(outside_still(store, inbox.reach, q_chat, OUT_SECS), "chatB reply allowed before single-chat revoke")
   inbox.reach_read([("st-guest", "w9", "chatA")])
   debug_assert(inbox.input.try_recv() is Ok(Some(ReachShrunk)), "shrinking read_grants wakes plane")
   debug_assert(inbox.can_read("st-guest", "w9", "chatA") && !inbox.can_read("st-guest", "w9", "chatB"), "chatB revoked")
+  debug_assert(inbox.reaches("st-guest", "w9"), "peer still reached via chatA")
+  debug_assert(!outside_still(store, inbox.reach, q_chat, OUT_SECS), "chatB reply cut immediately on single-chat revoke")
+  q_chat.outside_chat = "chatA"
+  debug_assert(outside_still(store, inbox.reach, q_chat, OUT_SECS), "chatA reply stays allowed")
 
   // P2-2: owed only allows outbound `xshare.changed { gone: true }`, never other outbound asks.
   inbox.reach([], owed=[("st-far", "w2")])
