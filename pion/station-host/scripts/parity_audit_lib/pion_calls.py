@@ -45,6 +45,140 @@ def call_args(text: str, open_paren: int) -> str:
     return text[open_paren + 1:end - 1]
 
 
+def expr_at(text: str, at: int) -> str:
+    depth, i = 0, at
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth < 0:
+                break
+        elif ch in "\n;" and depth <= 0:
+            break
+        i += 1
+    return text[at:i]
+
+
+def match_head(st: str) -> bool:
+    return bool(re.match(r"(?:let\s+(?:mut\s+)?[\w()\s,]+(?::[^=]+)?=\s*)?match\s+", st))
+
+
+def open_brace(s: str, start: int) -> int:
+    depth, i = 0, start
+    while i < len(s):
+        ch = s[i]
+        if ch == '"':
+            i += 1
+            while i < len(s) and s[i] != '"':
+                i += 2 if s[i] == "\\" else 1
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "{" and depth == 0:
+            if s[i - 2:i] == "::":
+                i = match_close(s, i)
+                continue
+            return i
+        i += 1
+    return -1
+
+
+def returns_or_continues(block: str) -> bool:
+    text = block.strip()
+    starts = [0]
+    depth, i = 0, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch in "\n;" and depth <= 0:
+            starts.append(i + 1)
+        i += 1
+    last = next((text[k:].lstrip() for k in reversed(starts) if text[k:].strip()), "")
+    return last.startswith("return") or last == "continue" or last.startswith("continue ")
+
+
+def find_top(s: str, tok: str, start: int) -> int:
+    depth, i = 0, start
+    while i < len(s):
+        ch = s[i]
+        if ch == '"':
+            i += 1
+            while i < len(s) and s[i] != '"':
+                i += 2 if s[i] == "\\" else 1
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and s.startswith(tok, i):
+            return i
+        i += 1
+    return -1
+
+
+def split_top_if(head: str) -> tuple[str, str | None]:
+    k = find_top(head, " if ", 0)
+    return (head, None) if k < 0 else (head[:k], head[k + 4:])
+
+
+def match_arms(body: str) -> list[tuple[str, str | None, str, int]]:
+    out = []
+    i, n = 0, len(body)
+    while i < n:
+        while i < n and body[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        arrow = find_top(body, "=>", i)
+        if arrow < 0:
+            break
+        pat, guard = split_top_if(body[i:arrow])
+        j = arrow + 2
+        while j < n and body[j] in " \t":
+            j += 1
+        if j < n and body[j] == "{":
+            end = match_close(body, j)
+            arm, off = body[j + 1:end - 1], j + 1
+            i = end
+        else:
+            k, depth = j, 0
+            while k < n:
+                ch = body[k]
+                if ch == '"':
+                    k += 1
+                    while k < n and body[k] != '"':
+                        k += 2 if body[k] == "\\" else 1
+                elif ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth -= 1
+                elif ch in "\n;" and depth <= 0:
+                    break
+                k += 1
+            arm, off = body[j:k], j
+            i = k + 1
+        out.append((pat.strip(), guard, arm, off))
+    return out
+
+
+def loose(needle: str) -> re.Pattern[str]:
+    toks = re.findall(r'"(?:\\.|[^"\\])*"|\w+|[^\w\s]', needle)
+    return re.compile(r"\s*".join(re.escape(t) for t in toks))
+
+
 class PionIndex:
     def __init__(self, files: list[tuple[str, str]]) -> None:
         self.by_qname: dict[tuple[str, str], list[PionFn]] = collections.defaultdict(list)

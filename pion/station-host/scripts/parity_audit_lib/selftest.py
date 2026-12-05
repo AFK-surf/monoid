@@ -288,7 +288,14 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
         (nested / "test_coverage_extra.json").write_text(json.dumps([{"ts_file": "ghost.test.ts", "status": "partial"}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, set())["errors"]),
                "ledger discovery recurses into nested subdirectories", failures)
-        n += 7
+        # TS regex literal `/test("invented")/` must not pass as a test declaration.
+        ts_re = tmp / "regex.test.ts"
+        ts_re.write_text('const pattern = /test("invented")/;\n', encoding="utf-8")
+        led_re = tmp / "test_coverage_re.json"
+        led_re.write_text(json.dumps([{"node_test": "a.test.ts", "status": "ported_new", "pion_refs": [{"file": ts_re.name, "test": "invented"}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_re])["errors"]),
+               "ledger rejects ghost test name inside TS regex literal", failures)
+        n += 8
 
     # Part C: R2 adversarial checks (else-if refusal dominance, unresolved handlers, string-not-call, block-scoped receiver).
     mesh_f = "pion/station-host/host_mesh/src/member.pion"
@@ -316,14 +323,32 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
     )
     rows_rv, _ = pion_routes.member_routes_of([(mesh_f, recv_src)], [])
     _check({r["canonical"] for r in rows_rv} == {"GET /live"}, f"block-scoped receiver binding keeps GET /live, got {rows_rv}", failures)
-    n += 5
+    # R3: empty branch without response must not be covered; unknown callback named `open` must be unresolved.
+    got_empty, _ = _mesh_routes('  if method == "GET" && path == "/example" { let _ = path.length() }\n  said(405,"unsupported")')
+    _check("GET /example" not in got_empty, f"branch without response is not covered: {got_empty}", failures)
+    got_cb, unk_cb = _mesh_routes('  if method == "GET" && path == "/example" { return callbacks.open(method,path) }\n  said(405,"unsupported")')
+    _check("GET /example" not in got_cb and bool(unk_cb), f"unknown callback named open stays unresolved: {(got_cb, unk_cb)}", failures)
+    # R3 Part D: file-scoped TS constants & single-word non-RPC match arm.
+    ts_scoped = rpcs.node_served([
+        ("station/src/demo/a.ts", 'export const KEY = "sample.one"; bus.on(KEY, handleOne);'),
+        ("station/src/demo/b.ts", 'export const KEY = "sample.two"; bus.on(KEY, handleTwo);'),
+    ])
+    _check(set(ts_scoped) == {"sample.one", "sample.two"}, f"TS constants stay file-scoped, got {set(ts_scoped)}", failures)
+    n_sw = rpcs.node_served([("station/src/demo/a.ts", 'bus.on("describe", handler);')])
+    p_sw = rpcs.pion_served([("pion/station-host/ui/src/labels.pion", 'fn label(mode : String) -> String { match mode { "describe" => "docs.label"; _ => "" } }')])
+    _check(rpcs.compare(n_sw, p_sw, [], set())["missing_count"] == 1, "UI match arm on mode is not a single-word RPC handler", failures)
+    n += 9
 
-    # Part F: multiline stub and unconditional 503 -> needs_review (not runtime_guard).
+    # Part F: multiline stub, unconditional 503 after closed if, and log in separate statement.
     _check(stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit,String] {\n  Err(\n    "not implemented"\n  )\n}')])["by_tier"]["stub"] == 1,
            "multiline Err(\"not implemented\") is classified as stub", failures)
     u503 = stubs.scan_stubs_of([("x.pion", 'fn handle() -> Reply {\n  return said(503,"feature unavailable")\n}')])["findings"]
     _check(bool(u503) and all(x["tier"] != "runtime_guard" for x in u503), f"unconditional 503 is not runtime_guard: {u503}", failures)
-    n += 2
+    u503_if = stubs.scan_stubs_of([("x.pion", 'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }\n  return said(503,"feature unavailable")\n}')])["findings"]
+    _check(bool(u503_if) and all(x["tier"] != "runtime_guard" for x in u503_if), f"closed preceding if is not a 503 guard: {u503_if}", failures)
+    log_sep = stubs.scan_stubs_of([("x.pion", 'fn handle(w : World) -> Reply {\n  let result = reply(200,"ok")\n  io_eprintln(w,"example not implemented")\n  result\n}')])["findings"]
+    _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
+    n += 4
     return n
 
 
@@ -428,10 +453,38 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     v_cov = [r["canonical"] for r in vcut_c["routes"] if r["door"] == "member" and " /vault/" in r["canonical"] and r["status"] == "covered"]
     _check(v_cov == [], f"disconnecting VaultRuns::run leaves 0 /vault/ routes covered, got {v_cov}", failures)
 
+    # Enqueueing MemberNote::Gone instead of MemberNote::Asked must not cover downstream sessions routes.
+    def _gone_queues(p: Path) -> str:
+        txt = orig_read(p)
+        if p == mesh_path:
+            return txt.replace("queue.put(note)", "queue.put(MemberNote::Gone(token))", 1)
+        if p == hub_path:
+            return txt.replace("queue.put(note)", "queue.put(MemberNote::Gone(stream.token))", 1)
+        return txt
+
+    with patch.object(pion_routes, "read_text", _gone_queues):
+        gone_c = part_c.audit_http_routes(repo)
+    _check(route_status(gone_c, "POST", "/uploads") != "covered",
+           f"enqueueing MemberNote::Gone removes POST /uploads coverage, got {route_status(gone_c, 'POST', '/uploads')}", failures)
+
+    # Disconnecting pool.pion's Some(Grant(job)) worker delivery must remove all /vault/* coverage.
+    pool_path = repo / "pion/station-host/host_sessions/src/pool.pion"
+
+    def _cut_pool(p: Path) -> str:
+        txt = orig_read(p)
+        if p == pool_path:
+            return txt.replace('Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }', 'Some(Grant(job)) => job.refuse("vault unavailable")', 1)
+        return txt
+
+    with patch.object(pion_routes, "read_text", _cut_pool):
+        pcut_c = part_c.audit_http_routes(repo)
+    p_cov = [r["canonical"] for r in pcut_c["routes"] if r["door"] == "member" and " /vault/" in r["canonical"] and r["status"] == "covered"]
+    _check(p_cov == [], f"disconnecting pool.pion Grant delivery leaves 0 /vault/ routes covered, got {p_cov}", failures)
+
     # Nested Vault plain_route inherits /vault prefix: all 4 routes covered.
     for meth, pth in (("GET", "/vault/plain"), ("GET", "/vault/plain/item"), ("PUT", "/vault/plain"), ("PUT", "/vault/plain/lasts")):
         _check(route_status(c, meth, pth) == "covered", f"nested vault route {meth} {pth} is covered, got {route_status(c, meth, pth)}", failures)
-    n += 11
+    n += 13
     listeners = set(node_routes.listener_files(repo))
     unclassified = sorted(listeners - set(node_routes.DOORS) - set(node_routes.NOT_ROUTED))
     _check(not unclassified, f"every Node listener file is a door or says why not: {unclassified}", failures)
@@ -446,7 +499,10 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
             _check(re.search(r'(?:==\s*"rig\.log"|"rig\.log"\s*(?:=>|\|))', read_text(repo / h)) is not None, f"rig.log handler {h} dispatches on it", failures)
     for m in ("fs.list", "fs.read", "fs.stat", "fs.write", "runtime.probe", "decision.ask", "stats.index", "topic.open", "topic.patch", "space.create", "space.members"):
         _check(any(x["method"] == m for x in d["rpcs"]), f"station protocol method {m} is audited, not filtered", failures)
-    n += 13
+    d_by_m = {x["method"]: x["status"] for x in d["rpcs"]}
+    for m in ("session.create.preset", "session.create.preset.speed", "session.list", "skill.read"):
+        _check(d_by_m.get(m) == "covered", f"combined remote.pion method {m} is covered, got {d_by_m.get(m)}", failures)
+    n += 17
     pion_txt = {rel(repo, p): read_text(p) for p in pion_prod_files(repo)}
     for x in d["rpcs"]:
         if x["status"] == "covered" and x["kind"] not in ("hub_frame_out",):

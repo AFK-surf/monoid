@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, read_text, rel, walk_files
+from .common import _regex_context, _regex_end, blank_comments, read_text, rel, walk_files
 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
@@ -192,6 +192,11 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                 i += 1
             i += 1
             continue
+        if is_ts and ch == "/" and _regex_context(clean, i):
+            j = _regex_end(clean, i)
+            if j > 0:
+                i = j
+                continue
         if ch.isalpha() or ch == "_":
             start = i
             while i < n and (clean[i].isalnum() or clean[i] == "_"):

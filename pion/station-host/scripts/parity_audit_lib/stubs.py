@@ -70,25 +70,42 @@ _GUARD_CONTEXT = re.compile(r"\b(?:if|match|else)\b|=>")
 
 
 def _has_503_guard_context(code_lines: list[str], idx: int) -> bool:
-    """Whether a 503 reply at 1-based line `idx` sits inside a conditional/match guard rather than an unconditional
-    direct return from the function body."""
+    """Whether a 503 reply at 1-based line `idx` sits inside an enclosing conditional/match guard (tracking `{}` brace
+    nesting so a closed preceding `if verbose { log_access() }` never counts as an enclosing guard)."""
     cur = code_lines[idx - 1] if 0 < idx <= len(code_lines) else ""
     if _GUARD_CONTEXT.search(cur):
         return True
-    # Check enclosing lines back to the opening `fn` header for a conditional/match branch.
-    for j in range(idx - 2, max(-1, idx - 8), -1):
+    # Walk backward tracking net `{` vs `}`: a line only encloses `idx` when it opens an unclosed block (`depth > 0`).
+    depth = 0
+    for j in range(idx - 2, -1, -1):
         ln = code_lines[j]
+        opens = ln.count("{")
+        closes = ln.count("}")
+        depth += opens - closes
         if re.match(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?fn\b", ln):
             return False
-        if _GUARD_CONTEXT.search(ln):
+        if depth > 0 and opens > closes and _GUARD_CONTEXT.search(ln):
             return True
     return False
 
 
-def _stmt_window(code_lines: list[str], idx: int) -> str:
-    """Up to 4 lines ending at 1-based `idx`, so multiline calls like `Err(\\n  \"not implemented\"\\n)` match."""
-    lo = max(0, idx - 4)
-    return "\n".join(code_lines[lo:idx])
+def _enclosing_stmt(code_lines: list[str], idx: int) -> str:
+    """The current statement/call containing 1-based line `idx`, walking backward only while parentheses/brackets are
+    unclosed (never crossing into a completed preceding statement)."""
+    cur = code_lines[idx - 1] if 0 < idx <= len(code_lines) else ""
+    parts = [cur]
+    # Balance parens backward from `idx - 1`: if line `idx` has unmatched `)` or sits inside an open `(` on earlier
+    # lines, walk up until parens close.
+    depth = cur.count(")") - cur.count("(")
+    j = idx - 2
+    while j >= 0 and (depth > 0 or (code_lines[j].rstrip().endswith("(") or code_lines[j].rstrip().endswith(","))):
+        ln = code_lines[j]
+        parts.append(ln)
+        depth += ln.count(")") - ln.count("(")
+        if depth <= 0 and not ln.rstrip().endswith(","):
+            break
+        j -= 1
+    return "\n".join(reversed(parts))
 
 
 def tier_of(kind: str, guarded: bool = True) -> str:
@@ -149,7 +166,7 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
             for m in pat.finditer(clean):
                 idx = line_at(m.start())
                 cln = code_lines[idx - 1] if idx - 1 < len(code_lines) else ""
-                win = _stmt_window(code_lines, idx)
+                win = _enclosing_stmt(code_lines, idx)
                 if LOG_CALL.search(cln) and not ERROR_CONSTRUCTOR.search(win):
                     continue
                 if ERROR_CONSTRUCTOR.search(win) or (kind in ("not_implemented", "headless_unavailable") and "return" in win):

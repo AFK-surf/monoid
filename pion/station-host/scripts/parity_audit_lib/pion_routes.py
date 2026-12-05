@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from .common import PionFn, blank_comments, blank_strings, line_of, match_close, pion_functions, pion_prod_files, read_text, rel
-from .pion_calls import CALL_RE, JOB_CTOR_RE, PionIndex, call_args
+from .pion_calls import (
+    CALL_RE, JOB_CTOR_RE, PionIndex, call_args,
+    expr_at as _expr_at, loose as _loose, match_arms as _arms,
+    match_head as _match_head, open_brace as _open_brace,
+    returns_or_continues as _returns_or_continues,
+)
 from .pion_cond import Cons, Scope, _split_top, _strip_parens, and_all, cons_of, is_excluded, resolve_path, split_segs
 from .regex_paths import canonical
 
@@ -46,6 +51,10 @@ _REFUSAL = re.compile(
 )
 _DIRECT_ANSWER = re.compile(r"\b(?:reply|said|answer|answer_headers|stream|pool\.submit|Ok|Some|Route::)\s*\(")
 _QUEUE_PUT_RE = re.compile(r"\bqueue\.put\s*\(")
+_ASKED_BIND_RE = re.compile(r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*(?::[^=\n]+)?=\s*MemberNote::Asked\s*\(")
+_KNOWN_NON_DISPATCH_TYPES = frozenset({"MemberAsk", "Viewer", "MemberEvents", "WaitPool", "MemberQueue", "Plane"})
+_KNOWN_NON_DISPATCH_RECVS = frozenset({"path", "api", "route", "rest", "ask", "self.members", "queue", "door", "frame", "stream", "parts", "pool", "self.pool"})
+_REAL_POOL_FILE = "pion/station-host/host_sessions/src/pool.pion"
 
 _REG = re.compile(r'\broutes\.(add|pattern|get|post|put|delete|prefix|prefix_any)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)"')
 PION_DOORS = {"Agents": "agents", "Admin": "loopback", "LocalStatus": "status_socket"}
@@ -246,7 +255,7 @@ class _Walker:
         self.counts = counts
         self.mounts_by_trigger = mounts_by_trigger
         self.stack = stack
-        self._has_member_note = "MemberNote::Asked" in fn.body
+        self._asked_vars: set[str] = set()
 
     def statements(self, text: str):
         i, n = 0, len(text)
@@ -276,35 +285,48 @@ class _Walker:
 
     def walk(self, text: str, base: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> list[Cons]:
         local_vt = dict(vtypes)
-        for s, e in self.statements(text):
-            if not ctx:
-                return ctx
-            stmt = text[s:e]
-            st = stmt.lstrip()
-            if st.startswith("if "):
-                ctx = self.if_chain(stmt, base + s, ctx, local_vt)
-            elif _match_head(st):
-                ctx = self.match_stmt(stmt, base + s, ctx, local_vt)
-            else:
-                self._trace_calls(stmt, base + s, ctx, local_vt)
-                local_vt = self.idx.update_vtypes_for_stmt(self.pkg, stmt, local_vt)
-        return ctx
+        saved_asked = set(self._asked_vars)
+        try:
+            for s, e in self.statements(text):
+                if not ctx:
+                    return ctx
+                stmt = text[s:e]
+                st = stmt.lstrip()
+                if st.startswith("if "):
+                    ctx = self.if_chain(stmt, base + s, ctx, local_vt)
+                elif _match_head(st):
+                    ctx = self.match_stmt(stmt, base + s, ctx, local_vt)
+                else:
+                    am = _ASKED_BIND_RE.match(st)
+                    if am:
+                        self._asked_vars.add(am.group(1))
+                    self._trace_calls(stmt, base + s, ctx, local_vt)
+                    local_vt = self.idx.update_vtypes_for_stmt(self.pkg, stmt, local_vt)
+            return ctx
+        finally:
+            self._asked_vars = saved_asked
 
-    def _trace_calls(self, text: str, at: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> int:
+    def _trace_calls(self, text: str, at: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> tuple[int, int]:
         """Follow direct fully-qualified calls, async job constructors (`JobType::{...}` -> `JobType::run`),
-        verified mounts, and `MemberNote::Asked` queue edges on string-stripped code tokens."""
+        verified mounts, and `MemberNote::Asked` queue edges on string-stripped code tokens.
+        Returns `(routes_emitted, resolved_calls)`."""
         code = blank_strings(text)
         emitted = 0
-        if self._has_member_note and _QUEUE_PUT_RE.search(code):
-            self.deliver_queue(ctx)
+        resolved_calls = 0
+        for qm in _QUEUE_PUT_RE.finditer(code):
+            qarg = call_args(text, qm.end() - 1).strip()
+            if qarg.startswith("MemberNote::Asked(") or qarg in self._asked_vars:
+                self.deliver_queue(ctx)
         for trig, m in self.mounts_by_trigger.items():
             if trig in code:
                 emitted += self.delegate((m["pkg"], m["fn"]), ctx, m["prefix"], m["strip"], True, m["methods"], self.stack)
+                resolved_calls += 1
         for jm in JOB_CTOR_RE.finditer(code):
             jpkg = jm.group(1) or self.pkg
             jkey = (jpkg, f"{jm.group(2)}::run")
             if jkey in self.idx.by_qname and jkey not in self.stack:
                 emitted += self.delegate(jkey, ctx, self.scope.path_prefix, self.strip, False, None, self.stack)
+                resolved_calls += 1
         for cm in CALL_RE.finditer(code):
             qpkg, qfn, recv, meth, bare = cm.group(1), cm.group(2), cm.group(3), cm.group(4), cm.group(5)
             key = self.idx.resolve_call(self.pkg, vtypes, cm)
@@ -315,22 +337,23 @@ class _Walker:
                 continue
             if key is None:
                 cname = f"{qpkg}::{qfn}" if qpkg else (f"{recv}.{meth}" if recv else (bare or ""))
-                # Ignore known non-dispatch helpers/constructors/methods on primitive or std types.
                 if bare and bare in ("path_of", "host_http", "reply", "said", "said_json", "no", "json_error", "refuse", "lock_said", "answered_now", "member_refused", "reads_posted", "unseen", "own_mark", "url_decode", "split_ascii", "hub_route_path", "member_path_allowed", "member_batch_read", "decides_request"):
                     continue
-                if recv and (recv in ("path", "api", "route", "rest", "ask", "self.members", "queue", "door", "frame", "stream", "parts", "pool", "self.pool") or meth in ("answer", "answer_headers", "stream", "more", "told", "submit", "put", "try_take", "try_send", "send", "member_reply", "member_once", "member_gone", "hub_reset", "hub_result", "hub_send_frame", "read_only", "manages", "token", "json", "open", "gone", "tell", "changed")):
-                    continue
+                if recv:
+                    rt = self.idx.resolve_expr_type(recv, vtypes)
+                    if recv in _KNOWN_NON_DISPATCH_RECVS or (rt is not None and rt[1] in _KNOWN_NON_DISPATCH_TYPES):
+                        continue
                 if qpkg in ("base_codec", "http", "sql_db", "host_http", "host_mesh", "host_upkeep", "host_connects", "host_runtime", "station_common", "station_mesh", "station_ops", "station_sys", "crypto", "json"):
                     continue
                 if not cname:
                     continue
-                # Fail-closed: an unresolvable handler call taking routing args is recorded in `unresolved`.
                 paths = [self._finish_path(p) for c in ctx for one in split_segs(c) for p in [resolve_path(one)] if p is not None]
                 self.emit_unk(self.fn, at + cm.start(), paths[0] if paths else "*", f"unresolved call {cname}")
                 continue
+            resolved_calls += 1
             prefix, strip, reset = _delegation_adjust(args, ctx, self.scope.path_prefix, self.strip)
             emitted += self.delegate(key, ctx, prefix, strip, reset, None, self.stack)
-        return emitted
+        return emitted, resolved_calls
 
     def if_chain(self, stmt: str, at: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> list[Cons]:
         pos = 0
@@ -477,7 +500,12 @@ class _Walker:
         delegated = after_r - before_r
         new_unk = after_u - before_u
         if not refusal:
-            has_answer = bool(_DIRECT_ANSWER.search(blank_strings(block)))
+            code_blk = blank_strings(block)
+            has_answer = bool(_DIRECT_ANSWER.search(code_blk))
+            has_resolved_call = any(
+                self.idx.resolve_call(self.pkg, vtypes, cm) is not None
+                for cm in CALL_RE.finditer(code_blk)
+            )
             for c in ctx:
                 for one in split_segs(c):
                     path = resolve_path(one)
@@ -492,6 +520,8 @@ class _Walker:
                         continue
                     if new_unk > 0 and delegated == 0 and not has_answer:
                         continue
+                    if delegated == 0 and how != "match_binding" and not has_answer and not has_resolved_call:
+                        continue
                     for m in sorted(methods):
                         probe = Cons(methods=frozenset({m}), path=path if ":p" not in path else None,
                                      prefix=one.prefix, suffix=one.suffix, length=one.length,
@@ -504,140 +534,6 @@ class _Walker:
             last = block[stmts[-1][0]:stmts[-1][1]].lstrip() if stmts else ""
             if last and not _match_head(last) and not last.startswith("if "):
                 self.emit_only(end, at + len(block), how + "_fallthrough")
-
-
-def _expr_at(text: str, at: int) -> str:
-    depth, i = 0, at
-    while i < len(text):
-        ch = text[i]
-        if ch == '"':
-            i += 1
-            while i < len(text) and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-            if depth < 0:
-                break
-        elif ch in "\n;" and depth <= 0:
-            break
-        i += 1
-    return text[at:i]
-
-
-def _match_head(st: str) -> bool:
-    return bool(re.match(r"(?:let\s+(?:mut\s+)?[\w()\s,]+(?::[^=]+)?=\s*)?match\s+", st))
-
-
-def _open_brace(s: str, start: int) -> int:
-    depth, i = 0, start
-    while i < len(s):
-        ch = s[i]
-        if ch == '"':
-            i += 1
-            while i < len(s) and s[i] != '"':
-                i += 2 if s[i] == "\\" else 1
-        elif ch in "([":
-            depth += 1
-        elif ch in ")]":
-            depth -= 1
-        elif ch == "{" and depth == 0:
-            if s[i - 2:i] == "::":
-                i = match_close(s, i)
-                continue
-            return i
-        i += 1
-    return -1
-
-
-def _returns_or_continues(block: str) -> bool:
-    text = block.strip()
-    starts = [0]
-    depth, i = 0, 0
-    while i < len(text):
-        ch = text[i]
-        if ch == '"':
-            i += 1
-            while i < len(text) and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        elif ch in "\n;" and depth <= 0:
-            starts.append(i + 1)
-        i += 1
-    last = next((text[k:].lstrip() for k in reversed(starts) if text[k:].strip()), "")
-    return last.startswith("return") or last == "continue" or last.startswith("continue ")
-
-
-def _arms(body: str) -> list[tuple[str, str | None, str, int]]:
-    out = []
-    i, n = 0, len(body)
-    while i < n:
-        while i < n and body[i] in " \t\r\n":
-            i += 1
-        if i >= n:
-            break
-        arrow = _find_top(body, "=>", i)
-        if arrow < 0:
-            break
-        pat, guard = _split_top_if(body[i:arrow])
-        j = arrow + 2
-        while j < n and body[j] in " \t":
-            j += 1
-        if j < n and body[j] == "{":
-            end = match_close(body, j)
-            arm, off = body[j + 1:end - 1], j + 1
-            i = end
-        else:
-            k, depth = j, 0
-            while k < n:
-                ch = body[k]
-                if ch == '"':
-                    k += 1
-                    while k < n and body[k] != '"':
-                        k += 2 if body[k] == "\\" else 1
-                elif ch in "([{":
-                    depth += 1
-                elif ch in ")]}":
-                    depth -= 1
-                elif ch in "\n;" and depth <= 0:
-                    break
-                k += 1
-            arm, off = body[j:k], j
-            i = k + 1
-        out.append((pat.strip(), guard, arm, off))
-    return out
-
-
-def _find_top(s: str, tok: str, start: int) -> int:
-    depth, i = 0, start
-    while i < len(s):
-        ch = s[i]
-        if ch == '"':
-            i += 1
-            while i < len(s) and s[i] != '"':
-                i += 2 if s[i] == "\\" else 1
-        elif ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        elif depth == 0 and s.startswith(tok, i):
-            return i
-        i += 1
-    return -1
-
-
-def _split_top_if(head: str) -> tuple[str, str | None]:
-    k = _find_top(head, " if ", 0)
-    return (head, None) if k < 0 else (head[:k], head[k + 4:])
-
-
-def _loose(needle: str) -> re.Pattern[str]:
-    toks = re.findall(r'"(?:\\.|[^"\\])*"|\w+|[^\w\s]', needle)
-    return re.compile(r"\s*".join(re.escape(t) for t in toks))
 
 
 def member_routes(repo: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -665,12 +561,29 @@ def _actor_member_loop(fn: PionFn) -> tuple[str, int] | None:
     return fn.body[brace + 1:end - 1], brace + 1
 
 
+def _pool_dispatches_grant(idx: PionIndex) -> bool:
+    """Verify `host_sessions/src/pool.pion` actually dispatches `Some(Grant(job))` to a `.run(..., job)` call."""
+    fns = idx.by_file.get(_REAL_POOL_FILE, [])
+    for fn in fns:
+        code = blank_strings(fn.body)
+        m = re.search(r"Some\(\s*Grant\(\s*([a-z_]\w*)\s*\)\s*\)\s*=>([^\n]+)", code)
+        if m:
+            var, arm = m.group(1), m.group(2)
+            if re.search(r"\.run\([^()]*\b" + re.escape(var) + r"\b", arm):
+                return True
+    return False
+
+
 def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The member door's routes traced strictly from its true top-level ingress entry points."""
     idx = PionIndex(files)
     routes: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
-    mounts_by_trigger = {m["trigger"]: m for m in mounts if "trigger" in m}
+    active_mounts = [
+        m for m in mounts
+        if "trigger" in m and (m["trigger"] != "Grant(Member(" or _pool_dispatches_grant(idx))
+    ]
+    mounts_by_trigger = {m["trigger"]: m for m in active_mounts}
     delivered_actor_ctxs: set[tuple[Cons, ...]] = set()
 
     def emit(method: str | None, path: str, fn: PionFn, at: int, how: str, stub: bool) -> None:

@@ -28,9 +28,10 @@ _RPC_LITERAL = r"[a-z][A-Za-z0-9_.-]*[A-Za-z0-9_]"
 _TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\??\.)?(method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
 _TS_BUS_ON = re.compile(r'\bbus\.on\(\s*(?:"(' + _RPC_LITERAL + r'\.?)"|\[([^\]]*)\]|([A-Z][A-Z0-9_]*))\s*,')
 _TS_CONST_STR = re.compile(r'\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*"(' + _RPC_LITERAL + r'\.?)"')
+_TS_IMPORT_RE = re.compile(r'import\s*\{([^}]+)\}\s*from\s*["\'](\.[^"\']+)["\']')
 _PION_ARM = re.compile(r'"(' + _NAME + r')"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"(' + _NAME + r')"\s*(?:=>|\|(?!\|))')
 _PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)(?:\(\))?\s*==\s*"(' + _NAME + r')"')
-_PION_WORD_DISP = re.compile(r'(?:\b(?:method|req\.method\(\))\s*==\s*"([a-z][a-z0-9_-]*)"|"([a-z][a-z0-9_-]*)"\s*=>)')
+_PION_WORD_EQ = re.compile(r'\b(?:\w+\.)?(?:method|req\.method\(\))\s*==\s*"([a-z][a-z0-9_-]*)"')
 _BUS_ON = re.compile(r'\bbus\.on\(\s*"(' + _RPC_LITERAL + r'\.?)"')
 # A hub frame's type, dotted or not, dispatched on in a hub file.
 _HUB_ARM = re.compile(r'"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|==\s*"([a-z][a-z.]*)"')
@@ -69,19 +70,34 @@ def _kind_of(source: str, name: str, field: str | None = None) -> str:
     return "peer_rpc"
 
 
+def _resolve_ts_import(source: str, rel_spec: str) -> str:
+    base = source.rsplit("/", 1)[0] if "/" in source else ""
+    parts = [p for p in (base + "/" + rel_spec).split("/") if p and p != "."]
+    stack: list[str] = []
+    for p in parts:
+        if p == "..":
+            if stack:
+                stack.pop()
+        else:
+            stack.append(p)
+    joined = "/".join(stack)
+    return joined if joined.endswith(".ts") else joined + ".ts"
+
+
 def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
     file_list = list(files)
-    # Resolve `const READ = "outflow.read"` per directory so `bus.on(READ, ...)` extracts exact registered names.
-    consts_by_dir: dict[str, dict[str, str]] = collections.defaultdict(dict)
+    # File-scoped string constants + explicit relative imports (never merged across unrelated files in a directory).
+    file_consts: dict[str, dict[str, str]] = {}
     cleaned: list[tuple[str, str]] = []
     for source, raw in file_list:
         if PLATFORM_FILES.search(source):
             continue
         text = blank_comments(raw, ts=True)
         cleaned.append((source, text))
-        d = source.rsplit("/", 1)[0] if "/" in source else ""
+        cmap: dict[str, str] = {}
         for cm in _TS_CONST_STR.finditer(text):
-            consts_by_dir[d][cm.group(1)] = cm.group(2)
+            cmap[cm.group(1)] = cm.group(2)
+        file_consts[source] = cmap
 
     out: dict[str, dict[str, Any]] = {}
 
@@ -96,7 +112,21 @@ def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
             row["sources"].append(source)
 
     for source, text in cleaned:
-        d = source.rsplit("/", 1)[0] if "/" in source else ""
+        imported_consts: dict[str, str] = {}
+        for im in _TS_IMPORT_RE.finditer(text):
+            target = _resolve_ts_import(source, im.group(2))
+            tconsts = file_consts.get(target, {})
+            for spec in im.group(1).split(","):
+                toks = spec.strip().split()
+                if not toks or toks[0] == "type":
+                    continue
+                if len(toks) == 3 and toks[1] == "as":
+                    orig, local = toks[0], toks[2]
+                else:
+                    orig = local = toks[0]
+                if orig in tconsts:
+                    imported_consts[local] = tconsts[orig]
+        local_consts = file_consts.get(source, {})
         for m in _TS_SERVED.finditer(text):
             record(source, m.group(1) or m.group(3), m.group(2))
         if "bus.on(" in text:
@@ -108,24 +138,44 @@ def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
                     for item in re.findall(r'"(' + _RPC_LITERAL + r'\.?)"', arr):
                         record(source, item, None)
                 elif ident:
-                    val = consts_by_dir.get(d, {}).get(ident)
+                    val = local_consts.get(ident) or imported_consts.get(ident)
                     if val:
                         record(source, val, None)
     return out
 
 
-def _array_names(clean: str, ref: str) -> list[str] | None:
-    """The strings of the array a `serve(...)` argument is: a literal, a `let NAME : Array[String] = [...]` or a function
-    whose body is that array."""
+def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[str] | None:
+    """The strings of the array a `serve(...)` argument is: a literal, a `let NAME : Array[String] = [...]`, or a
+    function whose body returns literals and/or loops over package `Array[String]` constants."""
     if ref.startswith("["):
         return re.findall(r'"([^"]+)"', ref)
     name = ref.rstrip("()")
-    m = re.search(r"\blet\s+" + re.escape(name) + r"\b[^=]*=\s*(\[[^\]]*\])", clean)
-    if m:
-        return re.findall(r'"([^"]+)"', m.group(1))
-    m = re.search(r"\bfn\s+" + re.escape(name) + r"\s*\(\s*\)\s*->\s*Array\[String\]\s*\{([^{}]*)\}", clean)
-    if m:
-        return re.findall(r'"([^"]+)"', m.group(1))
+    for src in (clean, pkg_clean):
+        if not src:
+            continue
+        m = re.search(r"\blet\s+" + re.escape(name) + r"\b[^=]*=\s*(\[[^\]]*\])", src)
+        if m:
+            return re.findall(r'"([^"]+)"', m.group(1))
+    for src in (clean, pkg_clean):
+        if not src:
+            continue
+        m = re.search(r"\bfn\s+" + re.escape(name) + r"\s*\(\s*\)\s*->\s*Array\[String\]\s*\{", src)
+        if not m:
+            continue
+        depth, i = 1, m.end()
+        while i < len(src) and depth > 0:
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+            i += 1
+        body = src[m.end():i - 1]
+        out = re.findall(r'"([^"]+)"', body)
+        for fm in re.finditer(r"\bfor\s+\w+\s+in\s+([A-Z][A-Z0-9_]*)\b", body):
+            sub = _array_names(clean, fm.group(1), pkg_clean)
+            if sub:
+                out.extend(sub)
+        return out
     return None
 
 
@@ -166,10 +216,8 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             _taken(exact, parsed, m.group(1) or m.group(2), f, clean, m.end())
         for m in _PION_EQ.finditer(clean):
             _taken(exact, parsed, m.group(1), f, clean, m.end())
-        for m in _PION_WORD_DISP.finditer(clean):
-            w = m.group(1) or m.group(2)
-            if w:
-                exact[w].append(f)
+        for m in _PION_WORD_EQ.finditer(clean):
+            exact[m.group(1)].append(f)
         for m in _BUS_ON.finditer(clean):
             n = m.group(1)
             if n.endswith("."):
@@ -177,7 +225,7 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             else:
                 exact[n].append(f)
         for m in _SERVE.finditer(clean):
-            names = _array_names(clean, m.group(1)) or _array_names(by_pkg.get(f.split("/src/")[0], ""), m.group(1))
+            names = _array_names(clean, m.group(1), by_pkg.get(f.split("/src/")[0], ""))
             if names is None:
                 continue
             for n in names:
