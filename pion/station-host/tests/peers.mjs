@@ -285,6 +285,21 @@ done
       const source = new DatabaseSync(join(host.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try { return source.prepare(sql).get(...args); } finally { source.close(); }
     }
+    function recordMove(key, room) {
+      const source = new DatabaseSync(join(alpha.dir, "stillfail.db"), { timeout: 5000 });
+      try {
+        source.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?,'ember',?,'Moved fixture','claude','local',?,?,1,1,'handed:team')")
+          .run(key, key, room, `moved:${key}`);
+        source.prepare("INSERT INTO handed_over(session,station,ws,at) SELECT ?,?,ws,1 FROM sessions WHERE token=?")
+          .run(key, beta.id, token);
+      } finally { source.close(); }
+    }
+    const movedHistoryRoom = join(root, "moved-history");
+    await mkdir(movedHistoryRoom);
+    recordMove(betaChat.key, movedHistoryRoom);
+    assert.match(await call("session_history", { chat: betaChat.key, before: 2 }), /entries #0–#1 of 5/);
+    const oldHistoryLink = `${origin}/w/team/s/${alpha.id}/chats/${encodeURIComponent(betaChat.key)}`;
+    assert.match(await call("chat_read", { chat: oldHistoryLink, before: "10.000000" }), /Before ten/);
     const parent = row(alpha, "SELECT key FROM sessions WHERE token=?", token).key;
     const parentLink = `${origin}/w/team/s/${alpha.id}/chats/${encodeURIComponent(parent)}`;
     const parentThread = row(alpha, "SELECT id FROM threads WHERE home=?", parent).id;
@@ -339,8 +354,18 @@ done
     assert.equal(JSON.parse(letter.letter).link, childLink);
     assert.equal(await readFile(JSON.parse(letter.attachments)[0].path, "utf8"), "Peer Search Marker\n");
     assert.deepEqual(await readdir(join(alpha.dir, "remote", "staged")), []);
+    const movedChildRoom = join(root, "moved-child");
+    await mkdir(movedChildRoom);
+    recordMove(child.key, movedChildRoom);
+    const movedAttachment = await call("chat_read", { chat: child.key, fetch: [large] });
+    assert.match(movedAttachment, /Fetched here:/);
+    assert.ok(movedAttachment.includes(downloaded));
+    const legacy = new DatabaseSync(join(beta.dir, "stillfail.db"), { timeout: 5000 });
+    try { legacy.prepare("UPDATE opened_chats SET led=NULL WHERE child=?").run(child.key); }
+    finally { legacy.close(); }
     await call("chat_configure", { chat: childLink, for: "person" });
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
+    assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
     await call("chat_configure", { chat: childLink, for: "me" });
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);

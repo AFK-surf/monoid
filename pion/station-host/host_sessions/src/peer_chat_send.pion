@@ -172,7 +172,7 @@ fn remember_peer_leader(call : StationTool, station : String, mode : String, ans
   let result = if mode=="person" {
     db.run("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id)
   } else {
-    db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,key=CASE WHEN parent=excluded.parent THEN key ELSE excluded.key END,title=excluded.title,link=excluded.link,led=1",[
+    db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,title=COALESCE(excluded.title,title),link=COALESCE(excluded.link,link),led=1",[
       id[0],id[1],base_codec::json_str(call.session),prop(answer,"title"),prop(answer,"link"),base_codec::json_int64(remote_now()),
     ])
   }

@@ -135,15 +135,6 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         match station_tools::check_call_guard(ctx,call_name,false,coerced) {
           Some(why) => text_result(why,true)
           None => match call_name {
-            "chat_read" if moves.is_some() && handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),field(coerced,"chat").trim()).is_some() => {
-              // (a chat handed from here is read where it is now: others.ts `readAfar`)
-              let (station,ws) = handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),field(coerced,"chat").trim()).unwrap_or(("",""))
-              let given : Array[(String,base_codec::Json)] = []
-              for k in ["chat","before","limit","max_chars"] { match base_codec::json_get(coerced,k) { Some(v) => given.push((k,v)); None => () } }
-              let request = base_codec::json_obj([("method",base_codec::json_str("session.read")),("session",base_codec::json_str(session)),("tool",base_codec::json_str("chat_read")),("args",base_codec::json_obj(given))])
-              match moves { Some(m) => m.send_later(true,station,ws,base_codec::json_stringify(request),base_codec::json_stringify(id),done); None => () }
-              return None
-            }
             "chat_list" if field(coerced,"station").trim() != "" || prop(coerced,"compact") is Bool(true) || base_codec::json_get(coerced,"project").is_some() || base_codec::json_get(coerced,"offset").is_some() => {
               let fields = match coerced { Obj(fs) => fs; _ => [] }
               if field(coerced,"created_by").trim() == "me" {
@@ -156,7 +147,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
-            "session_history" | "chat_read" | "chat_archive" | "chat_configure" if call_name=="session_history" || remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() => {
+            "session_history" | "chat_read" | "chat_archive" | "chat_configure" if call_name=="session_history" || remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() || (call_name=="chat_read" && moved_read(db,session,workspace,remoting.cloud_state(),field(coerced,"chat"))) => {
               let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)

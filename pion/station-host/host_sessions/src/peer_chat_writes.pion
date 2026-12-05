@@ -223,7 +223,7 @@ fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec
     let mode = field(lead,"mode")
     let mut changed = false
     if mode == "person" {
-      changed = db.run("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led=1",[key_j])? > 0
+      changed = db.run("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led IS NOT 0",[key_j])? > 0
     } else if mode == "me" {
       let parent = field(lead,"parent")
       if parent == "" || text_column(thread,"surface") != "chat" { return Err(reject("lead.parent and a still.fail chat are required")) }

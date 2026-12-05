@@ -25,21 +25,74 @@ fn remote_chat_reference(given : String, own : String) -> Option[(String,String)
   match peer_chat_location(given) { Some((ws,station,_)) if station!=own => Some((ws,station)); _ => None }
 }
 
+fn moved_read_key(chat : String, own : String, ws : String) -> String {
+  match peer_chat_location(chat) {
+    Some((there,station,key)) if there==ws && station==own => key
+    Some(_) => ""
+    None => chat.trim().split("?")[0].split("#")[0]
+  }
+}
+
+fn moved_read(db : sql_db::Db, caller : String, workspace : Option[String], cloud : base_codec::Json, chat : String) -> Bool {
+  let home = field(cloud,"workspace")
+  let ws = workspace.unwrap_or(home)
+  let key = moved_read_key(chat,field(cloud,"station"),ws)
+  handed_to(db,caller,home,key).is_some()
+}
+
+fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+  let chat = field(args,"chat").trim()
+  let own = field(cloud,"station")
+  let remote = remote_chat_reference(chat,own)
+  let (station,reference) = match remote {
+    Some((there,station)) if there==ws => (station,chat)
+    Some(_) => return Err("that chat is not shared with your workspace")
+    None => {
+      let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let key = moved_read_key(chat,own,ws)
+      let moved = handed_to(db,call.session,field(cloud,"workspace"),key)
+      match moved {
+        Some((station,there)) if there==ws => { db.close(); (station,key) }
+        _ => {
+          if call.name != "session_history" { db.close(); return Err("the chat has not moved") }
+          let result = peer_execution_history(db,call.data,cloud,ws,chat,args)
+          db.close()
+          return match result { Ok(v) => Ok(field(v,"text")); Err(e) => Err(e.message) }
+        }
+      }
+    }
+  }
+  let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
+  let read : Array[(String,base_codec::Json)] = [("chat",base_codec::json_str(reference))]
+  for name in ["before","limit","max_chars","entry"] {
+    match base_codec::json_get(args,name) { Some(value) => read.push((name,value)); None => () }
+  }
+  let request = base_codec::json_obj([
+    ("method",base_codec::json_str("session.read")),("session",base_codec::json_str(call.session)),
+    ("tool",base_codec::json_str(call.name)),("args",base_codec::json_obj(read)),
+  ])
+  let answer = plane.ask(Some(ws),station,request,None)?
+  if call.name=="chat_read" { read_peer_attachments(call,plane,cloud,ws,station,reference,args,answer) }
+  else { text_from_peer(answer) }
+}
+
 fn text_from_peer(answer : host_mesh::PeerAnswer) -> Result[String,String] {
   match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return text") }
 }
 
 fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_codec::Json) -> Result[String,String] {
   let ws = call.workspace.unwrap_or(home.unwrap_or(""))
-  if ws == "" || ws=="*" { return Err("workspace required") }
-  let cloud = disk_json(w,call.data+"/mesh/cloud.json")?
-  if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args) }
-  if call.name=="session_history" && remote_chat_reference(field(args,"chat"),field(cloud,"station")).is_none() {
-    let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
-    let result = peer_execution_history(db,call.data,cloud,ws,field(args,"chat").trim(),args)
-    db.close()
-    return match result { Ok(v) => Ok(field(v,"text")); Err(e) => Err(e.message) }
+  let cloud = match disk_json(w,call.data+"/mesh/cloud.json") {
+    Ok(value) => value
+    Err(_) if call.name=="session_history" && ws=="" => base_codec::json_null()
+    Err(e) => return Err(e)
   }
+  if call.name=="session_history" && ws!="*" && remote_chat_reference(field(args,"chat"),field(cloud,"station")).is_none() {
+    return peer_read_tool(w,call,cloud,ws,args)
+  }
+  if ws == "" || ws=="*" { return Err("workspace required") }
+  if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args) }
+  if call.name=="chat_read" || call.name=="session_history" { return peer_read_tool(w,call,cloud,ws,args) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request_ws = Some(ws)
   if call.name=="chat_create" { return create_peer_chat(w,call,plane,cloud,ws,args) }
@@ -56,14 +109,10 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   let chat = field(args,"chat")
   let (where,station) = match remote_chat_reference(chat,field(cloud,"station")) { Some(v) => v; None => return Err("give the link to a chat on another station") }
   if where != ws { return Err("that chat is not shared with your workspace") }
-  let method = match call.name { "chat_archive" => "session.archive"; "chat_configure" => "session.configure"; _ => "session.read" }
+  let method = if call.name=="chat_archive" { "session.archive" } else { "session.configure" }
   let fields : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),
   ]
-  if method == "session.read" {
-    fields.push(("tool",base_codec::json_str(call.name)))
-    fields.push(("args",args))
-  }
   if method == "session.configure" {
     let change : Array[(String,base_codec::Json)] = []
     for key in ["runtime","model","effort","profile","profiles","fast","speed","context","repick"] {
@@ -90,7 +139,6 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
     }
   }
   let answer = plane.ask(request_ws,station,base_codec::json_obj(fields),None)?
-  if call.name=="chat_read" { return read_peer_attachments(call,plane,cloud,ws,station,chat,args,answer) }
   if method=="session.configure" && field(args,"for")!="" {
     remember_peer_leader(call,station,field(args,"for"),answer.json())?
   }
