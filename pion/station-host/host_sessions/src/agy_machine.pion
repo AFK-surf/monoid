@@ -60,11 +60,17 @@ fn agy_file_dev_ino(raw : String) -> Option[(String, String)] {
 
 // Nanosecond fingerprint matching agy-machine-snapshot.mjs:20-28:
 // optional files treat ONLY ENOENT as missing; any other lstat error or non-regular/symlink file fails closed.
+// Compares realpath(file) against realpath(dirname(file)) + basename so symlinks on ancestor system directories
+// (such as macOS /tmp -> /private/tmp and /var -> /private/var) are accepted while symlinks at `file` are rejected.
 fn agy_fingerprint(file : String, optional : Bool) -> Result[Option[String], String] {
   match host_upkeep::file_fingerprint(file) {
     Ok(None) => if optional { Ok(None) } else { Err("unreadable") }
-    Ok(Some(fp)) => match station_sys::realpath(file) {
-      Some(real) if real == file => Ok(Some(fp))
+    Ok(Some(fp)) => match (station_sys::realpath(file), station_sys::realpath(agy_dirname(file))) {
+      (Some(real), Some(real_dir)) => {
+        let base = agy_basename(file)
+        let expected = if real_dir == "/" { "/" + base } else { real_dir + "/" + base }
+        if real == expected { Ok(Some(fp)) } else { Err("invalid_file") }
+      }
       _ => Err("invalid_file")
     }
     Err(code) => Err(code)

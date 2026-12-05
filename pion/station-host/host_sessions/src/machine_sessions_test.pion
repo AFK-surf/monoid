@@ -166,6 +166,19 @@ test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 Ki
   match host_upkeep::file_fingerprint(source) { Ok(Some(fp)) => debug_assert(fp.contains("."), fp); _ => panic("regular file fingerprint") }
   debug_assert(station_sys::symlink(source, dir + "/sym.db"), "symlink created")
   match host_upkeep::file_fingerprint(dir + "/sym.db") { Err("invalid_file") => (); _ => panic("symlink should be invalid_file") }
+  match agy_fingerprint(dir + "/sym.db", false) { Err("invalid_file") => (); _ => panic("agy_fingerprint symlink should be invalid_file") }
+  // macOS ancestor-symlink regression (/tmp -> /private/tmp, /var -> /private/var): regular file under symlinked
+  // ancestor directory must pass agy_fingerprint and agy_import_files_unlocked.
+  let alias_parent = dir + "/tmp-alias"
+  debug_assert(station_sys::symlink(dir + "/machine", alias_parent), "ancestor symlink created")
+  let alias_source = alias_parent + "/.gemini/antigravity-cli/conversations/" + id + ".db"
+  match agy_fingerprint(alias_source, false) { Ok(Some(_)) => (); _ => panic("regular file under symlinked ancestor should pass") }
+  let alias_home = data + "/homes/agy-alias"
+  let alias_staged = match agy_import_files_unlocked(id, alias_source, alias_home, stop) {
+    Ok((_, st)) => st
+    Err(code) => panic("agy import under symlinked ancestor failed: " + code)
+  }
+  debug_assert(agy_cleanup_staging(alias_staged), "cleanup alias staging")
   // busy when -journal exists
   machine_put(source + "-journal", "busy")
   match agy_import_files_unlocked(id, source, profile_home, stop) { Err("busy") => (); _ => panic("journal should be busy") }
