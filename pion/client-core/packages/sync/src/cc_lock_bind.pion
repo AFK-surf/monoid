@@ -306,7 +306,7 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
   self.keep_to_person_remove_k(fence, key, epoch, gone, 0)
 }
 
-fn ClientCore::keep_to_person_remove_k(self : ClientCore, fence : LockFence, key : String, epoch : Int, gone : Array[String], idx : Int) -> Unit {
+fn ClientCore::keep_to_person_remove_k(self : ClientCore, fence : LockFence, key : String, epoch : Int64, gone : Array[String], idx : Int) -> Unit {
   if idx >= gone.length() || self.account_epoch != epoch {
     return
   }
