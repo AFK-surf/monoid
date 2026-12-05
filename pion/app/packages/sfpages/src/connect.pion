@@ -416,6 +416,8 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           settings::text(cv(), "modeLabel")
         }, note=fn() { settings::text(cv(), "modeSentence") }, loc="src/sfpages/connect.mbt:464:9-466:53@stillfail")
       }, loc="src/sfpages/connect.mbt:463:7-467:9@stillfail")
+      // whether its new conversations show in the lists (ConnectView `defaultVisibility`, station sessions/visibility.ts)
+      cd_visibility_node(g, core, station, id, item, fn() { settings::text(cv(), "kind") == "comma" })
       // a Feishu connect's direct chats in threads or not, switched where it stands (its groups' way is the mode's): only
       // where its station says the switch (`feishu.directThreads`, false too), as one from before would take it and do
       // nothing
@@ -492,6 +494,36 @@ fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, 
       _ => ()
     }
   }, note=fn() { if worker { "" } else { sf::t("web-pages.connect.autoNote") } }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion:cd_auto_switch_node")
+}
+
+///|
+/// Whether a connect's new conversations show in the lists (ConnectView `defaultVisibility`): 显示, 隐藏 (kept in 已隐藏,
+/// still searched and linked, back in the list as one asks a person) or 自动 (a decision model asked of each first
+/// message), 自动 offered only where its station verified a decision model or it is on already; a Comma connect's
+/// Workers' alone, its Router always shown.
+fn cd_visibility_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[mbt_compat::MbtJson], comma : () -> Bool) -> Unit {
+  let now = fn() {
+    let v = settings::text(item(), "defaultVisibility")
+    if v == "hide" || v == "auto" { v } else { "show" }
+  }
+  let label = fn(v : String) -> String {
+    sf::t(match v { "hide" => "web-pages.connect.visibility.hide"; "auto" => "web-pages.connect.visibility.auto"; _ => "web-pages.connect.visibility.show" })
+  }
+  sf::link_row_opens_node(b, fn() { sf::t("web-pages.connect.visibility") }, fn(k) {
+    let was = signals::untracked(now)
+    let models = settings::items(settings::field(signals::untracked(item), "auto"), "models").length()
+    let items : Array[Option[sf::MenuItem]] = []
+    for v in ["show", "hide", "auto"] {
+      if v == "auto" && models == 0 && was != "auto" { continue }
+      items.push(Some(sf::menu_item_of(label(v), chosen=v == was, fn() {
+        if v != was { cd_put(core, station, id, settings::obj([("defaultVisibility", mbt_compat::MbtJson::String(v))]), done=sf::t("web-pages.connect.visibilitySaved")) }
+      })))
+    }
+    sf::menu(items, from=.Node(k), along=.End)
+  }, value=fn() { label(now()) }, note=fn() {
+    let said = sf::t(match now() { "hide" => "web-pages.connect.visibilityNote.hide"; "auto" => "web-pages.connect.visibilityNote.auto"; _ => "web-pages.connect.visibilityNote.show" })
+    if comma() { said + (if said.ends_with("。") { "" } else { " " }) + sf::t("web-pages.connect.visibilityNote.comma") } else { said }
+  }, loc="src/sfpages/connect.pion:cd_visibility_node")
 }
 
 ///|

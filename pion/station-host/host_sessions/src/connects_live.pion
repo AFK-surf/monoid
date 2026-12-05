@@ -342,7 +342,9 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, owner : TurnOwner, ev : ho
   match handle_connect_inbound_in_db(db, data, home, clock_now_ms(w), ev, auto=auto, made=made, picked=picked) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
-      match auto { Some(a) => { for key in made { hold_for_tier(w, db, owner, "connect", key, ev.text, a.decision_model, Map::new(), ws) } }; None => () }
+      // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
+      let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
+      for key in made { ask_new(w, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws) }
       v
     }
     Err(e) => {

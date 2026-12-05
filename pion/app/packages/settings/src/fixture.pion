@@ -395,6 +395,7 @@ fn fixture_reset() -> Unit {
   fx_connect_auto.clear()
   fx_worker_model.v = ""
   fx_auto_run.v = ""
+  fx_visibility.v = ""
   fx_runs_none.v = false
   rigs_fixture_reset()
   move_fixture_reset()
@@ -1511,7 +1512,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
-    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" => "connect:ws1/st1#k1"
+    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -3170,6 +3171,20 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
+    // connect k1's new conversations' visibility (settings-connect-visibility: no decision model, hidden; -auto: with
+    // decision models, on auto; settings-connect-comma-visibility: a Comma connect's Workers' hidden)
+    "connects" if mode == "settings-connect-visibility" => match fixture_topic("settings-connect", name, params) {
+      Some(v) => Some(fx_with_visibility(v, "hide"))
+      None => None
+    }
+    "connects" if mode == "settings-connect-visibility-auto" => match fixture_topic("settings-connect-auto", name, params) {
+      Some(v) => Some(fx_with_visibility(v, "auto"))
+      None => None
+    }
+    "connects" if mode == "settings-connect-comma-visibility" => match fixture_topic("settings-connect-comma", name, params) {
+      Some(v) => Some(fx_with_visibility(v, "hide"))
+      None => None
+    }
     // connect k1 on a station with decision models (settings-connect-auto): its automatic run offered, on as asked
     "connects" if mode == "settings-connect-auto" || mode == "settings-connect-auto-on" => match fixture_topic("settings-connect", name, params) {
       Some(v) => Some(fx_with_auto(v, mode == "settings-connect-auto-on"))
@@ -4064,6 +4079,12 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
     }
     "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
     // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
+    // connect k1's new conversations' visibility, as the station saves it
+    "connect.put" if field(field(p, "input"), "defaultVisibility") is Some(_) => {
+      fx_visibility.v = text(field(p, "input"), "defaultVisibility")
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "connect.put" if field(field(field(p, "input"), "bind"), "auto") is Some(_) => {
       fx_auto_run.v = text(field(field(field(p, "input"), "bind"), "auto"), "decisionModel")
       fx_changed()
@@ -5043,6 +5064,35 @@ fn fx_with_auto(v : mbt_compat::MbtJson, on : Bool, worker : Bool = false) -> mb
                 }
               }
               first.set("auto", obj(fs))
+              out[0] = mbt_compat::MbtJson::Object(first)
+            }
+            _ => ()
+          }
+          m.set("items", mbt_compat::MbtJson::Array(out))
+        }
+        _ => ()
+      }
+      mbt_compat::MbtJson::Object(m)
+    }
+    other => other
+  }
+}
+
+///|
+/// The connects' list with connect k1's new conversations' visibility (ConnectView `defaultVisibility`): as put
+/// (`fx_visibility`), else `given`.
+fn fx_with_visibility(v : mbt_compat::MbtJson, given : String) -> mbt_compat::MbtJson {
+  let said = if fx_visibility.v != "" { fx_visibility.v } else { given }
+  match v {
+    mbt_compat::MbtJson::Object(o) => {
+      let m = o.copy()
+      match m.get("items") {
+        Some(mbt_compat::MbtJson::Array(items)) if items.length() > 0 => {
+          let out = mbt_compat::arr_map(items, fn(x) { x })
+          match items[0] {
+            mbt_compat::MbtJson::Object(io) => {
+              let first = io.copy()
+              first.set("defaultVisibility", str(said))
               out[0] = mbt_compat::MbtJson::Object(first)
             }
             _ => ()

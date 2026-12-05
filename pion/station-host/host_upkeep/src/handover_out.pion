@@ -116,7 +116,7 @@ fn after_of(table : String, row : Map[String,base_codec::Json]) -> base_codec::J
   match table {
     "entries" | "letters" | "closed_cards" | "entry_proposals" | "proposal_outcomes" => sql_db::row_val(row,"n")
     "deferred_files" => base_codec::json_arr([sql_db::row_val(row,"n"),sql_db::row_val(row,"file_id")])
-    "reads" | "hidden_chats" | "muted_chats" | "kept_chats" | "pins" => sql_db::row_val(row,"viewer")
+    "reads" | "hidden_chats" | "shown_chats" | "muted_chats" | "kept_chats" | "pins" => sql_db::row_val(row,"viewer")
     "dismissed" => base_codec::json_arr([sql_db::row_val(row,"viewer"),sql_db::row_val(row,"n")])
     "turns" => base_codec::json_arr([sql_db::row_val(row,"started_at"),sql_db::row_val(row,"id")])
     "runtime_sessions" => sql_db::row_val(row,"id")
@@ -141,7 +141,7 @@ fn row_obj(row : Map[String,base_codec::Json]) -> base_codec::Json {
 }
 
 // The chat's rows sent a page at a time (handover.ts `#sendRows`); `again`: after it went, only what was said since.
-fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[Unit,String] {
+fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, shown : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[Unit,String] {
   let b = RowBatch::{held:[],rows:0,serial:0}
   let flush = fn() -> Result[Unit,String] {
     if b.held.length() == 0 { return Ok(()) }
@@ -187,6 +187,8 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
       match pages("entries",tid,sent.entries.get(name))? { Some(r) => sent.entries.set(name,sql_db::row_val(r,"n")); None => () }
       match pages("letters",tid,sent.letters.get(name))? { Some(r) => sent.letters.set(name,sql_db::row_val(r,"n")); None => () }
       if !again { for table in ["closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","muted_chats","kept_chats","dismissed"] { let _ = pages(table,tid,None)? } }
+      // (a viewer's showing of a chat its connect hid, only to a station that keeps them: `shownChats`)
+      if !again && shown { let _ = pages("shown_chats",tid,None)? }
       // (after it went: the platform files said meanwhile, after the entries sent, as handover.ts sends them)
       else { let _ = pages("deferred_files",tid,prev_entries)? }
       after = match tid { Num(d,_) => d.to_int64(); _ => after }
@@ -320,7 +322,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         Err(e) => return undo(e.message,true)
       }
     }
-    match send_rows(db,o.keys,usage,letters,sent,false,ask) { Err(e) => return undo(e,true); Ok(_) => () }
+    let shown_marks = match base_codec::json_get(begun,"shownChats") { Some(Bool(t)) => t; _ => false }
+    match send_rows(db,o.keys,usage,letters,shown_marks,sent,false,ask) { Err(e) => return undo(e,true); Ok(_) => () }
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.prune"))]),None) { Err(e) => return undo(e,true); Ok(_) => () }
     let counts = match ask(base_codec::json_obj([("method",base_codec::json_str("handover.counts"))]),None) { Ok(c) => jget(c,"counts"); Err(e) => return undo(e,true) }
     match differs(o.lang,sent.counts,counts) {
@@ -378,7 +381,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   for k in o.keys { (hooks.release_stopped)(k) }
   (hooks.changed)(o.keys)
   // (what was taken here since its rows went, after it, and shown again: its input given here only once it is there)
-  send_rows(db,o.keys,usage,letters,sent,true,ask)?
+  send_rows(db,o.keys,usage,letters,false,sent,true,ask)?
   let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters))
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
   given_there(w,o,db,sent)?

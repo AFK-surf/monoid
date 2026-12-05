@@ -70,15 +70,25 @@ fn parse_decision_many(config : DecisionConfig, questions : Array[(String, Choic
   Ok(out)
 }
 
-/// The tier of a first message (`chooseTier`): (tier, whether the model chose it, why not).
-fn choose_tier(w : World, stop : host_runtime::CancelToken, config : Option[DecisionConfig], text : String, timeout_ms : Int = TIER_DECISION_MS) -> (String, Bool, String) {
-  let c = match config { Some(c) => c; None => return ("medium", false, "no decision model") }
-  match decide_many_http(w, stop, c, [(TIER_QUESTION, tier_question())], tier_evidence(text), timeout_ms) {
-    Ok(answers) => match answers.get(TIER_QUESTION) {
-      Some(r) if TIERS.contains(r.selected) => (r.selected, true, "")
-      _ => ("medium", false, "no tier answered")
+/// A first message's tier (`tier`: its connect runs by tiers) and listing (`listed`: its visibility is `auto`) in one
+/// request (visibility.ts `chooseNew`): (tier, whether the model chose it, why not, whether it is kept out of the
+/// lists). Each fails open: `medium`, and shown.
+fn choose_new(w : World, stop : host_runtime::CancelToken, config : Option[DecisionConfig], text : String, tier : Bool, listed : Bool, timeout_ms : Int = TIER_DECISION_MS) -> (String, Bool, String, Bool) {
+  let c = match config { Some(c) => c; None => return ("medium", false, "no decision model", false) }
+  let questions : Array[(String, ChoiceQuestion)] = []
+  if tier { questions.push((TIER_QUESTION, tier_question())) }
+  if listed { questions.push((LISTED_QUESTION, listed_question())) }
+  if questions.length() == 0 { return ("medium", false, "not asked", false) }
+  match decide_many_http(w, stop, c, questions, tier_evidence(text), timeout_ms) {
+    Ok(answers) => {
+      let hidden = listed && (match answers.get(LISTED_QUESTION) { Some(r) => r.selected == "hide"; None => false })
+      if !tier { return ("medium", false, "not asked", hidden) }
+      match answers.get(TIER_QUESTION) {
+        Some(r) if TIERS.contains(r.selected) => (r.selected, true, "", hidden)
+        _ => ("medium", false, "no tier answered", hidden)
+      }
     }
-    Err(e) => ("medium", false, e)
+    Err(e) => ("medium", false, e, false)
   }
 }
 
@@ -218,12 +228,16 @@ fn TierWaits::let_go(self : TierWaits, key : String) -> Bool {
   true
 }
 
-/// A new session's tier, asked off the actor: `kind` "connect" (a platform's thread) or "cmft" (a Comma dispatch,
-/// with each tier's target as its dispatch resolved them), by `due_mono_ms` (its hold's deadline).
+/// A new session's tier (`tier`) and listing (`listed`), asked off the actor: `kind` "connect" (a platform's thread)
+/// or "cmft" (a Comma dispatch, with each tier's target as its dispatch resolved them), by `due_mono_ms` (its hold's
+/// deadline; `held`: its turns wait for it, as for a tier).
 struct TierJob {
   key : String
   kind : String
   text : String
+  tier : Bool
+  listed : Bool
+  held : Bool
   config : Option[DecisionConfig]
   // (each tier's target, `cmft_targets_json`: what crosses threads is text)
   targets : String
@@ -239,34 +253,49 @@ pub struct TierDecided {
   decided : Bool
   why : String
   targets : String
+  // (its listing asked too: kept out of the lists)
+  hidden : Bool
+  held : Bool
 }
 
 fn TierJob::run(self : TierJob, w : World) -> Unit {
   // (what waited for a thread of the pool asks only for what is left of its deadline, none where none is)
   let left = self.due_mono_ms - clock_monotonic_us() / 1000L
-  let (tier, decided, why) = if left <= 0L { ("medium", false, "deadline") } else {
-    choose_tier(w, self.stop, self.config, self.text, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }))
+  let (tier, decided, why, hidden) = if left <= 0L { ("medium", false, "deadline", false) } else {
+    choose_new(w, self.stop, self.config, self.text, self.tier, self.listed, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }))
   }
-  let d = TierDecided::{ key: self.key, kind: self.kind, tier, decided, why, targets: self.targets }
+  let d = TierDecided::{ key: self.key, kind: self.kind, tier, decided, why, targets: self.targets, hidden, held: self.held }
   if self.box.send(Request::TierDecided(d)) { wake() }
 }
 
-/// A session just made on `medium` held for its tier, asked of `model` on a profile chats of `ws` may use (none
-/// usable now: it runs on `medium` at once).
-fn hold_for_tier(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, model : String, targets : Map[String, CmftTarget], ws : Option[String]) -> Unit {
-  let config = match dec_candidates(w, db, owner.data, model, ws=Some(ws)) {
-    xs if xs.length() > 0 => Some(xs[0].1)
-    _ => None
+/// A session just made (on `medium` where its connect runs by tiers: `auto`) asked of its first message: held for its
+/// tier, its listing asked with it where `visibility` is `auto` (not held for that alone), kept out of the lists at
+/// once where `hide`. Asked of its automatic run's decision model, else the first one a profile chats of `ws` may use
+/// has verified (`dec_models_list`), on such a profile; none usable now: `medium`, and shown.
+fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String]) -> Unit {
+  if visibility == "hide" { hide_new(db, owner, key) }
+  let listed = visibility == "auto"
+  let model = match auto {
+    Some(a) => a.decision_model
+    None if listed => match dec_models_list(w, db, owner.data, ws=Some(ws)) { xs if xs.length() > 0 => field(xs[0], "id"); _ => "" }
+    None => return
+  }
+  let config = if model == "" { None } else {
+    match dec_candidates(w, db, owner.data, model, ws=Some(ws)) {
+      xs if xs.length() > 0 => Some(xs[0].1)
+      _ => None
+    }
   }
   if config.is_none() {
-    io_eprintln(w, "hub: automatic run's tier chosen session=" + key + " tier=medium fallback=no decision model")
+    io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=no decision model")
     return
   }
   let pool = match owner.tiers.pool { Some(p) => p; None => return }
   let now = clock_monotonic_us() / 1000L
-  let job = TierJob::{ key, kind, text, config, targets: cmft_targets_json(targets), due_mono_ms: now + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
-  if pool.submit(Job::Tier(job)) { let _ = owner.tiers.hold(key, now) } else {
-    io_eprintln(w, "hub: automatic run's tier chosen session=" + key + " tier=medium fallback=busy")
+  let held = auto.is_some()
+  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), due_mono_ms: now + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
+  if pool.submit(Job::Tier(job)) { if held { let _ = owner.tiers.hold(key, now) } } else {
+    io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=busy")
   }
 }
 
@@ -280,11 +309,18 @@ fn tiers_expired(w : World, owner : TurnOwner, now_mono_ms : Int64) -> Bool {
 /// A tier come back: the session put on it where it is still held (not past its deadline), none of its turns began
 /// and it is neither running nor archived; let go.
 fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) -> Unit {
+  // (its listing alone asked: kept out of the lists where so decided, its turns never waiting for it)
+  if !d.held {
+    io_eprintln(w, "hub: new session decided session=" + d.key + " hidden=" + (if d.hidden { "true" } else { "false" }) + (if d.why == "" || d.why == "not asked" { "" } else { " fallback=" + d.why }))
+    if d.hidden { hide_new(db, owner, d.key) }
+    return
+  }
   if !owner.tiers.take(d.key, clock_monotonic_us() / 1000L) {
     io_eprintln(w, "hub: automatic run's tier dropped session=" + d.key + " tier=" + d.tier + " (after its deadline)")
     return
   }
   io_eprintln(w, "hub: automatic run's tier chosen session=" + d.key + " tier=" + d.tier + (if d.decided { "" } else { " fallback=" + d.why }))
+  if d.hidden { hide_new(db, owner, d.key) }
   if d.tier == "medium" || owner.active.contains(d.key) { return }
   let k = base_codec::json_str(d.key)
   match db.first("SELECT 1 FROM turns WHERE session_key=?1 LIMIT 1", [k]) { Ok(None) => (); _ => return }

@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.slack.newChatCancel" => Some(LangEntries::{ zh: CatalogEntry::Plain("取消"), zh_tw: CatalogEntry::Plain("取消"), en: CatalogEntry::Plain("Cancel"), ja: CatalogEntry::Plain("キャンセル"), ko: CatalogEntry::Plain("취소") })
     "station.slack.newChatDefaultModel" => Some(LangEntries::{ zh: CatalogEntry::Plain("默认模型"), zh_tw: CatalogEntry::Plain("預設模型"), en: CatalogEntry::Plain("default model"), ja: CatalogEntry::Plain("デフォルトモデル"), ko: CatalogEntry::Plain("기본 모델") })
     "station.slack.newChatEmpty" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先写要说的话"), zh_tw: CatalogEntry::Plain("請先輸入要說的話"), en: CatalogEntry::Plain("Write a message first"), ja: CatalogEntry::Plain("先にメッセージを入力してください"), ko: CatalogEntry::Plain("먼저 메시지를 입력하세요") })
     "station.slack.newChatFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("没能发到频道：{error}"), zh_tw: CatalogEntry::Plain("未能傳送到頻道：{error}"), en: CatalogEntry::Plain("Couldn't post in the channel: {error}"), ja: CatalogEntry::Plain("チャンネルに投稿できませんでした：{error}"), ko: CatalogEntry::Plain("채널에 게시하지 못했습니다: {error}") })

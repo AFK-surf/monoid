@@ -1152,6 +1152,13 @@ export function connectAuto(connect: J): J | null {
   return { models, ...(run !== null ? { run } : {}), ...(worker !== null ? { worker } : {}) };
 }
 
+/// Whether a connect's new conversations show in the lists (ConnectView `defaultVisibility`, station
+/// sessions/visibility.ts): `show` where its station says none (one from before).
+export function connectVisibility(connect: J): string {
+  const v = get(connect, "defaultVisibility");
+  return v === "hide" || v === "auto" ? v : "show";
+}
+
 /// What the connects' list reads of a station's overview (`undefined`: not read): its connects, the Slack apps not
 /// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), why it could not be read
 /// (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
@@ -5125,7 +5132,7 @@ export class Views implements Owner {
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
     const auto = connectAuto(connect);
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...connectSessions(connect, sessions, threads) } };
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), defaultVisibility: connectVisibility(connect), ...connectSessions(connect, sessions, threads) } };
   }
 
   // ── a chat ──

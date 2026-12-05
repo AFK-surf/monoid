@@ -211,7 +211,12 @@ answer in time, an error or a full pool: `medium`. A dispatch's tier is kept in 
 target's fingerprint is the run's (`cmft_auto_signature`), so later dispatches neither ask again nor pull it back to
 `medium`. `PUT /connects/:id` checks the run as `bindOf` does (`connect_put.pion` `bind_with_auto`: a tier named alone
 put on the run as it is then, its decision model unchanged or one `dec_models_list` names for the connect's
-workspace) and the overview says each connect's `autoModels` (`tests/e2e/cmft-auto-tiers.test.ts`).
+workspace) and the overview says each connect's `autoModels` (`tests/e2e/cmft-auto-tiers.test.ts`). A connect's `defaultVisibility`
+(station/src/sessions/visibility.ts) is `default_hidden.pion`: `model_tiers.pion` `ask_new` hides a new session's
+chat at once for `hide` and asks `listed` beside its tier for `auto` (alone, on the same pool, its turns not held, of
+`dec_models_list`'s first model where its run is not automatic), a chat that asks a person kept shown; a turn ending
+asking a person shows its chats again (`surface_asked` after `finish`), each change told to members' streams as its
+chat changed (`TurnOwner.told`). `PUT /connects/:id` checks it as `putConnect` does (`visibility_put`).
 
 Comma's copy of the workspace (station/src/comma/stats.ts, peer.ts) is host_sessions' index keeper
 (`comma_indexes.pion`, its own thread): the Stats and Task indexes in `<data>/comma-indexes/<sha256 of the workspace>.db`

@@ -30,7 +30,7 @@ import {
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
@@ -485,7 +485,7 @@ export const LAST_KNOWN = `SELECT MAX(n) AS n FROM (${lastRead("n")} UNION ALL S
 // These marks are keyed by viewer first. For a large table seek once per viewer instead of scanning everybody's other
 // chats. On a small table a scan can be cheaper, especially when most viewers have one mark. A rowid span bounds the
 // number of rows without counting them; the viewer probes are capped so choosing a plan does not scan a long history.
-function deleteViewerMarks(table: "reads" | "dismissed" | "kept_chats" | "hidden_chats" | "muted_chats" | "pins", key: "thread" | "session") {
+function deleteViewerMarks(table: "reads" | "dismissed" | "kept_chats" | "hidden_chats" | "shown_chats" | "muted_chats" | "pins", key: "thread" | "session") {
   const choice = `WITH RECURSIVE few(viewer, count) AS (
     SELECT (SELECT viewer FROM ${table} ORDER BY viewer LIMIT 1), 1
     UNION ALL SELECT (SELECT viewer FROM ${table} WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1
@@ -512,6 +512,7 @@ export const READ_MARKS = deleteViewerMarks("reads", "thread");
 const DISMISSED_MARKS = deleteViewerMarks("dismissed", "thread");
 const KEPT_MARKS = deleteViewerMarks("kept_chats", "thread");
 const HIDDEN_MARKS = deleteViewerMarks("hidden_chats", "thread");
+const SHOWN_MARKS = deleteViewerMarks("shown_chats", "thread");
 const MUTED_MARKS = deleteViewerMarks("muted_chats", "thread");
 const PIN_MARKS = deleteViewerMarks("pins", "session");
 export const DELETE_READS_OF_THREAD = READ_MARKS.indexed;
@@ -911,6 +912,7 @@ export class Store {
       addClientColumn(db);
       addAutoTitleColumns(db);
       addThreadLinksColumn(db);
+      addDefaultHidden(db);
       addWatchColumn(db);
       installActiveWatches(db);
       installOtherActiveJobs(db);
@@ -2910,6 +2912,7 @@ export class Store {
           this.#run("DELETE FROM card_choices WHERE thread = ?", thread);
           this.#deleteMarks(KEPT_MARKS, thread);
           this.#deleteMarks(HIDDEN_MARKS, thread);
+          this.#deleteMarks(SHOWN_MARKS, thread);
           this.#deleteMarks(MUTED_MARKS, thread);
           this.#run("DELETE FROM threads WHERE id = ?", thread);
         }
@@ -4657,12 +4660,70 @@ export class Store {
     });
   }
 
-  /// A personal list mark: it does not affect the task, archive policy, or another viewer.
+  /// A personal list mark: it does not affect the task, archive policy, or another viewer. Shown again, a chat its
+  /// connect hid by default (`default_hidden`) is kept shown for this viewer alone (`shown_chats`).
   setChatHidden(viewer: string, thread: number, hidden: boolean): void {
     this.#with((changes) => {
-      if (hidden) this.#run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) VALUES (?, ?)", viewer, thread);
-      else this.#run("DELETE FROM hidden_chats WHERE viewer = ? AND thread = ?", viewer, thread);
+      if (hidden) {
+        this.#run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) VALUES (?, ?)", viewer, thread);
+        this.#run("DELETE FROM shown_chats WHERE viewer = ? AND thread = ?", viewer, thread);
+      } else {
+        this.#run("DELETE FROM hidden_chats WHERE viewer = ? AND thread = ?", viewer, thread);
+        this.#run("INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT ?, id FROM threads WHERE id = ? AND default_hidden = 1", viewer, thread);
+      }
       changes.push({ type: "hidden", viewer, thread, hidden });
+    });
+  }
+
+  /// Whether a chat is out of `viewer`'s list: hidden by them, or hidden by its connect and not shown by them.
+  chatHiddenFor(viewer: string, thread: number): boolean {
+    return (
+      this.#one(
+        `SELECT 1 AS h FROM threads t WHERE t.id = ?2 AND (EXISTS (SELECT 1 FROM hidden_chats WHERE viewer = ?1 AND thread = t.id)
+           OR (t.default_hidden = 1 AND NOT EXISTS (SELECT 1 FROM shown_chats WHERE viewer = ?1 AND thread = t.id)))`,
+        viewer, thread,
+      ) !== undefined
+    );
+  }
+
+  /// Whether a chat asks a person anything (a card waiting, a turn that ended asking): one its connect would hide stays
+  /// shown (sessions/hub.ts `hideNew`). Looked at only for a chat a few seconds old.
+  asksPerson(thread: number): boolean {
+    return (
+      this.#one(
+        `SELECT 1 AS a WHERE EXISTS (SELECT 1 FROM pending_cards WHERE thread = ?1) OR EXISTS (SELECT 1 FROM pending_system_cards WHERE thread = ?1)
+           OR EXISTS (SELECT 1 FROM thread_sessions ts JOIN turns t ON t.session_key = ts.session
+             WHERE ts.thread = ?1 AND t.declared IN ('block', 'need_help', 'need_human', 'need_decision'))`,
+        thread,
+      ) !== undefined
+    );
+  }
+
+  /// A new conversation of a connect that keeps it out of the lists (sessions/visibility.ts): hidden by default, unless
+  /// something already asks a person of it, which keeps it shown.
+  hideNew(thread: number): void {
+    if (this.asksPerson(thread)) return;
+    this.setDefaultHidden(thread, true);
+  }
+
+  /// A session's turn ended asking for a person: the chats of it its connect hid shown again for everyone, as it goes
+  /// into 待处理 (sessions/visibility.ts).
+  surfaceAsked(session: string): void {
+    this.#with((changes) => {
+      for (const t of recentThreadRows(this.db, session, RECENT_THREADS).rows) {
+        if (this.#run("UPDATE threads SET default_hidden = 0 WHERE id = ? AND default_hidden = 1", t.id as number) > 0) changes.push({ type: "thread", id: t.id as number, entries: [] });
+      }
+    });
+  }
+
+  /// A chat its connect keeps out of the list by default, or lets back in (sessions/visibility.ts): every viewer's
+  /// list changes but for those who marked it themselves, told as its chat changed (`chat-changed`: a device reads its
+  /// marks of it again). Nothing when it already was so.
+  setDefaultHidden(thread: number, hidden: boolean): boolean {
+    return this.#with((changes) => {
+      const changed = this.#run("UPDATE threads SET default_hidden = ? WHERE id = ? AND default_hidden != ?", hidden ? 1 : 0, thread, hidden ? 1 : 0) > 0;
+      if (changed) changes.push({ type: "thread", id: thread, entries: [] });
+      return changed;
     });
   }
 

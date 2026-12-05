@@ -4,6 +4,7 @@ import "host_mesh"
 import "http"
 import "jscase"
 import "sql_db"
+import "station_store"
 
 fn personal_thread_mark(method : String, parts : Array[String]) -> Bool {
   method == "PUT" && parts.length() == 4 && parts[1] == "threads" && ["read","hidden","muted"].contains(parts[3])
@@ -69,10 +70,10 @@ fn Remoting::personal_mark(self : Remoting, ask : host_mesh::MemberAsk, path : S
     reply_body = base_codec::json_obj(fields)
   } else {
     let on = match base_codec::json_get(json,action) { Some(Bool(on)) => on; _ => return Some(said(400,action + " must be a boolean")) }
-    let table = if action == "hidden" { "hidden_chats" } else { "muted_chats" }
-    let sql = if on { "INSERT OR IGNORE INTO " + table + "(viewer,thread) VALUES(?1,?2)" } else { "DELETE FROM " + table + " WHERE viewer=?1 AND thread=?2" }
+    // (hidden: a chat its connect hid by default kept shown for this viewer alone, station_store `chat_hidden_sql`)
+    let sqls = if action == "hidden" { station_store::chat_hidden_sql(on) } else if on { ["INSERT OR IGNORE INTO muted_chats(viewer,thread) VALUES(?1,?2)"] } else { ["DELETE FROM muted_chats WHERE viewer=?1 AND thread=?2"] }
     let email = if action == "hidden" { viewer } else { base_codec::json_str(jscase::lower(ask.viewer.email)) }
-    if self.db.run(sql,[email,thread]).is_err() { return Some(said(500,"cannot save the chat's mark")) }
+    for sql in sqls { if self.db.run(sql,[email,thread]).is_err() { return Some(said(500,"cannot save the chat's mark")) } }
     fields.push((action,base_codec::json_bool(on)))
     reply_body = base_codec::json_obj([(action,base_codec::json_bool(on))])
   }

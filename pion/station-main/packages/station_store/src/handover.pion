@@ -316,7 +316,7 @@ pub fn chat_page(
       [target_id, sql_db::int64_to_json(n_val), base_codec::json_str(fid), base_codec::json_int(limit)],
     )
   }
-  if table == "reads" || table == "hidden_chats" || table == "muted_chats" || table == "kept_chats" {
+  if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
     let after_v = cursor_str(after_cursor)
     return db.all(
       "SELECT * FROM " + table + " WHERE thread = ?1 AND viewer > ?2 ORDER BY viewer LIMIT ?3",
@@ -1346,7 +1346,7 @@ fn import_other_row(
     }
     return Ok(0)
   }
-  if table == "reads" || table == "hidden_chats" || table == "muted_chats" || table == "kept_chats" {
+  if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
     let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
     if tidx < 0 { return Ok(0) }
     let tm = next.threads[tidx]

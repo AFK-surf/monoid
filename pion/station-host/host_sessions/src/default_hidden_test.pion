@@ -1,0 +1,83 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// default_hidden.pion beside station/test/default-visibility.test.ts: a connect's new conversations kept out of the
+// lists as Node keeps them.
+
+fn dh_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+fn dh_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  dh_check(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  dh_check(db.exec(station_store::DEFAULT_HIDDEN_ASKED).is_ok(), "trigger")
+  dh_check(db.exec("CREATE TABLE IF NOT EXISTS pending_cards (thread INTEGER PRIMARY KEY, n INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS pending_system_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (thread, n))").is_ok(), "cards")
+  dh_check(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack','C1','1.1',1)", []).is_ok(), "thread")
+  dh_check(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','sl',1)", []).is_ok(), "joined")
+  db
+}
+
+fn dh_hidden(db : sql_db::Db, viewer : String) -> Bool {
+  match db.first("SELECT 1 AS h FROM threads t WHERE t.id=1 AND (EXISTS (SELECT 1 FROM hidden_chats WHERE viewer=?1 AND thread=t.id) OR (t.default_hidden=1 AND NOT EXISTS (SELECT 1 FROM shown_chats WHERE viewer=?1 AND thread=t.id)))", [base_codec::json_str(viewer)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn dh_mark(db : sql_db::Db, viewer : String, hidden : Bool) -> Unit {
+  for sql in station_store::chat_hidden_sql(hidden) { dh_check(db.run(sql, [base_codec::json_str(viewer), base_codec::json_int(1)]).is_ok(), sql) }
+}
+
+test "a connect's new conversation kept out of the lists, a viewer's own showing theirs alone, a card or an ask showing it for all" {
+  let db = dh_db()
+  dh_check(hide_new_rows(db, "s1").length() == 1, "hidden, told as its chat changed")
+  dh_check(hide_new_rows(db, "s1").length() == 0, "already so: nothing")
+  dh_check(dh_hidden(db, "a@x") && dh_hidden(db, "b@x"), "hidden for all")
+  dh_mark(db, "a@x", false)
+  dh_check(!dh_hidden(db, "a@x") && dh_hidden(db, "b@x"), "shown by a@x alone")
+  dh_mark(db, "a@x", true)
+  dh_check(dh_hidden(db, "a@x"), "hidden by hand again")
+  // (a turn that ended asking a person)
+  dh_check(surface_asked_rows(db, "s1").length() == 0, "no turn asks")
+  dh_check(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES('t1','s1','input',1,2,'need_help')", []).is_ok(), "turn")
+  dh_check(asks_person(db, base_codec::json_int(1)), "it asks a person")
+  dh_check(surface_asked_rows(db, "s1").length() == 1, "shown again")
+  dh_check(!dh_hidden(db, "b@x") && dh_hidden(db, "a@x"), "for all but one who hid it by hand")
+  dh_check(hide_new_rows(db, "s1").length() == 0, "one that asks a person is never hidden")
+  db.close()
+  let card = dh_db()
+  let _ = hide_new_rows(card, "s1")
+  dh_check(card.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,card) VALUES(1,1,'1.2','message','agent','s1','ok?',1,'{\"type\":\"options\"}')", []).is_ok(), "card")
+  dh_check(!dh_hidden(card, "b@x"), "a card shows it (default_hidden_asked)")
+  card.close()
+}
+
+test "a connect's visibility as Node reads it: a Comma Router's always shown" {
+  let cfg = jp("{\"connects\":[{\"id\":\"sl\",\"kind\":\"slack\",\"defaultVisibility\":\"auto\"},{\"id\":\"cm\",\"kind\":\"comma\",\"defaultVisibility\":\"hide\"},{\"id\":\"old\",\"kind\":\"slack\"},{\"id\":\"odd\",\"defaultVisibility\":\"x\"}]}")
+  dh_check(connect_visibility(cfg, "sl", false) == "auto", "auto")
+  dh_check(connect_visibility(cfg, "cm", false) == "show", "a Router")
+  dh_check(connect_visibility(cfg, "cm", true) == "hide", "a Worker")
+  dh_check(connect_visibility(cfg, "old", false) == "show" && connect_visibility(cfg, "odd", false) == "show", "none said")
+  let req = match decision_many_request_json(DecisionConfig::{ provider: "jev", endpoint: "http://127.0.0.1:1/x", model: "jev-latest", api_key: "", session_header: false, threshold: 0.85 }, [(TIER_QUESTION, tier_question()), (LISTED_QUESTION, listed_question())], tier_evidence("x")) { Ok(r) => r; Err(e) => panic(e) }
+  dh_check(prop(prop(req, "questions"), "listed") is Obj(_) && prop(prop(req, "questions"), "tier") is Obj(_), "both in one request")
+}
+
+test "PUT /connects/:id takes show, hide and auto as Node does, auto only with a verified decision model" {
+  let cfg_text = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\"}],\"connects\":[{\"id\":\"cl\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\"}}]}"
+  let owner = asker_as("owner","w1","w1")
+  let none = Asker::{..owner,decision_models:[]}
+  let cfg = match jp(cfg_text) { Obj(f) => f; _ => [] }
+  let got = fn() -> base_codec::Json {
+    let mut made = base_codec::json_null()
+    for c in connects_of(base_codec::json_obj(cfg)) { if field(c,"id") == "cl" { made = c } }
+    made
+  }
+  match put_connect_entry(cfg,none,"cl",jp("{\"defaultVisibility\":\"sometimes\"}")) { Err(r) => dh_check(r.status == 400, r.words); Ok(_) => panic("not a visibility") }
+  match put_connect_entry(cfg,none,"cl",jp("{\"defaultVisibility\":\"auto\"}")) { Err(r) => dh_check(r.status == 400, r.words); Ok(_) => panic("auto needs a decision model") }
+  dh_check(put_connect_entry(cfg,none,"cl",jp("{\"defaultVisibility\":\"hide\"}")).is_ok(), "hide")
+  dh_check(field(got(),"defaultVisibility") == "hide", "kept")
+  dh_check(put_connect_entry(cfg,none,"cl",jp("{\"enabled\":false}")).is_ok() && field(got(),"defaultVisibility") == "hide", "kept unless given")
+  dh_check(put_connect_entry(cfg,owner,"cl",jp("{\"defaultVisibility\":\"auto\"}")).is_ok() && field(got(),"defaultVisibility") == "auto", "auto")
+  dh_check(put_connect_entry(cfg,none,"cl",jp("{\"enabled\":true}")).is_ok() && field(got(),"defaultVisibility") == "auto", "an auto it had stands")
+  dh_check(put_connect_entry(cfg,none,"cl",jp("{\"defaultVisibility\":\"show\"}")).is_ok() && prop(got(),"defaultVisibility") is Null, "show written as none")
+}
