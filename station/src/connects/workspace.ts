@@ -737,7 +737,7 @@ export class WorkspaceConnects {
         answer = { id: connectId, localId: id };
         return;
       }
-      if (pending === undefined || body.token !== pending.token) throw new Refused(409, "Prepare this connector move again");
+      if (pending == null || (body.token !== pending.token && body.resume !== true)) throw new Refused(409, "Prepare this connector move again");
       if (stage === "finish" && (record?.fingerprint !== print || record?.enabled !== true)) throw new Refused(409, "Activate the same connector on the Hub before finishing the move");
       if (stage === "abort" && rows.some((row) => row?.fingerprint === print && (row.enabled || row.leaseHeld))) throw new Refused(409, "Stop the Hub connector before restoring it on this station");
       if (stage === "abort") {

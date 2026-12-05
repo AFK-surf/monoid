@@ -520,7 +520,9 @@ with it is refused with the reason, never dropped.
 For a workspace with a connector-capable Hub, an owner or admin can prepare, finish, or abort a move to the
 Hub, or import a stopped Hub connector (`POST /connects/:id/hub/{prepare,finish,abort,import}`). Prepare pauses the
 local socket before exporting credentials, routes, and the Feishu checkpoint. The admin client coordinates Hub
-writes. Stations check active connector fingerprints, serve Hub mailbox events, and use `connect.route` CAS after
+writes. An owner or admin that lost its transfer token can finish or abort a pending move with `{"resume":true}`
+after the same Hub state checks. Overview summaries mark pending moves with `hubTransferPending: true`.
+Stations check active connector fingerprints, serve Hub mailbox events, and use `connect.route` CAS after
 the destination takes a moved chat. Hub attachments use high stream IDs. A destination must confirm connector
 support before a Hub connector chat moves there.
 

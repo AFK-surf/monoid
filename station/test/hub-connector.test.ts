@@ -240,7 +240,7 @@ test("an exhausted Hub connector delivery advances the mailbox on the same conne
   assert.equal(f.client.connected(), true);
 });
 
-test("connector opt-in pauses, rolls back, finishes and imports only after Hub lease release", async (t) => {
+test("connector opt-in can finish or abort after the admin loses the transfer token", async (t) => {
   const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
   t.after(() => f.client.stop());
   await f.opened;
@@ -293,6 +293,27 @@ test("connector opt-in pauses, rolls back, finishes and imports only after Hub l
   assert.equal(raw.connects[0]?.enabled, true);
   assert.equal(wc.remote.surface(connectId), undefined);
   assert.deepEqual(socket, [false, false, true, true, false, false, true]);
+
+  await wc.hubMigration(workspace, connectId, "prepare", {});
+  await assert.rejects(wc.hubMigration(workspace, connectId, "finish", { resume: true }), /Activate the same connector/);
+  hubRecord.leaseHeld = true;
+  await assert.rejects(wc.hubMigration(workspace, connectId, "abort", { resume: true }), /Stop the Hub/);
+  assert.equal(raw.connects[0]?.enabled, false);
+  assert.ok(raw.connects[0]?.hubTransfer);
+  hubRecord.leaseHeld = false;
+  await wc.hubMigration(workspace, connectId, "abort", { resume: true });
+  assert.equal(raw.connects[0]?.enabled, true);
+  assert.equal(raw.connects[0]?.hubTransfer, undefined);
+  await assert.rejects(wc.hubMigration(workspace, connectId, "abort", { resume: true }), /Prepare this connector move/);
+
+  await wc.hubMigration(workspace, connectId, "prepare", {});
+  hubRecord.state = "running";
+  hubRecord.fingerprint = "b".repeat(64);
+  await assert.rejects(wc.hubMigration(workspace, connectId, "finish", { resume: true }), /Activate the same connector/);
+  hubRecord.fingerprint = fp;
+  await assert.rejects(wc.hubMigration(workspace, connectId, "abort", { resume: true }), /Stop the Hub/);
+  await wc.hubMigration(workspace, connectId, "finish", { resume: true });
+  assert.equal(raw.connects.length, 0);
 });
 
 test("Feishu resource API returns the raw file and preserves metadata", async (t) => {

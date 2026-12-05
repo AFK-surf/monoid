@@ -10,6 +10,7 @@ pub struct LiveConnectConfig {
   pub kind : String
   pub workspace : String
   pub enabled : Bool
+  pub hub_transfer_pending : Bool
   pub mode : String
   pub require_mention : Bool
   pub bind_json : base_codec::Json
@@ -137,6 +138,7 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       kind: kind,
       workspace: connect_ws,
       enabled: enabled,
+      hub_transfer_pending: base_codec::json_get(item, "hubTransfer") is Some(Obj(_)),
       mode: if mode != "" { mode } else { "socket" },
       require_mention: require_mention,
       bind_json: bind,
@@ -476,6 +478,9 @@ pub fn build_connects_overview(
         None => base_codec::json_null()
       }),
     ]
+    if cfg.hub_transfer_pending {
+      fields.push(("hubTransferPending", base_codec::json_bool(true)))
+    }
     if cfg.kind == "comma" {
       match comma_team_label(comma_prod, comma_tenant, comma_group) {
         Some(tl) => fields.push(("team", base_codec::json_str(tl)))

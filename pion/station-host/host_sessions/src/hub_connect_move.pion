@@ -65,7 +65,7 @@ fn hub_move(w : World, job : MemberConnects, asker : Asker, id : String, stage :
     if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
     return Ok(hub_move_answer(hub_id,local_id=id))
   }
-  if token == "" || token != field(input,"token") { return Err(refusal(409,"Prepare this connector move again")) }
+  if token == "" || (token != field(input,"token") && !(prop(input,"resume") is Bool(true))) { return Err(refusal(409,"Prepare this connector move again")) }
   if stage == "finish" {
     if field(record,"fingerprint") != fp || !hub_row_enabled(record) { return Err(refusal(409,"Activate the same Hub connector before finishing the move")) }
     hub_move_update(w,job.data,id,Some(entry),None)?
