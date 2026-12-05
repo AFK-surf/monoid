@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 const binary = process.argv[2];
@@ -49,27 +50,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await mkdir(sampleHome);
     await writeFile(join(sampleHome, "reference.txt"), "Peer Search Marker\n");
     const fakeBin = join(root, "bin");
-    await mkdir(fakeBin);
-    await writeFile(join(fakeBin, "claude"), String.raw`#!/bin/sh
-sid=""
-cfg=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --session-id|--resume) sid="$2"; shift ;;
-    --mcp-config) cfg="$2"; shift ;;
-  esac
-  shift
-done
-url=$(printf '%s' "$cfg" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
-while IFS= read -r line; do
-  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
-  printf '%s\n' "$line" >> .fixture-prompts.jsonl
-  case "$line" in *'Hold this turn'*) cat .hold-notices >/dev/null ;; esac
-  printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
-  curl -sS --max-time 8 "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"verified by the child"}}}' >/dev/null
-  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
-done
-`, { mode: 0o755 });
+    await installFixtureClaude(fakeBin);
     const peers = [];
     for (const [name, build] of [["alpha", "41"], ["beta", "42"]]) {
       const dir = join(root, name);
@@ -335,8 +316,7 @@ done
     const parentRoom = row(alpha, "SELECT workspace FROM sessions WHERE key=?", parent).workspace;
     const visibleCount = () => row(alpha, "SELECT count(*) n FROM entries WHERE thread=?", parentThread).n;
     const visibleBeforeNotices = visibleCount();
-    const prompts = async () => (await readFile(join(parentRoom, ".fixture-prompts.jsonl"), "utf8")).trim().split("\n")
-      .map((line) => JSON.parse(line).message.content.map((part) => part.text).join("\n"));
+    const prompts = () => readFixturePrompts(parentRoom);
     const localClassified = JSON.parse(await call("chat_configure", { chat: "self", project: "Fixture Project", tags: ["local"] }));
     assert.ok(localClassified.updated);
     const localThread = row(alpha, "SELECT project,tags FROM threads WHERE id=?", parentThread);

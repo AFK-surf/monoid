@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
@@ -1981,6 +1982,10 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
     await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
   }
 
+  const fakeBin = join(root, "bin");
+  await installFixtureClaude(fakeBin);
+  await writeFile(join(wholeDir, "homes/local/.credentials.json"), "{}");
+
   const addon = require(meshNative);
   const peerEp = await addon.bind({
     secretKey: randomBytes(32),
@@ -2085,7 +2090,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
 
   const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+    env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const wholeEnded = once(wholeChild, "exit");
@@ -2206,17 +2211,18 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
         assert.equal(parsed.job?.exitCode, 0);
       }, 15000, 200);
 
-      // Verify whole received `task.changed` notification into its SQLite entries table!
+      // The task receipt wakes the agent through its private inbox.
       await until(async () => {
-        const checkDb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-        try {
-          const rows = checkDb.prepare("SELECT author, text FROM entries WHERE author='station'").all();
-          assert.ok(rows.some((r) => String(r.text || "").includes("k-by-name")),
-            `whole must receive task.changed notice for k-by-name, got: ${JSON.stringify(rows)}`);
-        } finally {
-          checkDb.close();
-        }
+        const prompts = await readFixturePrompts(sessWorkspace);
+        const receipt = prompts.find((prompt) => prompt.includes("Remote task k-by-name on "));
+        assert.match(receipt, /<message via="station" from="station" ts="\d+\.\d+">/);
       }, 10000, 200);
+      const entries = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        assert.equal(entries.prepare("SELECT COUNT(*) AS n FROM entries WHERE text LIKE 'Remote task k-by-name on %'").get().n, 0);
+      } finally {
+        entries.close();
+      }
 
       // 3. P1 #1: `station_task` by full rig ID + `station_file` upload & download round-trip!
       const prepById = await callMcp("station_task", {
