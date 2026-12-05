@@ -26,6 +26,7 @@ pub struct HubWrappedStation {
   mesh_way : Option[() -> Option[(Option[String], Option[String])]]
   mesh_net : Option[() -> Option[base_codec::Json]]
   mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
+  mesh_measure_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
   mut warming_p2p : Bool
 }
 
@@ -41,12 +42,14 @@ pub fn HubWrappedStation::new(
   mesh_way : Option[() -> Option[(Option[String], Option[String])]] = None,
   mesh_net : Option[() -> Option[base_codec::Json]] = None,
   mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_measure_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
 ) -> HubWrappedStation {
   HubWrappedStation::{
     pool: pool, workspace: workspace, station: station, eligible: eligible,
     get_credential_k: get_credential_k, mesh_transport: mesh_transport,
     mesh_streams: mesh_streams, mesh_events: mesh_events,
     mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
+    mesh_measure_k: mesh_measure_k,
     warming_p2p: false,
   }
 }
@@ -114,6 +117,29 @@ pub fn HubWrappedStation::warm_p2p(self : HubWrappedStation) -> Unit {
     }
     None => ()
   }
+}
+
+pub fn HubWrappedStation::measure_k(self : HubWrappedStation, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let run_measure = fn() -> Unit {
+    match self.mesh_measure_k {
+      Some(measure_k) => measure_k(k)
+      None => k(effect::Exit::Failed(effect::EffectError::Custom("not_connected")))
+    }
+  }
+  let has_p2p = match self.mesh_net {
+    Some(f) => f().is_some()
+    None => false
+  }
+  if self.active_hub_link().is_some() && !has_p2p {
+    match self.mesh_warm_k {
+      Some(warm_k) => {
+        warm_k(fn(_ : effect::Exit[Unit]) -> Unit { run_measure() })
+        return
+      }
+      None => ()
+    }
+  }
+  run_measure()
 }
 
 fn hub_route(path : String) -> String {

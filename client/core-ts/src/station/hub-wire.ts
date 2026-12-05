@@ -690,7 +690,18 @@ export class HubStationWire implements StationWire {
     return this.#inner.diag?.(station) ?? null;
   }
   measure(station: StationAddr): Effect.Effect<void, CoreError> {
-    return this.#inner.measure ? this.#inner.measure(station) : Effect.void;
+    const innerMeasure = this.#inner.measure;
+    if (!innerMeasure) return Effect.void;
+    const self = this;
+    return Effect.gen(function* () {
+      const cfg = self.#env.hubFor(station.workspace);
+      const norm = cfg !== null ? normalizeHubUrl(cfg.url) : null;
+      const link = norm ? self.#links.get(norm) : undefined;
+      if (link?.connected() && link.isStationOnline(station.workspace, station.station) && self.#inner.net?.(station) == null && self.#inner.warmP2p) {
+        yield* self.#inner.warmP2p(station);
+      }
+      yield* innerMeasure.call(self.#inner, station);
+    });
   }
   warmP2p(station: StationAddr): Effect.Effect<void, CoreError> {
     const innerWarm = this.#inner.warmP2p;

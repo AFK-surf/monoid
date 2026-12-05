@@ -635,6 +635,7 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   let h = FakeHub::new()
   let mut p2p_reading : Option[base_codec::Json] = None
   let mut warm_calls = 0
+  let mut measure_calls = 0
   let warm_done : Array[(effect::Exit[Unit]) -> Unit] = []
   let wrapped = HubWrappedStation::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
@@ -645,6 +646,10 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
     mesh_warm_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       warm_calls += 1
       warm_done.push(k)
+    }),
+    mesh_measure_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      measure_calls += 1
+      k(effect::Exit::Succeeded(()))
     }),
   )
   // Before Hub connects, way/net delegate to mesh.
@@ -684,5 +689,17 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   wrapped.warm_p2p()
   h.drain()
   hub_must(warm_calls == 1, "warm_p2p skips when p2p already present")
+  // measure_k warms P2P first when Hub is active and P2P is absent.
+  p2p_reading = None
+  let mut measured = false
+  wrapped.measure_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => measured = true
+      _ => ()
+    }
+  })
+  hub_must(warm_calls == 2 && measure_calls == 0 && !measured, "measure_k warms P2P before measuring")
+  (warm_done[1])(effect::Exit::Succeeded(()))
+  hub_must(measure_calls == 1 && measured, "measure_k runs inner measure after warm")
   h.stop()
 }

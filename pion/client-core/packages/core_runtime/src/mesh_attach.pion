@@ -290,7 +290,7 @@ fn runtime_attach_mesh_station(
   // (warm P2P on Hub-routed stations when their single-station detail page opens)
   sess.core.set_station_p2p_warmer(target_st, fn() -> Unit { wrapped.warm_p2p() })
   // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
-  sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.measure_k(k) })
+  sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { wrapped.measure_k(k) })
   sess.core.host_wants_again_all()
 }
 

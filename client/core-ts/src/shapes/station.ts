@@ -639,7 +639,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
   StationNetP2p: struct([
-    ["path", "String", { doc: "How the P2P (iroh) link reaches this station: 直连, Tailscale, 东京中继, or 正在选择线路." }],
+    ["path", "String", { doc: "How the P2P (iroh) link reaches this station (direct, Tailscale, relay, or choosing route)." }],
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (`direct`, `relay`, `choosing`)." }],
     ["rtt", opt("NetFigure"), { doc: "Round trip on the P2P link, when known." }],
     ["loss", opt("NetFigure"), { doc: "Packets lost on the P2P link over the last minute, when some were." }],

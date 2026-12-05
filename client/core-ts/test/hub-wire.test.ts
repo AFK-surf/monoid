@@ -554,10 +554,14 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
   const f = fixture(t);
   let p2pNet: import("../src/mesh.ts").LinkNet | null = null;
   let warmStarts = 0;
+  let measureStarts = 0;
   const releaseWarm = Deferred.makeUnsafe<void>();
   const inner: StationWire = {
     request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }),
     net: () => p2pNet,
+    measure: () => Effect.sync(() => {
+      measureStarts++;
+    }),
     warmP2p: () => Effect.gen(function* () {
       warmStarts++;
       yield* Deferred.await(releaseWarm);
@@ -622,8 +626,16 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     assert.deepEqual(both.today, [1024, 512]);
     assert.deepEqual(both.lan, ["192.168.1.9:9000"]);
     assert.equal(both.measured?.relays[0]?.[1], 24);
-    // Once P2P is already up, warmP2p is a no-op.
+    // Once P2P is already up, warmP2p is a no-op and measure goes straight to inner.measure.
     yield* wire.warmP2p(ST);
     assert.equal(warmStarts, 1);
+    yield* wire.measure(ST);
+    assert.equal(warmStarts, 1);
+    assert.equal(measureStarts, 1);
+    // When P2P drops on an active Hub link, measure warms P2P before calling inner.measure.
+    p2pNet = null;
+    yield* wire.measure(ST);
+    assert.equal(warmStarts, 2);
+    assert.equal(measureStarts, 2);
   })));
 });
