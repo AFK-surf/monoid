@@ -279,6 +279,16 @@ proxy) goes through host_native's private shell (`host_native/native/net.h`: `hn
 `scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most), Apple's own or
 Windows' own DLLs.
 
+## Parity audit
+
+`scripts/parity_audit.py` (its rules in `scripts/parity_audit_lib/`, each file 800 lines at most) is the one account
+of what this host still lacks of the Node station: `--summary`, `--json` (the same bytes for the same tree),
+`--self-test` (run by `scripts/check.sh` push and full when the station, its tests, this host or the audit change). A
+route, request or tool counts only where dispatch code answers it: never a file's existence, a hand-kept route table, a
+served prefix, a string a request sends, or a test naming a binary it does not start. A member dispatcher reached
+through a cut path is a `MOUNTS` entry with the caller's code that proves it. A fix that makes a golden stale updates
+its condition, never the rule.
+
 ## Linux checks
 
 Use the Pion revision pinned for `std/net` in `pion.lock`. From the repository root:
