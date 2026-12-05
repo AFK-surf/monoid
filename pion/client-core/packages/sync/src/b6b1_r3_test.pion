@@ -6,6 +6,9 @@
 //    workspace `hello` when personal lock switches to `outside` and redirects to personal approval.
 // 3. P2-1: moved-workspace face-to-face approval persisted on station recovers success via effective lock device table
 //    (`held_effective_lock`) when the final `approved` frame is lost.
+// 4. R4 P1: moved-workspace ordinary pairing stops in-flight dials, queued mesh `send_checked` writes, and redials to
+//    any recipient removed from `left.approvers` (while `left.first=false`, personal lock, and readability stay
+//    unchanged), while remaining approvers continue pairing normally.
 
 import "base_codec"
 import "effect"
@@ -391,4 +394,194 @@ test "b6b1 R3 pair: moved workspace approval persisted on station recovers via e
     None => panic("missing effective lock on fresh")
   }
   lw_must(eff.moved && eff.on == "on" && moved_device_for(eff.state, "u-bob", pm_peer()).is_some(), "bob's device is live in effective lock state")
+}
+
+test "b6b1 R4 pair: removing recipient from left.approvers cancels in-flight write and redials while remaining approver continues" {
+  for mode in ["queued_write", "pending_dial", "scheduled_redial"] {
+    let net = PmNet::new()
+    let _ = net.relay(PM_R1, 10)
+    let dev_a_mesh = pm_mesh(net, 1, pair_mesh_binding())
+    let dev_b_mesh = pm_mesh(net, 1, pair_mesh_binding())
+    let fresh_mesh = pm_mesh(net, 0, mesh::Binding::none())
+    let dev_a = dev_a_mesh.device_id()
+    let dev_b = dev_b_mesh.device_id()
+    let a_received : Array[base_codec::Json] = []
+    let b_received : Array[base_codec::Json] = []
+
+    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dev_a_mesh.incoming_k(fn(ex : effect::Exit[Option[mesh::Incoming]]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(Some(inc)) =>
+          inc.accept_k(fn(aex : effect::Exit[Option[mesh::Inbound]]) -> Unit {
+            match aex {
+              effect::Exit::Succeeded(Some(inbound)) => {
+                let peer = pair_stream_duplex(net.rt, inbound, fn() -> Unit { inc.close() }, true, fn() -> Unit { () })
+                peer.listen(fn(msg : Option[base_codec::Json]) -> Unit {
+                  match msg {
+                    Some(j) => a_received.push(j)
+                    None => ()
+                  }
+                })
+              }
+              _ => ()
+            }
+            fk(effect::Exit::Succeeded(()))
+          })
+          _ => fk(effect::Exit::Succeeded(()))
+        }
+      })
+    })
+    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dev_b_mesh.incoming_k(fn(ex : effect::Exit[Option[mesh::Incoming]]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(Some(inc)) =>
+          inc.accept_k(fn(aex : effect::Exit[Option[mesh::Inbound]]) -> Unit {
+            match aex {
+              effect::Exit::Succeeded(Some(inbound)) => {
+                let peer = pair_stream_duplex(net.rt, inbound, fn() -> Unit { inc.close() }, true, fn() -> Unit { () })
+                peer.listen(fn(msg : Option[base_codec::Json]) -> Unit {
+                  match msg {
+                    Some(j) => {
+                      b_received.push(j)
+                      peer.send(base_codec::json_obj([
+                        ("t", base_codec::json_str("code")),
+                        ("workspaces", base_codec::json_arr([base_codec::json_str(LW_WS)])),
+                      ]))
+                    }
+                    None => ()
+                  }
+                })
+              }
+              _ => ()
+            }
+            fk(effect::Exit::Succeeded(()))
+          })
+          _ => fk(effect::Exit::Succeeded(()))
+        }
+      })
+    })
+
+    let s1 = MvStation::new(net.rt)
+    s1.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+    let db = mv_db(net.rt, "b6b1-r4-approver-rm-" + mode)
+    let fx = mv_fixture(lw_keys(), [mv_st()])
+    let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), net.rt, db, s1.transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub("u-bob")
+    core.set_viewer("bob@example.com", sub="u-bob", role="member")
+    core.membership.set_role(LW_WS, "member")
+    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let fresh_pseed = lw_seed(640)
+    let phost = PlHost::new(fresh_pseed)
+    phost.id = Some(ed25519_key_id(fresh_pseed))
+    core.set_personal_host(phost.host())
+    core.set_pair_random(pt_random(641))
+    let bob_g = lw_entry(fresh_pseed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
+      ("sub", lw_s("u-bob")),
+      ("device", form::Json::Obj([
+        ("key", lw_s(ed25519_key_id(fresh_pseed))),
+        ("id", lw_s(fresh_mesh.device_id())),
+        ("label", lw_s("Bob New")),
+        ("sign_key", lw_s(ed25519_key_id(pt_keys().n_sign))),
+      ])),
+    ]))
+    lw_must(core.load_person_lock_json(lw_codec([bob_g]), "u-bob"), "bob holds his own personal log")
+    let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"}],\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"S\",\"last_seen\":0}]}"
+    let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+    let me_doc = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+    let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me_doc), base_codec::json_int64(1000L)])
+    match core.apply_lock_chain(fx.chain, lw_hash(fx.chain[0])) {
+      Ok(_) => ()
+      Err(e) => panic("chain: " + e)
+    }
+
+    let remove_dev_a = fn() -> Unit {
+      b6b1_refusal(core, mv_st(), b6b1_first_device([base_codec::json_str(dev_b)], false))
+    }
+
+    let a_dials = [0]
+    let b_dials = [0]
+    let queued_a_write = [false]
+    let a_writes_before_b = [0]
+    let late_a : Array[() -> Unit] = []
+    core.set_pair_host(PairHost::new(
+      fn(_, k) -> Unit { k(Ok(pt_jwt(pt_keys().cloud, LW_WS, fresh_mesh.device_id(), "u-bob", "bob@example.com", 4000000000.0))) },
+      fn(id, _, k) -> Unit {
+        if id == dev_a {
+          a_dials[0] += 1
+          if mode == "queued_write" {
+            pair_connect_k(net.rt, fresh_mesh, dev_a, fn() -> Unit { () }, fn(r : Result[PairDuplex, String]) -> Unit {
+              k(r)
+              queued_a_write[0] = true
+              // Station removes `dev_a` from `left.approvers` while keeping `left.first=false`,
+              // `personal_standing() == "member"`, and workspace readability unchanged.
+              remove_dev_a()
+            })
+          } else if mode == "pending_dial" {
+            late_a.push(fn() -> Unit {
+              pair_connect_k(net.rt, fresh_mesh, dev_a, fn() -> Unit { () }, k)
+            })
+          } else {
+            k(Err("transient"))
+          }
+          return
+        }
+        if id == dev_b {
+          b_dials[0] += 1
+          if mode == "queued_write" {
+            net.rt.after(40, fn() -> Unit {
+              let mut w = 0
+              for call in net.said[0] {
+                if call.starts_with("istream.write ") {
+                  w += 1
+                }
+              }
+              a_writes_before_b[0] = w
+              pair_connect_k(net.rt, fresh_mesh, dev_b, fn() -> Unit { () }, k)
+            })
+          } else if mode == "scheduled_redial" && b_dials[0] == 1 {
+            k(Err("transient"))
+          } else {
+            pair_connect_k(net.rt, fresh_mesh, dev_b, fn() -> Unit { () }, k)
+          }
+          return
+        }
+        k(Err("unexpected peer: " + id))
+      },
+    ))
+
+    b6b1_refusal(core, mv_st(), b6b1_first_device([base_codec::json_str(dev_a), base_codec::json_str(dev_b)], false))
+    lw_must(core.personal_standing() == "member" && !core.lock_left_first(LW_WS) && core.can_read_workspace(LW_WS), "initial ordinary admission state")
+    let _ = lw_call(core, 730, "lock.pair", b6b1_pair_args())
+    pt_settle(net.rt)
+
+    if mode == "pending_dial" {
+      lw_must(a_dials[0] == 1 && late_a.length() == 1, "dev_a dial is pending")
+      remove_dev_a()
+      pt_settle(net.rt)
+      (late_a[0])()
+    } else if mode == "scheduled_redial" {
+      lw_must(a_dials[0] == 1 && b_dials[0] == 1, "first dials failed and scheduled redials")
+      remove_dev_a()
+      pt_settle(net.rt)
+    }
+
+    pm_settle(net.rt)
+    for _ in 0..<PAIR_DIAL_TRIES {
+      net.rt.advance(PAIR_REDIAL_MS + 50)
+      pm_settle(net.rt)
+    }
+
+    lw_must(core.personal_standing() == "member" && !core.lock_left_first(LW_WS) && core.can_read_workspace(LW_WS), "personal lock, left.first=false, and readability stayed unchanged: " + mode)
+    if mode == "queued_write" {
+      lw_must(queued_a_write[0] && a_writes_before_b[0] == 0, "queued mesh write to removed dev_a emitted 0 istream.write calls")
+    }
+    lw_must(a_received.length() == 0, "removed dev_a received 0 frames/credentials in mode " + mode)
+    lw_must(a_dials[0] == 1, "removed dev_a had 0 subsequent redials in mode " + mode + ": " + a_dials[0].to_string())
+    let expected_b_dials = if mode == "scheduled_redial" { 2 } else { 1 }
+    lw_must(b_dials[0] == expected_b_dials, "remaining dev_b dial count in mode " + mode + ": " + b_dials[0].to_string())
+    lw_must(b_received.length() == 1, "remaining dev_b received ordinary workspace hello in mode " + mode)
+    let b_wire = base_codec::json_stringify(b_received[0])
+    lw_must(b_wire.contains("\"credential\"") && b_wire.contains(LW_WS), "dev_b hello carries workspace credential: " + b_wire)
+    lw_must(pt_pair_state(core, LW_WS) == "code", "remaining dev_b reached code state normally in mode " + mode + ": " + pt_pair_state(core, LW_WS))
+  }
 }
