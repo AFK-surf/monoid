@@ -65,6 +65,7 @@ export const MovesLive = Layer.effectDiscard(
         route: (id, ch, ts, to) => wc()!.route(id, ch, ts, to),
         describedFor: (id) => wc()?.describedFor(id) ?? null,
         learnOf: (known, station, d) => wc()?.learnOf(known, station, d),
+        learnHubOf: (known, workspace, described, connectId) => wc()!.learnHubOf(known, workspace, described, connectId),
         kindOf: (id) => wc()?.kindOf(id) ?? null,
         own: () => wc()?.ownIds() ?? [],
         ownIn: (ws) => wc()?.ownKinds(ws) ?? [],

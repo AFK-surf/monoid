@@ -326,6 +326,17 @@ fn keep_jobs_for_chat(w : World, data : String, box : host_runtime::Mailbox[Requ
   kept_ids
 }
 
+fn handover_left_session_here(data : String, session : String) -> Bool {
+  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let stayed = db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)", [base_codec::json_str(session)]) is Ok(Some(_))
+      db.close()
+      stayed
+    }
+    Err(_) => false
+  }
+}
+
 // Restarts jobs kept for `session` when its chat hand-over did not go (Node `jobs.ts:98-102`).
 fn restore_kept_jobs_for_chat(data : String, box : host_runtime::Mailbox[Request], kept_ids : Array[String]) -> Unit {
   for item_id in kept_ids {

@@ -90,6 +90,7 @@ test("signHubJwtWithSeed: signs pure post-quantum ML-DSA-87 monoid-hub+jwt and n
   assert.equal(payload.account, "lin@example.com");
   assert.equal(payload.readOnly, true);
   assert.deepEqual(payload.workspaces, ["ws-1", "ws-2"]);
+  assert.equal("admin_workspaces" in payload, false);
   assert.equal(payload.pk_sha256, pkSha256);
   assert.equal(payload.exp, signed.expires_at);
 
@@ -210,7 +211,29 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     assert.equal(cliVerified.payload.role, "client");
     assert.equal(cliVerified.payload.account, meAllow.user.sub, "client Hub JWT account claim carries real user sub, not email");
     assert.deepEqual(cliVerified.payload.workspaces, [ws1]);
+    assert.deepEqual(cliVerified.payload.admin_workspaces, [ws1]);
     assert.equal(cliVerified.payload.pk_sha256, pkSha);
+
+    for (const [workspace, role] of [[ws1, "member"], [ws2, "admin"]]) {
+      const invite = await alice("POST", `/v1/workspaces/${workspace}/invitations`, { email: "bob@example.test", role });
+      assert.equal(invite.status, 200);
+      const { token } = await invite.json() as { token: string };
+      assert.equal((await bob("POST", "/v1/invitations/accept", { token })).status, 200);
+    }
+    const bobToken = async (workspace?: string) => {
+      const response = await bob("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace });
+      assert.equal(response.status, 200);
+      const { token } = await response.json() as { token: string };
+      return verifyHubJwt(token, keysRes1.keys).payload;
+    };
+    assert.deepEqual((await bobToken()).admin_workspaces, [], "admin of a disabled workspace receives no write grants");
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${ws2}/hub`, { enabled: true })).status, 200);
+    const mixed = await bobToken();
+    assert.deepEqual(new Set(mixed.workspaces), new Set([ws1, ws2]));
+    assert.deepEqual(mixed.admin_workspaces, [ws2]);
+    assert.deepEqual((await bobToken(ws1)).admin_workspaces, []);
+    assert.deepEqual((await bobToken(ws2)).admin_workspaces, [ws2]);
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${ws2}/hub`, { enabled: false })).status, 200);
 
     // Station ML-DSA-87 JWT signed via station key, role="station", sub=st.id, verifies against /.well-known/monoid-hub-keys!
     const stPkSha = "c".repeat(64);
@@ -224,6 +247,7 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     assert.equal(stVerified.payload.role, "station");
     assert.equal(stVerified.payload.sub, st.id);
     assert.deepEqual(stVerified.payload.workspaces, [ws1]);
+    assert.equal("admin_workspaces" in stVerified.payload, false);
     assert.equal(stVerified.payload.pk_sha256, stPkSha);
 
     // Rotate ML-DSA-87 key dynamically: /.well-known/monoid-hub-keys publishes BOTH new + previous key (24h grace).

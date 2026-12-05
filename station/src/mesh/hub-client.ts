@@ -16,9 +16,10 @@ import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { STREAMS_V1 } from "../../../shared/hub-stream-frame.ts";
 import { PrivateFile } from "../ops/files.ts";
+import { HubConnectorStreams } from "./hub-connector-streams.ts";
 import { type Mesh, meshDscpOf } from "./native.ts";
 import {
-  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
+  HUB_CONNECTORS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
@@ -388,6 +389,7 @@ export class HubClient {
     connected: new Set<() => void>(),
     disconnected: new Set<() => void>(),
     state: new Set<(e: StateEvent) => void>(),
+    connectorStatus: new Set<(e: ConnectorStatus) => void>(),
     kicked: new Set<(reason: KickReason) => void>(),
   };
   /// The workspaces said in the last hello (the hub fans out to this station each of them alone).
@@ -395,6 +397,8 @@ export class HubClient {
   #inbox: InboxHandler | null = null;
   #ask: AskHandler | null = null;
   #streams = false;
+  #connectors = false;
+  readonly connectorStreams: HubConnectorStreams;
   readonly #binaryListeners = new Set<(frame: Uint8Array) => void>();
   /// Counters (tests, metrics): frames sent and heard, connections opened.
   readonly counts = { sent: 0, heard: 0, dials: 0 };
@@ -419,6 +423,7 @@ export class HubClient {
     this.#cursor = { ...read, epoch };
     this.#seen = new Set(read.seen);
     this.#acked = read.lastInboxSeq;
+    this.connectorStreams = new HubConnectorStreams(this);
     this.#save();
   }
 
@@ -435,6 +440,9 @@ export class HubClient {
   connected(): boolean {
     return this.#welcomed && this.#socket !== null;
   }
+  carriesConnectors(workspace: string): boolean {
+    return this.connected() && this.#connectors && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
+  }
   cursor(): HubCursor {
     return { ...this.#cursor, seen: [...this.#seen] };
   }
@@ -449,6 +457,9 @@ export class HubClient {
   }
   onStateEvent(f: (e: StateEvent) => void): () => void {
     return this.#on("state", f);
+  }
+  onConnectorStatus(f: (e: ConnectorStatus) => void): () => void {
+    return this.#on("connectorStatus", f);
   }
   onKicked(f: (reason: KickReason) => void): () => void {
     return this.#on("kicked", f);
@@ -479,12 +490,12 @@ export class HubClient {
     }
   }
 
-  #on(k: "connected" | "disconnected" | "state" | "kicked", f: any): () => void {
+  #on(k: "connected" | "disconnected" | "state" | "connectorStatus" | "kicked", f: any): () => void {
     const set = (this.#listeners as any)[k] as Set<any>;
     set.add(f);
     return () => set.delete(f);
   }
-  #tell<K extends "connected" | "disconnected" | "state" | "kicked">(k: K, ...args: any[]): void {
+  #tell(k: "connected" | "disconnected" | "state" | "connectorStatus" | "kicked", ...args: any[]): void {
     for (const f of [...(this.#listeners as any)[k] as Set<(...a: any[]) => void>]) {
       try {
         f(...args);
@@ -575,7 +586,7 @@ export class HubClient {
       const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
       this.#write({
         type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
-        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1],
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS],
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
@@ -619,6 +630,7 @@ export class HubClient {
     this.#helloSent = false;
     this.#welcomed = false;
     this.#streams = false;
+    this.#connectors = false;
     this.#ping?.();
     this.#ping = null;
     for (const [id, p] of this.#pending) {
@@ -695,6 +707,7 @@ export class HubClient {
       case "welcome":
         this.#welcomed = true;
         this.#streams = Array.isArray(f.caps) && f.caps.includes(STREAMS_V1);
+        this.#connectors = Array.isArray(f.caps) && f.caps.includes(HUB_CONNECTORS);
         this.#hubId = f.hubId;
         this.#retryWait = 0;
         this.#keepAlive();
@@ -714,6 +727,9 @@ export class HubClient {
         return;
       case "state.event":
         this.#tell("state", f);
+        return;
+      case "connect.status.event":
+        if (this.carriesConnectors(f.workspace)) this.#tell("connectorStatus", f);
         return;
       case "inbox.msg":
         this.#inboxMsg(f);
@@ -764,6 +780,14 @@ export class HubClient {
         reject(e as Error);
       }
     });
+  }
+
+  async connector<T extends ConnectorCommand>(command: T): Promise<Extract<ConnectorReply, { type: `${T["type"]}.ok` }>> {
+    if (!this.carriesConnectors(command.workspace)) throw new HubError("unsupported", "This workspace's Hub is not serving connectors");
+    const timeout = command.type === "connect.call" ? (command.timeoutMs ?? 15_000) + 5_000 : undefined;
+    const answer = await this.#request<ConnectorReply>({ ...command, id: this.#id() }, timeout);
+    if (answer.type !== `${command.type}.ok`) throw new HubError("invalid", "The Hub returned an unexpected connector reply");
+    return answer as Extract<ConnectorReply, { type: `${T["type"]}.ok` }>;
   }
 
   #id(): string {
@@ -859,7 +883,7 @@ export class HubClient {
       return;
     }
     handler(m).then(done, (e) => {
-      log.warn("hub", "a message of the mailbox failed", { from: m.from.slice(0, 12), method: String(m.request?.method ?? ""), error: (e as Error).message });
+      log.warn("hub", "a message of the mailbox failed", { from: m.from.slice(0, 12), seq: m.seq, method: String(m.request?.method ?? m.request?.type ?? ""), error: (e as Error).message });
       done();
     });
   }

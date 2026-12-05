@@ -259,16 +259,24 @@ test("the overview says the viewer's workspace, its connects and its chats' coun
       state: { origin: "https://still.fail", station: "st1", workspace: "W", workspace_name: "Home", name: "studio" },
       membership: (ws: string) => (ws === "B" ? { workspace: "B", workspace_name: "Bee", name: "studio in B" } : ws === "W" ? { workspace: "W", workspace_name: "Home", name: "studio" } : null),
     };
-    const config = () => ({ connects: [{ id: "c-home" }, { id: "c-b", workspace: "B" }, { id: "c-w", workspace: "W" }] });
+    const config = () => ({ connects: [
+      { id: "c-home" },
+      { id: "c-b", workspace: "B", enabled: false, hubTransfer: { token: "fixture-transfer-token", enabled: true } },
+      { id: "c-w", workspace: "W" },
+    ] });
     const of = async (viewer: Viewer) => (await overview({ store: r.store, hub: r.hub, cloud, config }, viewer, "en")) as any;
     const b = await of(joined);
     assert.deepEqual([b.mesh.workspace, b.mesh.workspaceId, b.mesh.name], ["Bee", "B", "studio in B"]);
     assert.deepEqual(b.connects.map((c: any) => c.id), ["c-b"]);
+    assert.equal(b.connects[0].hubTransferPending, true);
+    assert.equal("hubTransfer" in b.connects[0], false);
+    assert.ok(!JSON.stringify(b).includes("fixture-transfer-token"));
     assert.equal(b.counts.sessions, 1);
     assert.equal(b.drive.anywhere, true, "a joined workspace's members who may write browse the machine as the home one's do");
     const w = await of(home);
     assert.deepEqual([w.mesh.workspace, w.mesh.workspaceId, w.mesh.name], ["Home", "W", "studio"]);
     assert.deepEqual(w.connects.map((c: any) => c.id), ["c-home", "c-w"]);
+    assert.ok(w.connects.every((c: any) => !("hubTransferPending" in c)));
     assert.equal(w.counts.sessions, 2);
   } finally {
     await r.close();

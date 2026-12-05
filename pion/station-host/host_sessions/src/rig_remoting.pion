@@ -458,7 +458,7 @@ pub fn run_rig_remoting(
           while true {
             match remoting.peer_out.try_recv() {
               Ok(Some(r)) => match remoting.asks.get(r.token) {
-                Some(done) => { let _ = remoting.asks.remove(r.token); done(r.result) }
+                Some(done) => { let _ = remoting.asks.remove(r.token); done(r) }
                 None => ()
               }
               _ => break

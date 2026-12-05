@@ -215,7 +215,8 @@ export type HandoverDeps = {
   /// itself and where it runs, learnt from another station, and how one goes (null: not known here).
   connects: {
     route(id: string, channel: string, threadTs: string, station: string): Promise<void>;
-    describedFor(id: string): { station: string; described: Described } | null;
+    describedFor(id: string): { station: string; described: Described; hubConnectId?: string } | null;
+    learnHubOf?(known: Known, workspace: string, described: Described, connectId: string): Promise<string>;
     learnOf(known: Known, station: string, described: Described): void;
     kindOf(id: string): { kind: string; mode: string } | null;
     own(): string[];
@@ -1084,10 +1085,10 @@ export class Handover {
     // (every connect named but still.fail's own chats' is one the workspace knows by its id here: one moved away since
     // is named so still)
     const connects = connectsThere(used.filter((c) => !isInternal(c)), used, here, o.to);
-    const described: { known: Known; station: string; described: Described }[] = [];
+    const described: { known: Known; station: string; described: Described; hubConnectId?: string }[] = [];
     for (const id of used) {
       const it = d.connects?.describedFor(id);
-      if (it) described.push({ known: knownOf(id, here), station: it.station, described: it.described });
+      if (it) described.push({ known: knownOf(id, here), ...it });
     }
     // (those no profile here, told so: where the other has none of them either, no need of the chat's; so too this
     // machine's own logins it only ran on before or lists, which cannot go (`pastLeft`): it goes on the one it runs on)
@@ -1099,7 +1100,11 @@ export class Handover {
       const runtime = a === null && !left.has(pid) ? (d.accounts.machineOf?.(pid) ?? null) : null;
       if (runtime !== null) machines[pid] = runtime;
     }
-    return await ask({ method: "handover.begin", keys: o.keys, ws: o.ws, dataDir: d.data, accounts, nowhere, machines, connects, described, stoppedFor, bindings: this.#bindingsOf(o.keys), runtimeSessions: this.#storeRuntimeSessions(o.keys) });
+    const answer = await ask({ method: "handover.begin", keys: o.keys, ws: o.ws, dataDir: d.data, accounts, nowhere, machines, connects, described, stoppedFor, bindings: this.#bindingsOf(o.keys), runtimeSessions: this.#storeRuntimeSessions(o.keys) });
+    if (described.some((entry) => entry.hubConnectId !== undefined) && answer?.hubConnectors !== true) {
+      throw new Refused("Update the destination station to move a chat served by a Hub connector");
+    }
+    return answer;
   }
 
   /// Its files: gathered alone (what the first pass hashed taken by path, size and time: its lists in the same
@@ -1797,12 +1802,20 @@ export class Handover {
     const stoppedFor = request.stoppedFor !== null && typeof request.stoppedFor?.module === "string" && typeof request.stoppedFor?.id === "string" ? { module: request.stoppedFor.module, id: request.stoppedFor.id, ...(typeof request.stoppedFor.label === "string" ? { label: request.stoppedFor.label } : {}) } as Need : null;
     // (one that arrives stopped, waiting for its account, goes on its ids as they are until it comes)
     if (missing.length > 0 && stoppedFor === null) throw new Refused(why("accountsMissing", { names: missing.join(", ") }));
-    for (const x of Array.isArray(request.described) ? request.described : []) {
-      if (x?.known && typeof x.station === "string" && x.described) this.#d.connects?.learnOf(x.known, x.station, x.described);
-    }
     const strings = (v: Json) => Object.fromEntries(Object.entries(v ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+    const connects = strings(request.connects);
+    let hubConnectors = false;
+    for (const x of Array.isArray(request.described) ? request.described : []) {
+      if (!x?.known || typeof x.station !== "string" || !x.described) continue;
+      if (x.station === "hub") {
+        if (typeof x.hubConnectId !== "string" || this.#d.connects?.learnHubOf === undefined) throw new Refused("This station cannot take a Hub connector chat");
+        const sourceId = x.known.origin === origin ? x.known.id : `${x.known.id}@${x.known.origin}`;
+        connects[sourceId] = await this.#d.connects.learnHubOf(x.known, ws, x.described, x.hubConnectId);
+        hubConnectors = true;
+      } else this.#d.connects?.learnOf(x.known, x.station, x.described);
+    }
     const bindings: Record<string, string> = {};
-    for (const [c, k] of Object.entries((request.bindings ?? {}) as Record<string, string>)) if (typeof k === "string") bindings[strings(request.connects)[c] ?? c] = k;
+    for (const [c, k] of Object.entries((request.bindings ?? {}) as Record<string, string>)) if (typeof k === "string") bindings[connects[c] ?? c] = k;
     const keySet = new Set(keys);
     const runtimeSessions: { key: string; runtime: string; id: string; profile?: string | null }[] = [];
     if (Array.isArray(request.runtimeSessions)) {
@@ -1821,14 +1834,14 @@ export class Handover {
       id, origin, keys, ws, at: this.#d.fibers.now(), step: "coming", carry: null, error: null, stoppedFor, bindings, boot: (this.#d.boot ?? bootHere)(),
       ...(runtimeSessions.length > 0 ? { runtimeSessions } : {}),
       ...(hasRuntimeSessions ? { hasRuntimeSessions: true } : {}),
-      ctx: newCtx({ from: origin, here: this.#d.here() ?? undefined, fromData: String(request.dataDir ?? ""), toData: this.#d.data, connects: strings(request.connects), profiles, ws: comingWs(ws) }),
+      ctx: newCtx({ from: origin, here: this.#d.here() ?? undefined, fromData: String(request.dataDir ?? ""), toData: this.#d.data, connects, profiles, ws: comingWs(ws) }),
     };
     this.#keepIn(i);
     this.#holdIn(i);
     await this.#saveIn(i);
     const [room, git] = await Promise.all([(this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null, total: null })), (this.#d.hasGit ?? (async () => true))().catch(() => false)]);
     // (`usage`: its calls are taken with its rows, and a chat's handed before as `handover.usage` brings them)
-    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true };
+    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, ...(hubConnectors ? { hubConnectors } : {}) };
   }
 
   #storeRuntimeSessions(keys: readonly string[]): { key: string; runtime: string; id: string; profile: string | null }[] {

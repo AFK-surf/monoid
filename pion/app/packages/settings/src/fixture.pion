@@ -3179,7 +3179,7 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
       let d4_app = if mixed_mode { "monoid 桌面版" } else { "still.fail 桌面版" }
       let hint_fields : Array[(String, mbt_compat::MbtJson)] = if mixed_mode {
         [("mixedBrands", mbt_compat::MbtJson::True), ("monoidHint", str("mixed"))]
-      } else if mode == "home-monoid-hint" || mode == "home-monoid-dialog" {
+      } else if mode == "home-monoid-hint" || mode == "home-monoid-hint-stable" || mode == "home-monoid-dialog" {
         [("monoidHint", str("workspace"))]
       } else {
         []

@@ -251,7 +251,7 @@ fn differs(lang : Words, sent : base_codec::Json, there : base_codec::Json) -> O
 // one with a file's bytes after it): answers whether it went; an error says, in the station's words, why it goes on
 // here. A first pass with the chat working sends and places its files, so that the second, held, sends only what
 // changed since (handover.ts `handOver`: its pause does not grow with its room).
-pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String]) -> Result[Unit,String] {
+pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None) -> Result[Unit,String] {
   let ours = fn(req : base_codec::Json) -> base_codec::Json {
     let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
     base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
@@ -350,7 +350,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     })
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
     let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters))
-    let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask)
+    let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask,routes)
     for k in held { (hooks.release)(k) }
     drop_scratch(o.data,o.id)
     // (it went: what is left of showing it is asked again until that station answers, never undone)
@@ -363,7 +363,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
 
 // After it went: shown there, out of sight here and said where it is; what was taken here since its rows went sent
 // after it and shown again (handover.ts `#afterGone`). Owed until it is answered (asked again as this station starts).
-fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) -> Result[Unit,String] {
+fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]]) -> Result[Unit,String] {
   match ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([]))]),None) {
     Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
     Ok(_) => ()
@@ -382,6 +382,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters))
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
   given_there(w,o,db,sent)?
+  match routes { Some(route) => route(o,db)?; None => () }
   note_out(w,o,"done",[])
 }
 
@@ -411,7 +412,7 @@ fn sent_of(meta : base_codec::Json) -> Sent {
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
 // workspace; a station that does not answer is asked again next time (`only`: the one station a turn goes to).
-pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String])) -> Unit {
+pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None) -> Unit {
   let dir = handover_dir(data) + "/out"
   for name in fs_list_dir(w,dir) {
     if !name.ends_with(".json") { continue }
@@ -468,7 +469,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
     match held {
       Some(true) => {
         let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
-        match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { let _ = bytes; ask(req) }) {
+        match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { let _ = bytes; ask(req) },routes) {
           Err(e) => io_eprintln(w,"handover: " + id + " still not shown there: " + e)
           Ok(_) => ()
         }

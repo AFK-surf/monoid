@@ -301,6 +301,7 @@ fn Plane::hub_next_epoch(self : Plane, now : Int64, secs : Int64) -> Unit {
 // The connection lost: a request of this file's under way fails, and a station asking to sleep is a later session.
 fn Plane::hub_answers_lost(self : Plane, why : String) -> Unit {
   let h = self.hub
+  self.hub_connector_asks_lost()
   // (a put not answered is not known kept: roll back optimistic dir_state and let the next sync say)
   let lost_puts = h.puts.keys()
   for pid in lost_puts {
