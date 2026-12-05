@@ -9,6 +9,22 @@ struct AndroidControls {
 
 pub fn android_tv_control(w : World, stop : host_runtime::CancelToken, data : String, device : AndroidTvDevice, action : String, args : base_codec::Json) -> Result[base_codec::Json,station_devices::AndroidTvError] {
   let action = station_devices::validate_android_tv_action(action)?
+  let kept = match load_device_credentials(data,device.workspace,device.id) {
+    Ok(value) => value.unwrap_or(base_codec::json_null())
+    Err(e) => return Err(android_error("internal_error",e))
+  }
+  let has_adb = base_codec::json_get(kept,"adb").is_some() || device.protocols.contains("adb")
+  let adb_only = action == "apps" || action == "playing"
+  if adb_only && !has_adb { return Err(android_error("not_supported","action '"+action+"' requires ADB protocol on Android TV")) }
+  let app = tv_string(args,"app").trim()
+  let use_package = action == "launch" && !adb_has_url_scheme(app) && has_adb
+  if !adb_only && !use_package && (base_codec::json_get(kept,"atv_remote") is Some(remote)) {
+    match android_remote_control(w,stop,remote,device.target,action,args) {
+      Err(e) if e.code == "not_supported" && has_adb => ()
+      result => return result
+    }
+  }
+  if !has_adb { return Err(android_error("auth_failed","Android TV has no paired protocols (pair atv_remote or adb first)")) }
   let target = android_adb_target(data,device,false)?
   with_android_adb(w,stop,data,fn(adb : AndroidAdb) -> Result[base_codec::Json,station_devices::AndroidTvError] {
     let serial = adb.ensure_connected(w,stop,target)?

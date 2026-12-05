@@ -136,7 +136,7 @@ static char *copy(const uint8_t *p, size_t n) {
 // came still makes it, and nobody else would close it.
 static const char *close_op_of(const char *op) {
   if (!strcmp(op, "tcp.listen")) return "listen.close";
-  if (!strcmp(op, "tcp.dial") || !strcmp(op, "tls.connect") || !strcmp(op, "tls.upgrade_server") ||
+  if (!strcmp(op, "tcp.dial") || !strcmp(op, "atv.tls") || !strcmp(op, "tls.connect") || !strcmp(op, "tls.upgrade_server") ||
       !strcmp(op, "tcp.accept") || !strcmp(op, "tcp.open"))
     return "tcp.close";
   if (!strcmp(op, "ws.open")) return "ws.close";

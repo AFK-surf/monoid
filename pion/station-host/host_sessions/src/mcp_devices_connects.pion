@@ -19,13 +19,6 @@ fn is_connects_tool(name : String) -> Bool {
   name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen"
 }
 
-fn valid_signin_host(site : String) -> Bool {
-  let s = site.trim()
-  if s == "" || !s.contains(".") || s.starts_with(".") || s.ends_with(".") { return false }
-  if s.contains("/") || s.contains(":") || s.contains(" ") || s.contains("\t") { return false }
-  true
-}
-
 // Always force-overwrite `session` from the verified MCP bearer token;
 // never trust a caller-supplied `session` parameter across chats/workspaces.
 fn force_session_field(args : base_codec::Json, session : String) -> String {
@@ -292,46 +285,15 @@ fn call_devices_or_connects_tool(
       None => return Some(Some(text_result(name + " unavailable", true)))
     }
     return Some(Some(match name {
-      "screen" => handle_live_screen_tool(db,session,svc.screen_views,data,args)
+      "screen" => {
+        let job = ScreenTool(ScreenToolJob::{connects:svc,data,session,args:base_codec::json_stringify(args),rid:base_codec::json_stringify(id),done})
+        if connect_pool.submit(job) { return Some(None) }
+        text_result("the station's browser is busy",true)
+      }
       "browser" => {
         let raw = browser_arguments(args,session)
         if connect_pool.submit(BrowserCall(BrowserCall::{connects:svc,raw,rid:base_codec::json_stringify(id),done})) { return Some(None) }
         text_result("the station is busy; ask again shortly",true)
-      }
-      "sign_in" => {
-        let site = field(args, "site").trim()
-        if !valid_signin_host(site) {
-          text_result("site is the site's host (for example github.com)", true)
-        } else {
-          let starter = session_created_by(db, session).trim()
-          if starter == "" {
-            text_result("No one started this chat who can sign in.", true)
-          } else {
-            // Check whether this chat has an open browser tab first.
-            let tabs_req = base_codec::json_stringify(base_codec::json_obj([
-              ("session", base_codec::json_str(session)),
-              ("action", base_codec::json_str("tabs")),
-            ]))
-            let has_tab = match svc.handle_browser_json(tabs_req) {
-              Ok(raw) => match base_codec::json_parse(raw) {
-                Ok(parsed) => match base_codec::json_get(parsed, "tabs") {
-                  Some(Arr(ts)) => ts.length() > 0
-                  _ => false
-                }
-                Err(_) => false
-              }
-              Err(_) => false
-            }
-            if !has_tab {
-              text_result("No open browser tab for " + site + ": open it with `browser` first.", true)
-            } else {
-              match svc.handle_sign_in_json(force_session_field(args, session)) {
-                Ok(v) => text_result(v, false)
-                Err(e) => text_result(e, true)
-              }
-            }
-          }
-        }
       }
       "slack_api" | "feishu_api" => {
         let sess_row = match db.first("SELECT COALESCE(connect, '') AS connect, model, effort, runtime FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {

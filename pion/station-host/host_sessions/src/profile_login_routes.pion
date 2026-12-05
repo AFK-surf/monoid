@@ -28,6 +28,10 @@ fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, ask : host_me
   if parts.length() < 3 { return None }
   let id = http::url_decode(parts[2].replace("+","%2B"))
   let owned = match self.logins.pending.get(id) { Some(p) => p.fresh && profile_login_same_workspace(p,ws); None => false }
+  if ask.method == "POST" && parts.length() == 4 && parts[3] == "browser" {
+    if !owned { return Some(Some(said(404,"no route POST "+path))) }
+    return Some(self.profile_login_page(w,id,ask,false))
+  }
   if ask.method == "POST" && parts.length() >= 4 && parts[3] == "code" {
     if !owned { return Some(Some(said(404,"no route POST "+path))) }
     let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
@@ -71,7 +75,7 @@ fn visible_profile_logins(profiles : Array[base_codec::Json], logins : Option[Pr
       if allowed {
         let next_fields : Array[(String, base_codec::Json)] = []
         for kv in fields { next_fields.push(kv) }
-        base_codec::json_obj_set(next_fields,"login",profile_login_job_json(login))
+        base_codec::json_obj_set(next_fields,"login",profile_login_job_json(login,viewer=viewer))
         list.push(base_codec::json_obj(next_fields))
       } else { list.push(profile) }
     } else { list.push(profile) }

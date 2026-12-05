@@ -3,12 +3,15 @@ name = "host_connects"
 version = "0.1.0"
 
 [dependencies]
+cookie = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "28205e0a433d812029db782263e9b7792bca6793", subdir = "packages/cookie" }
+protobuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "protobuf-v0.1.1", subdir = "packages/protobuf" }
 host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 host_http = { path = "../host_http" }
 host_upkeep = { path = "../host_upkeep" }
 host_mesh = { path = "../host_mesh" }
 base_codec = { path = "../../base/packages/base_codec" }
+js_json = { path = "../../station/packages/js_json" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_connects = { path = "../../station-main/packages/station_connects" }
 connects_proto = { path = "proto/connects_proto" }

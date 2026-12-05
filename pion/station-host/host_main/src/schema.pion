@@ -16,6 +16,7 @@ fn open_schema(w : World, path : String) -> Result[Unit,String] {
   }
   if check.is_ok() {
     let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
   }
   let indexed = match check { Ok(_) => host_sessions::read_indexes(db); Err(e) => Err(e.message) }
   db.close()

@@ -1,0 +1,36 @@
+import "host_runtime"
+
+struct ChromeSiteAuthenticator {
+  context : String
+  stop : host_runtime::CancelToken
+  shown : Mutex[String]
+  keys : Mutex[Map[String,String]]
+}
+
+fn ChromeSiteAuthenticator::alive(self : ChromeSiteAuthenticator) -> Bool {
+  let target = self.shown.lock()
+  self.shown.unlock()
+  target != "" && !host_runtime::cancelled(self.stop)
+}
+
+fn ChromeHost::sweep_site_keys(self : ChromeHost) -> Unit {
+  for target in self.site_passkeys.keys() {
+    if !self.site_passkeys[target].alive() { let _ = self.site_passkeys.remove(target) }
+  }
+}
+
+fn ChromeHost::site_authenticator(self : ChromeHost, w : World, children : Scope, tab : SigninTab) -> Unit {
+  if signin_origin(tab.url) == "" { return }
+  self.sweep_site_keys()
+  if self.site_passkeys.contains(tab.id) || self.site_passkeys.length() >= 32 { return }
+  let stop = host_runtime::CancelToken::new()
+  let keys : Mutex[Map[String,String]] = Mutex::new(Map::new())
+  let shown : Mutex[String] = Mutex::new("")
+  let ready : Channel[Result[Unit,String]] = Channel::new(1)
+  let target = tab.id
+  let ws = tab.ws
+  spawn(children,fn() -> Unit { run_login_passkeys(w,ws,stop,target,"",keys,ready,shown) })
+  if ready.recv_timeout(4000L) is Ok(Some(Ok(_))) {
+    self.site_passkeys.set(target,ChromeSiteAuthenticator::{context:tab.context,stop,shown,keys})
+  } else { host_runtime::cancel(stop) }
+}

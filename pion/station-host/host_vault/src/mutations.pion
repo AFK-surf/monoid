@@ -380,6 +380,7 @@ pub fn request_save_in_db(
   unsaved : Option[Mutex[Map[String, String]]],
   lock_state : Option[lock::LockState] = None,
   held : Option[Mutex[Map[String, Held]]] = None,
+  expected_owner : String = "",
 ) -> Result[MutationCard, GrantError] {
   let kind = match normalize_secret_kind(field(args, "kind")) {
     Some(k) => k
@@ -449,7 +450,8 @@ pub fn request_save_in_db(
   }
   let owner = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
     let session = authenticate(tx, caller, home)?
-    let starter = listing_owner(tx, session, "")?
+    let starter = listing_owner(tx, session, if kind == "browser" { field(args,"person") } else { "" })?
+    if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"the chat's owner changed")) }
     if starter == "" {
       return Err(Refused(403, "No one started this chat who could keep a credential."))
     }
@@ -713,13 +715,27 @@ pub fn request_delete_in_db(
   })
 }
 
-pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
+pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "") -> Result[MutationCard, String] {
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held))
+  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
+}
+
+pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
+  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
+    let session = authenticate(db,caller,home)?
+    listing_owner(db,session,person)
+  })
+  db.close()
+  match listed {
+    Ok(owner) if owner != "" && owner.contains("@") => Ok(owner)
+    Ok(_) => Err("No one started this chat who could keep a sign-in.")
+    Err(why) => Err(grant_error(why))
+  }
 }
 
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {

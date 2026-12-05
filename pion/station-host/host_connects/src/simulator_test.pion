@@ -1,0 +1,26 @@
+import "base_codec"
+
+test "CoreSimulator publishes only booted UUIDs and gives visionOS its public name" {
+  let raw = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.xrOS-3-1-Demo\":[{\"udid\":\"01234567-89AB-CDEF-0000-123456789ABC\",\"state\":\"Booted\",\"name\":\"Vision Pro\"},{\"udid\":\"01234567-89AB-CDEF-0000-123456789AAA\",\"state\":\"Shutdown\"},{\"udid\":\"not a device\",\"state\":\"Booted\"}]}}"
+  let found = decode_simulator_screens(raw,123L)
+  debug_assert(found.length() == 1,"only the valid booted device is published")
+  debug_assert(found[0].title == "Vision Pro · visionOS 3.1","the runtime is given its public name")
+  debug_assert(found[0].since == 123L,"use the observation time when the runtime gives no boot time")
+  debug_assert(simulator_screen_id("simulator%3A01234567-89AB-CDEF-0000-123456789ABC") == Some(found[0].id),"encoded screen IDs round-trip")
+}
+
+test "CoreSimulator location validation and finger release follow the member wire" {
+  debug_assert(simulator_point(" -25.04, 121.56 ") == Some("-25.04,121.56"),"valid coordinates are normalized")
+  debug_assert(simulator_point("25.04,-180.1").is_none(),"longitude beyond 180 is invalid")
+  let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
+  let pointer = fn(kind : String, buttons : Int) -> base_codec::Json {
+    base_codec::json_obj([input_word("t","pointer"),input_word("kind",kind),input_int("buttons",buttons),input_num("x",0.5),input_num("y",0.99)])
+  }
+  debug_assert(input.convert(pointer("move",0)).length() == 0,"hover does not begin a touch")
+  let down = input.convert(pointer("down",1))
+  debug_assert(tab_string(down[0],"type") == "begin","a left press begins a touch")
+  debug_assert(member_num(down[0],"edge") == Some(3.0),"the bottom edge is preserved")
+  let up = input.convert(pointer("up",0))
+  debug_assert(tab_string(up[0],"type") == "end","releasing control can send a touch end")
+  debug_assert(input.convert(pointer("move",0)).length() == 0,"no finger is held after release")
+}

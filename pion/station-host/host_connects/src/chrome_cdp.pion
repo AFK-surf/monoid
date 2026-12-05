@@ -5,14 +5,17 @@ import "station_common"
 let GATE_OWN_IDS : Int64 = 900000000L
 
 fn chrome_cdp_call(w : World, chrome : ChromeProcess, method : String, params : base_codec::Json) -> Result[base_codec::Json,String] {
-  let url = chrome.ws
+  chrome_cdp_call_on(w,chrome.ws,chrome.stop,method,params)
+}
+
+fn chrome_cdp_call_on(w : World, url : String, stop : host_runtime::CancelToken, method : String, params : base_codec::Json) -> Result[base_codec::Json,String] {
   let con = hc_ws_connect(url.as_cstr(),3000)
   let _ = url.length()
   if con == 0L { return Err("the browser's DevTools connection did not answer") }
-  let wake = host_runtime::subscribe(chrome.stop)
+  let wake = host_runtime::subscribe(stop)
   if wake < 0 { hc_ws_close(con); return Err("the browser has stopped") }
   let result = chrome_cdp_exchange(con,wake,method,params)
-  host_runtime::unsubscribe(w,chrome.stop,wake)
+  host_runtime::unsubscribe(w,stop,wake)
   hc_ws_close(con)
   result
 }

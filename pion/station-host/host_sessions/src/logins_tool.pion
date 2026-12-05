@@ -316,7 +316,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
   if path != "/machine-logins" && !path.starts_with("/machine-logins/") { return None }
   let viewer = ask.viewer
   let inws = station_devices::InWorkspace::{workspace:viewer.workspace,home:viewer.home}
-  let shown = fn(v : station_devices::LoginView) -> base_codec::Json { login_json(if viewer.read_only() { station_devices::login_limited(v) } else { v },false) }
+  let shown = fn(v : station_devices::LoginView) -> base_codec::Json { login_json(if viewer.read_only() { station_devices::login_limited(v) } else { self.logins.machine_page_view(v) },false) }
   let by = station_devices::LoginPerson::{email:viewer.email,name:viewer.name}
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }

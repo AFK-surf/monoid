@@ -1,0 +1,54 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "station_sys"
+
+fn profile_opened_url(p : ProfileLogin) -> String {
+  let raw = station_sys::read_file_strict_capped(p.opened,65536L).unwrap_or(Bytes::new(0)).to_string()
+  let mut target = ""
+  for line in raw.split("\n") {
+    let url = line.trim()
+    if host_connects::login_loopback_url(url) { target = url }
+  }
+  if target == "" { p.url.unwrap_or("") } else { target }
+}
+
+fn ProfileDoor::profile_login_page(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, from_profile : Bool) -> Option[host_http::Reply] {
+  if ask.viewer.read_only() { return Some(said(403,"read-only")) }
+  if from_profile && config_profile(w,self.data,id).is_none() { return Some(said(404,"unknown profile "+id)) }
+  let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
+  let p = match self.logins.pending.get(id) {
+    Some(p) if p.fresh != from_profile && (p.state == "needs_code" || p.state == "needs_approval") => p
+    _ => return Some(said(409,words.tr("station.loginPage.nothing",[])))
+  }
+  if !profile_login_same_workspace(p,ask.viewer.workspace) { return Some(said(409,"this login was started in another workspace")) }
+  let connects = match self.logins.connects {
+    Some(connects) if connects.user_screens.available => connects
+    _ => return Some(said(409,words.tr("station.loginPage.noBrowser",[])))
+  }
+  let request = host_connects::LoginPageAsk::{
+    id,generation:p.event_id,workspace:ask.viewer.workspace,home:p.home,url:profile_opened_url(p),life:p.page,
+  }
+  if request.url == "" { return Some(said(409,words.tr("station.loginPage.nothing",[]))) }
+  self.later(OpenLoginPage(connects,request,words.tr("station.loginPage.failed",[("error","{error}")]),words.tr("station.loginPage.nothing",[])),ask)
+}
+
+fn ProfileDoor::page_opened(self : ProfileDoor, id : String, generation : Int64, token : Int64, screen : String, nothing : String) -> Bool {
+  let ask = self.asker(token)
+  match (self.logins.pending.get(id),ask) {
+    (Some(p),Some(member)) if generation == p.event_id && profile_login_same_workspace(p,member.viewer.workspace) && (p.state == "needs_code" || p.state == "needs_approval") => {
+      p.screen = Some((member.viewer.workspace,screen))
+      answer_json(ask,base_codec::json_obj([("screen",base_codec::json_str(screen))]))
+      true
+    }
+    _ => { answer_refused(ask,409,nothing); false }
+  }
+}
+
+fn ProfileLogins::close_page(self : ProfileLogins, p : ProfileLogin, home : String) -> Unit {
+  p.screen = None
+  let _ = station_sys::unlink(p.opened)
+  if let Some(connects) = self.connects { connects.close_login_page(p.page,home) }
+}

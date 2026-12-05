@@ -26,6 +26,8 @@ mod ffi;
 mod fs_ops;
 #[cfg(feature = "station")]
 mod image_thumb;
+#[cfg(feature = "station")]
+mod android_tv_tls;
 #[cfg(any(feature = "station", test))]
 mod station_fs;
 #[cfg(any(feature = "station", test))]
@@ -423,6 +425,22 @@ impl Inner {
             "fs.put" | "fs.rotate" | "storage.get" | "storage.set" | "storage.delete" => self.run_fs_async(op, &a, bytes).await,
             #[cfg(feature = "station")]
             "image.thumb" => image_thumb::run(a, bytes).await,
+            #[cfg(feature = "station")]
+            "atv.identity" => android_tv_tls::identity().await,
+            #[cfg(feature = "station")]
+            "atv.read" => {
+                let ms = a.get("timeoutMs").and_then(Value::as_u64).filter(|&ms| ms > 0 && ms <= 10_000).ok_or("invalid Android TV read timeout")?;
+                match tokio::time::timeout(std::time::Duration::from_millis(ms), self.run_net("tcp.read", &a, None)).await {
+                    Ok(reply) => reply,
+                    Err(_) => Ok(Answer::json(json!({ "timeout": true }))),
+                }
+            }
+            #[cfg(feature = "station")]
+            "atv.tls" => {
+                let (socket, mut details) = android_tv_tls::connect(&a).await?;
+                details["id"] = json!(self.keep(socket));
+                Ok(Answer::json(details))
+            }
             "iroh.bind"
             | "iroh.meshSubscribe"
             | "iroh.meshUnsubscribe"

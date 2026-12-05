@@ -1,14 +1,18 @@
 import "base_codec"
 
 struct ScreenCapture {
-  next : () -> Result[DesktopPicture,String]
+  next : (Bool, Bool) -> Result[Option[ScreenVideo],String]
   input : (base_codec::Json,base_codec::Json,base_codec::Json) -> Result[Unit,String]
   screen : String
   title : String
   address : String
+  owner : String
+  farview : Bool
 }
 
-fn ScreenCapture::picture(self : ScreenCapture) -> Result[DesktopPicture,String] { (self.next)() }
+fn ScreenCapture::first_picture(self : ScreenCapture) -> Result[ScreenVideo,String] {
+  match (self.next)(true,true)? { Some(picture) => Ok(picture); None => Err("the screen did not send its first picture") }
+}
 
 fn ScreenCapture::send(self : ScreenCapture, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
   (self.input)(mac,linux,portal)
@@ -16,8 +20,8 @@ fn ScreenCapture::send(self : ScreenCapture, mac : base_codec::Json, linux : bas
 
 fn desktop_screen_capture(pipe : DesktopFrames, title : String) -> ScreenCapture {
   ScreenCapture::{
-    next:fn() -> Result[DesktopPicture,String] { pipe.picture() },
+    next:fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] { pipe.video(first,force) },
     input:fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] { pipe.input(mac,linux,portal) },
-    screen:"desktop",title,address:"",
+    screen:"desktop",title,address:"",owner:"",farview:false,
   }
 }

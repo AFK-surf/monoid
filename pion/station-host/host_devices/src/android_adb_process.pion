@@ -86,11 +86,12 @@ fn AndroidAdbOutput::details(self : AndroidAdbOutput) -> String {
   if output != "" { output } else { "exit "+self.code.to_string() }
 }
 
-fn AndroidAdb::exec(self : AndroidAdb, w : World, stop : host_runtime::CancelToken, args : Array[String], max : Int, timeout : Int) -> Result[AndroidAdbOutput,station_devices::AndroidTvError] {
+fn AndroidAdb::exec(self : AndroidAdb, w : World, stop : host_runtime::CancelToken, args : Array[String], max : Int, timeout : Int, stdin : String = "") -> Result[AndroidAdbOutput,station_devices::AndroidTvError] {
   let mut output : Option[AndroidAdbOutput] = None
   let argv = [self.binary]
   for arg in args { argv.push(arg) }
   let run = host_runtime::with_child(w,argv,self.options(),fn(child : proc::Child) -> Result[Unit,String] {
+    if stdin != "" { let _ = proc::child_write_stdin_str(w,child,stdin)? }
     proc::child_close_stdin(w,child)
     let stdout = StringBuilder()
     let stderr = StringBuilder()

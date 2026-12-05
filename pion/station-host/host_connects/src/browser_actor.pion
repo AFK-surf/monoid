@@ -8,12 +8,19 @@ import "signin_proto"
 enum BrowserCmd {
   BrowserScreenRequest(String,String,host_http::Pending)
   OpenBrowserView(String,Bool,Bool,Channel[Result[BrowserViewOpen,(Int,String)]])
+  AgentBrowserScreens(Channel[Result[ImmArray[BrowserScreenInfo],String]])
   OpenChrome(String,Channel[Result[ChromeProxyInfo,String]])
+  SigninTabFor(String,String,String,Bool,Channel[Result[SigninTab,String]])
+  CaptureBrowserState(String,ImmArray[String],Bool,Channel[Result[String,String]])
+  OpenLoginPage(LoginPageAsk,Channel[Result[String,String]])
+  SweepLoginPages
+  LoginScreens(String,Channel[Result[ImmArray[BrowserScreenInfo],String]])
+  CloseLoginScreen(String,String,Channel[Result[Unit,String]])
   HandleBrowser(String,Channel[Result[String,String]])
   HandleSignIn(String,Channel[Result[String,String]])
 }
 
-fn run_browser_actor(w : World, data : String, farview : String, sink : Option[SignInCardSink], box : host_runtime::Mailbox[BrowserCmd], stop : host_runtime::CancelToken, ready : Channel[Bool], users : UserBrowserScreens, snapshot : Mutex[ImmArray[(String,Int)]]) -> Unit {
+fn run_browser_actor(w : World, data : String, farview : String, sink : Option[SignInCardSink], box : host_runtime::Mailbox[BrowserCmd], stop : host_runtime::CancelToken, ready : Channel[Bool], users : UserBrowserScreens, snapshot : Mutex[ImmArray[(String,Int)]], views : ScreenViews) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened {
     Ok(r) => r
@@ -33,7 +40,11 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
       for event in batch {
         if host_runtime::cancelled(stop) { break }
         if event is Source(_,_) && box.receive() is Some(cmd) {
+          let refresh = changes_browser_screens(cmd)
+          let prior = browser.chrome.login_tabs.length()
           dispatch_browser_cmd(w,proc_scope,browser,cmd)
+          browser.chrome.sweep_login_tabs(w)
+          if refresh || browser.chrome.login_tabs.length() != prior { views.changed() }
           let _ = snapshot.lock()
           snapshot.set(browser.running().to_imm())
           snapshot.unlock()
@@ -49,6 +60,13 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
   reactor.close(w)
 }
 
+fn changes_browser_screens(cmd : BrowserCmd) -> Bool {
+  match cmd {
+    BrowserScreenRequest(_,_,_) | OpenLoginPage(_,_) | CloseLoginScreen(_,_,_) | HandleBrowser(_,_) => true
+    _ => false
+  }
+}
+
 fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager, cmd : BrowserCmd) -> Unit {
   match cmd {
     BrowserScreenRequest(path,raw,done) => {
@@ -56,8 +74,27 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
       let response = browser_user_action(w,proc_scope,browser.chrome,path,doc)
       let _ = done.send(if host_runtime::cancelled(browser.chrome.stopping) { screen_admin_error(503,"connects actor stopped") } else { response })
     }
-    OpenBrowserView(id,read_only,peek,reply) => { let _ = reply.send(browser.chrome.browser_view(w,proc_scope,id,read_only,peek)) }
+    OpenBrowserView(id,read_only,peek,reply) => { let _ = reply.send(browser.open_screen(w,proc_scope,id,read_only,peek)) }
+    AgentBrowserScreens(reply) => {
+      let _ = reply.send(match browser.agent_screens(w) { Ok(rows) => Ok(rows.to_imm()); Err(e) => Err(e) })
+    }
     OpenChrome(session,reply) => { let _ = reply.send(browser.chrome.proxy(w,proc_scope,session)) }
+    SigninTabFor(session,id,site,prepare,reply) => {
+      let result = browser.signin_tab(w,session,id,site)
+      let _ = reply.send(match result {
+        Ok(tab) if tab.agent == 0 => {
+          if prepare { browser.chrome.site_authenticator(w,proc_scope,tab) }
+          let keys = match browser.chrome.site_passkeys.get(tab.id) { Some(auth) => Some(auth.keys); None => None }
+          Ok(SigninTab::{..tab,keys})
+        }
+        other => other
+      })
+    }
+    CaptureBrowserState(session,sites,station,reply) => { let _ = reply.send(browser.browser_vault_state(w,proc_scope,session,sites,station)) }
+    OpenLoginPage(ask,reply) => { let _ = reply.send(browser.chrome.login_page(w,proc_scope,ask)) }
+    SweepLoginPages => ()
+    LoginScreens(workspace,reply) => { let _ = reply.send(browser.chrome.login_screens(w,workspace)) }
+    CloseLoginScreen(target,workspace,reply) => { let _ = reply.send(browser.chrome.close_login_screen(w,target,workspace)) }
     HandleBrowser(raw, reply) => {
       let res = match browser_proto::BrowserToolRequest::from_json(raw) {
         Ok(req) => match browser.handle_browser_tool(w, proc_scope, req) {
@@ -91,8 +128,14 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
   match cmd {
     BrowserScreenRequest(_,_,done) => { let _ = done.send(screen_admin_error(503,error)) }
     OpenBrowserView(_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
+    AgentBrowserScreens(reply) => { let _ = reply.send(Err(error)) }
     OpenChrome(_,reply) => { let _ = reply.send(Err(error)) }
-    HandleBrowser(_,reply) | HandleSignIn(_,reply) => { let _ = reply.send(Err(error)) }
+    SigninTabFor(_,_,_,_,reply) => { let _ = reply.send(Err(error)) }
+    CaptureBrowserState(_,_,_,reply) => { let _ = reply.send(Err(error)) }
+    SweepLoginPages => ()
+    LoginScreens(_,reply) => { let _ = reply.send(Err(error)) }
+    CloseLoginScreen(_,_,reply) => { let _ = reply.send(Err(error)) }
+    OpenLoginPage(_,reply) | HandleBrowser(_,reply) | HandleSignIn(_,reply) => { let _ = reply.send(Err(error)) }
   }
 }
 
