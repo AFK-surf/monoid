@@ -158,20 +158,13 @@ fn deliver_committed_local_rig_grant(
       return Err("rig grants file could not be loaded")
     }
   }
-  if !already_verified {
-    if auth_keys.length() == 0 {
-      return Err("undelivered grant verify failed for " + rec.id + ": rig has no verified personal lock chain for owner")
-    }
-    if rig.revoked_grants.get(rec.id).is_some() {
-      return Err("undelivered grant verify failed for " + rec.id + ": the grant was taken back")
-    }
-    match verify_signed_rig_grant(sg, rig.workspace, rig.rig_id, rig.owner, auth_keys, peer_station, now_secs) {
-      Ok(_) => ()
+  let verified_candidate = if !already_verified {
+    match rig.verify_signed_grant_with_keys(peer_station, sg, auth_keys, last_used_secs, now_secs) {
+      Ok(c) => Some(c)
       Err(e) => return Err("undelivered grant verify failed for " + rec.id + ": " + e)
     }
-    if rig_grant_until_secs(VerifiedRigGrant::{ signed: sg, last_used_at_secs: last_used_secs }) <= now_secs {
-      return Err("undelivered grant verify failed for " + rec.id + ": the grant has idle-expired")
-    }
+  } else {
+    None
   }
   if is_primary_rig {
     let used_at_ms = last_used_secs * 1000L
@@ -191,11 +184,12 @@ fn deliver_committed_local_rig_grant(
       }
     }
   }
-  if !already_verified {
-    match rig.apply_signed_grant_with_keys(peer_station, sg, auth_keys, last_used_secs, now_secs) {
-      Ok(_) => ()
-      Err(e) => return Err("undelivered grant verify failed for " + rec.id + ": " + e)
+  match verified_candidate {
+    Some(c) => {
+      rig.verified_grants.set(sg.body.request, c)
+      rig.rev = rig.rev + 1L
     }
+    None => ()
   }
   let delivered_rec = with_rig_request_delivered(rec)
   match store.end_rig_request_atomic(delivered_rec) {
@@ -497,7 +491,7 @@ fn handle_check_rig_session_access(
             vg.last_used_at_secs = now_secs
             rig.verified_grants.set(req_id, vg)
             let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
-            persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+            persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
             rig_mod.grants.reload()
           }
           let _ = reply.send(Ok(()))
@@ -561,7 +555,7 @@ fn handle_rig_peer_rpc(
         } else {
           match rig_opt {
             Some(r) => {
-              let _ = reload_one_rig(w, cfg, store, r, rig_tunnels, now_secs)
+              let _ = reload_one_rig(cfg, store, r, rig_tunnels, now_secs)
               recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
             }
             None => ()

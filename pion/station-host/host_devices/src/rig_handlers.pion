@@ -45,7 +45,6 @@ fn cut_rig_tunnels_all(
 }
 
 fn handle_reload_rig_grants(
-  w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
@@ -62,7 +61,11 @@ fn handle_reload_rig_grants(
   }
   for k in keys {
     let rig = match rigs.get(k) { Some(r) => r; None => continue }
-    match reload_one_rig(w, cfg, store, rig, rig_tunnels, now_secs) {
+    let is_primary_rig = match find_rig_for_workspace(rigs, rig.workspace) {
+      Some(primary) => primary.rig_id == rig.rig_id
+      None => true
+    }
+    match reload_one_rig(cfg, store, rig, rig_tunnels, now_secs, is_primary_rig=is_primary_rig) {
       Ok(_) => ()
       Err(e) => { let _ = reply.send(Err(e)); return }
     }
@@ -71,19 +74,19 @@ fn handle_reload_rig_grants(
 }
 
 fn reload_one_rig(
-  w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rig : RigState,
   rig_tunnels : Map[Int64, ActiveRigTunnel],
   now_secs : Int64,
+  is_primary_rig : Bool = true,
 ) -> Result[Unit, String] {
   let rig_id = rig.rig_id
   // Pass 1 (UNFILTERED): Import legacy `<db_dir>/rig/grants.json` (if present), load `rig_person_chains`,
   // and scan ALL `rig_requests` rows regardless of workspace, rig_id, status, or exp to determine the
   // final authoritative chain for `rig.person` BEFORE verifying a single grant.
   let legacy_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
-  match store.import_legacy_rig_grants_json(w, legacy_path, rig.person, rig.owner, now_secs) {
+  match store.import_legacy_rig_grants_json(legacy_path, rig.person, rig.owner, now_secs) {
     Err(e) => { rig.held = true; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
     Ok(_) => ()
   }
@@ -129,12 +132,13 @@ fn reload_one_rig(
   for did in rig.runtime_devices.keys() {
     match rig.runtime_devices.get(did) { Some(d) => rebuilt.devices.set(did, d); None => () }
   }
-  match apply_rig_grants_json_for_rig(w, store, legacy_path, rebuilt, auth_keys, now_secs) {
+  match apply_rig_grants_json_for_rig(store, legacy_path, rebuilt, auth_keys, now_secs) {
     Ok(_) => ()
     Err(e) => { rig.held = true; rig.rev = rig.rev + 1L; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
   }
   for r in rows {
     if r.rig != rig.rig_id { continue }
+    if is_primary_rig && r.delivered != Some(true) { continue }
     let s_json = match r.signed {
       Some(v) => v
       None => { if verify_err.length() == 0 { verify_err = "stored granted rig_request missing signed grant: " + r.id }; continue }
@@ -535,7 +539,7 @@ fn handle_prepare_rig_tunnel(
               let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
               return
             }
-            Ok(_) => persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
+            Ok(_) => persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
           }
         }
         None => ()
@@ -729,7 +733,7 @@ fn handle_attach_rig_tunnel(
           let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
           return
         }
-        Ok(_) => persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
+        Ok(_) => persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
       }
     }
     None => ()
