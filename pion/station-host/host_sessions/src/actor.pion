@@ -315,7 +315,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             while true {
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
-                Some(Gone(token)) => { remoting.events.gone(token); let _ = remoting.batches.remove(token); continue }
+                Some(Gone(token)) => {
+                  remoting.events.gone(token)
+                  let _ = remoting.batches.remove(token)
+                  // (a folder a device followed, let go with its stream: drive_watches.pion)
+                  match connects { Some(c) => match c.watches { Some(x) => x.gone(token); None => () }; None => () }
+                  continue
+                }
                 Some(Ready(token)) => { remoting.batch_next(w, owner.names, token); continue }
                 // (what the plane keeps changed for a workspace's devices: its ways, mesh/ways.ts `tellWays`)
                 Some(Told(name, data, ws, key)) => {

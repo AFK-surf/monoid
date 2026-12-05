@@ -1,0 +1,4 @@
+test "GET /copies/history's limit as Number.parseInt reads it" {
+  debug_assert(js_parse_int("12") == Some(12) && js_parse_int(" 7x") == Some(7) && js_parse_int("-3") == Some(-3) && js_parse_int("+2") == Some(2), "its leading digits")
+  debug_assert(js_parse_int("x1") is None && js_parse_int("") is None && js_parse_int("-") is None, "none")
+}

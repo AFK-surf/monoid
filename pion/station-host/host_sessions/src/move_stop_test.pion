@@ -1,0 +1,25 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+
+fn idle_mover() -> MoveHandle {
+  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new()}
+}
+
+test "a turn stops only while one is under way, by whom first asked it; a turn after it is not stopped" {
+  let m = idle_mover()
+  debug_assert(!m.stop_turn("lin@example.com"), "nothing under way: nothing to stop (409)")
+  debug_assert(!m.stopping(), "and nothing kept stopping")
+  debug_assert(m.take(), "a turn taken")
+  debug_assert(!m.stopping(), "not stopping till asked")
+  debug_assert(m.stop_turn("lin@example.com"), "stopped")
+  debug_assert(m.stop_turn("sam@example.com"), "asked again: still stopping")
+  debug_assert(m.stopping(), "stopping")
+  debug_assert(base_codec::json_stringify(m.get("stopping")) == "{\"by\":\"lin@example.com\"}", "by whom first asked it")
+  // (its end, as `ended` makes it: no stop kept for the next turn)
+  let st = m.state.lock()
+  let _ = st.remove("stopping")
+  let _ = st.remove("busy")
+  m.state.unlock()
+  debug_assert(m.take() && !m.stopping(), "the next turn goes")
+}
