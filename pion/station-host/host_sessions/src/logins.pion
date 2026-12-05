@@ -345,6 +345,32 @@ fn Logins::record(self : Logins, view : station_devices::LoginView) -> Unit {
   self.save_history()
 }
 
+// P2-1 R5: Update both live manager state and persisted history `doneBy`/`relayed` if the login exited before `LoginRelayed` arrived.
+fn Logins::mark_relayed(self : Logins, id : String, by : Option[station_devices::LoginPerson]) -> Unit {
+  self.manager.mark_relayed(id, by)
+  let updated : Array[base_codec::Json] = []
+  let mut changed = false
+  for h in self.history {
+    if field(h,"id") == id {
+      let fs : Array[(String,base_codec::Json)] = []
+      match h { Obj(pairs) => { for kv in pairs { if kv.0 != "doneBy" && kv.0 != "relayed" { fs.push(kv) } } }; _ => () }
+      fs.push(("relayed",base_codec::json_bool(true)))
+      match by {
+        Some(p) => fs.push(("doneBy",base_codec::json_obj([("email",base_codec::json_str(p.email)),("name",base_codec::json_str(p.name))])))
+        None => ()
+      }
+      updated.push(base_codec::json_obj(fs))
+      changed = true
+    } else {
+      updated.push(h)
+    }
+  }
+  if changed {
+    self.history = updated
+    self.save_history()
+  }
+}
+
 fn Logins::set_history_again(self : Logins, from_id : String, next_id : String) -> Unit {
   let updated : Array[base_codec::Json] = []
   let mut changed = false

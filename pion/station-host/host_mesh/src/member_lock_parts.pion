@@ -301,14 +301,31 @@ fn DeviceKeysHolder::path_of(data : String) -> String {
   if data == "" { "" } else { data + "/mesh/device-keys.json" }
 }
 
-fn DeviceKeysHolder::ensure_loaded(self : DeviceKeysHolder, data : String) -> Unit {
-  if self.loaded_data == Some(data) { return }
-  self.loaded_data = Some(data)
+// P1 R5: Distinguish ENOENT (empty store valid) from read/parse error (never cache empty state or overwrite file).
+fn DeviceKeysHolder::ensure_loaded(self : DeviceKeysHolder, data : String) -> Result[Unit, String] {
+  if self.loaded_data == Some(data) { return Ok(()) }
   let path = DeviceKeysHolder::path_of(data)
-  if path == "" { return }
+  if path == "" {
+    self.loaded_data = Some(data)
+    return Ok(())
+  }
   match station_sys::read_file_strict(path) {
-    Ok(raw) => self.store.load_json_text(raw.to_string())
-    Err(_) => ()
+    Ok(raw) => {
+      let text = raw.to_string()
+      match base_codec::json_parse(text) {
+        Ok(Arr(_)) | Ok(Obj(_)) => {
+          self.store.load_json_text(text)
+          self.loaded_data = Some(data)
+          Ok(())
+        }
+        _ => Err("device keys store is corrupt; refusing to overwrite")
+      }
+    }
+    Err(station_sys::StrictReadErr::NotFound) => {
+      self.loaded_data = Some(data)
+      Ok(())
+    }
+    Err(_) => Err("cannot read device keys store; refusing to overwrite")
   }
 }
 
@@ -320,7 +337,7 @@ fn DeviceKeysHolder::write_snapshot(data : String, snap : station_vault::PreRegD
 }
 
 fn DeviceKeysHolder::clear_sub(self : DeviceKeysHolder, data : String, sub : String) -> Unit {
-  self.ensure_loaded(data)
+  if self.ensure_loaded(data).is_err() { return }
   let cand = self.store.clone()
   if cand.clear_sub(sub) == 0 { return }
   match DeviceKeysHolder::write_snapshot(data, cand) {
@@ -491,7 +508,10 @@ fn Plane::lock_device_keys_route(self : Plane, viewer : Viewer, method : String,
   let in_safe_mode = lk_active || mem_locked
   let has_personal = has_personal_chain_for(store, viewer.sub)
   let holder = self.members.device_keys
-  holder.ensure_loaded(store.data)
+  match holder.ensure_loaded(store.data) {
+    Ok(_) => ()
+    Err(e) => return lock_said(500, [("error", form::Json::Str(e))])
+  }
   if method == "GET" {
     if !in_safe_mode && has_personal {
       holder.clear_sub(store.data, viewer.sub)

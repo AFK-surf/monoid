@@ -228,4 +228,21 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   let row = match db.first("SELECT card FROM entries WHERE thread=1 AND n=1", []) { Ok(Some(r)) => r; _ => panic("missing card entry") }
   debug_assert(text_column(row, "card").contains("\"reask\":true"), "card persisted with reask:true")
   db.close()
+
+  // P2-3 R5: Truncated / unterminated chunked responses MUST return Err (never Ok).
+  debug_assert(decode_chunked_bytes("5\r\nabc".to_bytes(), 1024).is_err(), "truncated chunk body must Err")
+  debug_assert(decode_chunked_bytes("2\r\nok\r\n".to_bytes(), 1024).is_err(), "missing zero terminator must Err")
+  match decode_chunked_bytes("2\r\nok\r\n0\r\n\r\n".to_bytes(), 1024) {
+    Ok(b) => debug_assert(b.to_string() == "ok", "valid chunked body decodes cleanly")
+    Err(e) => panic("valid chunked failed: " + e)
+  }
+
+  // P2-1 R5: Logins::mark_relayed updates persisted history.json doneBy/relayed even after login exited.
+  let hdir = "/tmp/sf-logins-hist-r5-" + station_sys::random_hex(6).unwrap_or("h")
+  let _ = station_sys::mkdir_p(hdir)
+  let lg = open_logins(hdir)
+  lg.history.push(base_codec::json_obj([("id", base_codec::json_str("lg1")), ("state", base_codec::json_str("done"))]))
+  lg.mark_relayed("lg1", Some(station_devices::LoginPerson::{ email: "alice@example.com", name: "Alice" }))
+  let saved = match station_sys::read_file_strict(hdir + "/logins/history.json") { Ok(b) => b.to_string(); Err(_) => panic("missing history.json") }
+  debug_assert(saved.contains("\"relayed\":true") && saved.contains("\"alice@example.com\""), "mark_relayed must persist doneBy/relayed to history.json: " + saved)
 }

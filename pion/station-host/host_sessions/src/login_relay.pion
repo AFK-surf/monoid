@@ -361,28 +361,36 @@ struct RelayResponse {
   body : Bytes
 }
 
-fn decode_chunked_bytes(raw : Bytes, limit : Int) -> Bytes {
+// P2-3 R5: Reject truncated or malformed chunked transfer-encoding (never silently succeed on incomplete chunks).
+fn decode_chunked_bytes(raw : Bytes, limit : Int) -> Result[Bytes, String] {
   let s = raw.to_string()
   let out = StringBuilder()
   let mut pos = 0
   let n = s.length()
   while pos < n {
     let crlf = s.slice(pos, n).index_of("\r\n")
-    if crlf < 0 { break }
+    if crlf < 0 { return Err("truncated chunked response header") }
     let size_line = s.slice(pos, pos + crlf)
     let semi = size_line.index_of(";")
     let hex = (if semi >= 0 { size_line.slice(0, semi) } else { size_line }).trim()
-    let chunk_len = match parse_hex_int(hex) { Some(v) => v; None => break }
+    let chunk_len = match parse_hex_int(hex) { Some(v) if v >= 0 => v; _ => return Err("invalid chunked response size") }
     pos = pos + crlf + 2
-    if chunk_len == 0 { break }
-    let end = if pos + chunk_len <= n { pos + chunk_len } else { n }
-    let piece = s.slice(pos, end)
+    if chunk_len == 0 {
+      return Ok(out.to_string().to_bytes())
+    }
+    if pos + chunk_len + 2 > n {
+      return Err("truncated chunked response body")
+    }
+    if s.slice(pos + chunk_len, pos + chunk_len + 2) != "\r\n" {
+      return Err("malformed chunked response terminator")
+    }
+    let piece = s.slice(pos, pos + chunk_len)
     if out.to_string().length() + piece.length() <= limit {
       out.write_string(piece)
     }
-    pos = end + 2
+    pos = pos + chunk_len + 2
   }
-  out.to_string().to_bytes()
+  Err("truncated chunked response: missing terminating zero chunk")
 }
 
 fn parse_raw_http_response(raw : Bytes) -> Result[RelayResponse, String] {
@@ -427,7 +435,14 @@ fn parse_raw_http_response(raw : Bytes) -> Result[RelayResponse, String] {
     match hdr_map.get(k) { Some(v) => headers.push((k, v)); None => () }
   }
   let raw_body = if body_start < text.length() { text.slice(body_start, text.length()).to_bytes() } else { Bytes::new(0) }
-  let body = if is_chunked { decode_chunked_bytes(raw_body, CALLBACK_BODY_MOST) } else { raw_body }
+  let body = if is_chunked {
+    match decode_chunked_bytes(raw_body, CALLBACK_BODY_MOST) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+  } else {
+    raw_body
+  }
   Ok(RelayResponse::{ status: status, headers: headers, body: body })
 }
 
@@ -452,12 +467,20 @@ fn login_callback_send(
   if host_runtime::cancelled(stop) { return Err("cancelled") }
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cancel subscribe failed") }
+  // P2-2 R5: Single shared 30s deadline across dial, write, and all reads (matching station/src/logins/relay.ts:80).
+  let deadline = clock_now_ms(w) + 30000L
+  let rem_ms = fn() -> Int {
+    let left = deadline - clock_now_ms(w)
+    if left <= 0L { 0 } else if left > 30000L { 30000 } else { left.to_int() }
+  }
   let mut sock : Int64 = -1L
   let mut dial_host = ""
   let mut last_err = "cannot connect"
   for i in 0..<order.length() {
+    let budget = rem_ms()
+    if budget <= 0 { last_err = "timed out"; break }
     let addr = order[i]
-    match host_native::sock_dial(addr, port, wake, 30000) {
+    match host_native::sock_dial(addr, port, wake, budget) {
       Ok(h) => { sock = h; dial_host = addr; break }
       Err(e) => { last_err = e }
     }
@@ -481,7 +504,13 @@ fn login_callback_send(
   }
   req.write_string("connection: close\r\n\r\n")
   if body_bytes.length() > 0 { req.write_string(body) }
-  match host_native::sock_write(sock, req.to_string().to_bytes(), wake, 30000) {
+  let write_budget = rem_ms()
+  if write_budget <= 0 {
+    host_native::sock_close(sock)
+    host_runtime::unsubscribe(w, stop, wake)
+    return Err("timed out")
+  }
+  match host_native::sock_write(sock, req.to_string().to_bytes(), wake, write_budget) {
     Err(e) => {
       host_native::sock_close(sock)
       host_runtime::unsubscribe(w, stop, wake)
@@ -493,7 +522,9 @@ fn login_callback_send(
   let mut total = 0
   let mut read_err : Option[String] = None
   while total <= CALLBACK_BODY_MOST + 65536 {
-    match host_native::sock_read(sock, wake, 30000) {
+    let read_budget = rem_ms()
+    if read_budget <= 0 { read_err = Some("timed out"); break }
+    match host_native::sock_read(sock, wake, read_budget) {
       Ok(chunk) => {
         if chunk.length() == 0 { break }
         total = total + chunk.length()
