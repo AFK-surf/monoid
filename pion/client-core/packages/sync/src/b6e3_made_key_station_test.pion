@@ -1271,3 +1271,187 @@ test "b6e3 R8 P1-2: whole-station migrate_bare_station migrates legacy pending c
     "legacy pending chat.discard removed failed pending chat and message cleanly: " + pend_discard,
   )
 }
+
+test "b6e3 R9 P1-1: migrate_bare_station backfills live queued_messages from committed SQLite queue when startup outbox read failed" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r9-p1-1") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  core.set_online(false)
+  match core.local_outbox.send_message(rt, 77, "old-77", "me", "old queued message", 100L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.stop()
+
+  // Startup `outbox` read fails -> live `queued_messages` starts empty while `"st1:77"` sits on disk:
+  sim.fail_sql_contains = "SELECT station, thread, json FROM outbox"
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  sim.fail_sql_contains = ""
+  reopened.attach_station_transport(station_addr, st.transport())
+  b6e3_mk_must(
+    sim.outbox_rows.get(station_addr + ":77").unwrap_or("").contains("old-77") &&
+    reopened.local_outbox.outbox_entry(station_addr, 77, "old-77").is_some(),
+    "canonical disk row AND live queued_messages recovered by migration",
+  )
+  // Next `chat.send` (`new-78`) MUST append behind `old-77` without overwriting `old-77` on disk, and dispatch `old-77` first!
+  let sent = bp_call(reopened, 95, "chat.send", "{\"station\":\"" + station_addr + "\",\"thread\":77,\"text\":\"newer\",\"idem\":\"new-78\"}")
+  let row = sim.outbox_rows.get(station_addr + ":77").unwrap_or("")
+  b6e3_mk_must(
+    sent.contains("\"ok\"") &&
+    row.contains("old-77") &&
+    row.contains("new-78") &&
+    sim.outbox_rows.get("st1:77").is_none(),
+    "both recovered old-77 and new-78 preserved in canonical SQLite outbox: " + row,
+  )
+  let _ = rt.run_ready()
+  let path = "/threads/77/messages"
+  b6e3_mk_must(
+    st.count("POST", path) == 1 && st.body_of("POST", path).contains("old queued message"),
+    "recovered old-77 dispatched ahead of new-78",
+  )
+}
+
+test "b6e3 R9 P1-2: migrate_bare_station failure propagates storage error on chat.discard and chat.send and suppresses premature flush" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r9-p1-2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  core.set_online(false)
+  match core.local_outbox.send_message(rt, 77, "old-77", "me", "old queued message", 100L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.stop()
+
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  sim.fail_sql_contains = "DELETE FROM outbox"
+
+  // 1. Astra R8 #2: `chat.discard` MUST return `"storage"` error (never false `"ok"`) while migration rolls back!
+  let discard_err = bp_call(reopened, 96, "chat.discard", "{\"station\":\"st1\",\"thread\":77,\"id\":\"old-77\"}")
+  b6e3_mk_must(
+    discard_err.contains("\"error\"") &&
+    discard_err.contains("storage") &&
+    sim.outbox_rows.get("st1:77").is_some(),
+    "failed migration refused chat.discard with storage error: " + discard_err,
+  )
+
+  // 2. Sol P1-2: `chat.send` MUST also fail closed with `"storage"` error so a new canonical message NEVER overtakes `old-77`!
+  reopened.attach_station_transport(station_addr, st.transport())
+  reopened.set_online(true)
+  let send_err = bp_call(reopened, 97, "chat.send", "{\"station\":\"" + station_addr + "\",\"thread\":77,\"text\":\"must not overtake\",\"idem\":\"new-overtake\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    send_err.contains("\"error\"") &&
+    send_err.contains("storage") &&
+    st.count("POST", "/threads/77/messages") == 0 &&
+    sim.outbox_rows.get(station_addr + ":77").is_none(),
+    "failed migration blocked chat.send and suppressed flush so nothing overtook old-77: " + send_err,
+  )
+
+  // 3. Once disk recovers, `chat.discard` migrates & deletes `old-77` cleanly, and `set_online(true)` never sends the discarded message!
+  sim.fail_sql_contains = ""
+  let discard_ok = bp_call(reopened, 98, "chat.discard", "{\"station\":\"st1\",\"thread\":77,\"id\":\"old-77\"}")
+  reopened.set_online(true)
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    discard_ok.contains("\"ok\"") &&
+    sim.outbox_rows.get("st1:77").is_none() &&
+    sim.outbox_rows.get(station_addr + ":77").is_none() &&
+    st.count("POST", "/threads/77/messages") == 0,
+    "recovered discard removed old-77 durably without sending it: " + discard_ok,
+  )
+}
+
+test "b6e3 R9 P2-1 & P2-2: interleaved canonical+bare rows sort stably by createdAt FIFO, and unambiguous_legacy_bare_station ignores unbound stations" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r9-p2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // 1. Astra R8 #4 (`P2-2`): unbound bare station not in `membership` MUST return `None` (no `self.workspace` fallback)!
+  let unbound = "station-not-in-roster"
+  b6e3_mk_must(!core.membership.is_bare_station_exclusive_to(CH_WS, unbound), "station has no bound owner")
+  b6e3_mk_must(
+    core.unambiguous_legacy_bare_station(ch_st(unbound)).is_none(),
+    "unambiguous_legacy_bare_station rejects unbound station without borrowing workspace fallback",
+  )
+
+  // 2. Astra R8 #3 (`P2-1`): canonical `t=1` followed by bare `t=2` MUST send `message 1` first, then `message 2`!
+  core.set_online(false)
+  for i in 1..<3 {
+    let dest = if i == 1 { station_addr } else { "st1" }
+    match core.local_outbox.send_message(rt, 77, "idem-" + i.to_string(), "me", "message " + i.to_string(), i.to_int64(), station=Some(dest)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  core.stop()
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  b6e3_mk_must(
+    reopened.unambiguous_legacy_bare_station(ch_st(unbound)).is_none() &&
+    reopened.unambiguous_legacy_bare_station(station_addr) == Some("st1"),
+    "reopened core accepts bound roster station st1 while rejecting unbound station",
+  )
+  reopened.attach_station_transport(station_addr, st.transport())
+  reopened.set_online(true)
+  let _ = rt.run_ready()
+  let path = "/threads/77/messages"
+  b6e3_mk_must(
+    st.count("POST", path) == 1 && st.body_of("POST", path).contains("message 1"),
+    "older canonical message 1 dispatched before newer bare message 2: " + st.body_of("POST", path),
+  )
+  st.answer("POST", path, 200, "{\"n\":1,\"clientKey\":\"idem-1\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    st.count("POST", path) == 2 && st.body_of("POST", path).contains("message 2"),
+    "newer bare message 2 dispatched second after message 1 ACK: " + st.body_of("POST", path),
+  )
+}

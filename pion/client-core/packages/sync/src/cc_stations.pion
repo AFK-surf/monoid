@@ -91,7 +91,10 @@ pub fn ClientCore::attach_station_transport(
     None => None
   }
   self.local_outbox.register_station_transport(station, transport)
-  self.maybe_migrate_bare_station(station)
+  let migrated_ok = match self.maybe_migrate_bare_station(station) {
+    Ok(_) => true
+    Err(_) => false
+  }
   match streams {
     Some(x) => self.station_streams.set(station, x.with_build(self.build_said))
     None => self.station_streams.remove(station)
@@ -161,7 +164,7 @@ pub fn ClientCore::attach_station_transport(
   }
   // (how it is reached read while what shows it is shown)
   self.way_samplers_again()
-  if self.local_outbox.has_unreached_for_station(station) {
+  if migrated_ok && self.local_outbox.has_unreached_for_station(station) {
     self.local_outbox.flush_station_offline(self.rt, station)
   }
   self.retry_failed_chat_peeks_for_station(station)
@@ -716,7 +719,16 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
 pub fn ClientCore::set_online(self : ClientCore, online : Bool) -> Unit {
   self.local_outbox.set_online(online)
   if online {
-    self.maybe_migrate_bare_station(self.station)
-    self.local_outbox.flush_offline(self.rt)
+    let mut migrated_ok = true
+    let sts = self.station_event_keys()
+    for i in 0..<sts.length() {
+      match self.maybe_migrate_bare_station(sts[i]) {
+        Ok(_) => ()
+        Err(_) => migrated_ok = false
+      }
+    }
+    if migrated_ok {
+      self.local_outbox.flush_offline(self.rt)
+    }
   }
 }

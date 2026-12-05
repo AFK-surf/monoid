@@ -1047,10 +1047,71 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
 
 /// Atomically migrate all legacy unambiguous bare-station `outbox` and `pending` rows (`short` -> `canonical`)
 /// while preserving strict FIFO ordering (`short` older items placed BEFORE `canonical` items on the same thread).
-/// Fast-paths in O(0) with zero SQL statements when memory holds no `short` items and `!self.pending_load_failed`.
-pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, canonical : String) -> Unit {
-  if short.length() == 0 || canonical.length() == 0 || short == canonical || self.db.is_read_only() {
-    return
+fn outbox_item_created_at(item : base_codec::Json) -> Int64 {
+  match j_opt_int64(item, "createdAt") {
+    Some(ts) => ts
+    None => j_int64(item, "at")
+  }
+}
+
+fn LocalOutbox::outbox_message_of_json(
+  self : LocalOutbox,
+  station : String,
+  thread : Int,
+  item : base_codec::Json,
+) -> OutboxMessage {
+  let id_str = match j_opt_str(item, "id") {
+    Some(s) => s
+    None => {
+      let gen = "out-" + self.next_msg_seq.to_string()
+      self.next_msg_seq += 1
+      gen
+    }
+  }
+  let tail_n = parse_trailing_int(id_str)
+  if tail_n >= self.next_msg_seq {
+    self.next_msg_seq = tail_n + 1
+  }
+  let ck = match j_opt_str(item, "idem") {
+    Some(s) => if s.length() > 0 { s } else { j_str(item, "clientKey", fallback=id_str) }
+    None => j_str(item, "clientKey", fallback=id_str)
+  }
+  let author = j_str(item, "author", fallback="me")
+  let text = j_str(item, "text")
+  let created_at = outbox_item_created_at(item)
+  let state = j_str(item, "state", fallback="sending")
+  let seq_opt = match base_codec::json_get(item, "seq") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+  let final_failed = j_bool(item, "final")
+  let unreached = j_bool(item, "unreached")
+  let err_opt = j_opt_str(item, "error")
+  OutboxMessage::{
+    station: station,
+    id: id_str,
+    client_key: ck,
+    thread: thread,
+    author: author,
+    text: text,
+    created_at: created_at,
+    state: state,
+    seq: seq_opt,
+    final_failed: final_failed,
+    unreached: unreached,
+    error: err_opt,
+    raw_json: item,
+  }
+}
+
+/// Fast-paths in O(0) with zero SQL statements when memory holds no `short` items and startup loads succeeded.
+pub fn LocalOutbox::migrate_bare_station(
+  self : LocalOutbox,
+  short : String,
+  canonical : String,
+) -> sql::SqlResult[Unit] {
+  if short.length() == 0 || canonical.length() == 0 || short == canonical {
+    return sql::SqlResult::Ok(())
   }
   let mut has_short_msg = false
   for i in 0..<self.queued_messages.length() {
@@ -1066,11 +1127,18 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
       break
     }
   }
-  if !has_short_msg && !has_short_pend && !self.pending_load_failed {
-    return
+  if !has_short_msg &&
+  !has_short_pend &&
+  ((!self.outbox_load_failed && !self.pending_load_failed) || self.migrated_bare_stations.get(short).is_some()) {
+    return sql::SqlResult::Ok(())
   }
-  let migrated_threads : Array[Int] = []
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
+  }
+  let migrated_thread_queues : Array[(Int, Array[base_codec::Json])] = []
   let migrated_pending : Array[PendingChatOp] = []
+  let mut skipped_inflight = false
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let ob_rows = match b.all(store::sql_outbox_by_station(), params=[base_codec::json_str(short)]) {
@@ -1081,6 +1149,7 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
       let r = ob_rows[i]
       let th = sql::col_int(r, 1)
       if self.in_flight_threads.get(thread_flight_key(short, th)).is_some() {
+        skipped_inflight = true
         continue
       }
       let short_items : Array[base_codec::Json] = match base_codec::json_parse(sql::col_text(r, 2)) {
@@ -1094,13 +1163,26 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
       }
       let merged : Array[base_codec::Json] = []
       for j in 0..<short_items.length() {
-        merged.push(short_items[j])
+        let ck = j_str(short_items[j], "idem", fallback=j_str(short_items[j], "clientKey", fallback=j_str(short_items[j], "id")))
+        if ck.length() == 0 || !outbox_json_has_key(merged, ck) {
+          merged.push(short_items[j])
+        }
       }
       for j in 0..<canon_items.length() {
         let ck = j_str(canon_items[j], "idem", fallback=j_str(canon_items[j], "clientKey", fallback=j_str(canon_items[j], "id")))
         if ck.length() == 0 || !outbox_json_has_key(merged, ck) {
           merged.push(canon_items[j])
         }
+      }
+      for k in 1..<merged.length() {
+        let cur = merged[k]
+        let cur_at = outbox_item_created_at(cur)
+        let mut pos = k
+        while pos > 0 && outbox_item_created_at(merged[pos - 1]) > cur_at {
+          merged[pos] = merged[pos - 1]
+          pos -= 1
+        }
+        merged[pos] = cur
       }
       if merged.length() > 0 {
         let raw = base_codec::json_stringify(base_codec::json_arr(merged))
@@ -1113,7 +1195,7 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      migrated_threads.push(th)
+      migrated_thread_queues.push((th, merged))
     }
     let p_rows = match b.all(store::sql_pending_by_station(), params=[base_codec::json_str(short)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1123,6 +1205,7 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
       let pr = p_rows[i]
       let pkey = sql::col_text(pr, 0)
       if self.in_flight_pending.get(station_item_key(short, pkey)).is_some() {
+        skipped_inflight = true
         continue
       }
       match base_codec::json_parse(sql::col_text(pr, 2)) {
@@ -1143,54 +1226,56 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
     }
     sql::SqlResult::Ok(())
   }) {
-    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  for t_idx in 0..<migrated_threads.length() {
-    let th = migrated_threads[t_idx]
-    let short_th : Array[OutboxMessage] = []
-    let canon_th : Array[OutboxMessage] = []
-    for i in 0..<self.queued_messages.length() {
-      let m = self.queued_messages[i]
-      if m.station == short && m.thread == th {
-        m.station = canonical
-        short_th.push(m)
-      } else if m.station == canonical && m.thread == th {
-        canon_th.push(m)
-      }
-    }
-    if short_th.length() > 0 {
-      let reordered : Array[OutboxMessage] = []
-      let mut inserted = false
-      for i in 0..<self.queued_messages.length() {
-        let m = self.queued_messages[i]
-        if m.station == canonical && m.thread == th {
-          if !inserted {
-            inserted = true
-            for j in 0..<short_th.length() {
-              reordered.push(short_th[j])
-            }
-            for j in 0..<canon_th.length() {
-              let mut dup = false
-              for s in 0..<short_th.length() {
-                if short_th[s].client_key == canon_th[j].client_key {
-                  dup = true
-                  break
-                }
-              }
-              if !dup {
-                reordered.push(canon_th[j])
-              }
-            }
-          }
-        } else {
-          reordered.push(m)
+  if !skipped_inflight {
+    self.migrated_bare_stations.set(short, true)
+  }
+  for t_idx in 0..<migrated_thread_queues.length() {
+    let (th, merged_items) = migrated_thread_queues[t_idx]
+    let committed_q : Array[OutboxMessage] = []
+    for j in 0..<merged_items.length() {
+      let parsed = self.outbox_message_of_json(canonical, th, merged_items[j])
+      let mut found : Option[OutboxMessage] = None
+      for k in 0..<self.queued_messages.length() {
+        let ex = self.queued_messages[k]
+        if ex.thread == th && (ex.station == canonical || ex.station == short) && (ex.client_key == parsed.client_key || ex.id == parsed.id) {
+          found = Some(ex)
+          break
         }
       }
-      self.queued_messages.clear()
-      for i in 0..<reordered.length() {
-        self.queued_messages.push(reordered[i])
+      match found {
+        Some(ex) => {
+          ex.station = canonical
+          committed_q.push(ex)
+        }
+        None => committed_q.push(parsed)
       }
+    }
+    let next_all : Array[OutboxMessage] = []
+    let mut inserted = false
+    for i in 0..<self.queued_messages.length() {
+      let m = self.queued_messages[i]
+      if m.thread == th && (m.station == short || m.station == canonical) {
+        if !inserted {
+          inserted = true
+          for j in 0..<committed_q.length() {
+            next_all.push(committed_q[j])
+          }
+        }
+      } else {
+        next_all.push(m)
+      }
+    }
+    if !inserted {
+      for j in 0..<committed_q.length() {
+        next_all.push(committed_q[j])
+      }
+    }
+    self.queued_messages.clear()
+    for i in 0..<next_all.length() {
+      self.queued_messages.push(next_all[i])
     }
   }
   for i in 0..<migrated_pending.length() {
@@ -1203,6 +1288,7 @@ pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, can
       None => self.queued_pending.push(mop)
     }
   }
+  sql::SqlResult::Ok(())
 }
 
 /// The outbox entry `id` (its local id or client key) of `(station, thread)`.

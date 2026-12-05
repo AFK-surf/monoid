@@ -24,25 +24,30 @@ fn ClientCore::canonical_write_station(
     return Err(self.gate_err())
   }
   if raw_station == self.station {
-    self.maybe_migrate_bare_station(raw_station)
-    return Ok(raw_station)
+    match self.maybe_migrate_bare_station(raw_station) {
+      Ok(_) => return Ok(raw_station)
+      Err(e) => return Err(e)
+    }
   }
   let canon = self.membership.canonicalize(raw_station, fallback_ws=self.workspace)
   if canon.length() == 0 {
     return Err(self.gate_err())
   }
-  self.maybe_migrate_bare_station(canon)
-  Ok(canon)
+  match self.maybe_migrate_bare_station(canon) {
+    Ok(_) => Ok(canon)
+    Err(e) => Err(e)
+  }
 }
 
-/// Unambiguous legacy bare station key (`"st1"`) for an enrolled `"ws/st1"` address.
+/// Unambiguous legacy bare station key (`"st1"`) for an enrolled `"ws/st1"` address
+/// (strictly requires an existing bound owner in `membership`; never borrows `self.workspace` fallback).
 fn ClientCore::unambiguous_legacy_bare_station(self : ClientCore, station : String) -> Option[String] {
   match station.index_of("/") {
     idx if idx >= 0 => {
       let short = bare_station_id(station)
       if short.length() > 0 &&
       !self.membership.is_ambiguous_bare_station(short) &&
-      self.membership.canonicalize(short, fallback_ws=self.workspace) == station {
+      self.membership.canonicalize(short, fallback_ws="") == station {
         Some(short)
       } else {
         None
@@ -53,11 +58,18 @@ fn ClientCore::unambiguous_legacy_bare_station(self : ClientCore, station : Stri
 }
 
 /// Migrate any pre-upgrade unambiguous bare-station `outbox` and `pending` rows to canonical `station`
-/// atomically in FIFO order (zero SQL overhead on normal runs).
-fn ClientCore::maybe_migrate_bare_station(self : ClientCore, station : String) -> Unit {
+/// atomically in FIFO order (zero SQL overhead on normal runs; fails closed on SQLite storage error).
+fn ClientCore::maybe_migrate_bare_station(
+  self : ClientCore,
+  station : String,
+) -> Result[Unit, protocol::CoreError] {
   match self.unambiguous_legacy_bare_station(station) {
-    Some(short) => self.local_outbox.migrate_bare_station(short, station)
-    None => ()
+    Some(short) =>
+    match self.local_outbox.migrate_bare_station(short, station) {
+      sql::SqlResult::Ok(_) => Ok(())
+      sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "storage", message: e.message })
+    }
+    None => Ok(())
   }
 }
 
