@@ -657,7 +657,7 @@ fn keep_device_removable(
       last_dev = j
     }
   }
-  last_dev >= 0 && last_dev < bound_idx
+  last_dev < bound_idx
 }
 
 /// Single-source-of-truth check for `keep_to_person_remove_k`, shared between sign-time `body_of`
