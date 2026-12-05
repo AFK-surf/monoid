@@ -165,8 +165,8 @@ fn commit_pending_decision(
   }
 }
 
-/// P1-5: Withdraw all still-pending requests for an archived/deleted session inside one
-/// SQLite transaction, closing each approval card and returning the updated request JSONs.
+/// P1-1 & P1-5: Withdraw any still-pending requests, revoke any still-granted requests,
+/// and close approval cards for any already-withdrawn rows of an archived/deleted session.
 fn withdraw_pending_for_session(
   db : sql_db::Db,
   session : String,
@@ -175,35 +175,126 @@ fn withdraw_pending_for_session(
   let now_sec = now_ms / 1000L
   let res = db.tx(fn(t : sql_db::Db) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
     let rows = t.all(
-      "SELECT id, body FROM password_requests WHERE session = ?1 AND status = 'pending'",
+      "SELECT id, status, body FROM password_requests WHERE session = ?1 AND status IN ('pending', 'withdrawn')",
       [base_codec::json_str(session)],
     )?
     let out : Array[(String, base_codec::Json)] = []
     for row in rows {
       let id = row_text(row, "id")
+      let st = row_text(row, "status")
       let req = match base_codec::json_parse(row_text(row, "body")) {
         Ok(j) => j
         Err(_) => continue
       }
-      let updated = with_updated_fields(req, [
-        ("status", base_codec::json_str("withdrawn")),
-        ("decidedAt", base_codec::json_int64(now_sec)),
-      ])
-      let n = t.run(
-        "UPDATE password_requests SET status = 'withdrawn', body = ?2 WHERE id = ?1 AND status = 'pending'",
-        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(updated))],
-      )?
-      if n == 1 {
-        close_password_card_in_tx(t, updated, now_ms)?
-        out.push((id, updated))
+      if st == "pending" {
+        let updated = with_updated_fields(req, [
+          ("status", base_codec::json_str("withdrawn")),
+          ("decidedAt", base_codec::json_int64(now_sec)),
+        ])
+        let n = t.run(
+          "UPDATE password_requests SET status = 'withdrawn', body = ?2 WHERE id = ?1 AND status = 'pending'",
+          [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(updated))],
+        )?
+        if n == 1 {
+          close_password_card_in_tx(t, updated, now_ms)?
+          out.push((id, updated))
+        }
+      } else {
+        // Already marked `withdrawn` atomically by `archive_session`/`autoarchive_pass`: ensure card is closed and box dropped.
+        close_password_card_in_tx(t, req, now_ms)?
+        out.push((id, req))
       }
     }
+    let _ = t.run(
+      "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?2) WHERE session = ?1 AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+      [base_codec::json_str(session), sql_db::int64_to_json(now_sec)],
+    )?
     Ok(out)
   })
   match res {
     Ok(v) => Ok(v)
     Err(e) => Err(e.message)
   }
+}
+
+/// P1-2: Filter handover `boxes` and `held` grants against SQLite authoritative state so any
+/// request withdrawn or grant revoked/archived by the predecessor can NEVER be resurrected.
+fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_codec::Json {
+  if db_path == "" {
+    return j
+  }
+  let db = match sql_db::Db::attach(db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(_) => return base_codec::json_obj([("boxes", base_codec::json_arr([])), ("held", base_codec::json_arr([]))])
+  }
+  let has_pw = match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'", []) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => {
+      db.close()
+      return base_codec::json_obj([("boxes", base_codec::json_arr([])), ("held", base_codec::json_arr([]))])
+    }
+  }
+  let kept_boxes : Array[base_codec::Json] = []
+  match base_codec::json_get(j, "boxes") {
+    Some(Arr(pairs)) => {
+      for p in pairs {
+        match p {
+          Arr(xs) if xs.length() == 2 => match xs[0] {
+            Str(id) if id != "" => {
+              let ok = if !has_pw {
+                true
+              } else {
+                match db.first("SELECT status, session FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
+                  Ok(Some(row)) => {
+                    row_text(row, "status") == "pending" && match session_is_ended(db, row_text(row, "session")) {
+                      Ok(false) => true
+                      _ => false
+                    }
+                  }
+                  Ok(None) => true
+                  Err(_) => false
+                }
+              }
+              if ok { kept_boxes.push(p) }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let kept_held : Array[base_codec::Json] = []
+  match base_codec::json_get(j, "held") {
+    Some(Arr(items)) => {
+      for item in items {
+        let req_j = match base_codec::json_get(item, "request") { Some(v) => v; None => continue }
+        let id = jstr(req_j, "id")
+        let sess = jstr(req_j, "session")
+        if id == "" || sess == "" { continue }
+        let sess_ok = match session_is_ended(db, sess) {
+          Ok(false) => true
+          _ => false
+        }
+        if !sess_ok { continue }
+        let row_ok = if !has_pw {
+          true
+        } else {
+          match db.first("SELECT status, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
+            Ok(Some(row)) => row_text(row, "status") == "granted" && row_i64(row, "revoked_at").is_none()
+            Ok(None) => true
+            Err(_) => false
+          }
+        }
+        if row_ok { kept_held.push(item) }
+      }
+    }
+    _ => ()
+  }
+  db.close()
+  base_codec::json_obj([("boxes", base_codec::json_arr(kept_boxes)), ("held", base_codec::json_arr(kept_held))])
 }
 
 /// P1-3: Re-open a pending request's box by updating ONLY `$.box` while `status = 'pending'`,
@@ -479,10 +570,13 @@ fn person_for(db : sql_db::Db, session : String, person : String) -> Result[Stri
   Err(person + " has not written in this chat: name one of " + who + "; or leave person out for whoever started it.")
 }
 
-fn session_is_ended(db : sql_db::Db, session : String) -> Bool {
+/// P2-2: Distinguish `Ok(true)` (archived/deleted) from `Err` (SQLite error) so a transient
+/// read failure refuses only the current call instead of archiving and revoking the session.
+fn session_is_ended(db : sql_db::Db, session : String) -> Result[Bool, String] {
   match db.first("SELECT 1 FROM sessions WHERE key = ?1 AND archived_at IS NULL", [base_codec::json_str(session)]) {
-    Ok(Some(_)) => false
-    _ => true
+    Ok(Some(_)) => Ok(false)
+    Ok(None) => Ok(true)
+    Err(e) => Err(e.message)
   }
 }
 

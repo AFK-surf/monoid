@@ -571,9 +571,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
                 DeleteSession(key) => {
                   cancel_waiting(owner,key)
-                  match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () }
                   match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
-                    (gone,Ok(outcome)) => { tell_removed(copies,db,key,gone); reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))]))) }
+                    (gone,Ok(outcome)) => {
+                      match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () }
+                      tell_removed(copies,db,key,gone)
+                      reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
+                    }
                     (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
                   }
                 }

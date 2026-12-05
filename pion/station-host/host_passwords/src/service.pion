@@ -151,10 +151,18 @@ pub fn PasswordsService::ask_with(
     Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
     Ok(_) => ()
   }
-  if session_is_ended(db, session) {
-    db.close()
-    self.decision_mu.unlock()
-    return Err("chat is archived or deleted")
+  match session_is_ended(db, session) {
+    Ok(true) => {
+      db.close()
+      self.decision_mu.unlock()
+      return Err("chat is archived or deleted")
+    }
+    Err(e) => {
+      db.close()
+      self.decision_mu.unlock()
+      return Err("failed to verify session state: " + e)
+    }
+    Ok(false) => ()
   }
   let ws = match db.first("SELECT ws FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => {
@@ -387,10 +395,18 @@ pub fn PasswordsService::grant_with_lock(
     return Some("only the requested person can approve this password request")
   }
   let session = jstr(req, "session")
-  if session_is_ended(db, session) {
-    db.close()
-    self.decision_mu.unlock()
-    return Some("chat is archived or deleted")
+  match session_is_ended(db, session) {
+    Ok(true) => {
+      db.close()
+      self.decision_mu.unlock()
+      return Some("chat is archived or deleted")
+    }
+    Err(e) => {
+      db.close()
+      self.decision_mu.unlock()
+      return Some("failed to verify session state: " + e)
+    }
+    Ok(false) => ()
   }
   let now_sec = now_ms / 1000L
   let at = ji64_opt(req, "at").unwrap_or(0L)
@@ -579,40 +595,6 @@ pub fn PasswordsService::cancel(
   ])))
 }
 
-fn PasswordsService::record_use_err(
-  self : PasswordsService,
-  id : String,
-  command : String,
-  host : String,
-  now_ms : Int64,
-) -> Result[Unit, String] {
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
-    Ok(d) => d
-    Err(e) => return Err("audit db attach failed for " + id + ": " + e.message)
-  }
-  let res = append_use_entry_in_db(db, id, command, host, now_ms)
-  db.close()
-  match res {
-    Ok(Some(u)) => { self.emit(u); Ok(()) }
-    Ok(None) => Ok(())
-    Err(e) => Err("audit write failed for " + id + ": " + e)
-  }
-}
-
-fn PasswordsService::record_use(
-  self : PasswordsService,
-  w : World,
-  id : String,
-  command : String,
-  host : String,
-  now_ms : Int64,
-) -> Unit {
-  match self.record_use_err(id, command, host, now_ms) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "passwords: " + e)
-  }
-}
-
 /// Run a shell command with an active password grant via `host_vault::execute_password_grant`.
 /// Uses the grant's unified `lease` (`P1-4`) and real-time `use_ch` audit consumer (`P2-2`).
 pub fn PasswordsService::run(
@@ -636,15 +618,19 @@ pub fn PasswordsService::run(
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let ended = session_is_ended(db, session)
+  let ended_res = session_is_ended(db, session)
   let req_env = match load_request_row(db, grant_id) {
     Some(r) => jstr(r, "env")
     None => ""
   }
   db.close()
-  if ended {
-    self.archive(session, now_ms=clock_now_ms(w))
-    return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
+  match ended_res {
+    Ok(true) => {
+      self.archive(session, now_ms=clock_now_ms(w))
+      return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
+    }
+    Err(e) => return Err("failed to verify session state: " + e)
+    Ok(false) => ()
   }
   let now_sec = clock_now_ms(w) / 1000L
   let held = match self.keeper.spend(session, grant_id, now_sec) {
@@ -778,7 +764,9 @@ pub fn PasswordsService::freeze_for_handover(self : PasswordsService, now_sec : 
   out
 }
 
-/// Restore pending boxes and active grants from launcher memory handover (`P1-5`).
+/// Restore pending boxes and active grants from launcher memory handover (`P1-2` & `P1-5`),
+/// filtering out any request withdrawn or grant revoked/archived in SQLite.
 pub fn PasswordsService::carry_json(self : PasswordsService, j : base_codec::Json, now_sec : Int64) -> Unit {
-  self.keeper.carry_json(j, now_sec)
+  let filtered = filter_carried_against_db(self.db_path, j)
+  self.keeper.carry_json(filtered, now_sec)
 }

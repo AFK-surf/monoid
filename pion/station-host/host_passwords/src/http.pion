@@ -3,8 +3,43 @@
 
 import "base_codec"
 import "host_native"
+import "sql_db"
 import "station_cloud"
 import "station_ops"
+
+fn PasswordsService::record_use_err(
+  self : PasswordsService,
+  id : String,
+  command : String,
+  host : String,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(e) => return Err("audit db attach failed for " + id + ": " + e.message)
+  }
+  let res = append_use_entry_in_db(db, id, command, host, now_ms)
+  db.close()
+  match res {
+    Ok(Some(u)) => { self.emit(u); Ok(()) }
+    Ok(None) => Ok(())
+    Err(e) => Err("audit write failed for " + id + ": " + e)
+  }
+}
+
+fn PasswordsService::record_use(
+  self : PasswordsService,
+  w : World,
+  id : String,
+  command : String,
+  host : String,
+  now_ms : Int64,
+) -> Unit {
+  match self.record_use_err(id, command, host, now_ms) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "passwords: " + e)
+  }
+}
 
 fn config_lang(w : World, data : String) -> station_ops::Lang {
   let raw = match fs_read(w, data + "/config.json") {
