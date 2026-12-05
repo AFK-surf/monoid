@@ -115,9 +115,21 @@ fn ClientCore::moved_plan_works(self : ClientCore, ws : String, meant : Array[Mo
     Some(r) => r
     None => return false
   }
-  // (one with no log of their own yet, whose act would begin it here: not worked out here, nothing offered)
-  let (own, key) = match (self.personal_root(), self.personal_key()) {
-    (Some(o), Some(k)) => if self.personal_standing() == "member" { (o, k) } else { return false }
+  let (own, key, own_chain, bind_key) = match (self.personal_root(), self.personal_key()) {
+    (Some(o), Some(k)) => if self.personal_standing() == "member" {
+      let bind = match self.moved_bind_needed(ws, sub) {
+        Some((_, signer, _)) => Some(signer)
+        None => None
+      }
+      (o, k, self.personal_pinned(), bind)
+    } else { return false }
+    (None, _) if self.personal_begins_here(ws) => match self.moved_bindable(ws, sub) {
+      Some((_, signer)) => match plan_person_genesis(sub, self.device_id, self.pair_now_secs()) {
+        Some((g, k, entry)) => (g, k, [entry], Some(signer))
+        None => return false
+      }
+      None => return false
+    }
     _ => return false
   }
   let logs = match self.moved_logs_of(ws, false) {
@@ -129,25 +141,19 @@ fn ClientCore::moved_plan_works(self : ClientCore, ws : String, meant : Array[Mo
     Err(_) => return false
   }
   let chains : Array[(String, Array[form::Json])] = []
-  let mut put = false
-  for i in 0..<logs.length() {
-    if logs[i].0 == own {
-      chains.push((own, self.personal_pinned()))
-      put = true
-    } else {
-      chains.push(logs[i])
+  for log in logs {
+    if log.0 != own {
+      chains.push(log)
     }
   }
-  if !put {
-    chains.push((own, self.personal_pinned()))
-  }
+  chains.push((own, own_chain))
   let says : Array[MovedSaid] = []
-  match self.moved_bind_needed(ws, sub) {
-    Some((_, bind_key, _)) => says.push(MovedSaid::Bind(bind_key, pair_zeros(128)))
+  match bind_key {
+    Some(signer) => says.push(MovedSaid::Bind(signer, pair_zeros(128)))
     None => ()
   }
-  for i in 0..<meant.length() {
-    says.push(meant[i])
+  for say in meant {
+    says.push(say)
   }
   let root_out = self.root_out_served(ws, force.state.stations.keys())
   let now = (self.rt.now() / 1000L).to_double()
@@ -616,7 +622,7 @@ fn ClientCore::pair_admit_step(self : ClientCore, s : PairAdmits, i : Int) -> Un
 /// its lock read again where its state is `waiting` or `off` or this device is not in force there, or a newcomer is
 /// asked for and this device may admit; the person's own lock read again where this device is not on it yet. All asked
 /// now; whether anything was (the new device told to dial again).
-fn ClientCore::pair_moved_refresh(self : ClientCore, hello : base_codec::Json, peer : String, me : String) -> Bool {
+fn ClientCore::pair_moved_refresh(self : ClientCore, hello : base_codec::Json, peer : String, me : String, personal_read : Bool) -> Bool {
   if self.device_sign_key.is_none() || self.device_kind != "app" {
     return false
   }
@@ -679,7 +685,7 @@ fn ClientCore::pair_moved_refresh(self : ClientCore, hello : base_codec::Json, p
     asked = true
     self.pair_read_lock_k(account, lock_ws[i], fn() -> Unit { () })
   }
-  if personal {
+  if personal && !personal_read {
     asked = true
     self.personal_refresh_k(self.personal_fence(), None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit { () })
   }

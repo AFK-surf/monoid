@@ -16,9 +16,8 @@
 // `cc_lock_pair_trusted.pion`, the new device's `cc_lock_pair_new.pion`.
 //
 // A person's own lock (`personal` in a hello, `adb.personalJoin`) rides the same exchange (`cc_personal_pair.pion`,
-// `cc_personal_join.pion`). Not here yet, refused rather than answered weaker: a moved workspace (its people's own logs
-// let a device in), a workspace binding its person's own lock as a place, and someone's first device where the chain
-// moved (`fallbackWorkspaces`, `admitCheck`).
+// `cc_personal_join.pion`). Moved workspaces use their people's logs. Checked first-device admission starts with a
+// minimal `fallbackWorkspaces` hello and takes its credentials and personal log only after PAKE (`admitCheck`).
 
 import "base_codec"
 import "crypto"
@@ -75,6 +74,7 @@ let PAIR_CRED_TYPE : String = "stillfail-member+jwt"
 /// the process (`PairDuplex::linked`).
 pub struct PairDuplex {
   send_fn : (base_codec::Json) -> Unit
+  checked_send_fn : Option[(base_codec::Json, () -> Bool) -> Unit]
   listen_fn : ((Option[base_codec::Json]) -> Unit) -> Unit
   close_fn : () -> Unit
 }
@@ -83,13 +83,22 @@ pub fn PairDuplex::new(
   send : (base_codec::Json) -> Unit,
   listen : ((Option[base_codec::Json]) -> Unit) -> Unit,
   close : () -> Unit,
+  checked_send : Option[(base_codec::Json, () -> Bool) -> Unit] = None,
 ) -> PairDuplex {
-  PairDuplex::{ send_fn: send, listen_fn: listen, close_fn: close }
+  PairDuplex::{ send_fn: send, checked_send_fn: checked_send, listen_fn: listen, close_fn: close }
 }
 
 fn PairDuplex::send(self : PairDuplex, m : base_codec::Json) -> Unit {
   let f = self.send_fn
   f(m)
+}
+
+/// A queued transport checks permission again in its write task.
+fn PairDuplex::send_checked(self : PairDuplex, m : base_codec::Json, may : () -> Bool) -> Unit {
+  match self.checked_send_fn {
+    Some(send) => send(m, may)
+    None => if may() { self.send(m) } else { self.close() }
+  }
 }
 
 fn PairDuplex::listen(self : PairDuplex, on : (Option[base_codec::Json]) -> Unit) -> Unit {
@@ -760,6 +769,23 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     Some(base_codec::Json::Obj(fs)) => fs
     _ => return v
   }
+  if self.lock_outside_own(ws) && !self.lock_station_waiting(ws) {
+    let fields = me.copy()
+    base_codec::json_obj_set(fields, "ownLock", base_codec::json_bool(true))
+    base_codec::json_obj_set(fields, "confirmed", base_codec::json_bool(false))
+    base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
+    match self.personal_pair_state() {
+      Some(p) => {
+        base_codec::json_obj_set(fields, "pair", p)
+        if proto_str(p, "state") == Some("none") {
+          base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
+          base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
+        }
+      }
+      None => ()
+    }
+    return with_field(v, "me", Some(base_codec::json_obj(fields)))
+  }
   let waits = match base_codec::json_get(base_codec::json_obj(me), "waiting") {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
@@ -844,16 +870,9 @@ fn ClientCore::pair_look_again(
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
 fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  match self.held_lock_state(requested) {
-    Some(st) => if st.moved.is_some() {
-      k(Err(lock_moved_err()))
-      return
-    }
-    None => ()
-  }
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(base, k)
+    self.pair_begin_as_k(requested, base, k)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
@@ -881,7 +900,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
     match r {
-      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(id, k) } else { k(Err(no_key)) }
+      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k) } else { k(Err(no_key)) }
       Err(_) => k(Err(no_key))
     }
   })

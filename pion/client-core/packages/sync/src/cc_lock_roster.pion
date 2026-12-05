@@ -4,8 +4,7 @@
 // a member taken out (`member.remove`), a member's role (`member`), a station taken out (`station.remove`) signed and
 // committed (the cloud's CAS first, then the stations, `lock_append_k`) before the cloud is asked to change the roster;
 // people added signed in as the cloud's answer names them; an enrollment's commands given the lock's head to pin.
-// Only where this device signs that lock for an owner or an admin of it, the chain held, read whole and not moved
-// (`managed`); anything else fails closed (`lock_moved`, `lock_not_signer`), the cloud not asked.
+// An owner or admin signs on the checked workspace chain, or on their personal lock after handover.
 
 import "base_codec"
 import "effect"
@@ -97,7 +96,29 @@ fn ClientCore::roster_managed(self : ClientCore, sub : String, ws : String) -> R
     None => return Err(not_signer)
   }
   if st.moved.is_some() {
-    return Err(lock_moved_err())
+    let (force, _) = match self.moved_force(ws) {
+      Some(found) => found
+      None => return Err(lock_moved_err())
+    }
+    if force.on == "off" {
+      if self.lock_reopened(ws) {
+        return Err(self.moved_not_trusted_err())
+      }
+      return Ok((st, self.membership.role_of(ws).unwrap_or("")))
+    }
+    let role = match force.state.members.get(sub) { Some(m) => m.role; None => "" }
+    let begins = self.personal_begins_here(ws)
+    if force.on != "on" || (role != "owner" && role != "admin") || !(begins || self.moved_says_here()) {
+      return Err(lock_moved_err())
+    }
+    let bound = force.state.persons.get(sub).is_some() && force.state.persons.get(sub) == self.personal_root()
+    if !bound && !begins && self.moved_bind_needed(ws, sub).is_none() {
+      return Err(not_signer)
+    }
+    match moved_device_for(force.state, sub, self.device_id) {
+      Some(d) if d.sub == sub && d.kind == "app" && d.sign_key.is_some() => return Ok((force.state, role))
+      _ => return Err(not_signer)
+    }
   }
   match self.signer_role_in(st, sub) {
     Some(r) => if r == "owner" || r == "admin" { Ok((st, r)) } else { Err(not_signer) }
@@ -273,7 +294,10 @@ fn ClientCore::call_cloud_op_moved(
     None => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
   }
   let fence = self.lock_fence(ws, sub)
-  let stands = fn() -> Bool { self.moved_read_stands(mf) }
+  let off = self.lock_off_statement(ws)
+  let stands = fn() -> Bool {
+    self.moved_read_stands(mf) && !self.lock_reopened(ws) && (off.is_none() || self.lock_off_statement(ws) == off)
+  }
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if self.account_epoch != mf.epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
@@ -725,11 +749,12 @@ fn ClientCore::enrolled_station_head(self : ClientCore, ws : String, st : lock::
 /// A station's enrollment in a locked workspace (`enrolled`): its commands name the lock's head, which it pins
 /// (`--lock`): the head held here, of a lock on or moved; where none is held on, as the workspace's view says it where
 /// it says it is locked; a head that is no 64-hex hash never. For a rig (`rig=true`) in a moved workspace currently
-/// turned off (`moved_force.on == "off"`), `--lock` is omitted so the rig does not deadlock in `waiting` (FB-118).
+/// turned off with no station refusal indicating it reopened, `--lock` is omitted so the rig does not deadlock in
+/// `waiting` (FB-118). A reopened workspace still needs the rig to pin the moved chain.
 fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_codec::Json, rig : Bool = false) -> base_codec::Json {
   if rig {
     match self.moved_force(ws) {
-      Some((eff, _)) => if eff.on == "off" { return made }
+      Some((eff, _)) => if eff.on == "off" && !self.lock_reopened(ws) { return made }
       None => ()
     }
   }
