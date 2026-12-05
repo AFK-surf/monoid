@@ -8,9 +8,10 @@ struct ScreenInput {
   mut wheel_x : Double
   mut wheel_y : Double
   held : Map[String,Int]
+  held_order : Array[String]
 }
 
-fn ScreenInput::new() -> ScreenInput { ScreenInput::{buttons:0,x:0.0,y:0.0,wheel_x:0.0,wheel_y:0.0,held:Map::new()} }
+fn ScreenInput::new() -> ScreenInput { ScreenInput::{buttons:0,x:0.0,y:0.0,wheel_x:0.0,wheel_y:0.0,held:Map::new(),held_order:[]} }
 
 fn member_num(v : base_codec::Json, key : String) -> Option[Double] {
   match base_codec::json_get(v,key) {
@@ -50,16 +51,25 @@ fn ScreenInput::held_flags(self : ScreenInput) -> Int {
   flags
 }
 
+fn mac_key_extra_flags(keycode : Int) -> Int {
+  // Align with `station/src/screens/mac-input.ts`: ARROWS (numericPad | fn) and FN_KEYS (fn).
+  match keycode {
+    123 | 124 | 125 | 126 => 2097152 | 8388608
+    96 | 97 | 98 | 99 | 100 | 101 | 103 | 109 | 111 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 => 8388608
+    _ => 0
+  }
+}
+
 fn screen_mouse(pipe : ScreenCapture, x : Double, y : Double, kind : String, buttons : Int, bit : Int, flags : Int, extras : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
   let button = if bit == 2 { 2 } else if bit == 4 { 1 } else { 0 }
-  let mouse = [input_word("op","mouse"),input_word("type",kind),input_num("x",x),input_num("y",y),input_int("button",button)]
+  let mac = [input_word("op","mouse"),input_word("type",kind),input_num("x",x),input_num("y",y),input_int("button",button)]
+  let linux = [input_word("op","mouse"),input_word("type",kind),input_num("x",x),input_num("y",y),input_int("button",button)]
   let portal = [input_word("t","pointer"),input_word("kind",kind),input_num("x",x),input_num("y",y),input_int("buttons",buttons),input_int("button",button)]
-  for item in extras { mouse.push(item); portal.push(item) }
-  let linux = base_codec::json_obj(mouse)
-  mouse.push(input_int("buttons",buttons))
-  mouse.push(input_int("clicks",if kind == "move" { 0 } else { 1 }))
-  mouse.push(input_int("flags",flags))
-  pipe.send(base_codec::json_obj(mouse),linux,base_codec::json_obj(portal))
+  for item in extras { mac.push(item); linux.push(item); portal.push(item) }
+  mac.push(input_int("buttons",buttons))
+  mac.push(input_int("clicks",if kind == "move" { 0 } else { 1 }))
+  mac.push(input_int("flags",flags))
+  pipe.send(base_codec::json_obj(mac),base_codec::json_obj(linux),base_codec::json_obj(portal))
 }
 
 fn member_key(pipe : ScreenCapture, code : String, key : String, down : Bool, mods : Int, mac_flags : Int) -> Result[Unit,String] {
@@ -70,6 +80,15 @@ fn member_key(pipe : ScreenCapture, code : String, key : String, down : Bool, mo
     base_codec::json_obj([input_word("op","key"),input_int("evdev",linux),pressed]),
     base_codec::json_obj([input_word("t","key"),input_word("kind",if down { "down" } else { "up" }),input_word("key",key),input_word("code",code),input_int("mods",mods)]),
   )
+}
+
+fn ScreenInput::remove_held_order(self : ScreenInput, code : String) -> Unit {
+  let kept : Array[String] = []
+  for c in self.held_order {
+    if c != code { kept.push(c) }
+  }
+  self.held_order.clear()
+  for c in kept { self.held_order.push(c) }
 }
 
 fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String) -> Result[Unit,String] {
@@ -123,8 +142,18 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String) 
       if code.length() > 64 || text.length() > 64 || (kind != "up" && kind != "down") { return Ok(()) }
       let mods = station_common::json_int_field(doc,"mods").unwrap_or(0)&15
       let down = kind == "down"
-      if down && desktop_keycodes(code).is_some() { self.held.set(code,mods) } else { let _ = self.held.remove(code) }
-      let mac_flags = if modifier_flag(code) != 0 { self.held_flags() } else { port_input_flags(mods) | self.held_flags() }
+      let is_mod = modifier_flag(code) != 0
+      if is_mod {
+        if down && desktop_keycodes(code).is_some() {
+          if !self.held.contains(code) { self.held_order.push(code) }
+          self.held.set(code,mods)
+        } else {
+          let _ = self.held.remove(code)
+          self.remove_held_order(code)
+        }
+      }
+      let extra = match desktop_keycodes(code) { Some((mac_code,_)) => mac_key_extra_flags(mac_code); None => 0 }
+      let mac_flags = if is_mod { self.held_flags() } else { port_input_flags(mods) | self.held_flags() | extra }
       member_key(pipe,code,text,down,mods,mac_flags)
     }
     "text" => {
@@ -145,10 +174,12 @@ fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
       let _ = screen_mouse(pipe,self.x,self.y,"up",self.buttons,bit,self.held_flags(),[])
     }
   }
-  let codes = self.held.keys()
+  let codes : Array[String] = []
+  for code in self.held_order { codes.push(code) }
   for code in codes {
     let _ = self.held.remove(code)
     let _ = member_key(pipe,code,code,false,0,self.held_flags())
   }
   self.held.clear()
+  self.held_order.clear()
 }

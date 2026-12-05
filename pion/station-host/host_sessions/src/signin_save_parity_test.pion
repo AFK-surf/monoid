@@ -176,21 +176,22 @@ test "parity(signin-save-index): bounded resumable session batches, cursor resum
     }
   }
   debug_assert(has_covering, "SIGNIN_SAVE uses COVERING INDEX signin_save_by_request")
-  // Resumed batch seeks past same-status rows using rowid > state_row.
+  // Resumed batch must use production SIGNIN_SAVE_RESUME_SAME_STATUS_SQL with exact `(session=? AND status=? AND rowid>?)` seek.
   let seek_plan = match db.all(
-    "EXPLAIN QUERY PLAN SELECT status, CAST(rowid AS TEXT) AS row FROM signin_asks INDEXED BY signin_asks_by_session WHERE session = ?1 AND status = ?2 AND rowid > CAST(?3 AS INTEGER) ORDER BY status, signin_asks.rowid LIMIT ?4",
-    [base_codec::json_str("target"), base_codec::json_str("done"), base_codec::json_str("1"), base_codec::json_int(2)],
+    "EXPLAIN QUERY PLAN " + builders_core::SIGNIN_SAVE_RESUME_SAME_STATUS_SQL,
+    [base_codec::json_str("target"), base_codec::json_int(2), base_codec::json_str("done"), base_codec::json_str("1")],
   ) {
     Ok(rs) => rs
     Err(e) => panic("seek explain failed: " + e.message)
   }
-  let mut uses_by_session = false
+  let mut uses_rowid_seek = false
   for r in seek_plan {
-    if text_column(r, "detail").contains("INDEX signin_asks_by_session") {
-      uses_by_session = true
+    let detail = text_column(r, "detail")
+    if detail.contains("INDEX signin_asks_by_session (session=? AND status=? AND rowid>?)") {
+      uses_rowid_seek = true
     }
   }
-  debug_assert(uses_by_session, "resumed same-status seek uses signin_asks_by_session")
+  debug_assert(uses_rowid_seek, "production SIGNIN_SAVE_RESUME_SAME_STATUS_SQL must seek on (session=? AND status=? AND rowid>?)")
   // Recursive triggers OFF and ON stay synchronized across UPDATE / INSERT OR IGNORE / INSERT OR REPLACE / UPDATE OR REPLACE / DELETE.
   for rec in [false, true] {
     let db2 = match sql_db::Db::create(":memory:") {

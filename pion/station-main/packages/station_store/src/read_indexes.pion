@@ -31,23 +31,6 @@ pub fn install_card_post_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError
   install_once(db, "card_post_meta", CARD_POST_DDL)
 }
 
-/// legacy-decision-time.ts `installLegacyDecisionTime` fast-path: creates the covering index
-/// `decision_checks_lately(created_at, session)` in O(1) only when absent and `decision_checks` has
-/// fewer than 64 rows, never creating the redundant `decision_checks_at` index and never dropping an
-/// existing `decision_checks_at` index that old prepared statements may reference.
-pub fn install_decision_time_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if db.has_schema("index", "decision_checks_lately")? { return Ok(()) }
-  if db.first("SELECT 1 FROM decision_checks LIMIT 1 OFFSET 63", [])?.is_some() { return Ok(()) }
-  db.tx_err(
-    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      if t.has_schema("index", "decision_checks_lately")? { return Ok(()) }
-      if t.first("SELECT 1 FROM decision_checks LIMIT 1 OFFSET 63", [])?.is_some() { return Ok(()) }
-      t.exec("CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, session)")
-    },
-    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
-  )
-}
-
 /// cc-thread-index.ts `installCcIndex`.
 pub fn install_cc_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   install_once(db, "cc_index_meta", CC_DDL)
