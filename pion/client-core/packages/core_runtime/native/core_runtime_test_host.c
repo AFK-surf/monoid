@@ -257,6 +257,9 @@ int32_t pion_core_secure_open(const char *dir, int64_t dir_len) {
 
 void pion_core_secure_close(void) {}
 
+// The RuntimeSession tests use a stood-in Shell with no native handle.
+void bsh_stop(void) {}
+
 void pion_core_secure_get(int64_t id, const char *key, int64_t key_len, int32_t user, const char *reason, int64_t reason_len) {
     (void)user;
     (void)reason;
