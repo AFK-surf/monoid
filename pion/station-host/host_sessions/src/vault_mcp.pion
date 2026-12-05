@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_devices"
 import "host_http"
 import "host_mesh"
 import "host_shim"
@@ -198,7 +199,7 @@ fn VaultRuns::forget(self : VaultRuns, id : String) -> Unit {
 
 // A `vault.` request of another station of the workspace, on the sessions actor: answered at once (a command to
 // run here taken by the grants' pool, `work` the directory its session's tasks share here).
-fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String, ws : String, request : base_codec::Json, work : (String) -> String) -> Result[base_codec::Json,String] {
+fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String, ws : String, request : base_codec::Json, work : (String) -> String, devices : Option[host_devices::DevicesService]) -> Result[base_codec::Json,String] {
   let method = field(request,"method")
   let id = field(request,"id")
   let ok = base_codec::json_obj([("ok",base_codec::json_bool(true))])
@@ -210,9 +211,13 @@ fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String,
         Some(a) => Ok(base_codec::json_obj([("until",match self.door.used(w,a.remote) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() })]))
       }
     }
-    _ => receive_incoming_vault(w,self.sent,peer,ws,request,work,fn(job : IncomingGrant) -> Bool {
-      pool.submit(Grant(Incoming(job)))
-    },rig=rig_workspace_role(self.door.data,ws) is WorkspaceRole::Rig(_))
+    _ => {
+      let rig = rig_workspace_role(self.door.data,ws) is WorkspaceRole::Rig(_)
+      let authorize = if rig { rig_vault_authorization(self.door.data,devices,ws,peer) } else { fn(_ : base_codec::Json) -> Bool { true } }
+      receive_incoming_vault(w,self.sent,peer,ws,request,work,fn(job : IncomingGrant) -> Bool {
+        pool.submit(Grant(Incoming(job)))
+      },rig=rig,authorize=authorize)
+    }
   }
 }
 

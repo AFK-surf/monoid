@@ -1294,124 +1294,130 @@ fn RemoteCtx::task_existing_k(
     ongoing_k(fn(oex) {
       bind_k(oex, k, fn(state) {
         let part = match (self.dirsync.plan_part)(request) { Ok(p) => p; Err(e) => { k(effect::Exit::Failed(e)); return } }
-        let line = self.js_text(part) + "\n"
-        let staged = fn(pex : effect::Exit[base_codec::Json]) -> Unit {
-          bind_k(pex, k, fn(_) {
-            match sessions_core::field_of(request, "final") {
-              base_codec::Json::Bool(true) => ()
-              _ => { k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("planned", sessions_core::jbool(true))]))); return }
-            }
-            refuse_busy_k(fn(bex) {
-              bind_k(bex, k, fn(_) {
-                verify_sync_slot_owner_k(fn(svex) {
-                  bind_k(svex, k, fn(_) {
-                    let submodules = match (self.dirsync.submodules_part)(request) { Ok(s) => s; Err(e) => { k(effect::Exit::Failed(e)); return } }
-                    let sid = sessions_core::text_of(state, "id")
-                    let handoff = sessions_core::truthy(sessions_core::field_of(state, "handoff"))
-                    let pool = sessions_core::text_of(meta, "pool")
-                    self.read_slot_k(room, m, fn(slex) {
-                      bind_k(slex, k, fn(cur_slot) {
-                        let eff_pool = if pool != "" { pool } else { match cur_slot { Some(sj) => sessions_core::text_of(sj, "pool"); None => "" } }
-                        let slot_gen = (as_i64(sessions_core::field_of(meta, "slotGen"))).unwrap_or(slot_gen_of(cur_slot).to_double()).to_int()
-                        let eff_gen = if slot_gen > 0 { slot_gen } else { 1 }
-                        let before_mutate_k = fn(bmk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                          if !(cur_slot is Some(_) || eff_pool != "") { bmk(effect::Exit::Succeeded(())); return }
-                          self.remote_now_k(fn(tnex) {
-                            bind_k(tnex, bmk, fn(tnow) {
-                              let assigned_at = match cur_slot { Some(sj) => (as_i64(sessions_core::field_of(sj, "assignedAt"))).unwrap_or(tnow); None => tnow }
-                              let upload_at = match cur_slot { Some(sj) => as_i64(sessions_core::field_of(sj, "uploadAt")); None => None }
-                              self.write_slot_k(room, m, make_slot_json(eff_pool, eff_gen, key, spec_dir, assigned_at, None, None, None, upload_at), bmk)
+        let final = sessions_core::field_of(request, "final") is base_codec::Json::Bool(true)
+        let stage_part = fn(sk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+          self.fs_k("fs.put", [("path", sessions_core::jstr(self.rjoin([syncing, "plan.jsonl"])))], Some((self.js_text(part)+"\n").to_bytes()), sk)
+        }
+        if !final {
+          stage_part(fn(pex) {
+            bind_k(pex,k,fn(_) { k(effect::Exit::Succeeded(base_codec::json_obj([("key",sessions_core::jstr(key)),("planned",sessions_core::jbool(true))]))) })
+          })
+          return
+        }
+        refuse_busy_k(fn(bex) {
+          bind_k(bex,k,fn(_) {
+            verify_sync_slot_owner_k(fn(svex) {
+              bind_k(svex,k,fn(_) {
+                let submodules = match (self.dirsync.submodules_part)(request) { Ok(s) => s; Err(e) => { k(effect::Exit::Failed(e)); return } }
+                let sid = sessions_core::text_of(state,"id")
+                let handoff = sessions_core::truthy(sessions_core::field_of(state,"handoff"))
+                let pool = sessions_core::text_of(meta,"pool")
+                self.read_slot_k(room,m,fn(slex) {
+                  bind_k(slex,k,fn(cur_slot) {
+                    let eff_pool = if pool != "" { pool } else { match cur_slot { Some(sj) => sessions_core::text_of(sj,"pool"); None => "" } }
+                    let slot_gen = (as_i64(sessions_core::field_of(meta,"slotGen"))).unwrap_or(slot_gen_of(cur_slot).to_double()).to_int()
+                    let eff_gen = if slot_gen > 0 { slot_gen } else { 1 }
+                    let before_mutate_k = fn(bmk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                      if !(cur_slot is Some(_) || eff_pool != "") { bmk(effect::Exit::Succeeded(())); return }
+                      self.remote_now_k(fn(tnex) {
+                        bind_k(tnex, bmk, fn(tnow) {
+                          let assigned_at = match cur_slot { Some(sj) => (as_i64(sessions_core::field_of(sj, "assignedAt"))).unwrap_or(tnow); None => tnow }
+                          let upload_at = match cur_slot { Some(sj) => as_i64(sessions_core::field_of(sj, "uploadAt")); None => None }
+                          self.write_slot_k(room, m, make_slot_json(eff_pool, eff_gen, key, spec_dir, assigned_at, None, None, None, upload_at), bmk)
+                        })
+                      })
+                    }
+                    let mut publishing = false
+                    let mut task_written = false
+                    let publish_task = fn(new_version : Double, wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                      publishing = true
+                      self.remote_now_k(fn(nex) {
+                        bind_k(nex,wk,fn(now) {
+                          let slotted = cur_slot.is_some() || eff_pool != ""
+                          let mut meta2 = with_field(with_field(with_field(with_field(meta,
+                            "synced",sessions_core::jbool(true)),
+                          "syncId",sessions_core::jstr(sid)),
+                          "syncVersion",sessions_core::jnum(new_version)),
+                          "syncedAt",sessions_core::jnum(now))
+                          if slotted { meta2 = with_field(meta2,"slotGen",sessions_core::jnum(eff_gen.to_double())) }
+                          let publish_record = fn() -> Unit {
+                            self.write_json_k(record,meta2,fn(wex) {
+                              match wex {
+                                effect::Exit::Succeeded(_) => { task_written = true; wk(effect::Exit::Succeeded(())) }
+                                effect::Exit::Failed(e) => wk(effect::Exit::Failed(refusal("failed to write task.json: "+sessions_core::error_message(e))))
+                                effect::Exit::Interrupted => wk(effect::Exit::Interrupted)
+                              }
+                            })
+                          }
+                          if slotted {
+                            let assigned_at = match cur_slot { Some(sj) => as_i64(sessions_core::field_of(sj,"assignedAt")).unwrap_or(now); None => now }
+                            let upload_at = match cur_slot { Some(sj) => as_i64(sessions_core::field_of(sj,"uploadAt")); None => None }
+                            self.write_slot_k(room,m,make_slot_json(eff_pool,eff_gen,key,spec_dir,assigned_at,Some(sid),Some(new_version),Some(now),upload_at),fn(wex) {
+                              bind_k(wex,wk,fn(_) { publish_record() })
+                            })
+                          } else { publish_record() }
+                        })
+                      })
+                    }
+                    let restore_task = fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                      let restore_slot = fn() -> Unit {
+                        match cur_slot {
+                          Some(slot) => self.write_slot_k(room,m,slot,rk)
+                          None if eff_pool != "" => self.remove_k(self.slot_path(room,m),false,rk)
+                          None => rk(effect::Exit::Succeeded(()))
+                        }
+                      }
+                      if task_written {
+                        self.write_json_k(record,meta,fn(ex) { bind_k(ex,rk,fn(_) { restore_slot() }) })
+                      } else { restore_slot() }
+                    }
+                    let finished = fn(cex : effect::Exit[base_codec::Json]) -> Unit {
+                      match cex {
+                        effect::Exit::Failed(e) if !publishing => self.remove_k(syncing,true,fn(_) { k(effect::Exit::Failed(e)) })
+                        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                        effect::Exit::Succeeded(done) => {
+                          self.remove_k(syncing,true,fn(rem) {
+                            bind_k(rem,k,fn(_) {
+                              self.used_mirror_k(workspace,room_peer,session,m,fn(uex) {
+                                bind_k(uex,k,fn(_) { k(effect::Exit::Succeeded(with_field(done,"key",sessions_core::jstr(key)))) })
+                              })
                             })
                           })
                         }
-                        let do_commit = fn(ck : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                          if self.dirsync.real_sync_pool {
-                            dirsync_sync_commit_ex_k(
-                              self.remote_host(), work, m, syncing, manifest_path,
-                              sessions_core::field_of(state, "version"), spec_dir, submodules,
-                              eff_pool, key, sid, handoff, task_uploads_in_mirror(meta, m), before_mutate_k, ck,
-                            )
-                          } else {
-                            (self.dirsync.sync_commit_k)(self.remote_host(), work, m, syncing, manifest_path, sessions_core::field_of(state, "version"), spec_dir, submodules, ck)
-                          }
-                        }
-                        do_commit(fn(cex) {
-                          match cex {
-                            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                            effect::Exit::Failed(e) => {
-                              self.remove_k(syncing, true, fn(_rmex) { k(effect::Exit::Failed(e)) })
-                            }
-                            effect::Exit::Succeeded(done) => {
-                              self.remote_now_k(fn(nex) {
-                                bind_k(nex, k, fn(now) {
-                                  let new_version = (sessions_core::num_of(sessions_core::jget(done, "version"))).unwrap_or(0.0)
-                                  let after_slot = fn() -> Unit {
-                                    let mut meta2 = with_field(with_field(with_field(with_field(meta,
-                                      "synced", sessions_core::jbool(true)),
-                                    "syncId", sessions_core::jstr(sid)),
-                                    "syncVersion", sessions_core::jnum(new_version)),
-                                    "syncedAt", sessions_core::jnum(now))
-                                    if cur_slot is Some(_) || eff_pool != "" {
-                                      meta2 = with_field(meta2, "slotGen", sessions_core::jnum(eff_gen.to_double()))
-                                    }
-                                    self.write_json_k(record, meta2, fn(wex) {
-                                      bind_k(wex, k, fn(_) {
-                                        self.remove_k(syncing, true, fn(rem) {
-                                          bind_k(rem, k, fn(_) {
-                                            self.used_mirror_k(workspace, room_peer, session, m, fn(uex) {
-                                              bind_k(uex, k, fn(_) {
-                                                let out : Array[(String, base_codec::Json)] = [("key", sessions_core::jstr(key))]
-                                                match done {
-                                                  base_codec::Json::Obj(entries) => { for i in 0..<entries.length() { out.push(entries[i]) } }
-                                                  _ => ()
-                                                }
-                                                k(effect::Exit::Succeeded(base_codec::json_obj(out)))
-                                              })
-                                            })
-                                          })
-                                        })
-                                      })
-                                    })
-                                  }
-                                  if cur_slot is Some(_) || eff_pool != "" {
-                                    let assigned_at = match cur_slot { Some(sj) => (as_i64(sessions_core::field_of(sj, "assignedAt"))).unwrap_or(now); None => now }
-                                    let upload_at = match cur_slot { Some(sj) => as_i64(sessions_core::field_of(sj, "uploadAt")); None => None }
-                                    self.write_slot_k(room, m, make_slot_json(eff_pool, eff_gen, key, spec_dir, assigned_at, Some(sid), Some(new_version), Some(now), upload_at), fn(wsx) {
-                                      bind_k(wsx, k, fn(_) { after_slot() })
-                                    })
-                                  } else { after_slot() }
-                                })
+                      }
+                    }
+                    if self.dirsync.real_sync_pool {
+                      dirsync_sync_commit_ex_k(
+                        self.remote_host(),work,m,syncing,manifest_path,
+                        sessions_core::field_of(state,"version"),spec_dir,submodules,
+                        eff_pool,key,sid,handoff,task_uploads_in_mirror(meta,m),before_mutate_k,finished,
+                        final_plan=Some(part),publish_task_k=Some(publish_task),restore_task_k=restore_task,
+                      )
+                    } else {
+                      stage_part(fn(pex) {
+                        bind_k(pex,k,fn(_) {
+                          (self.dirsync.sync_commit_k)(self.remote_host(),work,m,syncing,manifest_path,sessions_core::field_of(state,"version"),spec_dir,submodules,fn(cex) {
+                            bind_k(cex,finished,fn(done) {
+                              publish_task(as_i64(sessions_core::field_of(done,"version")).unwrap_or(0.0),fn(pex) {
+                                bind_k(pex,finished,fn(_) { finished(effect::Exit::Succeeded(done)) })
                               })
-                            }
-                          }
+                            })
+                          })
                         })
                       })
-                    })
+                    }
                   })
                 })
               })
             })
           })
-        }
-        let stage = fn() -> Unit {
-          self.fs_k("fs.put", [("path", sessions_core::jstr(self.rjoin([syncing, "plan.jsonl"])))], Some(line.to_bytes()), staged)
-        }
-        if sessions_core::field_of(request, "final") is base_codec::Json::Bool(true) {
-          // Fail before staging the final plan or changing the mirror if task metadata cannot be published.
-          self.write_json_k(record, meta, fn(wex) {
-            match wex {
-              effect::Exit::Succeeded(_) => stage()
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => k(effect::Exit::Failed(refusal("failed to write task.json: " + sessions_core::error_message(e))))
-            }
-          })
-        } else {
-          stage()
-        }
+        })
       })
     })
     return
   }
+
   if method == "sync.changes" {
     let not_done = match job {
       base_codec::Json::Null => true

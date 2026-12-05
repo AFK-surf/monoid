@@ -258,8 +258,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
     let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
       let dev_worker = move dev_clone
+      let inbox = move queue
       while true {
-        match queue.recv() {
+        match inbox.recv() {
           None => break
           Some(Waited(job)) => {
             let found = job.pending.recv().unwrap_or(Err("upkeep stopped"))
@@ -293,7 +294,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
 // Whether `job` was taken: false when as many are held as the pool takes.
 fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
   if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
-  if self.queue.send(job) { return true }
+  if self.queue.send(move job) { return true }
   let _ = self.held.fetch_add(-1)
   false
 }

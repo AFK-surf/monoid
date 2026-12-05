@@ -328,7 +328,7 @@ fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_m
   if req.method().starts_with("vault.") {
     let heard = receive_incoming_vault(w,self.sent,req.peer,req.workspace,request,fn(session : String) -> String {
       field(remote.seen(req.workspace,req.peer,session),"work")
-    },fn(job : IncomingGrant) -> Bool { self.commands.send(job) },rig=true)
+    },fn(job : IncomingGrant) -> Bool { self.commands.send(move job) },rig=true,authorize=rig_vault_authorization(remote.data,remote.devices,req.workspace,req.peer))
     req.answer(match heard { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
     return
   }
@@ -407,19 +407,13 @@ pub fn run_rig_remoting(
     let commands : Channel[IncomingGrant] = Channel::new(8)
     let rig_remoting = RigRemoting::{remote:remoting,peer_in:remoting.peer_in,sent:sent,commands:commands}
     for _ in 0..<4 {
-      let worker_devices = devices.clone()
+      let worker_commands = commands
       spawn(s, fn() -> Unit {
-        let check_devices = Some(move worker_devices)
+        let inbox = move worker_commands
         while true {
-          match commands.recv() {
+          match inbox.recv() {
             None => break
-            Some(job) => {
-              let peer = job.peer
-              let ws = job.workspace
-              run_incoming_vault(w,Some(plane),sent,job,stop,None,authorized=fn(request : base_codec::Json) -> Bool {
-                check_rig_peer_gate(data,check_devices,ws,peer,request) is Ok(true)
-              })
-            }
+            Some(job) => run_incoming_vault(w,Some(plane),sent,job,stop,None)
           }
         }
       })
@@ -449,7 +443,7 @@ pub fn run_rig_remoting(
       let wait_ms = schedule.delay(jobs, clock_now_ms(w), base_wait)
       match engine.wait(wait_ms) {
         None => ()
-        Some(Sys(id, _)) if id == 1L => drain_rig_notices(w, requests, db, jobs)
+        Some(Sys(id, _)) if id == 1L => drain_rig_notices(remoting, requests)
         Some(Sys(id, _)) if id == MESH_WAKE => {
           while true {
             match remoting.peer_out.try_recv() {

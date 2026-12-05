@@ -580,6 +580,11 @@ pub fn JobsCtx::jobs_called_k(
     k(effect::Exit::Succeeded(base_codec::json_null()))
     return
   }
+  if method == "noticeChanged" {
+    self.remote_changed(sessions_core::str_of(Some(arg_at(args, 0))).unwrap_or(""), "notify")
+    k(effect::Exit::Succeeded(base_codec::json_null()))
+    return
+  }
   if method == "notified" {
     let tok = arg_at(args, 0)
     let raw_said = (sessions_core::str_of(Some(arg_at(args, 1)))).unwrap_or("")

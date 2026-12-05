@@ -730,6 +730,7 @@ fn dirsync_apply_plan_k(
   set : Array[(String, String, String)],
   remove : Array[String],
   removed_ok : Map[String, Bool],
+  keep_blobs : Bool,
   inflight : InflightMutation,
   k : (effect::Exit[(Int, Int)]) -> Unit,
 ) -> Unit {
@@ -856,7 +857,7 @@ fn dirsync_apply_plan_k(
                             }
                             match from {
                               None => {
-                                if left == 0 {
+                                if left == 0 && !keep_blobs {
                                   (host.rename_k)(blob, temp, after_stage)
                                 } else {
                                   dirsync_fs_k(
@@ -1248,6 +1249,9 @@ pub fn dirsync_sync_commit_ex_k(
   allowed_uploads : Map[String, Bool],
   before_mutate_k : ((effect::Exit[Unit]) -> Unit) -> Unit,
   k : (effect::Exit[base_codec::Json]) -> Unit,
+  final_plan : Option[base_codec::Json] = None,
+  publish_task_k : Option[(Double, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  restore_task_k : ((effect::Exit[Unit]) -> Unit) -> Unit = fn(rk) { rk(effect::Exit::Succeeded(())) },
 ) -> Unit {
   dirsync_read_manifest_k(host, manifest_path, fn(mex) {
     bind_k(mex, k, fn(manifest) {
@@ -1258,7 +1262,8 @@ pub fn dirsync_sync_commit_ex_k(
         bind_k(pex, k, fn(plan_opt) {
           let set : Array[(String, String, String)] = []
           let remove : Array[String] = []
-          let lines = split_char(match plan_opt { Some(s) => s; None => "" }, 10 as Byte)
+          let lines = split_char(plan_opt.unwrap_or(""), 10 as Byte)
+          match final_plan { Some(part) => lines.push((host.js_text)(part)); None => () }
           for i in 0..<lines.length() {
             let line = lines[i]
             if line == "" { continue }
@@ -1444,11 +1449,40 @@ pub fn dirsync_sync_commit_ex_k(
                                 let finish_k = fn(failed : Bool, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
                                   (host.write_whole_after_k)(manifest_path, inflight.pending, fn() { build_manifest(failed) }, fk)
                                 }
+                                let undo = match publish_task_k {
+                                  Some(_) => {
+                                    let paths = safe_remove.copy()
+                                    for item in safe_set {
+                                      let (path,hash,mode) = item
+                                      let wanted = Some(base_codec::json_arr([sessions_core::jstr(hash),sessions_core::jstr(mode)]))
+                                      if !same_content(files.get(path),wanted) { paths.push(path) }
+                                    }
+                                    for path in old_subs_remove { paths.push(path) }
+                                    Some(SyncUndo::{
+                                      root:root,scratch:dirsync_rjoin(host,[syncing,"undo"]),
+                                      paths:sync_undo_paths(host,root,paths),originals:Map::new(),removed_submodules:[],
+                                      root_exists:root_exists,
+                                    })
+                                  }
+                                  None => None
+                                }
+                                let rollback = fn(failure : effect::Exit[base_codec::Json]) -> Unit {
+                                  match undo {
+                                    None => k(failure)
+                                    Some(journal) => {
+                                      restore_task_k(fn(mex) {
+                                        journal.restore_k(host,fn(rex) {
+                                          bind_k(mex,k,fn(_) { bind_k(rex,k,fn(_) { k(failure) }) })
+                                        })
+                                      })
+                                    }
+                                  }
+                                }
                                 let run_apply = fn() -> Unit {
                                   dirsync_apply_plan_k(
                                     host, work, mirror,
                                     dirsync_rjoin(host, [syncing, "scratch"]), dirsync_rjoin(host, [syncing, "blobs"]),
-                                    files, safe_set, safe_remove, removed_ok, inflight,
+                                    files, safe_set, safe_remove, removed_ok, undo.is_some(), inflight,
                                     fn(apex) {
                                       match apex {
                                         effect::Exit::Interrupted => {
@@ -1470,15 +1504,29 @@ pub fn dirsync_sync_commit_ex_k(
                                           })
                                         }
                                         effect::Exit::Succeeded((written, removed)) => {
-                                          finish_k(false, fn(fex) {
-                                            bind_k(fex, k, fn(_) {
-                                              k(effect::Exit::Succeeded(base_codec::json_obj([
-                                                ("written", sessions_core::jnum(written.to_double())),
-                                                ("removed", sessions_core::jnum(removed.to_double())),
-                                                ("version", sessions_core::jnum(version + 1.0)),
-                                              ])))
+                                          let publish_manifest = fn() -> Unit {
+                                            finish_k(false, fn(fex) {
+                                              match fex {
+                                                effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(base_codec::json_obj([
+                                                  ("written", sessions_core::jnum(written.to_double())),
+                                                  ("removed", sessions_core::jnum(removed.to_double())),
+                                                  ("version", sessions_core::jnum(version + 1.0)),
+                                                ])))
+                                                effect::Exit::Failed(e) => rollback(effect::Exit::Failed(e))
+                                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                                              }
                                             })
-                                          })
+                                          }
+                                          match publish_task_k {
+                                            Some(publish) => publish(version + 1.0,fn(pex) {
+                                              match pex {
+                                                effect::Exit::Succeeded(_) => publish_manifest()
+                                                effect::Exit::Failed(e) => rollback(effect::Exit::Failed(e))
+                                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                                              }
+                                            })
+                                            None => publish_manifest()
+                                          }
                                         }
                                       }
                                     },
@@ -1496,7 +1544,12 @@ pub fn dirsync_sync_commit_ex_k(
                                             match lex {
                                               effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
                                               effect::Exit::Succeeded(Some(st)) => {
-                                                if kind_of_stat(st) == "dir" { (host.remove_k)(abs, true, sk) } else { sk(effect::Exit::Succeeded(())) }
+                                                if kind_of_stat(st) == "dir" {
+                                                  match undo {
+                                                    Some(journal) => journal.remove_submodule_k(host,abs,sk)
+                                                    None => (host.remove_k)(abs,true,sk)
+                                                  }
+                                                } else { sk(effect::Exit::Succeeded(())) }
                                               }
                                               _ => sk(effect::Exit::Succeeded(()))
                                             }
@@ -1507,7 +1560,13 @@ pub fn dirsync_sync_commit_ex_k(
                                   }, fn(smex) { bind_k(smex, k, fn(_) { run_apply() }) })
                                 }
                                 // All validations passed: persist pre-mutation launch revocation before first disk mutation.
-                                before_mutate_k(fn(bmex) { bind_k(bmex, k, fn(_) { do_remove_old_subs() }) })
+                                let begin = fn() -> Unit {
+                                  before_mutate_k(fn(bmex) { bind_k(bmex,k,fn(_) { do_remove_old_subs() }) })
+                                }
+                                match undo {
+                                  Some(journal) => journal.capture_k(host,old_subs_remove,fn(uex) { bind_k(uex,k,fn(_) { begin() }) })
+                                  None => begin()
+                                }
                               })
                             })
                           })

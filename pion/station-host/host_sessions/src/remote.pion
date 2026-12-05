@@ -94,6 +94,9 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
   let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid())
   actors.attach_transport()
   let _ = jobs_host.register()
+  jobs.on_notice_committed = fn(id : String) -> Unit {
+    let _ = jobs_host.notice_changed(id,fn(_ : Result[base_codec::Json,String]) -> Unit {})
+  }
   let _ = remote.register()
   r.hosts = Some(Hosts::{actors:actors,jobs:jobs_host,remote:remote})
   // What the programs say: the station's own changes to its pages, else the hosts'.
@@ -299,7 +302,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method().starts_with("vault.") {
     let heard = match self.vault {
       None => Err("this station runs no commands for others")
-      Some((runs,pool)) => runs.heard(w,pool,req.peer,req.workspace,request,fn(session : String) -> String { field(self.seen(req.workspace,req.peer,session),"work") })
+      Some((runs,pool)) => runs.heard(w,pool,req.peer,req.workspace,request,fn(session : String) -> String { field(self.seen(req.workspace,req.peer,session),"work") },self.devices)
     }
     req.answer(match heard { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
     return
@@ -467,6 +470,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
 }
 
 fn Remoting::close(self : Remoting) -> Unit {
+  self.jobs.on_notice_committed = fn(_ : String) -> Unit {}
   match self.hosts {
     Some(h) => { h.remote.close(); h.jobs.close(); h.actors.close() }
     None => ()

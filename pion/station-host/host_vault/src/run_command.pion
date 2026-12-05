@@ -70,6 +70,7 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
   let out = Capture::{text:StringBuilder::new(),count:0,cut:false}
   let mut code : Option[Int] = None
   let mut signal = ""
+  let mut timed_out = false
   // (Git's sh on Windows, found by the run's environment, then the station's; none: what to do, as the output)
   let sh = match host_runtime::posix_shell(w,env,station_sys::os_name() == "win32") {
     Ok(v) => v
@@ -92,11 +93,12 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
         _ => ()
       }
     }
+    timed_out = code.is_none() && signal == "" && !host_runtime::cancelled(stop) && active() && clock_monotonic_us() >= deadline
     out.push(scrub.end())
     Ok(())
   })
   match ran { Ok(_) => (); Err(_) => return Err("could not run the approved command") }
-  Ok(Ran::{code:code,signal:signal,output:out.text.to_string(),cut:out.cut,timed_out:code.is_none() && signal == ""})
+  Ok(Ran::{code:code,signal:signal,output:out.text.to_string(),cut:out.cut,timed_out:timed_out})
 }
 
 fn grant_error(e : GrantError) -> String {

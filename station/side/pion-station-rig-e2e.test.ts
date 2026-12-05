@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
 import { createSocket as createUdpSocket } from "node:dgram";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -496,11 +496,34 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   const wholeDir = freshDir("whole-auto-route");
   mkdirSync(join(wholeDir, "mesh"), { recursive: true });
   writeFileSync(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ workspace: "ws-whole", station: "aa".repeat(32) }));
+  const wholeDbPath = join(wholeDir, "stillfail.db");
+  const wholeStore = Store.open(wholeDbPath);
+  const wholeJob = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  children.push(wholeJob);
+  assert.ok(wholeJob.pid);
+  wholeStore.insertJob({
+    id: "remote_whole_notice", sessionKey: "remote:ws-whole:peer:chat:whole",
+    name: "whole-notice", command: "sleep 30", cwd: wholeDir,
+    port: null, token: "whole-notice-token", state: "running", pgid: wholeJob.pid,
+    exitCode: null, startedAt: Date.now(), endedAt: null, restarts: 0,
+    log: join(wholeDir, "whole-notice.log"), watch: false,
+  });
+  wholeStore.close();
   const wholeInst = startPionRig(bin, wholeDir);
   await until("whole station ready on non-rig dir", () => wholeInst.messages.find((m) => m.ready === true));
   await until("whole station serves mcp on non-rig dir", () => wholeInst.messages.find((m) => m.serving === "mcp"));
+  const wholePort = JSON.parse(readFileSync(join(wholeDir, "run/mcp.json"), "utf8")).port;
+  const wholeNotice = await fetch(`http://127.0.0.1:${wholePort}/jobs/notify`, {
+    method: "POST", headers: { authorization: "Bearer whole-notice-token", "content-type": "text/plain" },
+    body: "  remote job on a whole station  ",
+  });
+  assert.equal(wholeNotice.status, 200, await wholeNotice.text());
   wholeInst.sendCtrl({ op: "stop" });
   assert.equal(await wholeInst.waitExit(), 0, wholeInst.stderr());
+  wholeJob.kill("SIGTERM");
+  const wholeStoreAfter = Store.open(wholeDbPath);
+  assert.equal(wholeStoreAfter.jobNotices("remote_whole_notice", 20)[0]?.text, "remote job on a whole station");
+  wholeStoreAfter.close();
 
   // (b) Launcher-parity `"removed_at": null` is NOT rig-only (`data.rs:202`), so it boots as whole station.
   const removedNullDir = freshDir("removed-null-auto-route");
@@ -1219,6 +1242,16 @@ test("Gate 12.3b: rig.changed tell pushed after rig.grant", async () => {
   );
   assert.equal(rigChangedTell.workspace, wsA);
 
+  const expAt = Math.floor(Date.now() / 1000);
+  const expGrant = { ...grantA1, request: "req-expires", session: "chat:expiry", at: expAt - 58, exp: expAt + 2, timeout: { kind: "fixed", seconds: 60 } as const };
+  await peerRpc(peerA, rigId, rigAddr, wsA, { method: "rig.grant", signed: owner.says("grant", expGrant), chain: owner.chain });
+  const expiry = await until("expiry tell without another inbound RPC", () =>
+    tellsA.find((t) => t.request?.method === "rig.changed" && t.request?.ended?.request === expGrant.request),
+  );
+  assert.deepEqual(expiry.request.ended, {
+    workspace: wsA, request: expGrant.request, station: peerAId, session: expGrant.session, why: "expired",
+  });
+
   rig.sendCtrl({ op: "stop" });
   assert.equal(await rig.waitExit(), 0, rig.stderr());
 });
@@ -1439,6 +1472,31 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.equal(renewDone.request.result.code, 0);
   assert.equal(renewDone.request.result.timedOut, false);
   assert.match(String(renewDone.request.result.output), /renewed_ok/);
+
+  const revokeId = "x_01TESTREVOKE00000000000000";
+  const revoked = (await peerRpc(peerA, rigId, rigAddr, wsA, {
+    method: "vault.run", id: revokeId, session: "chat:c1",
+    command: "touch vault_revoke_started; sleep 30; echo revoke_should_stop",
+    mode: "env", env: "TEST_API_KEY", grant: "g-revoke-1", timeoutMs: 30_000,
+    secret: { kind: "token", name: "api", fields: { value: secretVal } },
+  })).result;
+  assert.equal(revoked.started, true);
+  await until("vault test command entered its shell", async () => {
+    const r = await peerRpc(peerA, rigId, rigAddr, wsA, {
+      method: "file.get", session: "chat:c1", key: "k-vault-proof", path: "vault_revoke_started", whole: true,
+    });
+    return r.result.size === 0;
+  });
+  await peerRpc(peerA, rigId, rigAddr, wsA, { method: "vault.revoke", id: revokeId });
+  const stoppedVault = await until("vault.done after revoke", () =>
+    tellsA.find((t) => t.request?.method === "vault.done" && t.request?.id === revokeId), 4_000,
+  );
+  assert.equal(stoppedVault.request.result.code, null);
+  assert.equal(stoppedVault.request.result.timedOut, false);
+  assert.doesNotMatch(stoppedVault.request.result.output, /revoke_should_stop/);
+  const commandLog = readFileSync(join(data, "rig/commands.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.ok(commandLog.some((entry) => entry.kind === "secret" && entry.key === revokeId));
+  assert.equal(JSON.stringify(commandLog).includes(secretVal), false);
 
   const taskState = (key: string) => {
     const id = createHash("sha256").update(JSON.stringify([wsA, peerAId, "chat:c1", key])).digest("hex");
@@ -1698,6 +1756,10 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   const tidRo = createHash("sha256").update(JSON.stringify([wsA, peerAId, "chat:c1", "k-dir-ro"])).digest("hex");
   const incDirRo = join(data, "remote/incoming", tidRo);
   const manifestBeforeRo = readFileSync(manifestPathA, "utf8");
+  const mirroredEdits = new Set<string>();
+  const mirrorWatch = watch(join(mirrorRootA, "synced"), (_kind, file) => {
+    if (file) mirroredEdits.add(file);
+  });
   chmodSync(incDirRo, 0o500);
   try {
     await assert.rejects(
@@ -1719,7 +1781,9 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     assert.equal(readFileSync(join(mirrorRootA, "synced/keep.txt"), "utf8"), "original\n", "overwritten file MUST be restored byte-for-byte");
     assert.equal(statSync(join(mirrorRootA, "synced/keep.txt")).mode & 0o777, 0o664, "rolled back file MUST preserve exact original mode 0o664");
     assert.equal(readFileSync(manifestPathA, "utf8"), manifestBeforeRo, "manifest MUST be restored");
+    await until("rollback fixture observed the original files change", () => mirroredEdits.has("renamed.txt") && mirroredEdits.has("keep.txt"), 1_000);
   } finally {
+    mirrorWatch.close();
     chmodSync(incDirRo, 0o700);
   }
   const scRetry = (await peerRpc(peerA, rigId, rigAddr, wsA, {
@@ -1889,7 +1953,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     key: "k-proto",
     spec: {
       name: "proto-task",
-      command: "stillfail-job notify 'hello from pion rig' && mkdir -p dist/sub && cat inputs/in.txt > dist/a.txt && echo nested > dist/sub/b.txt && head -c 307200 /dev/zero | tr '\\0' 'Z' > dist/large.bin && echo proto_ok",
+      command: "while [ ! -f notice_checked ]; do sleep 0.1; done; stillfail-job notify 'hello from pion rig' && mkdir -p dist/sub && cat inputs/in.txt > dist/a.txt && echo nested > dist/sub/b.txt && head -c 307200 /dev/zero | tr '\\0' 'Z' > dist/large.bin && echo proto_ok",
       back: ["dist"],
     },
   })).result;
@@ -1983,12 +2047,29 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.equal(startRes.job.queued, undefined, "running task.start must not also report queued: true");
   const protoJobId = String(startRes.job.id);
 
+  const notifyStore = new DatabaseSync(nodeDbPath, { readOnly: true });
+  const notifyJob = notifyStore.prepare("SELECT token,cwd FROM jobs WHERE id=?").get(protoJobId) as { token: string; cwd: string };
+  notifyStore.close();
+  const mcpPort = JSON.parse(readFileSync(join(data, "run/mcp.json"), "utf8")).port;
+  for (const notice of ["first live notice", "second live notice"]) {
+    const prior = tellsA.filter((t) => t.request?.ref === pushRef).length;
+    const response = await fetch(`http://127.0.0.1:${mcpPort}/jobs/notify`, {
+      method: "POST", headers: { authorization: `Bearer ${notifyJob.token}`, "content-type": "text/plain" }, body: `  ${notice}  `,
+    });
+    assert.equal(response.status, 200, await response.text());
+    await until(`source notified of ${notice}`, () => tellsA.filter((t) => t.request?.ref === pushRef).length > prior, 3_000);
+    const running = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "task.get", session: "chat:c1", key: "k-proto" })).result;
+    assert.equal(running.job.state, "running");
+    assert.equal(running.notices[0].text, notice);
+  }
   const taskChangedTell = await until(
     "unconditional task.changed tell with exact 64-hex ref",
     () => tellsA.find((t) => t.request?.method === "task.changed" && t.request?.ref === pushRef),
   );
   assert.equal(taskChangedTell.workspace, wsA);
   assert.deepEqual(taskChangedTell.request, { method: "task.changed", workspace: wsA, ref: pushRef });
+
+  writeFileSync(join(notifyJob.cwd, "notice_checked"), "");
 
   const getDone = await until("k-proto exited", async () => {
     const r = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "task.get", session: "chat:c1", key: "k-proto" })).result;
@@ -2041,28 +2122,40 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   const collRes = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "task.collected", session: "chat:c1", key: "k-proto" })).result;
   assert.equal(collRes.collected, true);
 
-  const szBefore = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
+  // A second Pion process reconstructs task notices from SQLite on its first task.get.
+  rig.sendCtrl({ op: "stop" });
+  assert.equal(await rig.waitExit(), 0, rig.stderr());
+  const resumed = startPionRig(bin, data);
+  await until("restarted rig serving", () => resumed.messages.find((m) => m.serving === "mcp"));
+  const resumedAddr = await until("restarted rig mesh socket", () => resumed.meshAddr());
+  const reopened = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "task.get", session: "chat:c1", key: "k-proto" })).result;
+  assert.deepEqual(reopened.notices.slice(0, 3).map((notice: { text: string }) => notice.text),
+    ["hello from pion rig", "second live notice", "first live notice"]);
+
+  const szBefore = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
   assert.equal(szBefore.present, true);
   assert.ok(szBefore.bytes > 0);
 
-  const closeRes = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "session.close", session: "chat:c1" })).result;
+  const closeRes = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.close", session: "chat:c1" })).result;
   assert.equal(closeRes.closed, true);
-  const szAfter = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
+  const szAfter = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
   assert.equal(szAfter.present, false);
 
   // ── Gate 12.6: Bidirectional Node -> Pion Live-Job Adoption & Revocation Kill (P1-3, P1-9) ──
   assert.equal(isAlive(liveNodePgid), true);
-  await peerRpc(peerA, rigId, rigAddr, wsA, {
+  await peerRpc(peerA, rigId, resumedAddr, wsA, {
     method: "rig.revoke",
     signed: owner.says("revoke", { v: 1, sub: owner.sub, rig: rigId, ws: wsA, request: "req-handover", at: nowSec + 2 }),
     chain: owner.chain,
   });
   await until("adopted Node live job PGID killed on revoke", () => !isAlive(liveNodePgid));
+  // Leave the rig's adopted-process timer live through another tick after revocation.
+  await new Promise((resolve) => setTimeout(resolve, 400));
 
-  rig.sendCtrl({ op: "drain" });
-  await until("pion drained", () => rig.messages.find((m) => m.drained === "idle"));
-  rig.sendCtrl({ op: "stop" });
-  assert.equal(await rig.waitExit(), 0, rig.stderr());
+  resumed.sendCtrl({ op: "drain" });
+  await until("pion drained", () => resumed.messages.find((m) => m.drained === "idle"));
+  resumed.sendCtrl({ op: "stop" });
+  assert.equal(await resumed.waitExit(), 0, resumed.stderr());
   assert.equal(existsSync(join(data, "run/hub.json")), false);
 
   // ── Phase C (Node): reopen exact same `stillfail.db` & `grants.json` losslessly ──

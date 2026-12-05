@@ -308,6 +308,11 @@ pub fn JobsHost::start_id(
   )
 }
 
+/// A notice is already stored by the host. Send the updated task to its source.
+pub fn JobsHost::notice_changed(self : JobsHost, id : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_jobs("noticeChanged", [base_codec::json_str(id)], on_done)
+}
+
 /// 11. `stop(id)`
 pub fn JobsHost::stop(
   self : JobsHost,

@@ -758,7 +758,7 @@ fn run_rig_cloud_sync_watcher(
       let dev_h = devices.clone()
       let data_h = data
       spawn(s, fn() -> Unit {
-        announce_rig_from_cloud(w, data_h, move dev_h, plane, None)
+        announce_rig_from_cloud(w, data_h, move dev_h, plane)
       })
       fire_meet()
     }

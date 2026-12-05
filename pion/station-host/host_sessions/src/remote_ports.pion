@@ -697,7 +697,11 @@ fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec:
     "jobsUp" => reply(Ok(self.jobs_up()))
     "jobNotices" => {
       let out : Array[base_codec::Json] = []
-      match self.jobs.get(arg_str(args,0)) { Some(j) => { for n in j.notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) } }; None => () }
+      let notices = match station_store::list_job_notices(self.db,arg_str(args,0),newest=Some(arg_i64(args,1,20L).to_int())) {
+        Ok(rows) => rows
+        Err(e) => { reply(Err(rpc_err(e.message))); return }
+      }
+      for n in notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) }
       reply(Ok(base_codec::json_arr(out)))
     }
     "jobsEnds" => {

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_devices"
 import "host_mesh"
 import "host_runtime"
 import "host_vault"
@@ -20,6 +21,7 @@ fn revoke(until : Mutex[Int64]) -> Unit {
 }
 
 struct IncomingGrant {
+  authorize : (base_codec::Json) -> Bool
   peer : String
   workspace : String
   raw : String
@@ -35,6 +37,7 @@ fn receive_incoming_vault(
   work : (String) -> String,
   submit : (IncomingGrant) -> Bool,
   rig : Bool = false,
+  authorize : (base_codec::Json) -> Bool = fn(_ : base_codec::Json) -> Bool { true },
 ) -> Result[base_codec::Json,String] {
   let method = field(request,"method")
   let id = field(request,"id")
@@ -77,7 +80,7 @@ fn receive_incoming_vault(
       }
       sent.unlock()
       room?
-      let job = IncomingGrant::{peer:peer,workspace:ws,raw:base_codec::json_stringify(request),work:work(field(request,"session"))}
+      let job = IncomingGrant::{authorize:authorize,peer:peer,workspace:ws,raw:base_codec::json_stringify(request),work:work(field(request,"session"))}
       if !submit(job) {
         forget_incoming(sent,key)
         return Err("this station runs as many grant commands as it can; try again shortly")
@@ -101,7 +104,6 @@ fn run_incoming_vault(
   job : IncomingGrant,
   stop : host_runtime::CancelToken,
   door : Option[host_vault::VaultDoor],
-  authorized : (base_codec::Json) -> Bool = fn(_ : base_codec::Json) -> Bool { true },
 ) -> Unit {
   let request = match base_codec::json_parse(job.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let id = field(request,"id")
@@ -118,7 +120,7 @@ fn run_incoming_vault(
       }
       let ran = execute_incoming_vault(w,request,job.work,held,stop,door,fn() -> Result[host_mesh::PeerAnswer,String] {
         tell("vault.used",[])
-      },authorized)
+      },job.authorize)
       let result = match ran {
         Ok(r) => match r.to_json() {
           Obj(fields) => { base_codec::json_obj_set(fields,"used",base_codec::json_bool(true)); base_codec::json_obj(fields) }
@@ -134,6 +136,18 @@ fn run_incoming_vault(
     None => ()
   }
   forget_incoming(sent,key)
+}
+
+fn rig_vault_authorization(data : String, devices : Option[host_devices::DevicesService], ws : String, peer : String) -> (base_codec::Json) -> Bool {
+  let device_handle = match devices { Some(d) => Some(d.clone()); None => None }
+  fn(request : base_codec::Json) -> Bool {
+    if !(check_rig_peer_gate(data,device_handle,ws,peer,request) is Ok(true)) { return false }
+    match device_handle {
+      Some(d) => d.record_rig_command(ws,peer,field(request,"session"),field(request,"id"),"",field(request,"command"),secret=true)
+      None => ()
+    }
+    true
+  }
 }
 
 fn execute_incoming_vault(
