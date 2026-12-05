@@ -137,7 +137,9 @@ process ended (`evict`), a session's ended jobs taken off its record (`DELETE /s
 Turns a restart cut off (`adopt_turn.pion` `end_cut_off`) wait in `owner.interrupted`, said in the overview
 (`interrupted`) to their workspace's members, until one is taken up again (RESUME_AFTER_RESTART) or let be. A session
 waking from its own waits without posting is reminded as its starter asked (`silent_progress.pion`, store.ts
-`progressOf`).
+`progressOf`). A conversation's own chat is made once and other sessions brought into a chat of the pages
+(`member_threads.pion`, lifecycle.ts `ensureConversationChat`, `addToThread`); `POST /dev/inject` is a development
+station's alone (STILLFAIL_DEV=1), for its managers.
 
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone

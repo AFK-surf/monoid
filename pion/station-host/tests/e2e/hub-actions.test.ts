@@ -51,7 +51,7 @@ test("a member stops a session's turn under way, ends its idle process and archi
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
   const out = fresh("out");
-  const station = await launch(a.data, a.app, { PATH: slowClaude(), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const station = await launch(a.data, a.app, { PATH: slowClaude(), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_DEV: "1" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
@@ -137,6 +137,25 @@ test("a member stops a session's turn under way, ends its idle process and archi
     assert.deepEqual((await ask("DELETE", `/sessions/${encodeURIComponent(key)}/jobs`)).json, { removed: ["j-done"] });
     assert.deepEqual((() => { const d = db(); try { return d.prepare("SELECT id FROM jobs WHERE session_key = ?").all(key).map((r: any) => r.id); } finally { d.close(); } })(), ["j-up"]);
     assert.equal((await ask("DELETE", "/sessions/nope/jobs")).status, 404);
+
+    // Chats on the pages: a session's own chat made once (its conversation's), another session brought into a chat,
+    // any other action of a chat none, and a development station's inject its managers' alone.
+    const other = await ask("POST", "/sessions", { runtime: "claude", profile: "p", title: "Other chat" });
+    const own = await ask("POST", "/threads", { session: key, title: "ignored: it has its own" });
+    assert.equal(own.status, 200, own.text);
+    assert.equal(own.json.id ?? own.json.thread?.id, thread, "the conversation's own chat, not another");
+    assert.equal((await ask("POST", "/threads", { session: "nope" })).status, 404);
+    assert.equal((await ask("POST", `/threads/${thread}/sessions`, { session: "nope" })).status, 404);
+    const joined = await ask("POST", `/threads/${thread}/sessions`, { session: other.json.key });
+    assert.equal(joined.status, 200, joined.text);
+    assert.deepEqual((() => { const d = db(); try { return d.prepare("SELECT session FROM thread_sessions WHERE thread = ? AND left_at IS NULL ORDER BY rowid").all(thread).map((r: any) => r.session); } finally { d.close(); } })(), [key, other.json.key]);
+    assert.equal((await ask("POST", `/threads/${thread}/sessions`, { session: other.json.key })).status, 200, "in it already: as it was");
+    const none = await ask("GET", `/threads/${thread}/bogus`);
+    assert.equal(none.status, 404);
+    assert.equal(none.json.error, `no route GET /threads/${thread}/bogus`);
+    const inject = await ask("POST", "/dev/inject", { connect: "x", channel: "c", ts: "1.0", text: "hi" });
+    assert.equal(inject.status, 404, "a member who does not manage the station finds no such route");
+    assert.equal(inject.json.error, "no route POST /dev/inject");
 
     assert.deepEqual((await ask("POST", `/sessions/${encodeURIComponent(key)}/evict`)).json, { ok: true });
     const archived = await ask("POST", `/sessions/${encodeURIComponent(key)}/archive`);

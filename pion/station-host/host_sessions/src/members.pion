@@ -139,6 +139,17 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       let dismissed = dismiss_interrupted(db,owner,ask.body,viewer.workspace,viewer.home)
       reply(200,"{\"ok\":true,\"dismissed\":" + dismissed.to_string() + "}")
     }
+    // (any other action of a chat there is none: sessions.ts, its read said first where it is not one)
+    ("GET",_) if thread != "" && n >= 4 && parts[3] != "" && !["entries","letters","relay"].contains(parts[3]) => match chat_named(db,thread) {
+      Ok((id,_)) => {
+        let r = thread_view(w,db,owner,ask,id)
+        if r.status != 200 { r } else { said(404,"no route GET " + path) }
+      }
+      Err(r) => r
+    }
+    ("POST",2) if parts[1] == "threads" => open_conversation_chat(w,db,owner,events,ask)
+    ("POST",3) if parts[1] == "dev" && parts[2] == "inject" => match dev_inject(w,s,engine,db,owner,ask) { Some(r) => r; None => said(404,"no route POST " + path) }
+    ("POST",4) if thread != "" && parts[3] == "sessions" => add_to_chat(w,db,owner,events,ask,thread)
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
