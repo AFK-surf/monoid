@@ -249,10 +249,61 @@ fn vault_save_targets(core : Core, ws : String) -> Array[(String, String, Bool)]
 }
 
 ///|
+/// Where a secret to keep goes in workspace `ws` as last chosen on this device (the prefs' `saveTo`: a vault's id, or
+/// Bitwarden's), as chosen here a moment ago before the core has it; "" none chosen.
+fn vault_save_to(core : Core, ws : String) -> String {
+  match vault_save_to_chosen.get(ws) {
+    Option::Some(v) => v
+    Option::None => text(field((core.topic)("prefs", mbt_compat::ordered_map_new()).get().value, "saveTo"), ws)
+  }
+}
+
+///|
+/// Where a secret to keep goes in workspace `ws` chosen (`id`; "" the vault it would go to alone): shown so at once,
+/// and kept on this device for the next one asked there (prefs.set).
+fn vault_save_to_set(core : Core, ws : String, id : String) -> Unit {
+  vault_save_to_chosen.put(ws, id)
+  (core.call)("prefs.set", obj([("saveTo", obj([(ws, if id == "" { mbt_compat::MbtJson::Null } else { str(id) })]))]), fn(r) {
+    if r is Err(_) {
+      vault_save_to_chosen.remove(ws, loc="src/sfapp/settings/vault_ask.mbt:236:7-236:40@stillfail")
+    }
+  })
+}
+
+///|
+/// The place of `targets` the secret asked by `request` goes to: the one picked on its card, else the one last chosen
+/// in workspace `ws` where it is one of them, else the first; and whether it was chosen so (picked or last chosen).
+fn vault_save_target_of(core : Core, ws : String, request : String, targets : Array[(String, String, Bool)]) -> ((String, String, Bool), Bool) {
+  if targets.is_empty() {
+    return (("", "", false), false)
+  }
+  let want = match vault_target_picked.get(request) {
+    Option::Some((id, _, _)) => id
+    Option::None => vault_save_to(core, ws)
+  }
+  for t in targets {
+    if t.0 == want && want != "" {
+      return (t, true)
+    }
+  }
+  (targets[0], false)
+}
+
+///|
+/// The vault of `targets` chosen for the secret asked by `request` (picked on its card or last chosen in workspace
+/// `ws`); none where it goes to the first as it would anyway.
+fn vault_save_chosen(core : Core, ws : String, request : String, targets : Array[(String, String, Bool)]) -> Option[(String, String, Bool)] {
+  let (t, chosen) = vault_save_target_of(core, ws, request, targets)
+  if chosen { Some(t) } else { Option::None }
+}
+
+///|
 fn vault_ask_reset() -> Unit {
   vault_timeout_minutes.clear(loc="src/sfapp/settings/vault_ask.mbt:238:3-238:32@stillfail")
   vault_picked.clear(loc="src/sfapp/settings/vault_ask.mbt:239:3-239:23@stillfail")
   vault_target_picked.clear(loc="src/sfapp/settings/vault_ask.mbt:240:3-240:30@stillfail")
+  vault_save_to_chosen.clear(loc="src/sfapp/settings/vault_ask.mbt:240:3-240:30@stillfail")
+  vault_bw_saved.clear(loc="src/sfapp/settings/vault_ask.mbt:240:3-240:30@stillfail")
   vault_browse_picked.clear(loc="src/sfapp/settings/vault_ask.mbt:241:3-241:30@stillfail")
   vault_browse_seq.v = 0
   vault_pending.clear(loc="src/sfapp/settings/vault_ask.mbt:243:3-243:24@stillfail")
@@ -376,10 +427,15 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : O
 }
 
 ///|
-/// What is said when the person manually chose a shared workspace vault on a save card, or "" otherwise.
-fn vault_save_shared_text(ask : Asked, request : String) -> String {
+/// What is said when the person chose a shared workspace vault for a save card (`chosen`: picked on it, or last
+/// chosen in its workspace; none given, picked on it), or "" otherwise.
+fn vault_save_shared_text(ask : Asked, request : String, chosen? : Option[(String, String, Bool)]) -> String {
   if ask.save_kind != "" && request != "" {
-    match vault_target_picked.get(request) {
+    let chosen = match chosen {
+      Some(c) => c
+      None => vault_target_picked.get(request)
+    }
+    match chosen {
       Option::Some((_, name, true)) =>
       if name != "" {
         fill("android-settings.vault.ask.saveSharedNamed", [("name", name)])

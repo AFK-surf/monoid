@@ -358,6 +358,57 @@ test "bitwarden on a secret_save approval card: one 存入, Bitwarden a place in
 }
 
 ///|
+test "secret_save cards keep where it was last chosen: Bitwarden picked on one card is where the next card asked in the workspace goes, kept on the device (prefs saveTo)" {
+  let ask_of = fn(id : String) {
+    vault_request_asked(Some(settings::obj([
+      ("id", settings::str(id)),
+      ("itemName", settings::str("Deploy SSH Key")),
+      ("mode", settings::str("ssh")),
+      ("save", settings::obj([("kind", settings::str("ssh_key"))])),
+    ])))
+  }
+  let first = ask_of("req-a")
+  let second = ask_of("req-b")
+  let mount = fn(root : view::View, core : settings::Core) {
+    settings::vault_card_node(root, core, fn() { rig_workspace.id }, fn() { "req-a" }, fn() { first }, fn() { settings::Answer::Approve("chat") }, fn() { Option::None }, bitwarden_enabled=fn() { true })
+    settings::vault_card_node(root, core, fn() { rig_workspace.id }, fn() { "req-b" }, fn() { second }, fn() { settings::Answer::Approve("chat") }, fn() { Option::None }, bitwarden_enabled=fn() { true })
+  }
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let t = bw_save_item_tester(bw_save_pw_topic(true, true, true), calls, w=720.0, h=1000.0, mount)
+  let choosers = fn(label : String) {
+    mbt_compat::arr_filter(t.semantics(), fn(n) { !n.hidden && n.role == view::Role::Button && n.label == label })
+  }
+  if choosers("Bitwarden").length() != 0 {
+    panic("nothing chosen yet: both cards go to the vault")
+  }
+  let (cx, cy, cw, ch) = choosers("密钥")[0].rect
+  t.tap(cx + cw / 2.0, cy + ch / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="Bitwarden")
+  t.run_for(ui::move_most_ms)
+  if choosers("Bitwarden").length() != 2 {
+    panic("Bitwarden chosen on one card is where the other asked in the workspace goes too")
+  }
+  let kept = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  if kept.length() != 1 || settings::text(settings::field(Some(kept[0].1), "saveTo"), rig_workspace.id) != "bitwarden:" {
+    panic("expected the choice kept on the device: prefs.set {saveTo: {<ws>: \"bitwarden:\"}}")
+  }
+  // back to the vault on the second card: the next goes there again, kept as none chosen
+  let (bx, by, bw, bh) = choosers("Bitwarden")[1].rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="密钥")
+  t.run_for(ui::move_most_ms)
+  let kept2 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  if kept2.length() != 2 || settings::field(settings::field(Some(kept2[1].1), "saveTo"), rig_workspace.id) != Some(mbt_compat::MbtJson::Null) {
+    panic("expected the vault chosen again kept as none chosen")
+  }
+  if choosers("Bitwarden").length() != 1 {
+    panic("the first card keeps what was picked on it")
+  }
+}
+
+///|
 test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存到 leaving defaults to the core, savePlain/non-Approve hiding, explicit empty overrides, and new-folder validation" {
   // 1. bitwarden_initial_uri normalizes bare hostnames and keeps existing schemes
   if settings::bitwarden_initial_uri("api.github.com") != "https://api.github.com" {

@@ -195,6 +195,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           vault_typed.remove(r + "/username", loc="src/sfapp/settings/vault_ask_node.mbt:185:11-185:46@stillfail")
           vault_files.remove(r, loc="src/sfapp/settings/vault_ask_node.mbt:186:11-186:32@stillfail")
           vault_target_picked.remove(r, loc="src/sfapp/settings/vault_ask_node.mbt:187:11-187:40@stillfail")
+          vault_bw_saved.remove(r, loc="src/sfapp/settings/vault_ask_node.mbt:187:11-187:40@stillfail")
           vault_browse_picked.remove(r, loc="src/sfapp/settings/vault_ask_node.mbt:188:11-188:40@stillfail")
         }
       }
@@ -250,26 +251,8 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   let can_pick_save_vault = fn() {
     save() && !remove() && !describe() && signs_in() == "" && answer() is Some(.Approve(_)) && save_targets().length() > 1
   }
-  let chosen_save_target = fn() {
-    let ts = save_targets()
-    if ts.is_empty() {
-      ("", "", false)
-    } else {
-      match vault_target_picked.get(request()) {
-        Option::Some((id, _, _)) => {
-          let mut chosen = ts[0]
-          for t in ts {
-            if t.0 == id {
-              chosen = t
-              break
-            }
-          }
-          chosen
-        }
-        Option::None => ts[0]
-      }
-    }
-  }
+  // (the one picked on this card, else the one last chosen in this workspace on this device, else the first)
+  let chosen_save_target = fn() { vault_save_target_of(core, ws(), request(), save_targets()).0 }
   let approve = fn() {
     if signals::untracked(signs_in) != "" {
       sign_in()
@@ -311,12 +294,10 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         params.push(("typed", obj(given)))
       }
       let to_bitwarden = can_pick_save_vault() && chosen_save_target().0 == BITWARDEN_TARGET
-      if can_pick_save_vault() {
-        // (to Bitwarden: kept in the vault it would go to alone as well, so the agent has it as it asked)
-        let vault = if to_bitwarden { save_targets()[0].0 } else { chosen_save_target().0 }
-        if vault != "" {
-          params.push(("vault", str(vault)))
-        }
+      // (to Bitwarden: kept as well where the core keeps it with no vault named, as it would with no choice, so the agent
+      // has it as it asked)
+      if can_pick_save_vault() && !to_bitwarden {
+        params.push(("vault", str(chosen_save_target().0)))
       }
       if !to_bitwarden {
         act(true, "vault.approve", what, obj(params))
@@ -334,19 +315,30 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         Some((_, name, _, _)) => pairs.push(("name", str(name)))
         Option::None => ()
       }
+      let mut given = ""
       if typed() is Some(_) && !picks_file() {
-        let tp : Array[(String, mbt_compat::MbtJson)] = [("secret", str(field_of("/secret").text()))]
+        let secret = field_of("/secret").text()
+        let tp : Array[(String, mbt_compat::MbtJson)] = [("secret", str(secret))]
         let user = if asks_user() { mbt_compat::str_trim(field_of("/username").text(), chars=" ") } else { "" }
         if user != "" {
           tp.push(("username", str(user)))
         }
         pairs.push(("typed", obj(tp)))
+        given = user + "\n" + secret
+      }
+      // (Bitwarden took this one already and only its approving failed: approved again alone, never kept twice there)
+      if vault_bw_saved.get(r) == Some(given) {
+        act(true, "vault.approve", what, obj(params))
+        return
       }
       vault_pending.put(r, true)
       (core.call)("password.saveFromVault", obj(pairs), fn(res) {
         vault_pending.remove(r)
         match res {
-          Ok(_) => act(true, "vault.approve", what, obj(params))
+          Ok(_) => {
+            vault_bw_saved.put(r, given)
+            act(true, "vault.approve", what, obj(params))
+          }
           Err(e) => (core.say)(fill("android-misc.act.failed", [("what", tr("web-pages.plugins.bitwarden.saveAction")), ("error", error_text(e))]))
         }
       })
@@ -436,7 +428,11 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         let picked_id = fn() { chosen_save_target().0 }
         let choose = fn(id : String) {
           match mbt_compat::arr_iter(signals::untracked(save_targets)).find_first(fn(t) { t.0 == id }) {
-            Some(t) => vault_target_picked.put(signals::untracked(request), t)
+            Some(t) => {
+              vault_target_picked.put(signals::untracked(request), t)
+              // (and the next one asked in this workspace goes there too, until another is chosen)
+              vault_save_to_set(core, signals::untracked(ws), t.0)
+            }
             None => ()
           }
         }
@@ -643,8 +639,8 @@ fn vault_title_runs(ask : Asked) -> Array[text::Run] {
 ///|
 /// What is out of the ordinary in what is asked (vault_asked's): a command that reads the secret itself, one run on
 /// another station; none where neither is.
-fn vault_odd_runs(ask : Asked, request : String) -> Array[text::Run] {
-  let shared = vault_save_shared_text(ask, request)
+fn vault_odd_runs(ask : Asked, request : String, chosen? : Option[(String, String, Bool)]) -> Array[text::Run] {
+  let shared = vault_save_shared_text(ask, request, chosen?=chosen)
   let risky = !ask.writes() && (ask.mode == "env" || ask.mode == "file")
   let elsewhere = ask.station != ""
   let runs : Array[text::Run] = []
@@ -700,7 +696,7 @@ fn vault_asked_notes_text(ask : Asked, request : String) -> String {
 ///|
 /// What is asked in `v` (vault_asked's, as nodes), as `ask()` says it now: its title, the agent's reason, the command
 /// (one line of it; `full_command`: all of it, a history's), how it is given, and only what is out of the ordinary.
-fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, request? : () -> String, dismiss? : (view::View) -> Unit) -> Unit {
+fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, request? : () -> String, dismiss? : (view::View) -> Unit, chosen? : () -> Option[(String, String, Bool)]) -> Unit {
   let request = match request { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
 
   v.box(fn(w) {
@@ -785,8 +781,8 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
     w.show(fn() { ask().how_text != "" && !ask().describe && !ask().remove && ask().oauth == "" }, fn(s) {
       sf::words_node(s, fn() { ask().how_text }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.mbt:810:7-810:72@stillfail") |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.mbt:809:5-811:7@stillfail")
-    w.show(fn() { vault_odd_runs(ask(), request()).length() > 0 }, fn(s) {
-      vault_runs_node(s, fn() { vault_odd_runs(ask(), request()) }, sf::ask_note) |> ignore
+    w.show(fn() { vault_odd_runs(ask(), request(), chosen?=mbt_compat::opt_map(chosen, fn(c) { c() })).length() > 0 }, fn(s) {
+      vault_runs_node(s, fn() { vault_odd_runs(ask(), request(), chosen?=mbt_compat::opt_map(chosen, fn(c) { c() })) }, sf::ask_note) |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.mbt:812:5-814:7@stillfail")
   }, loc="src/sfapp/settings/vault_ask_node.mbt:722:3-815:5@stillfail")
   |> ignore
@@ -1060,7 +1056,7 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
     }
   }
   vault_pass_card_node(v, fn(k) {
-    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) })
+    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), ask().save_targets) })
     answered_in_place_node(k, fn() { mbt_compat::opt_map(ended(), fn(e) { (e.0 == "granted", vault_outcome_words(ask(), e.0, e.1)) }) }, fn(a) {
       ask_tray_node(a, fn(tray) {
         vault_foot_node(tray, core, ws, request, fn() { Some(answer()) }, fn() { ask().writes() }, fn() { ask().typed_in() }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { ask().save_targets }, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name })
@@ -1118,7 +1114,7 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
     }
   }
   vault_pass_card_node(v, fn(k) {
-    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) })
+    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) })
     ask_tray_node(k, fn(tray) {
       vault_foot_node(tray, core, ws, request, fn() { mbt_compat::opt_map(said(), fn(s) { s.0 }) }, fn() { mbt_compat::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { mbt_compat::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=foot, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name })
     })

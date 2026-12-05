@@ -1210,6 +1210,12 @@ let vault_browse_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 // origin: vault_ask.mbt:210:1:73:73
 let vault_target_picked : sf::LiveMap[String, (String, String, Bool)] = sf::LiveMap::new()
 
+// Where a secret to keep goes, chosen here a moment ago, by workspace, before the core's prefs say it (`saveTo`)
+let vault_save_to_chosen : sf::LiveMap[String, String] = sf::LiveMap::new()
+
+// What Bitwarden took from a save card, by request: what was given with it (typed), so 存入 again only approves it
+let vault_bw_saved : sf::LiveMap[String, String] = sf::LiveMap::new()
+
 // origin: vault_ask.mbt:480:1:35:35
 let ask_command : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4_75, color=.Muted, wrap=false, max_lines=1, w=.Full)
 
