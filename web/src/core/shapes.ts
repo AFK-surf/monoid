@@ -2654,15 +2654,44 @@ export interface PasswordMatch {
 	kind: string;
 }
 
-/** An agent's request to use an item from a third-party password manager. */
+/** Non-secret metadata for a custom field in a `password_save` card. */
+export interface PasswordSaveFieldMeta {
+	name: string;
+	hidden?: boolean;
+}
+
+/** Non-secret metadata on a `password_save` approval card. */
+export interface PasswordSaveAsk {
+	name: string;
+	/** token | login | ssh_key | note */
+	kind: string;
+	/** value | command | path | typed */
+	source: string;
+	path?: string;
+	command?: string;
+	username?: string;
+	uri?: string;
+	publicKey?: string;
+	notes?: string;
+	folder?: string;
+	customFields?: PasswordSaveFieldMeta[];
+	typed?: boolean;
+	hasGrant?: boolean;
+	grantMode?: string;
+	grantHosts?: string[];
+	grantHowText?: string;
+	grantCommand?: string;
+}
+
+/** An agent's request to use or save an item in a third-party password manager. */
 export interface PasswordAsk {
-	/** Its id (`password.approve`, `password.deny`). */
+	/** Its id (`password.approve`, `password.saveApprove`, `password.deny`). */
 	request: string;
 	/** Requested item query (name or URI), if any. */
 	query?: string;
 	/** Requested URI or host, if any. */
 	uri?: string;
-	/** Requested credential kind: token | login | ssh_key. */
+	/** Requested credential kind: token | login | ssh_key | note. */
 	kind?: string;
 	reason: string;
 	/** Delivery mode: proxy | env | ssh | file. */
@@ -2670,16 +2699,22 @@ export interface PasswordAsk {
 	hosts?: string[];
 	howText?: string;
 	command?: string;
-	/** Decided: granted | denied | expired | withdrawn. Absent while waiting. */
+	/** Decided: granted | saved | denied | expired | withdrawn. Absent while waiting. */
 	status?: string;
 	/** Password manager provider name (e.g. bitwarden). */
 	provider?: string;
-	/** Matched item name once granted. */
+	/** Matched or saved item name once granted/saved. */
 	matchedName?: string;
-	/** How it is answered on this device: approve | disconnected | locked | notFound | elsewhere | decided. */
+	/** Bitwarden folder name when saved. */
+	savedFolder?: string;
+	/** How it is answered on this device: approve | save | unsealed | disabled | disconnected | locked | folderMissing | outsideFolder | notFound | elsewhere | decided. */
 	answer?: string;
 	/** Best matched item on this device while unlocked. */
 	matchedItem?: PasswordMatch;
+	/** Present when this card asks to save a new credential into the password manager (`password.saveApprove`). */
+	save?: PasswordSaveAsk;
+	/** Available Bitwarden folder names on this device while unlocked (for save cards). */
+	folders?: string[];
 }
 
 /** A site's sign-in asked of the person on a card, as it stands. */

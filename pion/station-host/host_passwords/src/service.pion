@@ -17,6 +17,10 @@ import "station_vault"
 
 let PENDING_SECS : Int64 = 86400L
 let DEFAULT_RUN_SECONDS : Int64 = 600L
+let CAPTURE_SECONDS : Int64 = 30L
+let SAVE_MAX_BYTES : Int = 65536
+let SAVE_NOTES_MAX : Int = 2000
+let SAVE_FIELDS_MAX : Int = 20
 
 pub struct PasswordsService {
   pub db_path : String
@@ -309,17 +313,28 @@ pub fn PasswordsService::pending(
     let id = jstr(r, "id")
     let at = ji64_opt(r, "at").unwrap_or(0L)
     if now_sec - at > PENDING_SECS {
-      let expired = with_updated_fields(r, [
+      let expired = without_field(with_updated_fields(r, [
         ("status", base_codec::json_str("expired")),
         ("decidedAt", base_codec::json_int64(now_sec)),
-      ])
+      ]), "sealed")
       match commit_pending_decision(db, id, "expired", expired, now_ms=now_ms) {
-        Ok(true) => self.keeper.drop_box(id)
+        Ok(true) => {
+          self.keeper.drop_box(id)
+          self.keeper.drop_unsaved(id)
+        }
         _ => ()
       }
       continue
     }
-    if !self.keeper.has_box(id) && !self.keeper.is_frozen() {
+    let has_box_field = jstr(r, "box") != ""
+    let needs_box = match base_codec::json_get(r, "save") {
+      Some(Obj(sfs)) => match base_codec::json_get(base_codec::json_obj(sfs), "grant") {
+        Some(Obj(_)) => true
+        _ => false
+      }
+      _ => true
+    }
+    if needs_box && has_box_field && !self.keeper.has_box(id) && !self.keeper.is_frozen() {
       match station_sys::random_bytes(32) {
         Ok(priv_b) => match self.keeper.open_box(id, priv_b) {
           Ok(new_box) => match update_pending_box(db, id, new_box) {
@@ -388,6 +403,11 @@ pub fn PasswordsService::grant_with_lock(
   let req = match load_request_row(db, id) {
     Some(r) if jstr(r, "ws") == viewer_ws => r
     _ => { db.close(); self.decision_mu.unlock(); return Some("no such password request") }
+  }
+  if base_codec::json_get(req, "save") is Some(Obj(_)) {
+    db.close()
+    self.decision_mu.unlock()
+    return Some("use /passwords/saves/complete for a password save request")
   }
   if jstr(req, "owner") != jscase::lower(viewer_email.trim()) {
     db.close()
@@ -522,21 +542,26 @@ pub fn PasswordsService::deny_with_lock(
     None => ()
   }
   let now_sec = now_ms / 1000L
-  let updated = with_updated_fields(req, [
+  let updated = without_field(with_updated_fields(req, [
     ("status", base_codec::json_str("denied")),
     ("decidedAt", base_codec::json_int64(now_sec)),
-  ])
+  ]), "sealed")
   let reason_s = jstr(deny_json, "reason").trim()
   let suffix = if reason_s != "" { ": " + reason_s } else { "" }
   let session = jstr(req, "session")
   let query = jstr(req, "query")
-  let notice = "Password manager request " + id + " (" + query + ") was denied" + suffix + "."
+  let notice = if req_model.is_save {
+    "Password save request " + id + " (" + query + ") was denied" + suffix + "."
+  } else {
+    "Password manager request " + id + " (" + query + ") was denied" + suffix + "."
+  }
   match commit_pending_decision(db, id, "denied", updated, now_ms=now_ms, notify=Some((session, notice))) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist denial: " + e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
     Ok(true) => ()
   }
   self.keeper.drop_box(id)
+  self.keeper.drop_unsaved(id)
   db.close()
   self.decision_mu.unlock()
   self.emit(updated, wake_session=session)
@@ -576,16 +601,17 @@ pub fn PasswordsService::cancel(
     return Err("password request " + rid + " is already " + status)
   }
   let now_sec = now_ms / 1000L
-  let updated = with_updated_fields(req, [
+  let updated = without_field(with_updated_fields(req, [
     ("status", base_codec::json_str("withdrawn")),
     ("decidedAt", base_codec::json_int64(now_sec)),
-  ])
+  ]), "sealed")
   match commit_pending_decision(db, rid, "withdrawn", updated, now_ms=now_ms) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Err("password request " + rid + " is already decided") }
     Ok(true) => ()
   }
   self.keeper.drop_box(rid)
+  self.keeper.drop_unsaved(rid)
   db.close()
   self.decision_mu.unlock()
   self.emit(updated)
@@ -620,7 +646,7 @@ pub fn PasswordsService::run(
   }
   let ended_res = session_is_ended(db, session)
   let grant_row_res = db.first(
-    "SELECT status, session, body, (json_extract(body, '$.revokedAt') IS NULL) AS not_revoked FROM password_requests WHERE id = ?1",
+    "SELECT status, session, body, (json_extract(body, '$.granted') = 1) AS has_grant, (json_extract(body, '$.revokedAt') IS NULL) AS not_revoked FROM password_requests WHERE id = ?1",
     [base_codec::json_str(grant_id)],
   )
   db.close()
@@ -634,7 +660,9 @@ pub fn PasswordsService::run(
   }
   let req_env = match grant_row_res {
     Ok(Some(row)) => {
-      if row_text(row, "session") != session || row_text(row, "status") != "granted" || row_i64(row, "not_revoked") != Some(1L) {
+      let st = row_text(row, "status")
+      let is_granted = st == "granted" || (st == "saved" && row_i64(row, "has_grant") == Some(1L))
+      if row_text(row, "session") != session || !is_granted || row_i64(row, "not_revoked") != Some(1L) {
         return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
       }
       match base_codec::json_parse(row_text(row, "body")) {

@@ -35,6 +35,18 @@ pub struct PasswordRequest {
   pub hosts : Array[String]
   pub has_timeout : Bool
   pub status : String
+  pub is_save : Bool
+}
+
+/// In-memory plaintext payload held for a pending `password_save` request so newly connected
+/// devices can receive a sealed copy upon `PUT /passwords/boxes` (never written to SQLite).
+pub struct UnsavedPassword {
+  pub request_id : String
+  pub ws : String
+  pub session : String
+  pub owner : String
+  pub payload_json : String
+  pub at : Int64
 }
 
 pub struct HeldPasswordGrant {
@@ -69,6 +81,8 @@ pub struct PasswordKeeper {
   /// Removed from `held` on `spend` so a second `password_run` cannot reuse them, while
   /// `archive` / `sweep_expired` can zero `lease` immediately to cut active proxy/SSH sockets.
   in_flight_once : Mutex[Map[String, (String, Mutex[Int64])]]
+  /// Plaintext payloads held in RAM for pending `password_save` requests (never written to SQLite).
+  unsaved : Mutex[Map[String, UnsavedPassword]]
 }
 
 pub fn PasswordKeeper::new() -> PasswordKeeper {
@@ -78,6 +92,7 @@ pub fn PasswordKeeper::new() -> PasswordKeeper {
     boxes: Mutex::new(Map::new()),
     held: Mutex::new(Map::new()),
     in_flight_once: Mutex::new(Map::new()),
+    unsaved: Mutex::new(Map::new()),
   }
 }
 
@@ -123,6 +138,51 @@ pub fn PasswordKeeper::drop_box(self : PasswordKeeper, request_id : String) -> U
   let boxes = self.boxes.lock()
   let _ = boxes.remove(request_id)
   self.boxes.unlock()
+  self.mu.unlock()
+}
+
+pub fn PasswordKeeper::hold_unsaved(self : PasswordKeeper, item : UnsavedPassword) -> Result[Unit, String] {
+  let _ = self.mu.lock()
+  if self.is_frozen() {
+    self.mu.unlock()
+    return Err("station is handing over")
+  }
+  let map = self.unsaved.lock()
+  map.set(item.request_id, item)
+  self.unsaved.unlock()
+  self.mu.unlock()
+  Ok(())
+}
+
+pub fn PasswordKeeper::get_unsaved(self : PasswordKeeper, request_id : String) -> Option[UnsavedPassword] {
+  let _ = self.mu.lock()
+  let map = self.unsaved.lock()
+  let out = map.get(request_id)
+  self.unsaved.unlock()
+  self.mu.unlock()
+  out
+}
+
+pub fn PasswordKeeper::unsaved_for_owner(self : PasswordKeeper, ws : String, owner : String) -> Array[UnsavedPassword] {
+  let out : Array[UnsavedPassword] = []
+  let _ = self.mu.lock()
+  let map = self.unsaved.lock()
+  for k in map.keys() {
+    match map.get(k) {
+      Some(u) if u.ws == ws && u.owner == owner => out.push(u)
+      _ => ()
+    }
+  }
+  self.unsaved.unlock()
+  self.mu.unlock()
+  out
+}
+
+pub fn PasswordKeeper::drop_unsaved(self : PasswordKeeper, request_id : String) -> Unit {
+  let _ = self.mu.lock()
+  let map = self.unsaved.lock()
+  let _ = map.remove(request_id)
+  self.unsaved.unlock()
   self.mu.unlock()
 }
 
@@ -425,6 +485,59 @@ pub fn PasswordKeeper::check_deny(
   None
 }
 
+/// Verify a signed `PasswordSaveComplete` from a device of `expected_sub` currently on `lock`.
+pub fn PasswordKeeper::verify_save_complete(
+  self : PasswordKeeper,
+  state : lock::LockState,
+  req : PasswordRequest,
+  complete : form::Json,
+  expected_sub : String,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  match field_int64(complete, "v") {
+    Some(v) if v == 1L => ()
+    _ => return Some("a save completion is {v: 1, …}")
+  }
+  if req.status != "pending" {
+    return Some("the request is " + req.status)
+  }
+  if !req.is_save {
+    return Some("this request is not a password save request")
+  }
+  let c_ws = match field_str(complete, "ws") { Some(s) => s; None => return Some("the save completion is not for this request") }
+  let c_req = match field_str(complete, "request") { Some(s) => s; None => return Some("the save completion is not for this request") }
+  if c_ws != req.ws || c_req != req.id {
+    return Some("the save completion is not for this request")
+  }
+  match field_str(complete, "provider") {
+    Some(p) if is_valid_password_save_provider(p) => ()
+    _ => return Some("unsupported password save provider (use bitwarden or 1password)")
+  }
+  match field_str(complete, "name") {
+    Some(s) if s.trim().length() > 0 => ()
+    _ => return Some("the save completion must include a non-empty item name")
+  }
+  match field_str(complete, "kind") {
+    Some(k) if is_valid_password_save_kind(k) => ()
+    _ => return Some("the save completion has an unsupported kind")
+  }
+  match field_int64(complete, "at") {
+    Some(_) => ()
+    None => return Some("invalid save completion timestamp")
+  }
+  let sig_key = match form::json_field(Some(complete), "sig") {
+    Some(sig_obj) => match field_str(sig_obj, "key") { Some(k) => k; None => "" }
+    None => ""
+  }
+  if !signer_matches_sub(state, sig_key, expected_sub) {
+    return Some("a password save completion must be signed by a device of the owner currently on their lock")
+  }
+  if !password_record_signed_ok(complete, TAG_PASSWORD_SAVE_COMPLETE, verify_fn=verify_fn) {
+    return Some("the save completion's signature is invalid")
+  }
+  None
+}
+
 /// Verify a signed `PasswordDeny` and drop the request's box (unit tests).
 pub fn PasswordKeeper::verify_deny(
   self : PasswordKeeper,
@@ -623,6 +736,14 @@ pub fn PasswordKeeper::sweep_expired(self : PasswordKeeper, now_sec : Int64) -> 
     }
   }
   self.in_flight_once.unlock()
+  let unsaved = self.unsaved.lock()
+  for k in unsaved.keys() {
+    match unsaved.get(k) {
+      Some(u) if now_sec - u.at > 86400L => { let _ = unsaved.remove(k) }
+      _ => ()
+    }
+  }
+  self.unsaved.unlock()
   self.mu.unlock()
 }
 
@@ -652,5 +773,13 @@ pub fn PasswordKeeper::archive(self : PasswordKeeper, session : String) -> Unit 
     }
   }
   self.in_flight_once.unlock()
+  let unsaved = self.unsaved.lock()
+  for k in unsaved.keys() {
+    match unsaved.get(k) {
+      Some(u) if u.session == session => { let _ = unsaved.remove(k) }
+      _ => ()
+    }
+  }
+  self.unsaved.unlock()
   self.mu.unlock()
 }

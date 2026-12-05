@@ -33,18 +33,24 @@ import {
   wrapUserKeyWithPin,
 } from "../src/passwords/bitwarden-crypto.ts";
 import {
+  buildCreateCipherBody,
   decryptSyncCiphers,
   decryptSyncFolders,
   filterItemsByFolder,
   matchBitwardenItems,
   loginPassword,
   normalizeBitwardenUrls,
+  sshKeyFingerprint,
 } from "../src/passwords/bitwarden.ts";
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
+  openPasswordSeal,
+  passwordBoxPublicKey,
   passwordGrantContext,
+  passwordSaveContext,
   sealPasswordSecret,
+  unsealPasswordSave,
 } from "../src/passwords/crypto.ts";
 import { canonical, Signer } from "../src/lock.ts";
 import { base32Bytes, totpCode } from "../src/passwords/totp.ts";
@@ -1680,4 +1686,378 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   const confirmedAgain = await ask(366, pick);
   assert.equal(confirmedAgain.ok?.filled, true);
   assert.equal(fills.length, 7);
+});
+
+test("Bitwarden cipher creation & PasswordBoxCert sealing: Login, Token, SSH Key, Secure Note, and unsealPasswordSave", () => {
+  const userKey = splitSymmetricKey(new Uint8Array(64).map((_, i) => (i * 11 + 3) & 0xff));
+  let rngByte = 1;
+  const detRand = (buf: Uint8Array) => {
+    for (let i = 0; i < buf.length; i++) buf[i] = (rngByte++ * 37) & 0xff;
+  };
+
+  // 1. Type 1 Login with custom fields round-trips through decryptSyncCiphers
+  const loginBody = buildCreateCipherBody(
+    {
+      name: "GitHub OAuth App",
+      kind: "login",
+      folderId: "folder-1",
+      username: "sayu-bot",
+      password: "secret_oauth_value",
+      uri: "https://github.com/settings/apps/sayu-bot",
+      notes: "OAuth Client Secret",
+      customFields: [
+        { name: "client_id", value: "Iv1.abc123", hidden: false },
+        { name: "webhook_secret", value: "whsec_xyz", hidden: true },
+      ],
+    },
+    userKey,
+    detRand,
+  );
+  assert.equal(loginBody.type, 1);
+  assert.equal(loginBody.organizationId, null);
+  assert.equal(loginBody.folderId, "folder-1");
+  assert.equal(typeof loginBody.key, "string");
+  assert.ok(String(loginBody.key).startsWith("2."));
+  const decryptedLogin = decryptSyncCiphers([{ ...loginBody, id: "c-login", deletedDate: null }], userKey);
+  assert.equal(decryptedLogin.length, 1);
+  assert.equal(decryptedLogin[0]!.name, "GitHub OAuth App");
+  assert.equal(decryptedLogin[0]!.username, "sayu-bot");
+  assert.equal(decryptedLogin[0]!.password, "secret_oauth_value");
+  assert.deepEqual(decryptedLogin[0]!.uris, ["https://github.com/settings/apps/sayu-bot"]);
+  assert.equal(decryptedLogin[0]!.folderId, "folder-1");
+  // Decrypt custom fields and notes using the wrapped per-item key
+  const itemKey = decryptCipherKey(String(loginBody.key), userKey);
+  assert.equal(decryptEncString(String(loginBody.notes), itemKey), "OAuth Client Secret");
+  const rawFields = loginBody.fields as Array<{ name: string; value: string; type: number }>;
+  assert.equal(rawFields.length, 2);
+  assert.equal(decryptEncString(rawFields[0]!.name, itemKey), "client_id");
+  assert.equal(decryptEncString(rawFields[0]!.value, itemKey), "Iv1.abc123");
+  assert.equal(rawFields[0]!.type, 0);
+  assert.equal(decryptEncString(rawFields[1]!.name, itemKey), "webhook_secret");
+  assert.equal(decryptEncString(rawFields[1]!.value, itemKey), "whsec_xyz");
+  assert.equal(rawFields[1]!.type, 1);
+
+  // 2. Type 5 SSH Key computes OpenSSH SHA256 fingerprint and round-trips
+  const pubLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@host";
+  const fp = sshKeyFingerprint(pubLine);
+  assert.ok(fp !== null && fp.startsWith("SHA256:"));
+  const sshBody = buildCreateCipherBody(
+    {
+      name: "Prod Deploy Key",
+      kind: "ssh_key",
+      sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+      sshPublicKey: pubLine,
+    },
+    userKey,
+    detRand,
+  );
+  assert.equal(sshBody.type, 5);
+  const sshKeyObj = sshBody.sshKey as { privateKey: string; publicKey: string; keyFingerprint: string };
+  const sshItemKey = decryptCipherKey(String(sshBody.key), userKey);
+  assert.equal(decryptEncString(sshKeyObj.keyFingerprint, sshItemKey), fp);
+  const decryptedSsh = decryptSyncCiphers([{ ...sshBody, id: "c-ssh", deletedDate: null }], userKey);
+  assert.equal(decryptedSsh.length, 1);
+  assert.equal(decryptedSsh[0]!.kind, "ssh_key");
+  assert.equal(decryptedSsh[0]!.sshPublicKey, pubLine);
+
+  // 3. Type 2 Secure Note
+  const noteBody = buildCreateCipherBody(
+    {
+      name: "Recovery Codes",
+      kind: "note",
+      notes: "code-1\ncode-2",
+    },
+    userKey,
+    detRand,
+  );
+  assert.equal(noteBody.type, 2);
+  assert.deepEqual(noteBody.secureNote, { type: 0 });
+  const noteItemKey = decryptCipherKey(String(noteBody.key), userKey);
+  assert.equal(decryptEncString(String(noteBody.name), noteItemKey), "Recovery Codes");
+  assert.equal(decryptEncString(String(noteBody.notes), noteItemKey), "code-1\ncode-2");
+
+  // 4. PasswordBoxCert seal & unsealPasswordSave
+  const devPriv = new Uint8Array(32).fill(0x21);
+  const otherPriv = new Uint8Array(32).fill(0x22);
+  const devBox = passwordBoxPublicKey(devPriv);
+  const eph = new Uint8Array(32).fill(0x33);
+  const payload = {
+    kind: "token" as const,
+    fields: { value: "ghp_super_secret" },
+    customFields: [{ name: "env", value: "prod" }, { name: "extra_key", value: "xyz", hidden: true }],
+  };
+  const ct = sealPasswordSecret(devBox, utf8(JSON.stringify(payload)), passwordSaveContext("ws1", "p_save1"), eph);
+  assert.deepEqual(
+    JSON.parse(fromUtf8(openPasswordSeal(devPriv, ct, passwordSaveContext("ws1", "p_save1"))!)),
+    payload,
+  );
+  assert.throws(() => openPasswordSeal(otherPriv, ct, passwordSaveContext("ws1", "p_save1")));
+  assert.throws(() => openPasswordSeal(devPriv, ct, passwordSaveContext("ws1", "p_other")));
+
+  const sealed = [{ device: "dev-1", signer: "ed25519:aaa", ct }];
+  assert.deepEqual(unsealPasswordSave(devPriv, sealed, "dev-1", "ed25519:aaa", "ws1", "p_save1"), payload);
+  assert.equal(unsealPasswordSave(devPriv, sealed, "dev-2", "ed25519:aaa", "ws1", "p_save1"), null);
+  assert.equal(unsealPasswordSave(devPriv, sealed, "dev-1", "ed25519:bbb", "ws1", "p_save1"), null);
+  assert.equal(unsealPasswordSave(otherPriv, sealed, "dev-1", "ed25519:aaa", "ws1", "p_save1"), null);
+});
+
+test("password_save end-to-end: PasswordBoxCert publishing, pre-sealed Bitwarden save + folder creation + immediate grant, typed save, and unsealed rejection", async () => {
+  const email = "bob@example.com";
+  const masterPassword = "correct-horse-battery-staple";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const rawUserKey = new Uint8Array(64).map((_, i) => (i * 7 + 19) & 0xff);
+  const userKey = splitSymmetricKey(rawUserKey);
+  const stretched = stretchMasterKey(masterKey);
+  const protectedKey = encryptEncString(rawUserKey, stretched, new Uint8Array(16).fill(4));
+
+  const createdFolders: Array<{ id: string; name: string }> = [];
+  const createdCiphers: Array<Record<string, unknown>> = [];
+  const putBoxes: Array<Record<string, unknown>> = [];
+  const postedCompletes: Array<Record<string, unknown>> = [];
+  const stationPriv = new Uint8Array(32).fill(0x5a);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const secureStore = new Map<string, Uint8Array>();
+  let biometricAsks = 0;
+
+  const { host, core, push } = await started(
+    { "GET /passwords/requests": { requests: [], history: [] } },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, value) => Effect.sync(() => { secureStore.set(key, new Uint8Array(value)); });
+      h.secureDelete = (key) => Effect.sync(() => { secureStore.delete(key); });
+      h.secureAsk = () => Effect.sync(() => { biometricAsks += 1; });
+    },
+  );
+  const signer = await Effect.runPromise(Signer.make(host));
+  const fakeMesh = { deviceId: () => "ab".repeat(32) };
+  core.inner.mesh = () => Effect.succeed(fakeMesh as never);
+  core.inner.meshNow = () => fakeMesh as never;
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.save.test/")) {
+      const u = new URL(req.url);
+      if (u.pathname === "/identity/accounts/prelogin") {
+        return Promise.resolve(jsonResponse(200, { kdf: 0, kdfIterations: 5000 }));
+      }
+      if (u.pathname === "/identity/connect/token") {
+        return Promise.resolve(jsonResponse(200, {
+          access_token: "save-access-token",
+          refresh_token: "save-refresh-token",
+          expires_in: 3600,
+          Key: protectedKey,
+          Kdf: 0,
+          KdfIterations: 5000,
+        }));
+      }
+      if (u.pathname === "/api/sync") {
+        return Promise.resolve(jsonResponse(200, {
+          profile: { email, key: protectedKey },
+          folders: createdFolders.map((f) => ({ id: f.id, name: f.name })),
+          ciphers: [],
+          policies: [],
+        }));
+      }
+      if (u.pathname === "/api/folders" && req.method === "POST") {
+        const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as { name: string };
+        const id = `folder-${createdFolders.length + 1}`;
+        createdFolders.push({ id, name: body.name });
+        return Promise.resolve(jsonResponse(200, { id, name: body.name }));
+      }
+      if (u.pathname === "/api/ciphers" && req.method === "POST") {
+        const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+        const id = `cipher-${createdCiphers.length + 1}`;
+        createdCiphers.push({ id, ...body });
+        return Promise.resolve(jsonResponse(200, { id }));
+      }
+    }
+    return undefined;
+  });
+
+  stationReplies(host, (req) => {
+    if (req.method === "PUT" && req.url.endsWith("/passwords/boxes")) {
+      const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+      putBoxes.push(body);
+      return { ok: true, box: body, reboxed: 0 };
+    }
+    if (req.method === "POST" && req.url.endsWith("/passwords/saves/complete")) {
+      const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+      postedCompletes.push(body);
+      return { ok: true, id: body.request, status: "saved" };
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  apply(host, values);
+
+  const conn = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw.save.test",
+    email,
+    masterPassword,
+    unlockMethod: "password",
+  });
+  assert.equal(conn.ok?.status, "connected");
+  await host.settle();
+
+  // Connecting Bitwarden must auto-publish PasswordBoxCert to PUT /passwords/boxes
+  assert.ok(putBoxes.length >= 1, "expected PUT /passwords/boxes after Bitwarden connect");
+  const boxPriv = secureStore.get("pw-box-priv");
+  assert.ok(boxPriv instanceof Uint8Array && boxPriv.length === 32, "pw-box-priv must be stored in secure storage");
+  const devBoxPub = passwordBoxPublicKey(boxPriv);
+  const published = putBoxes[0]!;
+  assert.equal(published.v, 1);
+  assert.equal(published.ws, "ws");
+  assert.equal(published.box, devBoxPub);
+  assert.equal((published.sig as { key: string }).key, signer.id);
+
+  // Case 1: Pre-sealed save request -> full saveApprove + folder creation + immediate grant
+  const savePayload = {
+    kind: "token" as const,
+    fields: { value: "gho_sayu_secret_99" },
+    customFields: [{ name: "app_id", value: "5985916", hidden: false }],
+  };
+  const eph = new Uint8Array(32).fill(0x41);
+  const sealedCt = sealPasswordSecret(devBoxPub, utf8(JSON.stringify(savePayload)), passwordSaveContext("ws", "p_save_1"), eph);
+
+  push("password-request", {
+    id: "p_save_1",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "sayu-bot OAuth",
+    reason: "Save GitHub App OAuth secret",
+    mode: "proxy",
+    hosts: ["api.github.com"],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+    save: {
+      name: "sayu-bot OAuth",
+      kind: "token",
+      source: "path",
+      path: "/tmp/secret",
+      folder: "DevOps",
+      grant: { mode: "proxy", hosts: ["api.github.com"] },
+    },
+    sealed: [{ device: String(published.device), signer: signer.id, ct: sealedCt }],
+  });
+  await host.settle();
+  apply(host, values);
+  const pendingView = v(values, 1);
+  const saveReq = pendingView.requests.find((r: { id: string }) => r.id === "p_save_1");
+  assert.equal(saveReq?.answer, "save");
+
+  const asksBefore = biometricAsks;
+  const saved = await askCall(host, core, ui, 3, "password.saveApprove", {
+    workspace: "ws",
+    request: "p_save_1",
+    name: "sayu-bot OAuth Secret",
+    folder: "DevOps",
+    grantNow: true,
+  });
+  assert.equal(saved.ok?.status, "saved");
+  assert.equal(saved.ok?.provider, "bitwarden");
+  assert.equal(saved.ok?.name, "sayu-bot OAuth Secret");
+  assert.equal(saved.ok?.folder, "DevOps");
+  assert.equal(saved.ok?.itemId, "cipher-1");
+  assert.equal(saved.ok?.grantId, "p_save_1");
+  assert.equal(biometricAsks, asksBefore + 1);
+
+  // Folder created and encrypted under userKey
+  assert.equal(createdFolders.length, 1);
+  assert.equal(decryptEncString(createdFolders[0]!.name, userKey), "DevOps");
+
+  // Cipher created and decrypts cleanly
+  assert.equal(createdCiphers.length, 1);
+  const cipher = createdCiphers[0]!;
+  assert.equal(cipher.folderId, "folder-1");
+  const decrypted = decryptSyncCiphers([{ ...cipher, deletedDate: null }], userKey);
+  assert.equal(decrypted.length, 1);
+  assert.equal(decrypted[0]!.name, "sayu-bot OAuth Secret");
+  assert.equal(decrypted[0]!.password, "gho_sayu_secret_99");
+
+  // Signed PasswordSaveComplete posted to station with immediate grant sealed to stationPub
+  assert.equal(postedCompletes.length, 1);
+  const comp = postedCompletes[0]!;
+  assert.equal(comp.request, "p_save_1");
+  assert.equal(comp.provider, "bitwarden");
+  assert.equal(comp.itemId, "cipher-1");
+  assert.equal(comp.folder, "DevOps");
+  assert.equal((comp.sig as { key: string }).key, signer.id);
+  const grantObj = comp.grant as Record<string, unknown>;
+  assert.ok(grantObj && typeof grantObj.secret === "string");
+  const openedGrant = JSON.parse(fromUtf8(openPasswordSeal(stationPriv, grantObj.secret as string, passwordGrantContext("ws", "p_save_1"))!));
+  assert.deepEqual(openedGrant, { kind: "token", name: "sayu-bot OAuth Secret", provider: "bitwarden", fields: { value: "gho_sayu_secret_99" } });
+
+  // Case 2: Typed save request (user enters secret directly on card)
+  push("password-request", {
+    id: "p_save_typed",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Stripe Live Key",
+    reason: "Enter Stripe key to save in Bitwarden",
+    mode: "env",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+    save: {
+      name: "Stripe Live Key",
+      kind: "token",
+      source: "typed",
+      typed: true,
+    },
+  });
+  await host.settle();
+  const typedSaved = await askCall(host, core, ui, 4, "password.saveApprove", {
+    workspace: "ws",
+    request: "p_save_typed",
+    value: "sk_live_typed_777",
+  });
+  assert.equal(typedSaved.ok?.status, "saved");
+  assert.equal(typedSaved.ok?.name, "Stripe Live Key");
+  const lastCipher = createdCiphers[createdCiphers.length - 1]!;
+  const decTyped = decryptSyncCiphers([{ ...lastCipher, deletedDate: null }], userKey);
+  assert.equal(decTyped[0]!.password, "sk_live_typed_777");
+
+  // Case 3: Non-typed save request with empty sealed[] fails cleanly with password_unsealed
+  push("password-request", {
+    id: "p_save_unsealed",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Missing Seal",
+    reason: "Should fail unsealed",
+    mode: "env",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+    save: {
+      name: "Missing Seal",
+      kind: "token",
+      source: "value",
+    },
+    sealed: [],
+  });
+  await host.settle();
+  const unsealedErr = await askCall(host, core, ui, 5, "password.saveApprove", {
+    workspace: "ws",
+    request: "p_save_unsealed",
+  });
+  assert.equal(unsealedErr.error?.code, "password_unsealed");
+
+  core.close();
 });

@@ -27,7 +27,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
-import { askPerson, safeMode, view as workspaceView } from "./lock.ts";
+import { askPerson, baseOf, safeMode, signerOf, signerShown, stateOf, view as workspaceView } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -47,9 +47,12 @@ import {
   wrapUserKeyWithPin,
 } from "../passwords/bitwarden-crypto.ts";
 import {
+  type BitwardenCreateCipherInput,
   type BitwardenFolder,
   type BitwardenItem,
   type BitwardenUrls,
+  createCipher,
+  createFolder,
   filterItemsByFolder,
   loginApiKey,
   loginPassword,
@@ -61,15 +64,21 @@ import {
 } from "../passwords/bitwarden.ts";
 import {
   PASSWORD_TAG,
+  type PasswordBoxCert,
   type PasswordDeny,
   type PasswordGrant,
   type PasswordHistoryEntry,
   type PasswordKind,
   type PasswordRequest,
+  type PasswordSaveComplete,
+  type PasswordSaveKind,
+  type PasswordSavePayload,
   type PasswordSecret,
+  passwordBoxPublicKey,
   passwordGrantContext,
   sealPasswordSecret,
   signPasswordObject,
+  unsealPasswordSave,
 } from "../passwords/crypto.ts";
 import { totpCode } from "../passwords/totp.ts";
 import { DEFAULT_MATCH, type Match, type SentRule, matchSiteUri, parseCanonicalOrigin, uriMatchOf } from "../passwords/site-match.ts";
@@ -115,6 +124,7 @@ const CONFIG_KEY = "pw-bw-config";
 const CREDS_KEY = "pw-bw-creds";
 const BIO_USER_KEY = "pw-bw-user-key";
 const PIN_USER_KEY = "pw-bw-user-key-pin";
+const BOX_PRIV_KEY = "pw-box-priv";
 const DEFAULT_TIMEOUT_MINUTES = 15;
 const MAX_PIN_FAILURES = 5;
 const GRANT_TTL_SECS = 600; // 10 minutes max for single-use password grant
@@ -135,6 +145,12 @@ type MemState = {
   unlockUntil: number;
   lockGen: number;
   unlockEpoch: number;
+  /// Device-local X25519 private key for receiving pre-sealed `password_save` ciphertexts (independent of built-in vault).
+  boxPriv: Uint8Array | null;
+  /// Addresses (`ws/station`) where our current `PasswordBoxCert` (`device:signer:box`) has been published.
+  publishedBoxes: Map<string, string>;
+  /// Station addresses (`ws/station`) seen per workspace (via `readStation` / `heardEvent`), used alongside `workspaceView`.
+  knownStations: Map<string, Set<string>>;
   /// Pending requests per workspace: `ws -> { id -> { request, station } }`.
   requests: Map<string, Map<string, { request: PasswordRequest; station: string }>>;
   /// Recent use history per workspace: `ws -> { id -> PasswordHistoryEntry }`.
@@ -170,6 +186,9 @@ function mem(inner: Inner): MemState {
       unlockUntil: 0,
       lockGen: 0,
       unlockEpoch: 0,
+      boxPriv: null,
+      publishedBoxes: new Map(),
+      knownStations: new Map(),
       requests: new Map(),
       history: new Map(),
       settled: new Map(),
@@ -518,13 +537,138 @@ function storeUserKeyForMethod(
   });
 }
 
+function ensurePasswordBoxPriv(inner: Inner): Effect.Effect<Uint8Array, CoreError> {
+  return Effect.gen(function* () {
+    const m = mem(inner);
+    if (m.boxPriv && m.boxPriv.length === 32) return m.boxPriv;
+    if (!inner.host.secureGet || !inner.host.secureSet) {
+      return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
+    }
+    const existing = yield* Effect.mapError(inner.host.secureGet(BOX_PRIV_KEY, { user: false }), asCoreError);
+    if (existing && existing.length === 32) {
+      m.boxPriv = existing;
+      return existing;
+    }
+    const created = new Uint8Array(32);
+    inner.host.randomBytes(created);
+    yield* Effect.mapError(inner.host.secureSet(BOX_PRIV_KEY, created, { user: false }), asCoreError);
+    m.boxPriv = created;
+    return created;
+  });
+}
+
+function deviceIdFor(inner: Inner, ws: string, signerKey: string | null): string | null {
+  if (signerKey) {
+    if (safeMode(inner, ws)) {
+      const f = stateOf(inner, ws);
+      for (const d of f.devices.values()) {
+        if (d.kind === "app" && d.sign_key === signerKey && typeof d.id === "string" && d.id !== "") {
+          return d.id;
+        }
+      }
+    } else {
+      const sub = inner.workspaces.owner(ws);
+      const personal = sub !== null ? inner.adb.personal() : null;
+      const chain = sub !== null && personal && typeof personal.chain === "function" ? personal.chain(sub) : null;
+      if (chain) {
+        for (const d of chain.devices.values()) {
+          if (d.key === signerKey && typeof d.id === "string" && d.id !== "") {
+            return d.id;
+          }
+        }
+      }
+    }
+  }
+  const base = inner.meshNow()?.deviceId() ?? baseOf(inner);
+  return typeof base === "string" && base !== "" ? base : null;
+}
+
+function hasSealFor(req: PasswordRequest, device: string | null, signerKey: string | null): boolean {
+  if (!Array.isArray(req.sealed) || req.sealed.length === 0) return false;
+  if (!device || !signerKey) return false;
+  return req.sealed.some((s) => s.device === device && s.signer === signerKey && typeof s.ct === "string" && s.ct !== "");
+}
+
+function publishPasswordBox(inner: Inner, address: string, force = false): Effect.Effect<number> {
+  if (!nativeAvailable(inner)) return Effect.succeed(0);
+  const ws = ofAddress(address);
+  return Effect.gen(function* () {
+    const signer = yield* Effect.orElseSucceed(Signer.load(inner.host), () => null);
+    if (!signer) return 0;
+    let device = deviceIdFor(inner, ws, signer.id);
+    if (!device) {
+      const mesh = yield* Effect.orElseSucceed(inner.mesh(), () => null);
+      const id = mesh?.deviceId();
+      if (typeof id === "string" && id !== "") device = id;
+    }
+    if (!device) return 0;
+    const priv = yield* Effect.orElseSucceed(ensurePasswordBoxPriv(inner), () => null);
+    if (!priv) return 0;
+    const box = passwordBoxPublicKey(priv);
+    const dedupeKey = `${device}:${signer.id}:${box}`;
+    const m = mem(inner);
+    if (!force && m.publishedBoxes.get(address) === dedupeKey) return 0;
+    const cert: PasswordBoxCert = signPasswordObject(
+      {
+        v: 1 as const,
+        ws,
+        device,
+        box,
+        at: nowS(inner),
+      },
+      PASSWORD_TAG.box,
+      signer,
+    );
+    const res = yield* Effect.orElseSucceed(
+      askStation(inner, address, "PUT", "/passwords/boxes", cert),
+      () => null,
+    );
+    if (isObject(res) && res.ok === true) {
+      m.publishedBoxes.set(address, dedupeKey);
+      return typeof res.reboxed === "number" ? res.reboxed : 0;
+    }
+    return 0;
+  });
+}
+
+function noteStation(inner: Inner, ws: string, address: string): void {
+  const m = mem(inner);
+  let set = m.knownStations.get(ws);
+  if (!set) {
+    set = new Set();
+    m.knownStations.set(ws, set);
+  }
+  set.add(address);
+}
+
+function publishPasswordBoxWorkspace(inner: Inner, ws: string): void {
+  if (!nativeAvailable(inner) || ws === "") return;
+  const addresses = new Set<string>(mem(inner).knownStations.get(ws) ?? []);
+  const listed = (get(workspaceView(inner, ws), "stations") as unknown[] | undefined) ?? [];
+  for (const s of listed) {
+    if (!isObject(s) || typeof s.id !== "string" || s.id === "") continue;
+    addresses.add(`${ws}/${s.id}`);
+  }
+  for (const address of addresses) {
+    inner.runner.fork(
+      Effect.gen(function* () {
+        const reboxed = yield* publishPasswordBox(inner, address);
+        if (reboxed > 0) {
+          yield* readStation(inner, address, true);
+        }
+      }),
+    );
+  }
+}
+
 function askStation(inner: Inner, address: string, method: string, path: string, body: unknown = null, ctx: SpanContext | null = null) {
   return inner.stations.requests.call(StationAddr.parse(address), method, path, body, { quiet: true, ctx });
 }
 
-function readStation(inner: Inner, address: string): Effect.Effect<void> {
+function readStation(inner: Inner, address: string, afterRebox = false): Effect.Effect<void> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
+  noteStation(inner, ws, address);
   return Effect.gen(function* () {
     const res = yield* Effect.orElseSucceed(
       askStation(inner, address, "GET", "/passwords/requests"),
@@ -541,10 +685,13 @@ function readStation(inner: Inner, address: string): Effect.Effect<void> {
     for (const [id, entry] of map.entries()) {
       if (entry.station === station) map.delete(id);
     }
+    let hasPendingSave = false;
     for (const r of res.requests) {
       if (!isObject(r) || typeof r.id !== "string" || r.status !== "pending") continue;
       if (m.settled.has(r.id)) continue;
-      map.set(r.id, { request: r as PasswordRequest, station });
+      const req = r as PasswordRequest;
+      map.set(r.id, { request: req, station });
+      if (req.save && !req.save.typed) hasPendingSave = true;
     }
     if (Array.isArray(res.history)) {
       let hmap = m.history.get(ws);
@@ -558,6 +705,14 @@ function readStation(inner: Inner, address: string): Effect.Effect<void> {
       }
     }
     notifyChanged(inner, ws);
+    // Publish this device's PasswordBoxCert when Bitwarden is connected (proactive pre-sealing)
+    // or when a pending non-typed save request exists on this station (auto-rebox for new devices).
+    if (!afterRebox && ((m.enabled && m.config !== null) || hasPendingSave)) {
+      const reboxed = yield* publishPasswordBox(inner, address);
+      if (reboxed > 0) {
+        yield* readStation(inner, address, true);
+      }
+    }
   });
 }
 
@@ -565,6 +720,7 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
   if (name !== "password-request" || !isObject(data) || typeof data.id !== "string") return;
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
+  noteStation(inner, ws, address);
   const m = mem(inner);
   let map = m.requests.get(ws);
   if (!map) {
@@ -572,11 +728,35 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
     m.requests.set(ws, map);
   }
   const matched = isObject(data.matched) ? data.matched : null;
-  const matchedProvider = typeof matched?.provider === "string" ? matched.provider : typeof data.provider === "string" ? data.provider : undefined;
-  const matchedName = typeof matched?.name === "string" ? matched.name : typeof data.matchedName === "string" ? data.matchedName : undefined;
+  const saved = isObject(data.saved) ? data.saved : null;
+  const matchedProvider =
+    typeof matched?.provider === "string"
+      ? matched.provider
+      : typeof saved?.provider === "string"
+        ? saved.provider
+        : typeof data.provider === "string"
+          ? data.provider
+          : undefined;
+  const matchedName =
+    typeof matched?.name === "string"
+      ? matched.name
+      : typeof saved?.name === "string"
+        ? saved.name
+        : typeof data.matchedName === "string"
+          ? data.matchedName
+          : undefined;
+  let triggerPublish = false;
   if (data.status === "pending") {
     if (!m.settled.has(data.id)) {
-      map.set(data.id, { request: data as PasswordRequest, station });
+      const req = data as PasswordRequest;
+      map.set(data.id, { request: req, station });
+      if (req.save && !req.save.typed) {
+        const signerKey = signerOf(inner) ?? signerShown(inner);
+        const devId = deviceIdFor(inner, ws, signerKey);
+        if (!hasSealFor(req, devId, signerKey)) {
+          triggerPublish = true;
+        }
+      }
     }
   } else {
     map.delete(data.id);
@@ -606,6 +786,18 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
     ...(typeof data.decidedAt === "number" ? { decidedAt: data.decidedAt } : {}),
     ...(matchedProvider ? { provider: matchedProvider } : {}),
     ...(matchedName ? { matchedName } : {}),
+    ...(isObject(data.save) ? { save: data.save as PasswordRequest["save"] } : {}),
+    ...(saved && typeof saved.provider === "string" && typeof saved.name === "string" && typeof saved.kind === "string"
+      ? {
+          saved: {
+            provider: saved.provider,
+            name: saved.name,
+            kind: saved.kind as PasswordSaveKind,
+            ...(typeof saved.itemId === "string" ? { itemId: saved.itemId } : {}),
+            ...(typeof saved.folder === "string" ? { folder: saved.folder } : {}),
+          },
+        }
+      : {}),
     uses: Array.isArray(data.uses)
       ? data.uses.flatMap((u) =>
           isObject(u) && typeof u.at === "number" && typeof u.command === "string"
@@ -615,6 +807,16 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
       : [],
   });
   notifyChanged(inner, ws);
+  if (triggerPublish) {
+    inner.runner.fork(
+      Effect.gen(function* () {
+        const reboxed = yield* publishPasswordBox(inner, address);
+        if (reboxed > 0) {
+          yield* readStation(inner, address, true);
+        }
+      }),
+    );
+  }
 }
 
 function extractSecret(item: BitwardenItem, provider: string, requestedKind?: PasswordKind): PasswordSecret | null {
@@ -657,12 +859,13 @@ function extractSecret(item: BitwardenItem, provider: string, requestedKind?: Pa
 export function passwordCardAnswer(
   inner: Inner,
   ws: string,
-  ask: { request: string; query?: string; uri?: string; kind?: PasswordKind },
+  ask: { request: string; query?: string; uri?: string; kind?: PasswordKind; save?: boolean; typed?: boolean },
 ): {
-  answer: "approve" | "disabled" | "disconnected" | "locked" | "folderMissing" | "outsideFolder" | "notFound" | "elsewhere" | "decided";
+  answer: "approve" | "save" | "unsealed" | "disabled" | "disconnected" | "locked" | "folderMissing" | "outsideFolder" | "notFound" | "elsewhere" | "decided";
   provider?: string;
   matchedItem?: { id: string; name: string; kind: PasswordKind };
   matches?: { id: string; name: string; kind: PasswordKind }[];
+  folders?: string[];
   status?: string;
   matchedName?: string;
 } {
@@ -687,6 +890,25 @@ export function passwordCardAnswer(
   }
   if (!m.unlocked) {
     return { answer: "locked", provider: m.config.provider };
+  }
+  if (ask.save === true) {
+    const folders = folderNames(m);
+    if (ask.typed === true) {
+      return { answer: "save", provider: m.config.provider, folders };
+    }
+    const reqEntry = m.requests.get(ws)?.get(ask.request);
+    if (reqEntry) {
+      const sealed = reqEntry.request.sealed;
+      if (!Array.isArray(sealed) || sealed.length === 0) {
+        return { answer: "unsealed", provider: m.config.provider, folders };
+      }
+      const signerKey = signerOf(inner) ?? signerShown(inner);
+      const devId = deviceIdFor(inner, ws, signerKey);
+      if (devId && signerKey && !hasSealFor(reqEntry.request, devId, signerKey)) {
+        return { answer: "unsealed", provider: m.config.provider, folders };
+      }
+    }
+    return { answer: "save", provider: m.config.provider, folders };
   }
   if (isConfiguredFolderMissing(m)) {
     return { answer: "folderMissing", provider: m.config.provider, matches: [] };
@@ -724,6 +946,7 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
           ...(request.query ? { query: request.query } : {}),
           ...(request.uri ? { uri: request.uri } : {}),
           ...(request.kind ? { kind: request.kind } : {}),
+          ...(request.save ? { save: true, typed: request.save.typed } : {}),
         });
         return {
           id: request.id,
@@ -738,8 +961,10 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
           hosts: request.hosts,
           at: request.at,
           answer: ans.answer,
+          ...(request.save ? { save: request.save } : {}),
           ...(ans.matchedItem ? { matchedItem: ans.matchedItem } : {}),
           ...(ans.matches ? { matches: ans.matches } : {}),
+          ...(ans.folders ? { folders: ans.folders } : {}),
         };
       })
     : [];
@@ -971,6 +1196,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         m.unlocked = true;
         m.pinLockedOut = false;
         armLockTimer(inner);
+        publishPasswordBoxWorkspace(inner, ws);
         notifyChanged(inner, null);
         return { status: "connected", itemCount: visibleItems(m).length };
       }
@@ -1062,6 +1288,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         m.unlocked = true;
         m.pinLockedOut = false;
         armLockTimer(inner);
+        publishPasswordBoxWorkspace(inner, ws);
         notifyChanged(inner, null);
         return { unlocked: true, itemCount: visibleItems(m).length };
       }
@@ -1090,6 +1317,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
         armLockTimer(inner);
+        publishPasswordBoxWorkspace(inner, ws);
         notifyChanged(inner, null);
         return { itemCount: visibleItems(m).length };
       }
@@ -1252,6 +1480,356 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (m.unlocked) armLockTimer(inner);
         notifyChanged(inner, ws);
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
+      }
+
+      case "saveApprove": {
+        const requestId = typeof p.request === "string" ? p.request.trim() : "";
+        if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
+        const m = mem(inner);
+        const entry = m.requests.get(ws)?.get(requestId);
+        if (!entry) {
+          return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
+        }
+        const { request: r, station } = entry;
+        if (!r.save) {
+          return yield* fail("password_invalid", t("core-views.passwords.saveNotSaveRequest"));
+        }
+
+        const provider = p.provider === "1password" ? "1password" : "bitwarden";
+        const signer = yield* signerOrOutside(inner, ws);
+        let deviceId = deviceIdFor(inner, ws, signer.id);
+        if (!deviceId) {
+          const mesh = yield* Effect.orElseSucceed(inner.mesh(), () => null);
+          const id = mesh?.deviceId();
+          if (typeof id === "string" && id !== "") deviceId = id;
+        }
+
+        if (provider === "1password") {
+          const finalName = (typeof p.name === "string" && p.name.trim() !== "" ? p.name.trim() : r.save.name).trim();
+          if (finalName === "") return yield* fail("password_invalid", t("core-views.passwords.saveNameRequired"));
+          const finalKind: PasswordSaveKind =
+            p.kind === "token" || p.kind === "login" || p.kind === "ssh_key" || p.kind === "note"
+              ? p.kind
+              : r.save.kind;
+          const itemId = typeof p.itemId === "string" && p.itemId.trim() !== "" ? p.itemId.trim() : undefined;
+          const folder = typeof p.folder === "string" && p.folder.trim() !== "" ? p.folder.trim() : undefined;
+          yield* askPerson(inner, t("core-views.passwords.saveApproveReason", { name: finalName }), "password_refused");
+
+          const now = nowS(inner);
+          let grant: PasswordGrant | undefined;
+          if (r.save.grant && p.grantNow !== false && finalKind !== "note" && r.box !== "") {
+            const supplied = buildSuppliedSecret(
+              { ...p, matchedName: finalName },
+              { ...r, kind: finalKind },
+              "1password",
+            );
+            if (supplied) {
+              const eph = new Uint8Array(32);
+              inner.host.randomBytes(eph);
+              grant = signPasswordObject(
+                {
+                  v: 1 as const,
+                  ws,
+                  request: r.id,
+                  provider: "1password" as const,
+                  matchedName: finalName,
+                  mode: r.mode,
+                  hosts: r.hosts,
+                  scope: "once" as const,
+                  exp: now + GRANT_TTL_SECS,
+                  secret: sealPasswordSecret(r.box, utf8(JSON.stringify(supplied.secret)), passwordGrantContext(ws, r.id), eph),
+                  at: now,
+                },
+                PASSWORD_TAG.grant,
+                signer,
+              );
+            }
+          }
+
+          const complete: PasswordSaveComplete = signPasswordObject(
+            {
+              v: 1 as const,
+              ws,
+              request: r.id,
+              provider: "1password" as const,
+              name: finalName,
+              kind: finalKind,
+              ...(itemId ? { itemId } : {}),
+              ...(folder ? { folder } : {}),
+              ...(grant ? { grant } : {}),
+              at: now,
+            },
+            PASSWORD_TAG.saveComplete,
+            signer,
+          );
+          yield* askStation(inner, `${ws}/${station}`, "POST", "/passwords/saves/complete", complete, ctx);
+          m.requests.get(ws)?.delete(r.id);
+          m.settled.set(r.id, { status: "saved", provider: "1password", matchedName: finalName });
+          notifyChanged(inner, ws);
+          return {
+            request: r.id,
+            status: "saved",
+            provider: "1password",
+            name: finalName,
+            kind: finalKind,
+            ...(itemId ? { itemId } : {}),
+            ...(folder ? { folder } : {}),
+            ...(grant ? { grantId: r.id, exp: grant.exp } : {}),
+          };
+        }
+
+        // Bitwarden path: decrypt pre-sealed payload (or read typed secret), encrypt into Bitwarden cipher,
+        // POST /api/ciphers directly from this device, and submit signed PasswordSaveComplete to the station.
+        if (!m.enabled) {
+          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        }
+        if (!m.config) {
+          return yield* fail("password_disconnected", t("core-views.passwords.connectBeforeApprove"));
+        }
+        if (!m.unlocked || !m.userKey) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        const epoch = m.unlockEpoch;
+        const config = m.config;
+        const userKey = m.userKey;
+
+        let unsealed: PasswordSavePayload | null = null;
+        if (!r.save.typed) {
+          if (!deviceId || !Array.isArray(r.sealed) || r.sealed.length === 0) {
+            return yield* fail("password_unsealed", t("core-views.passwords.saveUnsealed"));
+          }
+          const priv = yield* ensurePasswordBoxPriv(inner);
+          unsealed = unsealPasswordSave(priv, r.sealed, deviceId, signer.id, ws, r.id);
+          if (!unsealed) {
+            return yield* fail("password_unsealed", t("core-views.passwords.saveUnsealed"));
+          }
+        }
+
+        const finalName = (typeof p.name === "string" && p.name.trim() !== "" ? p.name.trim() : r.save.name).trim();
+        if (finalName === "") {
+          return yield* fail("password_invalid", t("core-views.passwords.saveNameRequired"));
+        }
+        const finalKind: PasswordSaveKind =
+          p.kind === "token" || p.kind === "login" || p.kind === "ssh_key" || p.kind === "note"
+            ? p.kind
+            : (unsealed?.kind ?? r.save.kind);
+        const uFields = unsealed?.fields ?? {};
+        const finalUsername = typeof p.username === "string" ? p.username : (uFields.username ?? r.save.username ?? "");
+        const finalUri = typeof p.uri === "string" ? p.uri.trim() : (r.save.uri ?? "");
+        const finalNotes = typeof p.notes === "string" ? p.notes : (uFields.notes ?? r.save.notes ?? "");
+        const finalCustomFields = unsealed?.customFields ?? [];
+
+        const rawValue = unsealed ? (uFields.value ?? "") : (typeof p.value === "string" ? p.value : "");
+        const rawPassword = unsealed ? (uFields.password ?? "") : (typeof p.password === "string" ? p.password : "");
+        const rawPrivateKey = unsealed ? (uFields.private_key ?? "") : (typeof p.privateKey === "string" ? p.privateKey : "");
+        const rawPublicKey = unsealed ? (uFields.public_key ?? r.save.publicKey ?? "") : (typeof p.publicKey === "string" ? p.publicKey : (r.save.publicKey ?? ""));
+
+        // Validate secret material for the selected kind before asking biometric confirmation.
+        let cipherInput: BitwardenCreateCipherInput;
+        let grantSecret: PasswordSecret | null = null;
+        if (finalKind === "ssh_key") {
+          const pk = rawPrivateKey || rawValue;
+          if (pk.trim() === "") {
+            return yield* fail("password_invalid", t("core-views.passwords.valueRequired"));
+          }
+          cipherInput = {
+            kind: "ssh_key",
+            name: finalName,
+            sshPrivateKey: pk,
+            ...(rawPublicKey !== "" ? { sshPublicKey: rawPublicKey } : {}),
+            ...(finalNotes !== "" ? { notes: finalNotes } : {}),
+            ...(finalCustomFields.length > 0 ? { customFields: finalCustomFields } : {}),
+          };
+          grantSecret = {
+            kind: "ssh_key",
+            name: finalName,
+            provider: "bitwarden",
+            fields: {
+              private_key: pk,
+              ...(rawPublicKey !== "" ? { public_key: rawPublicKey } : {}),
+            },
+          };
+        } else if (finalKind === "login") {
+          const pw = rawPassword || rawValue;
+          if (pw === "") {
+            return yield* fail("password_invalid", t("core-views.passwords.valueRequired"));
+          }
+          cipherInput = {
+            kind: "login",
+            name: finalName,
+            password: pw,
+            ...(finalUsername !== "" ? { username: finalUsername } : {}),
+            ...(finalUri !== "" ? { uri: finalUri } : {}),
+            ...(finalNotes !== "" ? { notes: finalNotes } : {}),
+            ...(finalCustomFields.length > 0 ? { customFields: finalCustomFields } : {}),
+          };
+          grantSecret = {
+            kind: "login",
+            name: finalName,
+            provider: "bitwarden",
+            fields: {
+              ...(finalUsername !== "" ? { username: finalUsername } : {}),
+              password: pw,
+            },
+          };
+        } else if (finalKind === "note") {
+          const noteBody = finalNotes !== "" ? finalNotes : rawValue;
+          if (noteBody === "" && finalCustomFields.length === 0) {
+            return yield* fail("password_invalid", t("core-views.passwords.valueRequired"));
+          }
+          cipherInput = {
+            kind: "note",
+            name: finalName,
+            ...(noteBody !== "" ? { notes: noteBody } : {}),
+            ...(finalCustomFields.length > 0 ? { customFields: finalCustomFields } : {}),
+          };
+        } else {
+          // token (stored as Bitwarden Login cipher with password = token)
+          const tok = rawValue || rawPassword;
+          if (tok === "") {
+            return yield* fail("password_invalid", t("core-views.passwords.valueRequired"));
+          }
+          cipherInput = {
+            kind: "token",
+            name: finalName,
+            password: tok,
+            ...(finalUsername !== "" ? { username: finalUsername } : {}),
+            ...(finalUri !== "" ? { uri: finalUri } : {}),
+            ...(finalNotes !== "" ? { notes: finalNotes } : {}),
+            ...(finalCustomFields.length > 0 ? { customFields: finalCustomFields } : {}),
+          };
+          grantSecret = {
+            kind: "token",
+            name: finalName,
+            provider: "bitwarden",
+            fields: { value: tok },
+          };
+        }
+
+        // Ask for user presence before writing to Bitwarden.
+        yield* askPerson(inner, t("core-views.passwords.saveApproveReason", { name: finalName }), "password_refused");
+
+        // Re-check unlock epoch after user presence (a lock/unlock or disconnect meanwhile aborts).
+        const m1 = mem(inner);
+        if (!m1.enabled || !m1.config || !m1.unlocked || !m1.userKey || m1.unlockEpoch !== epoch) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+
+        const urls = normalizeBitwardenUrls(config.serverUrl);
+        const token = yield* ensureAccessToken(inner, config, urls);
+        const rand = (buf: Uint8Array) => inner.host.randomBytes(buf);
+
+        const targetFolder = typeof p.folder === "string"
+          ? p.folder.trim()
+          : (r.save.folder ?? config.folderName ?? "").trim();
+        let folderId: string | null = null;
+        let savedFolderName: string | undefined;
+        if (targetFolder !== "") {
+          const existing = m1.folders.find((f) => f.name.trim().toLowerCase() === targetFolder.toLowerCase());
+          if (existing) {
+            folderId = existing.id;
+            savedFolderName = existing.name;
+          } else {
+            const createdFolder = yield* createFolder(inner.host, urls, token, userKey, targetFolder, rand);
+            m1.folders = [...m1.folders, createdFolder];
+            folderId = createdFolder.id;
+            savedFolderName = createdFolder.name;
+          }
+        }
+
+        const created = yield* createCipher(
+          inner.host,
+          urls,
+          token,
+          userKey,
+          {
+            ...cipherInput,
+            folderId,
+          },
+          rand,
+        );
+
+        const now = nowS(inner);
+        let grant: PasswordGrant | undefined;
+        if (r.save.grant && p.grantNow !== false && grantSecret !== null && r.box !== "") {
+          const eph = new Uint8Array(32);
+          inner.host.randomBytes(eph);
+          grant = signPasswordObject(
+            {
+              v: 1 as const,
+              ws,
+              request: r.id,
+              provider: "bitwarden" as const,
+              matchedName: finalName,
+              mode: r.mode,
+              hosts: r.hosts,
+              scope: "once" as const,
+              exp: now + GRANT_TTL_SECS,
+              secret: sealPasswordSecret(r.box, utf8(JSON.stringify(grantSecret)), passwordGrantContext(ws, r.id), eph),
+              at: now,
+            },
+            PASSWORD_TAG.grant,
+            signer,
+          );
+        }
+
+        const complete: PasswordSaveComplete = signPasswordObject(
+          {
+            v: 1 as const,
+            ws,
+            request: r.id,
+            provider: "bitwarden" as const,
+            name: finalName,
+            kind: finalKind,
+            ...(created.id ? { itemId: created.id } : {}),
+            ...(savedFolderName ? { folder: savedFolderName } : {}),
+            ...(grant ? { grant } : {}),
+            at: now,
+          },
+          PASSWORD_TAG.saveComplete,
+          signer,
+        );
+
+        yield* askStation(inner, `${ws}/${station}`, "POST", "/passwords/saves/complete", complete, ctx);
+        m1.requests.get(ws)?.delete(r.id);
+        m1.settled.set(r.id, { status: "saved", provider: "bitwarden", matchedName: finalName });
+        // Add the newly created item to local memory so follow-up password_use works immediately.
+        if (created.id && finalKind !== "note") {
+          const newItem: BitwardenItem = {
+            id: created.id,
+            ...(folderId ? { folderId } : {}),
+            name: finalName,
+            kind: finalKind,
+            cipherType: finalKind === "ssh_key" ? 5 : 1,
+            uris: finalUri !== "" ? [finalUri] : [],
+            ...(finalUri !== "" ? { uriRules: [{ uri: finalUri, match: null }] } : {}),
+            ...(finalUsername !== "" ? { username: finalUsername } : {}),
+            ...(finalKind === "login"
+              ? { password: rawPassword || rawValue }
+              : finalKind === "token"
+                ? { password: rawValue || rawPassword }
+                : {}),
+            ...(finalKind === "ssh_key"
+              ? {
+                  sshPrivateKey: rawPrivateKey || rawValue,
+                  ...(rawPublicKey !== "" ? { sshPublicKey: rawPublicKey } : {}),
+                }
+              : {}),
+          };
+          m1.items = [...m1.items, newItem];
+        }
+        armLockTimer(inner);
+        notifyChanged(inner, ws);
+        return {
+          request: r.id,
+          status: "saved",
+          provider: "bitwarden",
+          name: finalName,
+          kind: finalKind,
+          ...(created.id ? { itemId: created.id } : {}),
+          ...(savedFolderName ? { folder: savedFolderName } : {}),
+          ...(grant ? { grantId: r.id, exp: grant.exp } : {}),
+        };
       }
 
       // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, account?, expect?,

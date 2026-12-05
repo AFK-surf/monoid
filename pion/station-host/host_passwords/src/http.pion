@@ -145,6 +145,34 @@ pub fn PasswordsService::member_http_with(
         Some(why) => refuse(409, "password_refused", why)
       }
     }
+    ("PUT", "/passwords/boxes") => {
+      let l = match lock_fn() {
+        Some(st) => st
+        None => return refuse(409, "password_needs_lock", "password receive boxes require a lock pinned on this station; enable safe mode or set up your personal lock in Settings > Security")
+      }
+      let obj = match base_codec::json_parse(body_raw) {
+        Ok(Obj(fs)) => base_codec::json_obj(fs)
+        _ => return refuse(400, "password_invalid", "a PasswordBoxCert, as JSON")
+      }
+      match self.put_box_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn) {
+        None => (200, "{\"ok\":true}")
+        Some(why) => refuse(409, "password_refused", why)
+      }
+    }
+    ("POST", "/passwords/saves/complete") => {
+      let l = match lock_fn() {
+        Some(st) => st
+        None => return refuse(409, "password_needs_lock", "password saves require a lock pinned on this station; enable safe mode or set up your personal lock in Settings > Security")
+      }
+      let obj = match base_codec::json_parse(body_raw) {
+        Ok(Obj(fs)) => base_codec::json_obj(fs)
+        _ => return refuse(400, "password_invalid", "a PasswordSaveComplete, as JSON")
+      }
+      match self.complete_save_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn) {
+        None => (200, "{\"ok\":true}")
+        Some(why) => refuse(409, "password_refused", why)
+      }
+    }
     _ => (404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("this station does not serve " + method + " /admin/api" + path + " yet"))])))
   }
 }

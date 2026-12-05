@@ -1,0 +1,878 @@
+// `password_save` flow, device `PasswordBoxCert` registration (`PUT /passwords/boxes`),
+// pre-sealing to owner devices, reboxing pending requests, and signed completion
+// (`POST /passwords/saves/complete`, with optional atomic immediate `PasswordGrant`).
+// Mirrors `station/src/passwords/passwords.ts` 1:1.
+
+import "base_codec"
+import "host_vault"
+import "jscase"
+import "lock"
+import "sql_db"
+import "station_ops"
+import "station_rules_bridge"
+import "station_sys"
+import "station_vault"
+
+fn is_abs_save_path(p : String) -> Bool {
+  if p.starts_with("/") || p.starts_with("\\") {
+    return true
+  }
+  if p.length() >= 3 {
+    let c0 = p.code_unit_at(0)
+    let is_alpha = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+    let c1 = p.code_unit_at(1)
+    let c2 = p.code_unit_at(2)
+    if is_alpha && c1 == 58 && (c2 == 47 || c2 == 92) {
+      return true
+    }
+  }
+  false
+}
+
+fn resolve_save_file_path(w : World, workspace : String, raw_path : String) -> String {
+  let trimmed = raw_path.trim()
+  if trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+    let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or(""))
+    if home != "" {
+      return home + "/" + trimmed.slice(2, trimmed.length())
+    }
+  }
+  if is_abs_save_path(trimmed) || workspace == "" {
+    return trimmed
+  }
+  if workspace.ends_with("/") || workspace.ends_with("\\") {
+    workspace + trimmed
+  } else {
+    workspace + "/" + trimmed
+  }
+}
+
+fn strip_single_trailing_newline(s : String) -> String {
+  if s.ends_with("\r\n") {
+    s.slice(0, s.length() - 2)
+  } else if s.ends_with("\n") {
+    s.slice(0, s.length() - 1)
+  } else {
+    s
+  }
+}
+
+/// All valid `PasswordBoxCert`s currently belonging to `owner_email` in `state`
+/// (revoked devices excluded), newest `at` per `device`.
+fn box_certs_for_owner(
+  db : sql_db::Db,
+  state : lock::LockState,
+  ws : String,
+  owner_email : String,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Array[base_codec::Json] {
+  if state.ws != ws {
+    return []
+  }
+  let lc = jscase::lower(owner_email.trim())
+  if lc == "" {
+    return []
+  }
+  let subs : Array[String] = []
+  for s in state.members.keys() {
+    match state.members.get(s) {
+      Some(m) if jscase::lower(m.email.trim()) == lc => if !subs.contains(s) { subs.push(s) }
+      _ => ()
+    }
+  }
+  if subs.length() == 0 {
+    return []
+  }
+  let raw_certs = load_password_boxes(db, ws)
+  let by_device : Map[String, (Int64, base_codec::Json)] = Map::new()
+  let order : Array[String] = []
+  for cert in raw_certs {
+    let dev = jstr(cert, "device")
+    if dev == "" { continue }
+    let form_cert = station_rules_bridge::base_to_form(cert)
+    let owners = password_box_cert_owners(state, form_cert, verify_fn=verify_fn)
+    let mut matches = false
+    for o in owners {
+      if subs.contains(o) {
+        matches = true
+        break
+      }
+    }
+    if !matches { continue }
+    let at = ji64_opt(cert, "at").unwrap_or(0L)
+    match by_device.get(dev) {
+      Some((prev_at, _)) => if at > prev_at { by_device.set(dev, (at, cert)) }
+      None => {
+        by_device.set(dev, (at, cert))
+        order.push(dev)
+      }
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for dev in order {
+    match by_device.get(dev) {
+      Some((_, c)) => out.push(c)
+      None => ()
+    }
+  }
+  out
+}
+
+fn make_sealed_entry(
+  cert : base_codec::Json,
+  ws : String,
+  req_id : String,
+  payload_bytes : Bytes,
+) -> Result[base_codec::Json, String] {
+  let dev = jstr(cert, "device")
+  let box_pub = jstr(cert, "box")
+  let ct = seal_password_save(box_pub, payload_bytes, ws, req_id)?
+  Ok(base_codec::json_obj([
+    ("device", base_codec::json_str(dev)),
+    ("box", base_codec::json_str(box_pub)),
+    ("ct", base_codec::json_str(ct)),
+  ]))
+}
+
+/// Register a device's `PasswordBoxCert` (`PUT /passwords/boxes`) and rebox any pending
+/// in-memory `password_save` payloads of `(viewer_ws, viewer_email)` to the new device.
+pub fn PasswordsService::put_box_with_lock(
+  self : PasswordsService,
+  state : lock::LockState,
+  viewer_ws : String,
+  viewer_sub : String,
+  viewer_email : String,
+  cert_json : base_codec::Json,
+  now_ms : Int64,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  if state.ws != viewer_ws {
+    return Some("lock workspace mismatch")
+  }
+  let form_cert = station_rules_bridge::base_to_form(cert_json)
+  if !password_box_cert_ok(state, form_cert, viewer_sub, verify_fn=verify_fn) {
+    return Some("invalid PasswordBoxCert signature or device not owned by caller on lock")
+  }
+  let dev = jstr(cert_json, "device")
+  let box_pub = jstr(cert_json, "box")
+  let at = ji64_opt(cert_json, "at").unwrap_or(0L)
+  let signer = match base_codec::json_get(cert_json, "sig") {
+    Some(s) => jstr(s, "key")
+    None => ""
+  }
+  if dev == "" || box_pub == "" || signer == "" {
+    return Some("incomplete PasswordBoxCert")
+  }
+  let owner = jscase::lower(viewer_email.trim())
+  let _ = self.decision_mu.lock()
+  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
+  }
+  if ensure_passwords_schema(db).is_err() {
+    db.close()
+    self.decision_mu.unlock()
+    return Some("password storage unavailable")
+  }
+  match upsert_password_box(db, viewer_ws, dev, signer, at, owner, viewer_sub, cert_json) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to store PasswordBoxCert: " + e) }
+    Ok(_) => ()
+  }
+  // Rebox any pending in-memory save payloads for (viewer_ws, owner).
+  let now_sec = now_ms / 1000L
+  let updated_reqs : Array[base_codec::Json] = []
+  let pending_unsaved = self.keeper.unsaved_for_owner(viewer_ws, owner)
+  for entry in pending_unsaved {
+    let req = match load_request_row(db, entry.request_id) {
+      Some(r) => r
+      None => { self.keeper.drop_unsaved(entry.request_id); continue }
+    }
+    let is_typed = match base_codec::json_get(req, "save") {
+      Some(Obj(sfs)) => match base_codec::json_get(base_codec::json_obj(sfs), "typed") {
+        Some(Bool(true)) => true
+        _ => false
+      }
+      _ => true
+    }
+    if jstr(req, "status") != "pending" || is_typed {
+      self.keeper.drop_unsaved(entry.request_id)
+      continue
+    }
+    if now_sec - ji64_opt(req, "at").unwrap_or(0L) > PENDING_SECS {
+      continue
+    }
+    let current : Array[base_codec::Json] = match base_codec::json_get(req, "sealed") {
+      Some(Arr(xs)) => xs
+      _ => []
+    }
+    let mut already = false
+    for s in current {
+      if jstr(s, "device") == dev && jstr(s, "box") == box_pub {
+        already = true
+        break
+      }
+    }
+    if already { continue }
+    let sealed_entry = match make_sealed_entry(cert_json, viewer_ws, entry.request_id, entry.payload_json.to_bytes()) {
+      Ok(e) => e
+      Err(_) => continue
+    }
+    let next_sealed : Array[base_codec::Json] = []
+    for s in current {
+      if jstr(s, "device") != dev {
+        next_sealed.push(s)
+      }
+    }
+    next_sealed.push(sealed_entry)
+    match update_pending_sealed(db, entry.request_id, next_sealed) {
+      Ok(true) => updated_reqs.push(with_updated_fields(req, [("sealed", base_codec::json_arr(next_sealed))]))
+      _ => ()
+    }
+  }
+  db.close()
+  self.decision_mu.unlock()
+  for req in updated_reqs {
+    self.emit(req)
+  }
+  None
+}
+
+/// Create a new `password_save` request (from MCP tool `password_save`) and post its approval card.
+pub fn PasswordsService::save(
+  self : PasswordsService,
+  w : World,
+  session : String,
+  args : base_codec::Json,
+  workspace : String,
+  base_env : Array[(String, String)],
+  now_ms : Int64,
+) -> Result[String, String] {
+  let home_ws = home_workspace_of(w, self.data)
+  let lang = config_lang(w, self.data)
+  let lock_fn = fn(ws : String) -> Option[lock::LockState] {
+    resolve_password_lock(w, self.db_path, self.data, self.station_id, ws, "", "", "")
+  }
+  let capture_fn = fn(cmd : String) -> Result[String, String] {
+    host_vault::capture_password_command(w, self.stop, cmd, workspace, base_env, CAPTURE_SECONDS)
+  }
+  let read_file_fn = fn(raw_path : String) -> Result[String, String] {
+    let full = resolve_save_file_path(w, workspace, raw_path)
+    if !fs_exists(w, full) {
+      return Err("file not found: " + raw_path)
+    }
+    if fs_is_dir(w, full) {
+      return Err("path is not a regular file: " + raw_path)
+    }
+    match fs_read(w, full) {
+      Ok(s) => {
+        if s.to_bytes().length() > SAVE_MAX_BYTES {
+          return Err("file exceeds " + SAVE_MAX_BYTES.to_string() + " bytes")
+        }
+        Ok(s)
+      }
+      Err(e) => Err("failed to read file: " + e)
+    }
+  }
+  self.save_with(session, args, now_ms, home_ws, lang, lock_fn, capture_fn=Some(capture_fn), read_file_fn=Some(read_file_fn))
+}
+
+pub fn PasswordsService::save_with(
+  self : PasswordsService,
+  session : String,
+  args : base_codec::Json,
+  now_ms : Int64,
+  home_ws : Option[String],
+  lang : station_ops::Lang,
+  lock_fn : (String) -> Option[lock::LockState],
+  capture_fn : Option[(String) -> Result[String, String]] = None,
+  read_file_fn : Option[(String) -> Result[String, String]] = None,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Result[String, String] {
+  let name = jstr(args, "name").trim()
+  let reason = jstr(args, "reason").trim()
+  let kind = jstr(args, "kind").trim()
+  if name == "" { return Err("name is required") }
+  if reason == "" { return Err("reason is required") }
+  if !is_valid_password_save_kind(kind) {
+    return Err("invalid kind \"" + kind + "\" (expected one of: token, login, ssh_key, note)")
+  }
+  let has_value = match base_codec::json_get(args, "value") {
+    Some(Str(_)) => true
+    _ => false
+  }
+  let val_raw = jstr(args, "value")
+  let cmd_raw = jstr(args, "command")
+  let path_raw = jstr(args, "path")
+  let sources : Array[String] = []
+  if has_value { sources.push("value") }
+  if cmd_raw.trim() != "" { sources.push("command") }
+  if path_raw.trim() != "" { sources.push("path") }
+  if sources.length() > 1 {
+    return Err("specify at most one of value, command, or path (got: " + sources.join(", ") + ")")
+  }
+  let username = jstr(args, "username").trim()
+  let uri = jstr(args, "uri").trim()
+  let public_key = jstr(args, "public_key").trim()
+  let folder = jstr(args, "folder").trim()
+  let has_notes = match base_codec::json_get(args, "notes") {
+    Some(Str(_)) => true
+    _ => false
+  }
+  let raw_notes = jstr(args, "notes")
+  if has_notes && kind != "note" && raw_notes.length() > SAVE_NOTES_MAX {
+    return Err("notes must be at most " + SAVE_NOTES_MAX.to_string() + " characters")
+  }
+
+  // Validate custom fields (`fields: Array<{ name, value, hidden? }>`).
+  let custom_fields : Array[(String, String, Bool)] = []
+  match base_codec::json_get(args, "fields") {
+    None | Some(Null) => ()
+    Some(Arr(items)) => {
+      if items.length() > SAVE_FIELDS_MAX {
+        return Err("fields must be an array of at most " + SAVE_FIELDS_MAX.to_string() + " items")
+      }
+      for f in items {
+        let fname = jstr(f, "name").trim()
+        if fname == "" { return Err("every custom field must have a non-empty name") }
+        let fval = jstr(f, "value")
+        if fval.to_bytes().length() > SAVE_MAX_BYTES {
+          return Err("custom field \"" + fname + "\" exceeds " + SAVE_MAX_BYTES.to_string() + " bytes")
+        }
+        let hidden = match base_codec::json_get(f, "hidden") { Some(Bool(true)) => true; _ => false }
+        custom_fields.push((fname, fval, hidden))
+      }
+    }
+    _ => return Err("fields must be an array of at most " + SAVE_FIELDS_MAX.to_string() + " items")
+  }
+
+  // Validate optional immediate `grant` spec.
+  let mut has_grant = false
+  let mut grant_mode = "env"
+  let grant_hosts : Array[String] = []
+  let mut grant_env = ""
+  let mut grant_cmd = ""
+  let mut grant_timeout : Option[base_codec::Json] = None
+  match base_codec::json_get(args, "grant") {
+    None | Some(Null) => ()
+    Some(Obj(gfs)) => {
+      if kind == "note" {
+        return Err("immediate grant is not supported for secure notes")
+      }
+      has_grant = true
+      let g = base_codec::json_obj(gfs)
+      for raw_h in jstr_arr(g, "hosts") {
+        let h = jscase::lower(raw_h.trim())
+        if h != "" {
+          if !valid_host_pattern(h) {
+            return Err("grant.hosts must be lowercase hostnames or *.domain patterns")
+          }
+          grant_hosts.push(h)
+        }
+      }
+      let raw_mode = jstr(g, "mode").trim()
+      grant_mode = if raw_mode != "" {
+        raw_mode
+      } else if kind == "ssh_key" {
+        "ssh"
+      } else if grant_hosts.length() > 0 {
+        "proxy"
+      } else {
+        "env"
+      }
+      if grant_mode != "proxy" && grant_mode != "ssh" && grant_mode != "env" && grant_mode != "file" {
+        return Err("invalid grant.mode \"" + grant_mode + "\" (expected one of: proxy, ssh, env, file)")
+      }
+      if grant_mode == "proxy" && grant_hosts.length() == 0 {
+        return Err("grant.mode=proxy requires at least one host in grant.hosts")
+      }
+      grant_env = jstr(g, "env").trim()
+      if grant_env != "" && !valid_env_name(grant_env) {
+        return Err("invalid grant.env variable name \"" + grant_env + "\"")
+      }
+      grant_cmd = jstr(g, "command").trim()
+      match base_codec::json_get(g, "timeout") {
+        None | Some(Null) => ()
+        Some(Obj(tfs)) => {
+          let t = base_codec::json_obj(tfs)
+          let tk = jstr(t, "kind")
+          let secs = ji64_opt(t, "seconds").unwrap_or(-1L)
+          if (tk != "idle" && tk != "fixed") || secs < 60L || secs > 2592000L {
+            return Err("grant.timeout must be {kind: 'idle'|'fixed', seconds: 60..2592000}")
+          }
+          grant_timeout = Some(base_codec::json_obj([("kind", base_codec::json_str(tk)), ("seconds", base_codec::json_int64(secs))]))
+        }
+        _ => return Err("grant.timeout must be {kind: 'idle'|'fixed', seconds: 60..2592000}")
+      }
+    }
+    _ => return Err("grant must be an object")
+  }
+
+  // Resolve secret value (never echoed back to agent or stored in SQLite plaintext).
+  let mut secret_value : Option[String] = None
+  let mut source = "typed"
+  if has_value {
+    if val_raw.to_bytes().length() > SAVE_MAX_BYTES {
+      return Err("value exceeds " + SAVE_MAX_BYTES.to_string() + " bytes")
+    }
+    secret_value = Some(val_raw)
+    source = "value"
+  } else if cmd_raw.trim() != "" {
+    let cap = match capture_fn {
+      Some(f) => f(cmd_raw)?
+      None => return Err("command capture is not available")
+    }
+    let captured = if kind == "ssh_key" || kind == "note" { cap } else { trim_end_ws(cap) }
+    if captured == "" {
+      return Err("command produced empty output")
+    }
+    secret_value = Some(captured)
+    source = "command"
+  } else if path_raw.trim() != "" {
+    let text = match read_file_fn {
+      Some(f) => f(path_raw)?
+      None => return Err("file read is not available")
+    }
+    let file_val = if kind == "token" || kind == "login" { strip_single_trailing_newline(text) } else { text }
+    secret_value = Some(file_val)
+    source = "path"
+  } else if kind == "note" && has_notes && raw_notes != "" {
+    if raw_notes.to_bytes().length() > SAVE_MAX_BYTES {
+      return Err("note content exceeds " + SAVE_MAX_BYTES.to_string() + " bytes")
+    }
+    secret_value = Some(raw_notes)
+    source = "value"
+  }
+
+  let typed = secret_value.is_none()
+  let notes_preview = if kind == "note" { "" } else { raw_notes.trim() }
+  let person = jstr(args, "person").trim()
+
+  let _ = self.decision_mu.lock()
+  if self.keeper.is_frozen() {
+    self.decision_mu.unlock()
+    return Err("station is handing over")
+  }
+  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
+  }
+  match ensure_passwords_schema(db) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
+    Ok(_) => ()
+  }
+  match session_is_ended(db, session) {
+    Ok(true) => { db.close(); self.decision_mu.unlock(); return Err("chat is archived or deleted") }
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err("failed to verify session state: " + e) }
+    Ok(false) => ()
+  }
+  let ws = match db.first("SELECT ws FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => {
+      let s_ws = row_text(r, "ws")
+      if s_ws != "" { s_ws } else { home_ws.unwrap_or("") }
+    }
+    _ => home_ws.unwrap_or("")
+  }
+  if ws == "" {
+    db.close()
+    self.decision_mu.unlock()
+    return Err("unknown workspace for this session")
+  }
+  let owner = match person_for(db, session, person) {
+    Ok(o) => o
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
+  }
+  let chat_title = match db.first("SELECT title FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => {
+      let t = row_text(r, "title").trim()
+      if t != "" { t } else { session }
+    }
+    _ => session
+  }
+  let id = "p_" + host_vault::ulid(now_ms)
+  let box_pub = if has_grant {
+    let priv_key = match station_sys::random_bytes(32) {
+      Ok(b) => b
+      Err(e) => { db.close(); self.decision_mu.unlock(); return Err("cannot generate box key: " + e) }
+    }
+    match self.keeper.open_box(id, priv_key) {
+      Ok(p) => p
+      Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
+    }
+  } else {
+    ""
+  }
+  let at = now_ms / 1000L
+
+  // Build non-secret `save` metadata.
+  let grant_hosts_json = str_array_json(grant_hosts)
+  let grant_spec_json : Option[base_codec::Json] = if has_grant {
+    let gfs : Array[(String, base_codec::Json)] = [
+      ("mode", base_codec::json_str(grant_mode)),
+      ("hosts", grant_hosts_json),
+    ]
+    if grant_env != "" { gfs.push(("env", base_codec::json_str(grant_env))) }
+    if grant_cmd != "" { gfs.push(("command", base_codec::json_str(grant_cmd))) }
+    match grant_timeout { Some(tj) => gfs.push(("timeout", tj)); None => () }
+    Some(base_codec::json_obj(gfs))
+  } else {
+    None
+  }
+  let save_meta_fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(name)),
+    ("kind", base_codec::json_str(kind)),
+    ("source", base_codec::json_str(source)),
+  ]
+  if source == "path" && path_raw.trim() != "" { save_meta_fields.push(("path", base_codec::json_str(path_raw.trim()))) }
+  if source == "command" && cmd_raw.trim() != "" { save_meta_fields.push(("command", base_codec::json_str(cmd_raw.trim()))) }
+  if username != "" { save_meta_fields.push(("username", base_codec::json_str(username))) }
+  if uri != "" { save_meta_fields.push(("uri", base_codec::json_str(uri))) }
+  if public_key != "" { save_meta_fields.push(("publicKey", base_codec::json_str(public_key))) }
+  if notes_preview != "" { save_meta_fields.push(("notes", base_codec::json_str(notes_preview))) }
+  if folder != "" { save_meta_fields.push(("folder", base_codec::json_str(folder))) }
+  if custom_fields.length() > 0 {
+    let cf_meta : Array[base_codec::Json] = []
+    for cf in custom_fields {
+      let cff : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(cf.0))]
+      if cf.2 { cff.push(("hidden", base_codec::json_bool(true))) }
+      cf_meta.push(base_codec::json_obj(cff))
+    }
+    save_meta_fields.push(("customFields", base_codec::json_arr(cf_meta)))
+  }
+  if typed { save_meta_fields.push(("typed", base_codec::json_bool(true))) }
+  match grant_spec_json { Some(gj) => save_meta_fields.push(("grant", gj)); None => () }
+  let save_meta = base_codec::json_obj(save_meta_fields)
+
+  // Pre-seal payload to all lock-verified owner device box certs + hold in RAM for reboxing.
+  let mut any_cf_val = false
+  for cf in custom_fields {
+    if cf.1.length() > 0 { any_cf_val = true; break }
+  }
+  let has_secret_payload = !typed || any_cf_val
+  let mut sealed_opt : Option[Array[base_codec::Json]] = None
+  let mut sealed_count = 0
+  if has_secret_payload {
+    let pfields : Array[(String, base_codec::Json)] = []
+    match secret_value {
+      Some(sv) => {
+        if kind == "token" { pfields.push(("value", base_codec::json_str(sv))) }
+        else if kind == "login" { pfields.push(("password", base_codec::json_str(sv))) }
+        else if kind == "ssh_key" { pfields.push(("private_key", base_codec::json_str(sv))) }
+        else { pfields.push(("notes", base_codec::json_str(sv))) }
+      }
+      None => ()
+    }
+    if username != "" { pfields.push(("username", base_codec::json_str(username))) }
+    if uri != "" { pfields.push(("uri", base_codec::json_str(uri))) }
+    if public_key != "" { pfields.push(("public_key", base_codec::json_str(public_key))) }
+    if notes_preview != "" { pfields.push(("notes", base_codec::json_str(notes_preview))) }
+    let payload_obj_fields : Array[(String, base_codec::Json)] = [
+      ("kind", base_codec::json_str(kind)),
+      ("fields", base_codec::json_obj(pfields)),
+    ]
+    if custom_fields.length() > 0 {
+      let cf_arr : Array[base_codec::Json] = []
+      for cf in custom_fields {
+        let cff : Array[(String, base_codec::Json)] = [
+          ("name", base_codec::json_str(cf.0)),
+          ("value", base_codec::json_str(cf.1)),
+        ]
+        if cf.2 { cff.push(("hidden", base_codec::json_bool(true))) }
+        cf_arr.push(base_codec::json_obj(cff))
+      }
+      payload_obj_fields.push(("customFields", base_codec::json_arr(cf_arr)))
+    }
+    let payload_json = base_codec::json_stringify(base_codec::json_obj(payload_obj_fields))
+    let payload_bytes = payload_json.to_bytes()
+    let sealed_arr : Array[base_codec::Json] = []
+    match lock_fn(ws) {
+      Some(st) => {
+        let certs = box_certs_for_owner(db, st, ws, owner, verify_fn=verify_fn)
+        for cert in certs {
+          match make_sealed_entry(cert, ws, id, payload_bytes) {
+            Ok(e) => sealed_arr.push(e)
+            Err(_) => ()
+          }
+        }
+      }
+      None => ()
+    }
+    sealed_count = sealed_arr.length()
+    sealed_opt = Some(sealed_arr)
+    match self.keeper.hold_unsaved(UnsavedPassword::{
+      request_id: id,
+      ws: ws,
+      session: session,
+      owner: owner,
+      payload_json: payload_json,
+      at: at,
+    }) {
+      Err(e) => {
+        if has_grant { self.keeper.drop_box(id) }
+        db.close()
+        self.decision_mu.unlock()
+        return Err(e)
+      }
+      Ok(_) => ()
+    }
+  }
+
+  // Post chat approval card (NEVER includes `sealed` ciphertext).
+  let req_mode = if has_grant { grant_mode } else { "env" }
+  let pw_card_fields : Array[(String, base_codec::Json)] = [
+    ("request", base_codec::json_str(id)),
+    ("ws", base_codec::json_str(ws)),
+    ("query", base_codec::json_str(name)),
+  ]
+  if uri != "" { pw_card_fields.push(("uri", base_codec::json_str(uri))) }
+  pw_card_fields.push(("reason", base_codec::json_str(reason)))
+  if grant_cmd != "" { pw_card_fields.push(("command", base_codec::json_str(grant_cmd))) }
+  pw_card_fields.push(("mode", base_codec::json_str(req_mode)))
+  pw_card_fields.push(("hosts", grant_hosts_json))
+  if grant_env != "" { pw_card_fields.push(("env", base_codec::json_str(grant_env))) }
+  match grant_timeout { Some(tj) => pw_card_fields.push(("timeout", tj)); None => () }
+  pw_card_fields.push(("owner", base_codec::json_str(owner)))
+  pw_card_fields.push(("box", base_codec::json_str(box_pub)))
+  pw_card_fields.push(("save", save_meta))
+  let card_obj = base_codec::json_obj([
+    ("type", base_codec::json_str("password")),
+    ("assignee", base_codec::json_str(owner)),
+    ("password", base_codec::json_obj(pw_card_fields)),
+  ])
+  let label = if uri != "" { name + " (" + uri + ")" } else { name }
+  let title_text = station_ops::tr(lang, "station.password.save.card.title", [("label", label), ("reason", reason)])
+  let posted = post_password_card(db, session, title_text, base_codec::json_stringify(card_obj), now_ms)
+
+  let req_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("ws", base_codec::json_str(ws)),
+    ("session", base_codec::json_str(session)),
+    ("chat", base_codec::json_str(chat_title)),
+    ("owner", base_codec::json_str(owner)),
+    ("query", base_codec::json_str(name)),
+  ]
+  if uri != "" { req_fields.push(("uri", base_codec::json_str(uri))) }
+  req_fields.push(("reason", base_codec::json_str(reason)))
+  if grant_cmd != "" { req_fields.push(("command", base_codec::json_str(grant_cmd))) }
+  req_fields.push(("mode", base_codec::json_str(req_mode)))
+  req_fields.push(("hosts", grant_hosts_json))
+  if grant_env != "" { req_fields.push(("env", base_codec::json_str(grant_env))) }
+  match grant_timeout { Some(tj) => req_fields.push(("timeout", tj)); None => () }
+  req_fields.push(("box", base_codec::json_str(box_pub)))
+  req_fields.push(("at", base_codec::json_int64(at)))
+  req_fields.push(("status", base_codec::json_str("pending")))
+  req_fields.push(("save", save_meta))
+  match sealed_opt { Some(sa) => req_fields.push(("sealed", base_codec::json_arr(sa))); None => () }
+  match posted {
+    Some((tid, ts)) => {
+      req_fields.push(("thread", base_codec::json_int64(tid)))
+      req_fields.push(("cardTs", base_codec::json_str(ts)))
+    }
+    None => ()
+  }
+  let req_json = base_codec::json_obj(req_fields)
+  let saved = insert_new_request_row(db, req_json)
+  db.close()
+  match saved {
+    Err(e) => {
+      if has_grant { self.keeper.drop_box(id) }
+      self.keeper.drop_unsaved(id)
+      self.decision_mu.unlock()
+      return Err(e)
+    }
+    Ok(_) => ()
+  }
+  self.decision_mu.unlock()
+  self.emit(req_json)
+  let note = if has_secret_payload && sealed_count == 0 {
+    "Approval card sent, but no registered password-manager receive device was found yet for this user. Do NOT delete any local source key file until the save is confirmed completed. End your turn with need_human and wait."
+  } else {
+    "Approval card sent. End your turn with need_human and wait for approval; do not poll."
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("request", base_codec::json_str(id)),
+    ("action", base_codec::json_str("save")),
+    ("status", base_codec::json_str("pending")),
+    ("owner", base_codec::json_str(owner)),
+    ("name", base_codec::json_str(name)),
+    ("kind", base_codec::json_str(kind)),
+    ("typed", base_codec::json_bool(typed)),
+    ("sealedDevices", base_codec::json_int(sealed_count)),
+    ("note", base_codec::json_str(note)),
+  ])))
+}
+
+/// Accept a signed `PasswordSaveComplete` from the owner's device (`POST /passwords/saves/complete`),
+/// optionally committing an immediate `PasswordGrant` atomically in the same transaction.
+pub fn PasswordsService::complete_save_with_lock(
+  self : PasswordsService,
+  state : lock::LockState,
+  viewer_ws : String,
+  viewer_sub : String,
+  viewer_email : String,
+  complete_json : base_codec::Json,
+  now_ms : Int64,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  let id = jstr(complete_json, "request")
+  let _ = self.decision_mu.lock()
+  if self.keeper.is_frozen() {
+    self.decision_mu.unlock()
+    return Some("station is handing over")
+  }
+  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+    Ok(d) => d
+    Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
+  }
+  if ensure_passwords_schema(db).is_err() {
+    db.close()
+    self.decision_mu.unlock()
+    return Some("password storage unavailable")
+  }
+  let req = match load_request_row(db, id) {
+    Some(r) if jstr(r, "ws") == viewer_ws => r
+    _ => { db.close(); self.decision_mu.unlock(); return Some("no such password request") }
+  }
+  let save_meta = match base_codec::json_get(req, "save") {
+    Some(Obj(sfs)) => base_codec::json_obj(sfs)
+    _ => { db.close(); self.decision_mu.unlock(); return Some("not a password save request") }
+  }
+  if jstr(req, "owner") != jscase::lower(viewer_email.trim()) {
+    db.close()
+    self.decision_mu.unlock()
+    return Some("only the requested person can complete this password save")
+  }
+  let session = jstr(req, "session")
+  match session_is_ended(db, session) {
+    Ok(true) => { db.close(); self.decision_mu.unlock(); return Some("chat is archived or deleted") }
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to verify session state: " + e) }
+    Ok(false) => ()
+  }
+  let now_sec = now_ms / 1000L
+  let at = ji64_opt(req, "at").unwrap_or(0L)
+  if jstr(req, "status") == "pending" && now_sec - at > PENDING_SECS {
+    let expired = without_field(with_updated_fields(req, [
+      ("status", base_codec::json_str("expired")),
+      ("decidedAt", base_codec::json_int64(now_sec)),
+    ]), "sealed")
+    match commit_pending_decision(db, id, "expired", expired, now_ms=now_ms) {
+      Ok(true) => {
+        self.keeper.drop_box(id)
+        self.keeper.drop_unsaved(id)
+        db.close()
+        self.decision_mu.unlock()
+        self.emit(expired)
+        return Some("the request is expired")
+      }
+      Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
+      Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+    }
+  }
+
+  let req_model = request_model_of(req)
+  let form_complete = station_rules_bridge::base_to_form(complete_json)
+  match self.keeper.verify_save_complete(state, req_model, form_complete, viewer_sub, verify_fn=verify_fn) {
+    Some(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+    None => ()
+  }
+
+  // Optional immediate grant embedded inside `complete.grant`.
+  let mut prepared_grant : Option[(HeldPasswordGrant, String)] = None
+  match base_codec::json_get(complete_json, "grant") {
+    None | Some(Null) => ()
+    Some(grant_j) => {
+      let asked_grant = match base_codec::json_get(save_meta, "grant") { Some(Obj(_)) => true; _ => false }
+      if !asked_grant || jstr(req, "box") == "" {
+        db.close()
+        self.decision_mu.unlock()
+        return Some("this save request did not ask for an immediate grant")
+      }
+      let form_grant = station_rules_bridge::base_to_form(grant_j)
+      match self.keeper.prepare_accept(
+        state,
+        req_model,
+        form_grant,
+        viewer_sub,
+        now_sec,
+        verify_fn=verify_fn,
+        request_json=base_codec::json_stringify(req),
+        grant_json=base_codec::json_stringify(grant_j),
+      ) {
+        Ok(pair) => prepared_grant = Some(pair)
+        Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+      }
+    }
+  }
+
+  let provider = jstr(complete_json, "provider")
+  let item_name = jstr(complete_json, "name").trim()
+  let item_kind = jstr(complete_json, "kind")
+  let item_id = jstr(complete_json, "itemId").trim()
+  let item_folder = jstr(complete_json, "folder").trim()
+  let saved_info_fields : Array[(String, base_codec::Json)] = [
+    ("provider", base_codec::json_str(provider)),
+    ("name", base_codec::json_str(item_name)),
+    ("kind", base_codec::json_str(item_kind)),
+  ]
+  if item_id != "" { saved_info_fields.push(("itemId", base_codec::json_str(item_id))) }
+  if item_folder != "" { saved_info_fields.push(("folder", base_codec::json_str(item_folder))) }
+  let saved_info = base_codec::json_obj(saved_info_fields)
+
+  let upd_pairs : Array[(String, base_codec::Json)] = [
+    ("status", base_codec::json_str("saved")),
+    ("decidedAt", base_codec::json_int64(now_sec)),
+    ("saved", saved_info),
+  ]
+  match prepared_grant {
+    Some((held, _)) => {
+      upd_pairs.push(("granted", base_codec::json_bool(true)))
+      upd_pairs.push(("matched", base_codec::json_obj([
+        ("provider", base_codec::json_str(provider)),
+        ("name", base_codec::json_str(item_name)),
+        ("kind", base_codec::json_str(held.secret.kind)),
+      ])))
+    }
+    None => ()
+  }
+  let updated = without_field(with_updated_fields(req, upd_pairs), "sealed")
+
+  let lines : Array[String] = [
+    "Password manager save " + id + " completed (" + provider + ": " + item_name + (if item_id != "" { ", item " + item_id } else { "" }) + ").",
+  ]
+  match prepared_grant {
+    Some((held, _)) => {
+      lines.push(
+        "Immediate grant also approved. Use password_run with grant=\"" + id + "\" (mode: " + held.mode + (if held.hosts.length() > 0 { ", hosts: " + held.hosts.to_array().join(", ") } else { "" }) + ").",
+      )
+      if held.mode == "proxy" {
+        let env_var = match jstr_opt(req, "env") { Some(e) => e; None => "STILLFAIL_SECRET" }
+        lines.push("Placeholder in " + env_var + ": " + station_vault::placeholder(id))
+      }
+      match held.secret.username {
+        Some(u) if u != "" => lines.push("Username in STILLFAIL_USERNAME: " + u)
+        _ => ()
+      }
+    }
+    None => ()
+  }
+
+  match commit_pending_decision(db, id, "saved", updated, now_ms=now_ms, notify=Some((session, lines.join("\n")))) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist save completion: " + e) }
+    Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
+    Ok(true) => ()
+  }
+  match prepared_grant {
+    Some((held, priv_hex)) => {
+      let held_with_req = HeldPasswordGrant::{ ..held, request_json: base_codec::json_stringify(updated) }
+      match self.keeper.commit_accept(id, priv_hex, held_with_req) {
+        Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+        Ok(_) => ()
+      }
+    }
+    None => self.keeper.drop_box(id)
+  }
+  self.keeper.drop_unsaved(id)
+  db.close()
+  self.decision_mu.unlock()
+  self.emit(updated, wake_session=session)
+  None
+}

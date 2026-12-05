@@ -21,7 +21,17 @@ let PASSWORD_REQUESTS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS password_req
 "body TEXT NOT NULL);" +
 "CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner ON password_requests (ws, owner, status, at DESC);" +
 "CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner_at ON password_requests (ws, owner, at DESC);" +
-"CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);"
+"CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);" +
+"CREATE TABLE IF NOT EXISTS password_boxes (" +
+"ws TEXT NOT NULL," +
+"device TEXT NOT NULL," +
+"signer TEXT NOT NULL," +
+"at INTEGER NOT NULL," +
+"owner TEXT NOT NULL DEFAULT ''," +
+"sub TEXT NOT NULL DEFAULT ''," +
+"body TEXT NOT NULL," +
+"PRIMARY KEY (ws, device, signer));" +
+"CREATE INDEX IF NOT EXISTS password_boxes_by_ws ON password_boxes (ws, at DESC);"
 
 pub fn ensure_passwords_schema(db : sql_db::Db) -> Result[Unit, String] {
   match db.exec(PASSWORD_REQUESTS_SCHEMA) {
@@ -98,6 +108,74 @@ fn with_updated_fields(j : base_codec::Json, updates : Array[(String, base_codec
     base_codec::json_obj_set(fields, kv.0, kv.1)
   }
   base_codec::json_obj(fields)
+}
+
+fn without_field(j : base_codec::Json, key : String) -> base_codec::Json {
+  match j {
+    Obj(xs) => {
+      let fs : Array[(String, base_codec::Json)] = []
+      for kv in xs {
+        if kv.0 != key { fs.push(kv) }
+      }
+      base_codec::json_obj(fs)
+    }
+    _ => j
+  }
+}
+
+fn upsert_password_box(db : sql_db::Db, ws : String, device : String, signer : String, at : Int64, owner : String, sub : String, cert_json : base_codec::Json) -> Result[Unit, String] {
+  let body = base_codec::json_stringify(cert_json)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO password_boxes (ws, device, signer, at, owner, sub, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(ws, device, signer) DO UPDATE SET at = excluded.at, owner = excluded.owner, sub = excluded.sub, body = excluded.body WHERE excluded.at >= password_boxes.at",
+      [
+        base_codec::json_str(ws),
+        base_codec::json_str(device),
+        base_codec::json_str(signer),
+        sql_db::int64_to_json(at),
+        base_codec::json_str(jscase::lower(owner.trim())),
+        base_codec::json_str(sub),
+        base_codec::json_str(body),
+      ],
+    )?
+    Ok(())
+  })
+  match res {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn load_password_boxes(db : sql_db::Db, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match db.all("SELECT body FROM password_boxes WHERE ws = ?1 ORDER BY at DESC", [base_codec::json_str(ws)]) {
+    Ok(rows) => {
+      for row in rows {
+        match base_codec::json_parse(row_text(row, "body")) {
+          Ok(j) => out.push(j)
+          Err(_) => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+/// Update `$.sealed` on a pending `password_save` row without clobbering concurrent decisions.
+fn update_pending_sealed(db : sql_db::Db, id : String, sealed : Array[base_codec::Json]) -> Result[Bool, String] {
+  let sealed_s = base_codec::json_stringify(base_codec::json_arr(sealed))
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let n = t.run(
+      "UPDATE password_requests SET body = json_set(body, '$.sealed', json(?2)) WHERE id = ?1 AND status = 'pending'",
+      [base_codec::json_str(id), base_codec::json_str(sealed_s)],
+    )?
+    Ok(n == 1)
+  })
+  match res {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
 }
 
 fn insert_new_request_row(db : sql_db::Db, req : base_codec::Json) -> Result[Unit, String] {
@@ -188,10 +266,10 @@ fn withdraw_pending_for_session(
         Err(_) => continue
       }
       if st == "pending" {
-        let updated = with_updated_fields(req, [
+        let updated = without_field(with_updated_fields(req, [
           ("status", base_codec::json_str("withdrawn")),
           ("decidedAt", base_codec::json_int64(now_sec)),
-        ])
+        ]), "sealed")
         let n = t.run(
           "UPDATE password_requests SET status = 'withdrawn', body = ?2 WHERE id = ?1 AND status = 'pending'",
           [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(updated))],
@@ -207,23 +285,14 @@ fn withdraw_pending_for_session(
           [base_codec::json_str(id)],
         )?
         if n == 1 {
-          let cleaned = match req {
-            Obj(xs) => {
-              let fs : Array[(String, base_codec::Json)] = []
-              for kv in xs {
-                if kv.0 != "archivePendingNotify" { fs.push(kv) }
-              }
-              base_codec::json_obj(fs)
-            }
-            _ => req
-          }
+          let cleaned = without_field(req, "archivePendingNotify")
           close_password_card_in_tx(t, cleaned, now_ms)?
           out.push((id, cleaned))
         }
       }
     }
     let _ = t.run(
-      "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?2) WHERE session = ?1 AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+      "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?2) WHERE session = ?1 AND (status = 'granted' OR (status = 'saved' AND json_extract(body, '$.granted') = 1)) AND json_extract(body, '$.revokedAt') IS NULL",
       [base_codec::json_str(session), sql_db::int64_to_json(now_sec)],
     )?
     Ok(out)
@@ -295,10 +364,14 @@ fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_cod
         }
         if !sess_ok { continue }
         let row_ok = match db.first(
-          "SELECT status, session, (json_extract(body, '$.revokedAt') IS NULL) AS not_revoked FROM password_requests WHERE id = ?1",
+          "SELECT status, session, (json_extract(body, '$.granted') = 1) AS has_grant, (json_extract(body, '$.revokedAt') IS NULL) AS not_revoked FROM password_requests WHERE id = ?1",
           [base_codec::json_str(id)],
         ) {
-          Ok(Some(row)) => row_text(row, "session") == sess && row_text(row, "status") == "granted" && row_i64(row, "not_revoked") == Some(1L)
+          Ok(Some(row)) => {
+            let st = row_text(row, "status")
+            let is_granted = st == "granted" || (st == "saved" && row_i64(row, "has_grant") == Some(1L))
+            row_text(row, "session") == sess && is_granted && row_i64(row, "not_revoked") == Some(1L)
+          }
           _ => false
         }
         if row_ok { kept_held.push(item) }
@@ -306,8 +379,36 @@ fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_cod
     }
     _ => ()
   }
+  let kept_unsaved : Array[base_codec::Json] = []
+  match base_codec::json_get(j, "unsaved") {
+    Some(Arr(items)) => {
+      for item in items {
+        let id = jstr(item, "request")
+        let sess = jstr(item, "session")
+        if id == "" || sess == "" { continue }
+        let ok = match db.first("SELECT status, session FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
+          Ok(Some(row)) => {
+            row_text(row, "status") == "pending" && row_text(row, "session") == sess && match session_is_ended(db, sess) {
+              Ok(false) => true
+              _ => false
+            }
+          }
+          _ => false
+        }
+        if ok { kept_unsaved.push(item) }
+      }
+    }
+    _ => ()
+  }
   db.close()
-  base_codec::json_obj([("boxes", base_codec::json_arr(kept_boxes)), ("held", base_codec::json_arr(kept_held))])
+  let out_fields : Array[(String, base_codec::Json)] = [
+    ("boxes", base_codec::json_arr(kept_boxes)),
+    ("held", base_codec::json_arr(kept_held)),
+  ]
+  if kept_unsaved.length() > 0 {
+    out_fields.push(("unsaved", base_codec::json_arr(kept_unsaved)))
+  }
+  base_codec::json_obj(out_fields)
 }
 
 /// P1-3: Re-open a pending request's box by updating ONLY `$.box` while `status = 'pending'`,
@@ -392,6 +493,10 @@ fn request_model_of(j : base_codec::Json) -> PasswordRequest {
     Some(Obj(_)) => true
     _ => false
   }
+  let is_save = match base_codec::json_get(j, "save") {
+    Some(Obj(_)) => true
+    _ => false
+  }
   PasswordRequest::{
     id: jstr(j, "id"),
     ws: jstr(j, "ws"),
@@ -403,6 +508,7 @@ fn request_model_of(j : base_codec::Json) -> PasswordRequest {
     hosts: jstr_arr(j, "hosts"),
     has_timeout: has_timeout,
     status: jstr(j, "status"),
+    is_save: is_save,
   }
 }
 
@@ -420,6 +526,14 @@ fn close_password_card_in_tx(t : sql_db::Db, req : base_codec::Json, now_ms : In
   let outcome_fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status))]
   match base_codec::json_get(req, "matched") {
     Some(Obj(m)) => outcome_fields.push(("matched", base_codec::json_obj(m)))
+    _ => ()
+  }
+  match base_codec::json_get(req, "saved") {
+    Some(Obj(sv)) => outcome_fields.push(("saved", base_codec::json_obj(sv)))
+    _ => ()
+  }
+  match base_codec::json_get(req, "granted") {
+    Some(Bool(true)) => outcome_fields.push(("granted", base_codec::json_bool(true)))
     _ => ()
   }
   let outcome = base_codec::json_obj(outcome_fields)
@@ -622,13 +736,24 @@ fn query_history_entries(db : sql_db::Db, ws : String, owner_email : String) -> 
     fields.push(("status", base_codec::json_str(jstr(r, "status"))))
     fields.push(("at", base_codec::json_int64(ji64_opt(r, "at").unwrap_or(0L))))
     match ji64_opt(r, "decidedAt") { Some(d) => fields.push(("decidedAt", base_codec::json_int64(d))); None => () }
+    match base_codec::json_get(r, "save") {
+      Some(Obj(_)) => fields.push(("action", base_codec::json_str("save")))
+      _ => ()
+    }
     match base_codec::json_get(r, "matched") {
       Some(Obj(mfields)) => {
         let m = base_codec::json_obj(mfields)
         match jstr_opt(m, "provider") { Some(p) => fields.push(("provider", base_codec::json_str(p))); None => () }
         match jstr_opt(m, "name") { Some(n) => fields.push(("matchedName", base_codec::json_str(n))); None => () }
       }
-      _ => ()
+      _ => match base_codec::json_get(r, "saved") {
+        Some(Obj(sfields)) => {
+          let sv = base_codec::json_obj(sfields)
+          match jstr_opt(sv, "provider") { Some(p) => fields.push(("provider", base_codec::json_str(p))); None => () }
+          match jstr_opt(sv, "name") { Some(n) => fields.push(("matchedName", base_codec::json_str(n))); None => () }
+        }
+        _ => ()
+      }
     }
     let uses = match base_codec::json_get(r, "uses") {
       Some(Arr(xs)) => base_codec::json_arr(xs)

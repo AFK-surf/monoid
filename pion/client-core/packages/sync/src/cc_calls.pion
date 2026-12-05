@@ -120,6 +120,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "password.setSettings" => return self.call_passwords(id, call_name, params)
     "password.disconnect" => return self.call_passwords(id, call_name, params)
     "password.approve" => return self.call_passwords(id, call_name, params)
+    "password.saveApprove" => return self.call_passwords(id, call_name, params)
     "password.deny" => return self.call_passwords(id, call_name, params)
     "password.signinFill" => return self.call_passwords(id, call_name, params)
     "preset.setProject" => return self.call_preset_set_project(id, params)

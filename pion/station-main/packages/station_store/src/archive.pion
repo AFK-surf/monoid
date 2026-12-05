@@ -62,11 +62,11 @@ pub fn archive_session(
       for i in 0..<sessions.length() {
         let sk = sessions[i]
         let _ = t.run(
-          "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?2, '$.archivePendingNotify', 1) WHERE session = ?1 AND status = 'pending'",
+          "UPDATE password_requests SET status = 'withdrawn', body = json_remove(json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?2, '$.archivePendingNotify', 1), '$.sealed') WHERE session = ?1 AND status = 'pending'",
           [base_codec::json_str(sk), sql_db::int64_to_json(now_sec)],
         )?
         let _ = t.run(
-          "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?2) WHERE session = ?1 AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+          "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?2) WHERE session = ?1 AND (status = 'granted' OR (status = 'saved' AND json_extract(body, '$.granted') = 1)) AND json_extract(body, '$.revokedAt') IS NULL",
           [base_codec::json_str(sk), sql_db::int64_to_json(now_sec)],
         )?
       }

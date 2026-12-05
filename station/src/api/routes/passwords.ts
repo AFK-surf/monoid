@@ -2,7 +2,7 @@
 // Kept separate from `station/src/api/routes/vault-requests.ts`.
 import type { LockState } from "../../../../shared/lock.ts";
 import type { Viewer } from "../../mesh/credential.ts";
-import type { PasswordDeny, PasswordGrant } from "../../passwords/crypto.ts";
+import type { PasswordBoxCert, PasswordDeny, PasswordGrant, PasswordSaveComplete } from "../../passwords/crypto.ts";
 import type { Passwords } from "../../passwords/passwords.ts";
 import type { Route } from "../admin.ts";
 import { type Answer, type Request, json } from "../request.ts";
@@ -46,11 +46,31 @@ export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
         ),
     },
     {
+      method: "PUT",
+      pattern: /^\/passwords\/boxes$/,
+      handle: async (r) => {
+        const l = locked(r);
+        return l === null
+          ? NEEDS_LOCK()
+          : decide(r, (o) => passwords.putBox(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordBoxCert));
+      },
+    },
+    {
       method: "POST",
       pattern: /^\/passwords\/grants$/,
       handle: async (r) => {
         const l = locked(r);
         return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.grant(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordGrant));
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/passwords\/saves\/complete$/,
+      handle: async (r) => {
+        const l = locked(r);
+        return l === null
+          ? NEEDS_LOCK()
+          : decide(r, (o) => passwords.completeSave(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordSaveComplete));
       },
     },
     {

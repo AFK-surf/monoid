@@ -172,14 +172,64 @@ function passwordAsk(v: J): J | null {
   if (kind !== null) out.kind = kind;
   const command = trimmed(get(v, "command"));
   if (command !== null) out.command = command;
+  const rawSave = get(v, "save");
+  if (isObject(rawSave)) {
+    const saveName = trimmed(get(rawSave, "name")) ?? query ?? "";
+    const saveKind = trimmed(get(rawSave, "kind")) ?? "token";
+    const saveSource = trimmed(get(rawSave, "source")) ?? "value";
+    const saveOut: J = { name: saveName, kind: saveKind, source: saveSource };
+    const spath = trimmed(get(rawSave, "path"));
+    if (spath !== null) saveOut.path = spath;
+    const scmd = trimmed(get(rawSave, "command"));
+    if (scmd !== null) saveOut.command = scmd;
+    const suser = trimmed(get(rawSave, "username"));
+    if (suser !== null) saveOut.username = suser;
+    const suri = trimmed(get(rawSave, "uri"));
+    if (suri !== null) saveOut.uri = suri;
+    const spub = trimmed(get(rawSave, "publicKey"));
+    if (spub !== null) saveOut.publicKey = spub;
+    const snotes = trimmed(get(rawSave, "notes"));
+    if (snotes !== null) saveOut.notes = snotes;
+    const sfolder = trimmed(get(rawSave, "folder"));
+    if (sfolder !== null) saveOut.folder = sfolder;
+    if (get(rawSave, "typed") === true) saveOut.typed = true;
+    const rawCfs = arr(get(rawSave, "customFields"))
+      .filter((c) => isObject(c) && trimmed(get(c, "name")) !== null)
+      .map((c) => ({
+        name: trimmed(get(c, "name"))!,
+        ...(get(c, "hidden") === true ? { hidden: true } : {}),
+      }));
+    if (rawCfs.length > 0) saveOut.customFields = rawCfs;
+    const rawGrant = get(rawSave, "grant");
+    if (isObject(rawGrant)) {
+      const gMode = trimmed(get(rawGrant, "mode")) ?? mode;
+      const gHosts = arr(get(rawGrant, "hosts")).filter((h): h is string => typeof h === "string");
+      saveOut.hasGrant = true;
+      saveOut.grantMode = gMode;
+      saveOut.grantHosts = gHosts;
+      saveOut.grantHowText = howText(gMode, gHosts);
+      const gCmd = trimmed(get(rawGrant, "command"));
+      if (gCmd !== null) saveOut.grantCommand = gCmd;
+    }
+    out.save = saveOut;
+  }
   const outcome = get(v, "outcome");
   const status = trimmed(get(outcome, "status"));
   if (status !== null) out.status = status;
   const matched = get(outcome, "matched");
-  const provider = trimmed(get(matched, "provider")) ?? trimmed(get(outcome, "provider"));
+  const saved = get(outcome, "saved");
+  const provider =
+    trimmed(get(saved, "provider")) ??
+    trimmed(get(matched, "provider")) ??
+    trimmed(get(outcome, "provider"));
   if (provider !== null) out.provider = provider;
-  const matchedName = trimmed(get(matched, "name")) ?? trimmed(get(outcome, "matchedName"));
+  const matchedName =
+    trimmed(get(saved, "name")) ??
+    trimmed(get(matched, "name")) ??
+    trimmed(get(outcome, "matchedName"));
   if (matchedName !== null) out.matchedName = matchedName;
+  const savedFolder = trimmed(get(saved, "folder"));
+  if (savedFolder !== null) out.savedFolder = savedFolder;
   return out;
 }
 

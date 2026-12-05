@@ -5,9 +5,9 @@ import "base_codec"
 import "crypto"
 import "station_rules_bridge"
 
-/// Export pending boxes and active grants in Node's `CarriedPasswords` JSON shape (`keeper.ts:264`)
-/// for memory-to-memory process handover.
-fn PasswordKeeper::export_carried_locked(self : PasswordKeeper, now_sec : Int64) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+/// Export pending boxes, active grants, and pending `password_save` payloads in Node's
+/// `CarriedPasswords` JSON shape (`keeper.ts`) for memory-to-memory process handover.
+fn PasswordKeeper::export_carried_locked(self : PasswordKeeper, now_sec : Int64) -> (Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]) {
   let boxes_arr : Array[base_codec::Json] = []
   let boxes = self.boxes.lock()
   for id in boxes.keys() {
@@ -91,30 +91,66 @@ fn PasswordKeeper::export_carried_locked(self : PasswordKeeper, now_sec : Int64)
     }
   }
   self.held.unlock()
-  (boxes_arr, held_arr)
+  let unsaved_arr : Array[base_codec::Json] = []
+  let unsaved_map = self.unsaved.lock()
+  for id in unsaved_map.keys() {
+    match unsaved_map.get(id) {
+      Some(u) if now_sec - u.at <= 86400L => {
+        match base_codec::json_parse(u.payload_json) {
+          Ok(payload_j) => unsaved_arr.push(base_codec::json_obj([
+            ("request", base_codec::json_str(u.request_id)),
+            ("ws", base_codec::json_str(u.ws)),
+            ("session", base_codec::json_str(u.session)),
+            ("owner", base_codec::json_str(u.owner)),
+            ("payload", payload_j),
+            ("at", base_codec::json_int64(u.at)),
+          ]))
+          Err(_) => ()
+        }
+      }
+      Some(_) => { let _ = unsaved_map.remove(id) }
+      None => ()
+    }
+  }
+  self.unsaved.unlock()
+  (boxes_arr, held_arr, unsaved_arr)
 }
 
 pub fn PasswordKeeper::carried_json(self : PasswordKeeper, now_sec : Int64) -> base_codec::Json {
   let _ = self.mu.lock()
-  let (boxes_arr, held_arr) = self.export_carried_locked(now_sec)
+  let (boxes_arr, held_arr, unsaved_arr) = self.export_carried_locked(now_sec)
   self.mu.unlock()
-  base_codec::json_obj([("boxes", base_codec::json_arr(boxes_arr)), ("held", base_codec::json_arr(held_arr))])
+  let fields : Array[(String, base_codec::Json)] = [
+    ("boxes", base_codec::json_arr(boxes_arr)),
+    ("held", base_codec::json_arr(held_arr)),
+  ]
+  if unsaved_arr.length() > 0 {
+    fields.push(("unsaved", base_codec::json_arr(unsaved_arr)))
+  }
+  base_codec::json_obj(fields)
 }
 
 /// P1-1 & P1-4: Atomically freeze the keeper against any new box opens, grant commits, or spends,
-/// and export pending boxes and active grants. Returns `None` when both are empty so handover
-/// snapshots stay backward-compatible without adding an empty `"passwords"` field.
+/// and export pending boxes, active grants, and pending save payloads. Returns `None` when all
+/// are empty so handover snapshots stay backward-compatible without adding an empty `"passwords"` field.
 pub fn PasswordKeeper::freeze_for_handover(self : PasswordKeeper, now_sec : Int64) -> Option[base_codec::Json] {
   let _ = self.mu.lock()
   let _ = self.frozen.lock()
   self.frozen.set(true)
   self.frozen.unlock()
-  let (boxes_arr, held_arr) = self.export_carried_locked(now_sec)
+  let (boxes_arr, held_arr, unsaved_arr) = self.export_carried_locked(now_sec)
   self.mu.unlock()
-  if boxes_arr.length() == 0 && held_arr.length() == 0 {
+  if boxes_arr.length() == 0 && held_arr.length() == 0 && unsaved_arr.length() == 0 {
     return None
   }
-  Some(base_codec::json_obj([("boxes", base_codec::json_arr(boxes_arr)), ("held", base_codec::json_arr(held_arr))]))
+  let fields : Array[(String, base_codec::Json)] = [
+    ("boxes", base_codec::json_arr(boxes_arr)),
+    ("held", base_codec::json_arr(held_arr)),
+  ]
+  if unsaved_arr.length() > 0 {
+    fields.push(("unsaved", base_codec::json_arr(unsaved_arr)))
+  }
+  Some(base_codec::json_obj(fields))
 }
 
 /// Restore pending boxes and active grants from a predecessor station at handover.
@@ -202,6 +238,31 @@ pub fn PasswordKeeper::carry_json(self : PasswordKeeper, j : base_codec::Json, n
         })
       }
       self.held.unlock()
+    }
+    _ => ()
+  }
+  match base_codec::json_get(j, "unsaved") {
+    Some(Arr(items)) => {
+      let unsaved_map = self.unsaved.lock()
+      for item in items {
+        let req_id = match base_codec::json_get(item, "request") { Some(Str(s)) if s != "" => s; _ => continue }
+        if unsaved_map.contains(req_id) { continue }
+        let ws = match base_codec::json_get(item, "ws") { Some(Str(s)) if s != "" => s; _ => continue }
+        let session = match base_codec::json_get(item, "session") { Some(Str(s)) if s != "" => s; _ => continue }
+        let owner = match base_codec::json_get(item, "owner") { Some(Str(s)) if s != "" => s; _ => continue }
+        let payload = match base_codec::json_get(item, "payload") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => continue }
+        let at = match base_codec::json_get(item, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        if now_sec - at > 86400L { continue }
+        unsaved_map.set(req_id, UnsavedPassword::{
+          request_id: req_id,
+          ws: ws,
+          session: session,
+          owner: owner,
+          payload_json: base_codec::json_stringify(payload),
+          at: at,
+        })
+      }
+      self.unsaved.unlock()
     }
     _ => ()
   }

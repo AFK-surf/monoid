@@ -46,8 +46,11 @@ const PARTS_GIVE = 17;
 // TOTAL raised to 67,000 for git_identity: per-member Git commit user.name/user.email management on shared
 // stations (non-CORE, non-PRIORITY, deferred by Claude Code and routed through station_tool by agy so
 // CORE_TOTAL is unchanged).
+// TOTAL raised to 69,000 for password_save: saving newly generated or specified credentials into the person's
+// third-party password manager (Bitwarden) after client-side approval (non-CORE, non-PRIORITY, deferred by
+// Claude Code and routed through station_tool by agy so CORE_TOTAL is unchanged).
 // TOOLS_WEIGHT_TABLE=1 prints every tool's.
-const TOTAL = 67_000;
+const TOTAL = 69_000;
 const CORE_TOTAL = 14_200;
 const HEAVIEST = 5_000;
 // One tool's input schema, as compact JSON. Not a rounding: Codex 0.169.0 strips every description from an MCP tool's

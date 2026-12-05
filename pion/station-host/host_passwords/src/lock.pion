@@ -228,13 +228,25 @@ pub fn resolve_password_lock_with(
       Ok((vs, bs)) => {
         vaults = vs
         boxes = bs
-        db.close()
       }
       Err(_) => {
         db.close()
         return None
       }
     }
+    match db.all("SELECT sub, owner FROM password_boxes WHERE ws = ?1 AND sub <> '' AND owner <> ''", [base_codec::json_str(ws)]) {
+      Ok(rows) => {
+        for row in rows {
+          let s = match sql_db::row_val(row, "sub") { Str(v) => v; _ => "" }
+          let o = match sql_db::row_val(row, "owner") { Str(v) => jscase::lower(v.trim()); _ => "" }
+          if s != "" && o != "" && !emails.contains(s) {
+            emails.set(s, o)
+          }
+        }
+      }
+      Err(_) => ()
+    }
+    db.close()
   }
   let sources = station_cloud::PersonalLockSources::{
     chains: store.person_chains,

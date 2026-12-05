@@ -6,16 +6,25 @@ import "base64"
 import "base_codec"
 import "crypto"
 import "form"
+import "lock"
 import "sql_db"
 import "station_common"
 import "station_rules_bridge"
+import "station_sys"
+import "vault"
 
 pub let TAG_PASSWORD_GRANT : String = "stillfail-password-grant/1"
 pub let TAG_PASSWORD_DENY : String = "stillfail-password-deny/1"
+pub let TAG_PASSWORD_BOX : String = "stillfail-password-box/1"
+pub let TAG_PASSWORD_SAVE_COMPLETE : String = "stillfail-password-save-complete/1"
 pub let PASSWORD_SEAL_INFO : String = "stillfail-password-seal/1"
 
 pub fn password_grant_context(ws : String, request : String) -> String {
   "stillfail-password-grant/1\u{0}" + ws + "\u{0}" + request
+}
+
+pub fn password_save_context(ws : String, request : String) -> String {
+  "stillfail-password-save/1\u{0}" + ws + "\u{0}" + request
 }
 
 fn ascii_lower(s : String) -> String {
@@ -189,6 +198,124 @@ fn obj_get(entries : Array[(String, base_codec::Json)], key : String) -> Option[
 
 pub fn is_valid_password_provider(p : String) -> Bool {
   p == "typed" || p == "bitwarden" || p == "1password"
+}
+
+pub fn is_valid_password_save_provider(p : String) -> Bool {
+  p == "bitwarden" || p == "1password"
+}
+
+pub fn is_valid_password_save_kind(k : String) -> Bool {
+  k == "token" || k == "login" || k == "ssh_key" || k == "note"
+}
+
+pub fn is_valid_box_pub(pub_key : String) -> Bool {
+  if !pub_key.starts_with("x25519:") || pub_key.length() != 71 {
+    return false
+  }
+  match crypto::hex_to_bytes(pub_key.slice(7, pub_key.length())) {
+    Some(b) => b.length() == 32
+    None => false
+  }
+}
+
+fn parse_box_pub_bytes(pub_key : String) -> Result[Bytes, String] {
+  if !pub_key.starts_with("x25519:") || pub_key.length() != 71 {
+    return Err("not an x25519 key")
+  }
+  match crypto::hex_to_bytes(pub_key.slice(7, pub_key.length())) {
+    Some(b) if b.length() == 32 => Ok(b)
+    _ => Err("not an x25519 key")
+  }
+}
+
+/// Seal a `password_save` payload to a device's `PasswordBoxCert` X25519 public key.
+/// Wire format matches `station/src/passwords/crypto.ts` `sealPasswordSave` 1:1.
+pub fn seal_password_save(
+  pub_key : String,
+  plain : Bytes,
+  ws : String,
+  request : String,
+) -> Result[String, String] {
+  let to = parse_box_pub_bytes(pub_key)?
+  let eph_priv = match station_sys::random_bytes(32) {
+    Ok(b) => b
+    Err(e) => return Err("cannot generate ephemeral key: " + e)
+  }
+  let eph_pub = match crypto::x25519_public_key(eph_priv) {
+    Ok(b) => b
+    Err(_) => return Err("x25519 public key failed")
+  }
+  let shared = match crypto::x25519(eph_priv, to) {
+    Ok(b) => b
+    Err(_) => return Err("x25519 dh failed")
+  }
+  let key = password_seal_key(shared, eph_pub, to)?
+  let nonce = Bytes::new(12)
+  let aad = password_save_context(ws, request).to_bytes()
+  let ct_tag = match crypto::chacha20_poly1305_seal(key, nonce, aad, plain) {
+    Ok(c) => c
+    Err(_) => return Err("seal failed")
+  }
+  Ok(base64::url_encode_no_pad(concat_bytes(eph_pub, ct_tag)))
+}
+
+/// All owner `sub`s in `state` whose own app device `cert.device` validly signed `cert`
+/// under `stillfail-password-box/1`.
+pub fn password_box_cert_owners(
+  state : lock::LockState,
+  cert : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Array[String] {
+  let out : Array[String] = []
+  match form::json_field(Some(cert), "v") {
+    Some(form::Json::Num(n)) if n == 1.0 => ()
+    _ => return out
+  }
+  match form::json_field(Some(cert), "ws") {
+    Some(form::Json::Str(w)) if w == state.ws => ()
+    _ => return out
+  }
+  let dev_id = match form::json_field(Some(cert), "device") {
+    Some(form::Json::Str(d)) if d.trim().length() > 0 => d
+    _ => return out
+  }
+  match form::json_field(Some(cert), "box") {
+    Some(form::Json::Str(b)) if is_valid_box_pub(b) => ()
+    _ => return out
+  }
+  match form::json_field(Some(cert), "at") {
+    Some(form::Json::Num(n)) if n == n.floor() && n >= 0.0 => ()
+    _ => return out
+  }
+  let sig_key = match form::json_field(Some(cert), "sig") {
+    Some(sig_obj) => match form::json_field(Some(sig_obj), "key") {
+      Some(form::Json::Str(k)) if k.length() > 0 => k
+      _ => return out
+    }
+    None => return out
+  }
+  if !password_record_signed_ok(cert, TAG_PASSWORD_BOX, verify_fn=verify_fn) {
+    return out
+  }
+  let signers = vault::signers_of(lock_view_of(state), sig_key)
+  for i in 0..<signers.length() {
+    let (sub, d) = signers[i]
+    if d == dev_id && !out.contains(sub) {
+      out.push(sub)
+    }
+  }
+  out
+}
+
+/// Whether `cert` is a valid `PasswordBoxCert` signed by an own app device of `expected_sub`.
+pub fn password_box_cert_ok(
+  state : lock::LockState,
+  cert : form::Json,
+  expected_sub : String,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Bool {
+  let owners = password_box_cert_owners(state, cert, verify_fn=verify_fn)
+  owners.contains(expected_sub)
 }
 
 pub fn parse_password_secret(raw_bytes : Bytes) -> Result[PasswordSecret, String] {

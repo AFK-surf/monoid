@@ -1158,11 +1158,76 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
-      "password_run",
-      "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.",
+      "password_save",
+      "Request approval via card to save a credential to the person's password manager (e.g. Bitwarden) on their device. Prefer command or path over value; omit all three for them to type on the card. Optional grant requests an immediate password_run grant. Non-blocking.",
       s_obj(
         [
-          ("grant", s_str("The grant id (p_…) from password_use approval.")),
+          ("name", s_str("Item name.")),
+          ("kind", s_str_enum(["token", "login", "ssh_key", "note"], "Credential kind.")),
+          ("reason", s_str("Why to save it, in their language.")),
+          ("value", s_str("Secret value if already held.")),
+          ("command", s_str("Command printing the secret to stdout.")),
+          ("path", s_str("Local file path (<=64 KB).")),
+          ("username", s_str("Username (login).")),
+          ("uri", s_str("URL or host.")),
+          ("public_key", s_str("SSH public key.")),
+          ("notes", s_str("Notes (or body for note).")),
+          ("folder", s_str("Folder hint.")),
+          (
+            "fields",
+            base_codec::json_obj(
+              [
+                ("type", base_codec::json_str("array")),
+                (
+                  "items",
+                  s_obj(
+                    [
+                      ("name", s_str("")),
+                      ("value", s_str("")),
+                      ("hidden", s_bool("")),
+                    ],
+                    ["name"],
+                  ),
+                ),
+                ("description", base_codec::json_str("Custom fields.")),
+              ],
+            ),
+          ),
+          (
+            "grant",
+            s_obj(
+              [
+                ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "")),
+                ("hosts", s_str_arr("")),
+                ("env", s_str("")),
+                ("command", s_str("")),
+                (
+                  "timeout",
+                  s_obj(
+                    [
+                      ("kind", s_str_enum(["idle", "fixed"], "")),
+                      ("seconds", s_int_range(Some(60), Some(2592000), "")),
+                    ],
+                    ["kind", "seconds"],
+                  ),
+                ),
+              ],
+              [],
+            ),
+          ),
+          ("person", s_str("Approver email (default: chat starter).")),
+        ],
+        ["name", "kind", "reason"],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
+      "password_run",
+      "Run a shell command (sh -c, in your workspace) with a password_use or password_save grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.",
+      s_obj(
+        [
+          ("grant", s_str("The grant id (p_…) from password_use or password_save approval.")),
           ("command", s_str("Shell command to run (sh -c).")),
           ("env", s_str("Optional env var name for the secret or placeholder.")),
           ("cwd", s_str("Working directory inside your workspace (default workspace root).")),
@@ -1175,8 +1240,8 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "password_cancel",
-      "Withdraw an undecided password_use request of this chat when no longer needed, closing its card.",
-      s_obj([("request", s_str("The pending request id (p_…) from password_use."))], ["request"]),
+      "Withdraw an undecided password_use or password_save request of this chat when no longer needed, closing its card.",
+      s_obj([("request", s_str("The pending request id (p_…) from password_use or password_save."))], ["request"]),
     ),
   )
   out.push(

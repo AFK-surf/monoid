@@ -6194,12 +6194,12 @@ export class Store {
         const nowSec = Math.floor(now / 1000);
         for (const sk of targets) {
           this.#run(
-            "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?, '$.archivePendingNotify', 1) WHERE session = ? AND status = 'pending'",
+            "UPDATE password_requests SET status = 'withdrawn', body = json_remove(json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?, '$.archivePendingNotify', 1), '$.sealed') WHERE session = ? AND status = 'pending'",
             nowSec,
             sk,
           );
           this.#run(
-            "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+            "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND (status = 'granted' OR (status = 'saved' AND json_extract(body, '$.granted') = 1)) AND json_extract(body, '$.revokedAt') IS NULL",
             nowSec,
             sk,
           );

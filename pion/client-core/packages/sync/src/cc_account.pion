@@ -775,5 +775,8 @@ pub fn ClientCore::set_device_identity(self : ClientCore, device_id : String, si
     self.device_sign_key = sign_key
     changed = true
   }
+  if changed && self.passwords.enabled && self.passwords.config.is_some() {
+    self.pw_publish_box_all()
+  }
   changed
 }

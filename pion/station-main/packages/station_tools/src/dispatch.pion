@@ -36,7 +36,7 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
   name == "secret_save" || name == "secret_describe" || name == "secret_delete" ||
   name == "secret_cancel" || name == "secret_reask" || name == "sign_in" {
     ToolDomain::Secret
-  } else if name == "password_use" || name == "password_run" || name == "password_cancel" {
+  } else if name == "password_use" || name == "password_save" || name == "password_run" || name == "password_cancel" {
     ToolDomain::Password
   } else if name == "device_list" || name == "device_use" || name == "device_control" ||
   name == "adb_devices" || name == "phone_use" || name == "phone_send" {

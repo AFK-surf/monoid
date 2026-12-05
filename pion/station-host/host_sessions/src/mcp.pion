@@ -261,7 +261,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Some(m) => m.tool(w, db, owner.data, session, Some(workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))), coerced)
               None => return Some(failure(id,-32601,"managed MCP servers unavailable"))
             }
-            "password_use" | "password_run" | "password_cancel" => {
+            "password_use" | "password_save" | "password_run" | "password_cancel" => {
               let svc = match passwords { Some(p) => p; None => return Some(failure(id,-32601,"password manager unavailable")) }
               let result = password_command(svc,waits,grants,owner.rooms,call_name,db,session,coerced,id,done)
               match result { Ok(_) => return None; Err(e) => text_result(e,true) }

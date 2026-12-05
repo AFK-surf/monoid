@@ -135,3 +135,106 @@ test "plugins: a password card without Bitwarden set up offers typing it in, app
   }
   { let __mbt_aa_63 = t.audit(); if !(__mbt_aa_63 == []) { panic("assert_eq failed at plugins_test.mbt:169") } }
 }
+
+///|
+test "plugins: Liquid Glass Bitwarden save card renders cleanly and triggers password.saveApprove" {
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let base = sffixture::fixture("chat-bitwarden-save")
+  let src : sfbase::Source = sfbase::Source::{
+    topic_read: base.topic_read, topic_key: base.topic_key, topic_keyed: base.topic_keyed, topic_scope: base.topic_scope, topic_alive: base.topic_alive, topic_lease_own: base.topic_lease_own, waits: base.waits, generation: base.generation,
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      reply(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
+    },
+    call_bytes: base.call_bytes, read_bytes: base.read_bytes, read_going: base.read_going, stream: base.stream, cancel: base.cancel, sign_in: base.sign_in, signing_in: base.signing_in, sign_in_step: base.sign_in_step, picture: base.picture, picture_waits: base.picture_waits, fatal: base.fatal, file: base.file, poster: base.poster, draft_picture: base.draft_picture, images: base.images, now: base.now, leave: base.leave, release: base.release, refresh: base.refresh, read_only: base.read_only, reads_ahead: base.reads_ahead, asks_devices: base.asks_devices, asks_outline: base.asks_outline, switches_ahead: base.switches_ahead, asks_station_updates: base.asks_station_updates, asks_station_move: base.asks_station_move, asks_station_workspaces: base.asks_station_workspaces, asks_terminals: base.asks_terminals, asks_agent_rates: base.asks_agent_rates, swr_views: base.swr_views, gates_opens: base.gates_opens,
+  }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")])
+  t.draw()
+  sfapp::open_fixture_over("chat-bitwarden-save", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = fn() { mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  if !(t.find("sayu-bot OAuth Secret") is Some(_)) { panic("missing save hero title: " + said()) }
+  if !(t.find("Client ID") is Some(_)) { panic("missing custom field name: " + said()) }
+  if !(t.query(.Button, label="存入 Bitwarden") is Some(_)) { panic("missing primary save button: " + said()) }
+  if !(t.query(.Button, label="不存") is Some(_)) { panic("missing top-right dismiss button: " + said()) }
+  t.click(.Button, label="存入 Bitwarden")
+  t.run_for(ui::move_most_ms)
+  let saved = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.saveApprove" })
+  if saved.length() != 1 { panic("expected 1 password.saveApprove call, got " + saved.length().to_string()) }
+  match saved[0].1 {
+    mbt_compat::MbtJson::Object(o) => {
+      if mbt_compat::ordered_map_get_mapkey(o, "request") != Some(mbt_compat::MbtJson::String("p_01DEMO_BW_SAVE")) { panic("wrong request id") }
+      if mbt_compat::ordered_map_get_mapkey(o, "name") != Some(mbt_compat::MbtJson::String("sayu-bot OAuth Secret")) { panic("wrong item name") }
+      if mbt_compat::ordered_map_get_mapkey(o, "folder") != Some(mbt_compat::MbtJson::String("still.fail")) { panic("wrong folder") }
+      if mbt_compat::ordered_map_get_mapkey(o, "grantNow") != Some(mbt_compat::MbtJson::True) { panic("expected grantNow=true") }
+    }
+    _ => panic("saveApprove params not an object")
+  }
+  let faults = t.audit()
+  if faults != [] { panic("audit faults on chat-bitwarden-save: " + faults.join("; ")) }
+}
+
+///|
+test "plugins: typed password_save card submits user-entered secret to Bitwarden" {
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let base = sffixture::fixture("chat-bitwarden-save-typed")
+  let src : sfbase::Source = sfbase::Source::{
+    topic_read: base.topic_read, topic_key: base.topic_key, topic_keyed: base.topic_keyed, topic_scope: base.topic_scope, topic_alive: base.topic_alive, topic_lease_own: base.topic_lease_own, waits: base.waits, generation: base.generation,
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      reply(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
+    },
+    call_bytes: base.call_bytes, read_bytes: base.read_bytes, read_going: base.read_going, stream: base.stream, cancel: base.cancel, sign_in: base.sign_in, signing_in: base.signing_in, sign_in_step: base.sign_in_step, picture: base.picture, picture_waits: base.picture_waits, fatal: base.fatal, file: base.file, poster: base.poster, draft_picture: base.draft_picture, images: base.images, now: base.now, leave: base.leave, release: base.release, refresh: base.refresh, read_only: base.read_only, reads_ahead: base.reads_ahead, asks_devices: base.asks_devices, asks_outline: base.asks_outline, switches_ahead: base.switches_ahead, asks_station_updates: base.asks_station_updates, asks_station_move: base.asks_station_move, asks_station_workspaces: base.asks_station_workspaces, asks_terminals: base.asks_terminals, asks_agent_rates: base.asks_agent_rates, swr_views: base.swr_views, gates_opens: base.gates_opens,
+  }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")])
+  t.draw()
+  sfapp::open_fixture_over("chat-bitwarden-save-typed", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("输入要存入 Bitwarden 的凭据")
+  t.type_text("gho_typed_secret_99")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="存入 Bitwarden")
+  t.run_for(ui::move_most_ms)
+  let saved = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.saveApprove" })
+  if saved.length() != 1 { panic("expected 1 typed saveApprove call, got " + saved.length().to_string()) }
+  match saved[0].1 {
+    mbt_compat::MbtJson::Object(o) => {
+      if mbt_compat::ordered_map_get_mapkey(o, "value") != Some(mbt_compat::MbtJson::String("gho_typed_secret_99")) { panic("missing typed value") }
+    }
+    _ => panic("typed saveApprove params not an object")
+  }
+  let faults = t.audit()
+  if faults != [] { panic("audit faults on chat-bitwarden-save-typed: " + faults.join("; ")) }
+}
+
+///|
+test "plugins: unsealed password_save card explains missing device copy and allows dismiss" {
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let base = sffixture::fixture("chat-bitwarden-save-unsealed")
+  let src : sfbase::Source = sfbase::Source::{
+    topic_read: base.topic_read, topic_key: base.topic_key, topic_keyed: base.topic_keyed, topic_scope: base.topic_scope, topic_alive: base.topic_alive, topic_lease_own: base.topic_lease_own, waits: base.waits, generation: base.generation,
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      reply(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
+    },
+    call_bytes: base.call_bytes, read_bytes: base.read_bytes, read_going: base.read_going, stream: base.stream, cancel: base.cancel, sign_in: base.sign_in, signing_in: base.signing_in, sign_in_step: base.sign_in_step, picture: base.picture, picture_waits: base.picture_waits, fatal: base.fatal, file: base.file, poster: base.poster, draft_picture: base.draft_picture, images: base.images, now: base.now, leave: base.leave, release: base.release, refresh: base.refresh, read_only: base.read_only, reads_ahead: base.reads_ahead, asks_devices: base.asks_devices, asks_outline: base.asks_outline, switches_ahead: base.switches_ahead, asks_station_updates: base.asks_station_updates, asks_station_move: base.asks_station_move, asks_station_workspaces: base.asks_station_workspaces, asks_terminals: base.asks_terminals, asks_agent_rates: base.asks_agent_rates, swr_views: base.swr_views, gates_opens: base.gates_opens,
+  }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")])
+  t.draw()
+  sfapp::open_fixture_over("chat-bitwarden-save-unsealed", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = fn() { mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  if !(t.find("本设备尚未收到此凭据的加密副本。请在已连接 Bitwarden 的原设备上处理，或由 agent 重新发起保存。") is Some(_)) { panic("missing unsealed hint: " + said()) }
+  t.click(.Button, label="不存")
+  t.run_for(ui::move_most_ms)
+  if !mbt_compat::arr_iter(calls).any(fn(c) { c.0 == "password.deny" }) { panic("expected password.deny call") }
+  let faults = t.audit()
+  if faults != [] { panic("audit faults on chat-bitwarden-save-unsealed: " + faults.join("; ")) }
+}
+

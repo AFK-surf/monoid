@@ -392,9 +392,35 @@ fn password_ask_none() -> sfbase::PasswordAsk {
     status: "",
     provider: "",
     matched_name: "",
+    saved_folder: "",
     answer: "",
     matched_item_id: "",
     matched_item_name: "",
+    folders: [],
+    save: Option::None,
+  }
+}
+
+///|
+fn password_save_none() -> sfbase::PasswordSaveAsk {
+  sfbase::PasswordSaveAsk::{
+    name: "",
+    kind: "",
+    source: "",
+    path: "",
+    command: "",
+    username: "",
+    uri: "",
+    public_key: "",
+    notes: "",
+    folder: "",
+    custom_fields: [],
+    typed: false,
+    has_grant: false,
+    grant_mode: "",
+    grant_hosts: [],
+    grant_how_text: "",
+    grant_command: "",
   }
 }
 
@@ -413,13 +439,44 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
     let ask = fn() { open_asking.get() }
     match core {
       Some(core) =>
-      settings::password_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { ask().request }, fn() { ask().query }, fn() { ask().uri }, fn() { ask().kind }, fn() { ask().mode }, fn() { ask().reason }, fn() { ask().how_text }, fn() { ask().command }, fn() { ask().answer }, fn() { ask().matched_item_id }, fn() {
-        let a = ask()
-        if a.matched_item_name != "" { a.matched_item_name } else { a.matched_name }
-      }, fn() { ask().provider }, fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { Option::None } })
+        r.pick(fn() { ask().save is Some(_) }, fn(slot, is_save) {
+          if is_save {
+            let sv = fn() { match ask().save { Some(s) => s, Option::None => password_save_none() } }
+            settings::password_save_card_node(
+              slot,
+              core,
+              fn() { settings::workspace_of(here.station) },
+              fn() { ask().request },
+              fn() { ask().reason },
+              fn() { ask().answer },
+              fn() { ask().folders },
+              fn() { sv().name },
+              fn() { sv().kind },
+              fn() { sv().source },
+              fn() { sv().path },
+              fn() { sv().command },
+              fn() { sv().username },
+              fn() { sv().uri },
+              fn() { sv().notes },
+              fn() { sv().folder },
+              fn() { mbt_compat::arr_map(sv().custom_fields, fn(f : sfbase::PasswordSaveField) { f.name }) },
+              fn() { sv().typed },
+              fn() { sv().has_grant },
+              fn() { sv().grant_how_text },
+              fn() { sv().grant_command },
+              fn() { ask().provider },
+              fn() { if ask().status != "" { Some((ask().status, ask().matched_name, ask().saved_folder)) } else { Option::None } }
+            )
+          } else {
+            settings::password_card_node(slot, core, fn() { settings::workspace_of(here.station) }, fn() { ask().request }, fn() { ask().query }, fn() { ask().uri }, fn() { ask().kind }, fn() { ask().mode }, fn() { ask().reason }, fn() { ask().how_text }, fn() { ask().command }, fn() { ask().answer }, fn() { ask().matched_item_id }, fn() {
+              let a = ask()
+              if a.matched_item_name != "" { a.matched_item_name } else { a.matched_name }
+            }, fn() { ask().provider }, fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { Option::None } })
+          }
+        })
       Option::None => ()
     }
   }, fn(p) {
-    settings::password_outcome_node(p, fn() { ask().status }, fn() { ask().matched_name }, fn() { ask().provider }, fn() { message_inline(here) })
+    settings::password_outcome_node(p, fn() { ask().status }, fn() { ask().matched_name }, fn() { ask().provider }, fn() { ask().saved_folder }, fn() { message_inline(here) })
   })
 }

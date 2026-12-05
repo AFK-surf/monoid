@@ -465,6 +465,7 @@ fn bw_history_section_node(b : view::View, view : () -> Option[mbt_compat::MbtJs
         }, fn() { () }, value=fn() {
           match settings::text(item(), "status") {
             "granted" => sf::t("web-pages.plugins.bitwarden.ask.granted")
+            "saved" => sf::t("web-pages.plugins.bitwarden.ask.saved")
             "denied" => sf::t("web-pages.plugins.bitwarden.ask.denied")
             _ => sf::t("web-pages.plugins.bitwarden.ask.expired")
           }

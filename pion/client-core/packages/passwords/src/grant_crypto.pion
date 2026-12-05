@@ -16,6 +16,12 @@ pub let PASSWORD_TAG_GRANT : String = "stillfail-password-grant/1"
 
 pub let PASSWORD_TAG_DENY : String = "stillfail-password-deny/1"
 
+pub let PASSWORD_TAG_BOX : String = "stillfail-password-box/1"
+
+pub let PASSWORD_TAG_SAVE : String = "stillfail-password-save/1"
+
+pub let PASSWORD_TAG_SAVE_COMPLETE : String = "stillfail-password-save-complete/1"
+
 pub let PASSWORD_SEAL_INFO : String = "stillfail-password-seal/1"
 
 /// The sources a secret comes from (`PASSWORD_PROVIDERS`).
@@ -36,9 +42,30 @@ pub fn is_password_kind(v : String) -> Bool {
   v == "token" || v == "login" || v == "ssh_key"
 }
 
+/// Whether `v` is a `PasswordSaveKind`.
+pub fn is_password_save_kind(v : String) -> Bool {
+  v == "token" || v == "login" || v == "ssh_key" || v == "note"
+}
+
 /// The context a grant's secret is sealed under (`passwordGrantContext`: `stillfail-password-grant/1\0<ws>\0<request>`).
 pub fn password_grant_context(ws : String, request : String) -> String {
   PASSWORD_TAG_GRANT + "\u{0}" + ws + "\u{0}" + request
+}
+
+/// The context a pre-sealed save payload is sealed under (`passwordSaveContext`: `stillfail-password-save/1\0<ws>\0<request>`).
+pub fn password_save_context(ws : String, request : String) -> String {
+  PASSWORD_TAG_SAVE + "\u{0}" + ws + "\u{0}" + request
+}
+
+/// Format an X25519 private key's public key as `x25519:<64 lowercase hex>` (`passwordBoxPublicKey`).
+pub fn password_box_public_key(priv_key : Bytes) -> Result[String, String] {
+  if priv_key.length() != 32 {
+    return Err("box private key must be 32 bytes")
+  }
+  match crypto::x25519_public_key(priv_key) {
+    Ok(p) => Ok("x25519:" + base_codec::hex_encode(p))
+    Err(_) => Err("invalid x25519 private key")
+  }
 }
 
 /// Hex of either case (`fromHex`); none for an odd length or a character that is not hex.
@@ -93,6 +120,126 @@ pub fn seal_password_secret(to : String, plain : Bytes, context : String, eph : 
     Ok(b) => Ok(base_codec::base64url_encode(vault_core::concat_all([eph_pub, b])))
     Err(_) => Err("seal failed")
   }
+}
+
+/// Open a `seal_password_secret` ciphertext using the recipient's 32-byte X25519 private key (`openPasswordSeal`).
+pub fn open_password_seal(priv_key : Bytes, sealed : String, context : String) -> Result[Bytes, String] {
+  if priv_key.length() != 32 {
+    return Err("box private key must be 32 bytes")
+  }
+  let raw = match base_codec::base64url_decode(sealed) {
+    Some(b) => b
+    None => return Err("invalid sealed payload")
+  }
+  if raw.length() < 48 {
+    return Err("sealed payload too short")
+  }
+  let eph_pub = raw.slice(0, 32)
+  let my_pub = match crypto::x25519_public_key(priv_key) {
+    Ok(p) => p
+    Err(_) => return Err("invalid x25519 private key")
+  }
+  let shared = match crypto::x25519(priv_key, eph_pub) {
+    Ok(s) => s
+    Err(_) => return Err("invalid private or public key received")
+  }
+  let key = match crypto::hkdf_sha256(vault_core::concat_all([eph_pub, my_pub]), shared, PASSWORD_SEAL_INFO.to_bytes(), 32) {
+    Ok(k) => k
+    Err(_) => {
+      vault_core::zero_bytes(shared)
+      return Err("HKDF failed")
+    }
+  }
+  vault_core::zero_bytes(shared)
+  let out = crypto::chacha20_poly1305_open(key, Bytes::new(12), context.to_bytes(), raw.slice(32, raw.length()))
+  vault_core::zero_bytes(key)
+  match out {
+    Ok(plain) => Ok(plain)
+    Err(_) => Err("seal authentication failed")
+  }
+}
+
+/// Unseal a `password_save` payload addressed to `(device, signer)` from a request's `sealed` JSON array (`unsealPasswordSave`).
+pub fn unseal_password_save(
+  priv_key : Bytes,
+  sealed_arr : base_codec::Json,
+  device : String,
+  signer : String,
+  ws : String,
+  request : String,
+) -> Option[base_codec::Json] {
+  let entries = match sealed_arr {
+    base_codec::Json::Arr(xs) => xs
+    _ => return None
+  }
+  let mut ct : Option[String] = None
+  for entry in entries {
+    let dev = match base_codec::json_get(entry, "device") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let sig = match base_codec::json_get(entry, "signer") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let c = match base_codec::json_get(entry, "ct") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if dev == device && sig == signer && c.length() > 0 {
+      ct = Some(c)
+      break
+    }
+  }
+  let ct = match ct { Some(c) => c; None => return None }
+  let plain = match open_password_seal(priv_key, ct, password_save_context(ws, request)) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  let text = utf8_text(plain)
+  vault_core::zero_bytes(plain)
+  let parsed = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let kind = match base_codec::json_get(parsed, "kind") {
+    Some(base_codec::Json::Str(k)) => if is_password_save_kind(k) { k } else { return None }
+    _ => return None
+  }
+  let raw_fields = match base_codec::json_get(parsed, "fields") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  for f in raw_fields {
+    match f.1 {
+      base_codec::Json::Str(_) => fields.push(f)
+      _ => ()
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(kind)),
+    ("fields", base_codec::json_obj(fields)),
+  ]
+  match base_codec::json_get(parsed, "customFields") {
+    Some(base_codec::Json::Arr(cfs)) => {
+      let clean : Array[base_codec::Json] = []
+      for c in cfs {
+        let cname = match base_codec::json_get(c, "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        let cval = match base_codec::json_get(c, "value") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+        match (cname.length() > 0, cval) {
+          (true, Some(v)) => {
+            let cf_fs : Array[(String, base_codec::Json)] = [
+              ("name", base_codec::json_str(cname)),
+              ("value", base_codec::json_str(v)),
+            ]
+            match base_codec::json_get(c, "hidden") {
+              Some(base_codec::Json::Bool(true)) => cf_fs.push(("hidden", base_codec::json_bool(true)))
+              _ => ()
+            }
+            clean.push(base_codec::json_obj(cf_fs))
+          }
+          _ => ()
+        }
+      }
+      if clean.length() > 0 {
+        out.push(("customFields", base_codec::json_arr(clean)))
+      }
+    }
+    _ => ()
+  }
+  Some(base_codec::json_obj(out))
 }
 
 /// The bytes a grant or a denial is signed over under `tag` (`signedPasswordBytes`).
@@ -165,4 +312,51 @@ pub fn password_secret_json(kind : String, name : String, provider : String, fie
     ("provider", base_codec::json_str(provider)),
     ("fields", base_codec::json_obj(fs)),
   ])
+}
+
+/// A `PasswordBoxCert` body before it is signed (`{v: 1, ws, device, box, at}`).
+pub fn password_box_cert_body(ws : String, device : String, box_pub : String, at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(ws)),
+    ("device", base_codec::json_str(device)),
+    ("box", base_codec::json_str(box_pub)),
+    ("at", base_codec::json_int64(at)),
+  ])
+}
+
+/// A `PasswordSaveComplete` body before it is signed (`{v: 1, ws, request, provider, name, kind, itemId?, folder?, grant?, at}`).
+pub fn password_save_complete_body(
+  ws : String,
+  request : String,
+  provider : String,
+  name : String,
+  kind : String,
+  item_id : Option[String],
+  folder : Option[String],
+  grant : Option[base_codec::Json],
+  at : Int64,
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(ws)),
+    ("request", base_codec::json_str(request)),
+    ("provider", base_codec::json_str(provider)),
+    ("name", base_codec::json_str(name)),
+    ("kind", base_codec::json_str(kind)),
+  ]
+  match item_id {
+    Some(id) => if id.length() > 0 { fs.push(("itemId", base_codec::json_str(id))) }
+    None => ()
+  }
+  match folder {
+    Some(fl) => if fl.length() > 0 { fs.push(("folder", base_codec::json_str(fl))) }
+    None => ()
+  }
+  match grant {
+    Some(g) => fs.push(("grant", g))
+    None => ()
+  }
+  fs.push(("at", base_codec::json_int64(at)))
+  base_codec::json_obj(fs)
 }

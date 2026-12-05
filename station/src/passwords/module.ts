@@ -39,6 +39,7 @@ export const PasswordsLive = Layer.effectDiscard(
       data,
       home: () => cloud.home(),
       now: () => wall.now(),
+      lock: (ws) => lock(ws),
       cardOutcomes,
       hub,
       title: (session) => sender(hub, session)[0] ?? null,

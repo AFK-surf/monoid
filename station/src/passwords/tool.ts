@@ -1,18 +1,21 @@
 // Agent MCP tools for the person's password managers (1Password, Bitwarden, or typed in on the card):
-// `password_use`, `password_run`, `password_cancel`. Kept separate from the built-in vault tools.
+// `password_use`, `password_save`, `password_run`, `password_cancel`. Kept separate from the built-in vault tools.
 import type { Tool } from "../tools/mcp.ts";
-import type { Passwords } from "./passwords.ts";
+import type { Passwords, SavePasswordFieldParam, SavePasswordGrantParam } from "./passwords.ts";
 
 const text = (args: Record<string, unknown>, key: string): string => (typeof args[key] === "string" ? (args[key] as string) : "");
 
 export const PASSWORD_USE_DESCRIPTION =
   "Request approval via card to use an item from the person's password manager: their device answers it from 1Password, the Bitwarden plugin, or a value typed in once on the card. Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).";
 
+export const PASSWORD_SAVE_DESCRIPTION =
+  "Request approval via card to save a credential to the person's password manager (e.g. Bitwarden) on their device. Prefer command or path over value; omit all three for them to type on the card. Optional grant requests an immediate password_run grant. Non-blocking.";
+
 export const PASSWORD_RUN_DESCRIPTION =
-  "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.";
+  "Run a shell command (sh -c, in your workspace) with a password_use or password_save grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.";
 
 export const PASSWORD_CANCEL_DESCRIPTION =
-  "Withdraw an undecided password_use request of this chat when no longer needed, closing its card.";
+  "Withdraw an undecided password_use or password_save request of this chat when no longer needed, closing its card.";
 
 export function passwordTools(passwords: Passwords, workspace: (session: string) => string | null): Tool[] {
   return [
@@ -60,12 +63,95 @@ export function passwordTools(passwords: Passwords, workspace: (session: string)
         }),
     },
     {
+      name: "password_save",
+      description: PASSWORD_SAVE_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Item name." },
+          kind: { type: "string", enum: ["token", "login", "ssh_key", "note"], description: "Credential kind." },
+          reason: { type: "string", description: "Why to save it, in their language." },
+          value: { type: "string", description: "Secret value if already held." },
+          command: { type: "string", description: "Command printing the secret to stdout." },
+          path: { type: "string", description: "Local file path (<=64 KB)." },
+          username: { type: "string", description: "Username (login)." },
+          uri: { type: "string", description: "URL or host." },
+          public_key: { type: "string", description: "SSH public key." },
+          notes: { type: "string", description: "Notes (or body for note)." },
+          folder: { type: "string", description: "Folder hint." },
+          fields: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                value: { type: "string" },
+                hidden: { type: "boolean" },
+              },
+              required: ["name"],
+              additionalProperties: false,
+            },
+            description: "Custom fields.",
+          },
+          grant: {
+            type: "object",
+            properties: {
+              mode: { type: "string", enum: ["proxy", "ssh", "env", "file"] },
+              hosts: { type: "array", items: { type: "string" } },
+              env: { type: "string" },
+              command: { type: "string" },
+              timeout: {
+                type: "object",
+                properties: {
+                  kind: { type: "string", enum: ["idle", "fixed"] },
+                  seconds: { type: "integer", minimum: 60, maximum: 2592000, multipleOf: 60 },
+                },
+                required: ["kind", "seconds"],
+                additionalProperties: false,
+              },
+            },
+            additionalProperties: false,
+            description: "Immediate grant for password_run.",
+          },
+          person: { type: "string", description: "Approver email (default: chat starter)." },
+        },
+        required: ["name", "kind", "reason"],
+        additionalProperties: false,
+      },
+      run: (key, args) => {
+        const home = workspace(key);
+        if (home === null) throw new Error("unknown session");
+        const fields: SavePasswordFieldParam[] | undefined = Array.isArray(args.fields)
+          ? (args.fields as SavePasswordFieldParam[])
+          : undefined;
+        const grant: SavePasswordGrantParam | undefined =
+          args.grant && typeof args.grant === "object" ? (args.grant as SavePasswordGrantParam) : undefined;
+        return passwords.save(key, {
+          name: text(args, "name"),
+          kind: text(args, "kind"),
+          reason: text(args, "reason"),
+          ...(typeof args.value === "string" ? { value: args.value } : {}),
+          ...(text(args, "command").trim() ? { command: text(args, "command") } : {}),
+          ...(text(args, "path").trim() ? { path: text(args, "path") } : {}),
+          ...(text(args, "username").trim() ? { username: text(args, "username") } : {}),
+          ...(text(args, "uri").trim() ? { uri: text(args, "uri") } : {}),
+          ...(text(args, "public_key").trim() ? { public_key: text(args, "public_key") } : {}),
+          ...(typeof args.notes === "string" ? { notes: args.notes } : {}),
+          ...(text(args, "folder").trim() ? { folder: text(args, "folder") } : {}),
+          ...(fields ? { fields } : {}),
+          ...(grant ? { grant } : {}),
+          ...(text(args, "person").trim() ? { person: text(args, "person") } : {}),
+          workspace: home,
+        });
+      },
+    },
+    {
       name: "password_run",
       description: PASSWORD_RUN_DESCRIPTION,
       inputSchema: {
         type: "object",
         properties: {
-          grant: { type: "string", description: "The grant id (p_…) from password_use approval." },
+          grant: { type: "string", description: "The grant id (p_…) from password_use or password_save approval." },
           command: { type: "string", description: "Shell command to run (sh -c)." },
           env: { type: "string", description: "Optional env var name for the secret or placeholder." },
           cwd: { type: "string", description: "Working directory inside your workspace (default workspace root)." },
@@ -93,7 +179,7 @@ export function passwordTools(passwords: Passwords, workspace: (session: string)
       inputSchema: {
         type: "object",
         properties: {
-          request: { type: "string", description: "The pending request id (p_…) from password_use." },
+          request: { type: "string", description: "The pending request id (p_…) from password_use or password_save." },
         },
         required: ["request"],
         additionalProperties: false,

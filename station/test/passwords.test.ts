@@ -2,7 +2,7 @@
 // lock-device verification, generic secret-run execution, and handover (with a fake device).
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync as mkdtempFs, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync as mkdtempFs, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,10 +11,15 @@ import { type Entry, type LockState, entryHash, genesis, signedBytes as lockByte
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
+  type PasswordBoxCert,
   type PasswordDeny,
   type PasswordGrant,
+  type PasswordSaveComplete,
+  type PasswordSavePayload,
   type PasswordSecret,
+  openSeal,
   passwordGrantContext,
+  passwordSaveContext,
   seal,
   signedBytes,
 } from "../src/passwords/crypto.ts";
@@ -804,3 +809,257 @@ test("cardOutcomes.save failure rolls back both password_requests and keeper sta
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function makeBoxPair() {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  const pubRaw = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url");
+  const privRaw = Buffer.from(privateKey.export({ format: "jwk" }).d!, "base64url");
+  return { pub: `x25519:${pubRaw.toString("hex")}`, priv: privRaw };
+}
+
+test("password_save: PasswordBoxCert pre-seal -> zero plaintext on disk -> hard restart survival -> completeSave & immediate grant", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-save-"));
+  const dbPath = join(dir, "pw.db");
+  const db = new DatabaseSync(dbPath);
+  const nowMs = 1_796_465_000_000;
+  const ws = "ws_save";
+  const owner = fakeDevice("u_alice", "alice@example.com", "dev-mac");
+  const other = fakeDevice("u_bob", "bob@example.com", "dev-bob");
+  const lock = lockWith([owner, other], ws);
+  const { hub, notifications, withdrawn } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const events: unknown[] = [];
+
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, lock: () => lock, hub, proxy });
+  pw.listen((r) => events.push(r));
+  try {
+    // 1. Register PasswordBoxCert via HTTP route PUT /passwords/boxes
+    const rts = passwordRoutes({ passwords: pw, lock: () => lock });
+    const putBoxRoute = rts.find((r) => r.method === "PUT" && r.pattern.test("/passwords/boxes"))!;
+    const completeRoute = rts.find((r) => r.method === "POST" && r.pattern.test("/passwords/saves/complete"))!;
+    assert.ok(putBoxRoute && completeRoute);
+
+    const macBox = makeBoxPair();
+    const at = Math.floor(nowMs / 1000);
+    const cert: PasswordBoxCert = owner.signObj(
+      { v: 1 as const, ws, device: owner.hex, box: macBox.pub, at },
+      PASSWORD_TAG.box,
+    );
+    const putAns = await putBoxRoute.handle(
+      {
+        viewer: { workspace: ws, sub: owner.sub, email: owner.email },
+        body: Buffer.from(JSON.stringify(cert), "utf8"),
+      } as any,
+      "/passwords/boxes".match(putBoxRoute.pattern)!,
+    );
+    assert.equal(putAns.status, 200);
+
+    // Wrong viewer sub must be rejected
+    const badPutAns = await putBoxRoute.handle(
+      {
+        viewer: { workspace: ws, sub: other.sub, email: other.email },
+        body: Buffer.from(JSON.stringify(cert), "utf8"),
+      } as any,
+      "/passwords/boxes".match(putBoxRoute.pattern)!,
+    );
+    assert.equal(badPutAns.status, 409);
+
+    // 2. Call password_save with path + custom fields + immediate grant
+    const secretFile = join(dir, "oauth-secret.txt");
+    writeFileSync(secretFile, "ghcs_super_secret_oauth_987654\n", "utf8");
+    const savedRes = JSON.parse(
+      await pw.save("chat:c-save-1", {
+        name: "sayu-bot OAuth",
+        kind: "token",
+        reason: "保存刚生成的 GitHub OAuth Client Secret",
+        path: "oauth-secret.txt",
+        uri: "https://github.com/settings/apps/sayu-bot",
+        notes: "App ID 5985916",
+        folder: "Dev",
+        fields: [{ name: "Client ID", value: "Iv23liABC_secret_field", hidden: true }],
+        grant: { mode: "env", env: "OAUTH_SECRET", command: "echo ok", timeout: { kind: "idle", seconds: 3600 } },
+        workspace: dir,
+      }),
+    );
+    assert.equal(savedRes.action, "save");
+    assert.equal(savedRes.status, "pending");
+    assert.equal(savedRes.typed, false);
+    assert.equal(savedRes.sealedDevices, 1);
+
+    // Verify SQLite NEVER stores plaintext secret or custom field values
+    const rawRow = db.prepare("SELECT body FROM password_requests WHERE id = ?").get(savedRes.request) as { body: string };
+    assert.ok(!rawRow.body.includes("ghcs_super_secret_oauth_987654"), "plaintext secret must never hit SQLite");
+    assert.ok(!rawRow.body.includes("Iv23liABC_secret_field"), "custom field secret must never hit SQLite");
+    const parsedReq = JSON.parse(rawRow.body);
+    assert.equal(parsedReq.save.customFields.length, 1);
+    assert.equal(parsedReq.save.customFields[0].name, "Client ID");
+    assert.equal(parsedReq.save.customFields[0].value, undefined);
+
+    // 3. Simulate HARD CRASH RESTART (fresh Passwords instance, empty RAM keeper) -> sealed[] still in SQLite!
+    await pw.close();
+    const pwAfterCrash = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, lock: () => lock, hub, proxy });
+    try {
+      const pending = pwAfterCrash.pending(ws, owner.email);
+      const req = pending.find((r) => r.id === savedRes.request)!;
+      assert.ok(req, "pending save survives hard crash");
+      assert.equal(req.sealed?.length, 1);
+      assert.ok(req.box.startsWith("x25519:"), "grant box re-opened after restart for immediate grant");
+
+      // Device decrypts sealed[0] locally
+      const opened = openSeal(macBox.priv, req.sealed![0]!.ct, passwordSaveContext(ws, req.id), PASSWORD_SEAL_INFO);
+      assert.ok(opened !== null, "device opens pre-sealed payload after station crash");
+      const payload = JSON.parse(Buffer.from(opened!).toString("utf8")) as PasswordSavePayload;
+      assert.equal(payload.kind, "token");
+      assert.equal(payload.fields.value, "ghcs_super_secret_oauth_987654");
+      assert.equal(payload.customFields?.[0]?.name, "Client ID");
+      assert.equal(payload.customFields?.[0]?.value, "Iv23liABC_secret_field");
+      assert.equal(payload.fields.notes, "App ID 5985916");
+
+      // Device saves to Bitwarden, then sends signed PasswordSaveComplete with immediate grant
+      const grantSecret: PasswordSecret = {
+        kind: "token",
+        name: "sayu-bot OAuth",
+        provider: "bitwarden",
+        fields: { value: payload.fields.value! },
+      };
+      const immGrant = owner.signObj(
+        {
+          v: 1 as const,
+          ws,
+          request: req.id,
+          mode: "env" as const,
+          hosts: [] as string[],
+          scope: "hour" as const,
+          timeout: { kind: "idle" as const, seconds: 3600 },
+          exp: at + 3600,
+          provider: "bitwarden",
+          matchedName: "sayu-bot OAuth",
+          secret: seal(req.box, Buffer.from(JSON.stringify(grantSecret), "utf8"), passwordGrantContext(ws, req.id), PASSWORD_SEAL_INFO),
+          at,
+        },
+        PASSWORD_TAG.grant,
+      ) as PasswordGrant;
+      const completeObj: PasswordSaveComplete = owner.signObj(
+        {
+          v: 1 as const,
+          ws,
+          request: req.id,
+          provider: "bitwarden" as const,
+          kind: "token" as const,
+          itemId: "bw-cipher-42",
+          name: "sayu-bot OAuth",
+          grant: immGrant,
+          at,
+        },
+        PASSWORD_TAG.saveComplete,
+      );
+
+      const rts2 = passwordRoutes({ passwords: pwAfterCrash, lock: () => lock });
+      const completeRoute2 = rts2.find((r) => r.method === "POST" && r.pattern.test("/passwords/saves/complete"))!;
+      const compAns = await completeRoute2.handle(
+        {
+          viewer: { workspace: ws, sub: owner.sub, email: owner.email },
+          body: Buffer.from(JSON.stringify(completeObj), "utf8"),
+        } as any,
+        "/passwords/saves/complete".match(completeRoute2.pattern)!,
+      );
+      assert.equal(compAns.status, 200, compAns.body.toString("utf8"));
+
+      // Sealed ciphertext is stripped from DB, card closed, history records save
+      const afterRow = db.prepare("SELECT status, body FROM password_requests WHERE id = ?").get(req.id) as { status: string; body: string };
+      assert.equal(afterRow.status, "saved");
+      assert.equal(JSON.parse(afterRow.body).sealed, undefined);
+      assert.equal(JSON.parse(afterRow.body).granted, true);
+      assert.equal(withdrawn.length, 1);
+      assert.ok(notifications.some((n) => n.text.includes("bw-cipher-42") && n.text.includes("password_run")));
+
+      const hist = pwAfterCrash.history(ws, owner.email);
+      assert.equal(hist[0]?.action, "save");
+      assert.equal(hist[0]?.status, "saved");
+      assert.equal(hist[0]?.provider, "bitwarden");
+
+      // Immediate grant works with password_run (and redacts secret)
+      const out = await pwAfterCrash.run("chat:c-save-1", {
+        grant: req.id,
+        command: 'printf "val=%s len=%s" "$OAUTH_SECRET" "${#OAUTH_SECRET}"',
+        workspace: dir,
+      });
+      assert.ok(!out.includes("ghcs_super_secret_oauth_987654"), "secret must be redacted from output");
+      assert.match(out, /len=30/);
+    } finally {
+      await pwAfterCrash.close();
+    }
+  } finally {
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("password_save: unboxed warning -> new device PUT /passwords/boxes auto-reboxes (incl. across handover) + note sealing", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-rebox-"));
+  const db = new DatabaseSync(":memory:");
+  const nowMs = 1_796_466_000_000;
+  const ws = "ws_rebox";
+  const owner = fakeDevice("u_alice", "alice@example.com", "dev-new");
+  const lock = lockWith([owner], ws);
+  const { hub } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const pw1 = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, lock: () => lock, hub, proxy });
+  try {
+    // Save a secure note BEFORE any device has registered PasswordBoxCert
+    const noteRes = JSON.parse(
+      await pw1.save("chat:c-rebox", {
+        name: "Recovery Codes",
+        kind: "note",
+        reason: "保存恢复码",
+        notes: "code-1111-2222-secret",
+        workspace: dir,
+      }),
+    );
+    assert.equal(noteRes.sealedDevices, 0);
+    assert.match(noteRes.note, /Do NOT delete/);
+    const rawBefore = db.prepare("SELECT body FROM password_requests WHERE id = ?").get(noteRes.request) as { body: string };
+    assert.ok(!rawBefore.body.includes("code-1111-2222-secret"), "note body must never be plaintext in SQLite");
+    assert.equal(JSON.parse(rawBefore.body).save.notes, undefined);
+    assert.equal(JSON.parse(rawBefore.body).box, "", "no grant requested -> no box opened");
+
+    // Simulate normal upgrade handover -> unsaved payload carries over
+    const carried = pw1.carried();
+    assert.equal(carried.unsaved?.length, 1);
+
+    const pw2 = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, lock: () => lock, hub, proxy });
+    pw2.carry(carried);
+    try {
+      // New device connects Bitwarden and publishes PasswordBoxCert -> auto-reboxes pending save!
+      const newBox = makeBoxPair();
+      const at = Math.floor(nowMs / 1000);
+      const cert: PasswordBoxCert = owner.signObj(
+        { v: 1 as const, ws, device: owner.hex, box: newBox.pub, at },
+        PASSWORD_TAG.box,
+      );
+      assert.equal(pw2.putBox(lock, ws, owner.sub, owner.email, cert), null);
+
+      const req = pw2.pending(ws, owner.email).find((r) => r.id === noteRes.request)!;
+      assert.equal(req.sealed?.length, 1);
+      const opened = openSeal(newBox.priv, req.sealed![0]!.ct, passwordSaveContext(ws, req.id), PASSWORD_SEAL_INFO);
+      assert.ok(opened !== null);
+      assert.equal((JSON.parse(Buffer.from(opened!).toString("utf8")) as PasswordSavePayload).fields.notes, "code-1111-2222-secret");
+
+      // Cancel drops unsaved and strips sealed
+      pw2.cancel("chat:c-rebox", req.id);
+      assert.equal(pw2.carried().unsaved?.length ?? 0, 0);
+      const rowAfterCancel = db.prepare("SELECT status, body FROM password_requests WHERE id = ?").get(req.id) as { status: string; body: string };
+      assert.equal(rowAfterCancel.status, "withdrawn");
+      assert.equal(JSON.parse(rowAfterCancel.body).sealed, undefined);
+    } finally {
+      await pw2.close();
+    }
+  } finally {
+    await pw1.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

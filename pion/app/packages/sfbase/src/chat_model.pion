@@ -153,6 +153,37 @@ pub struct Card {
 ///|
 
 #derive(Eq)
+pub struct PasswordSaveField {
+  pub name : String
+  pub hidden : Bool
+}
+
+///|
+
+#derive(Eq)
+pub struct PasswordSaveAsk {
+  pub name : String
+  pub kind : String
+  pub source : String
+  pub path : String
+  pub command : String
+  pub username : String
+  pub uri : String
+  pub public_key : String
+  pub notes : String
+  pub folder : String
+  pub custom_fields : Array[PasswordSaveField]
+  pub typed : Bool
+  pub has_grant : Bool
+  pub grant_mode : String
+  pub grant_hosts : Array[String]
+  pub grant_how_text : String
+  pub grant_command : String
+}
+
+///|
+
+#derive(Eq)
 pub struct PasswordAsk {
   pub request : String
   pub query : String
@@ -166,9 +197,12 @@ pub struct PasswordAsk {
   pub status : String
   pub provider : String
   pub matched_name : String
+  pub saved_folder : String
   pub answer : String
   pub matched_item_id : String
   pub matched_item_name : String
+  pub folders : Array[String]
+  pub save : Option[PasswordSaveAsk]
 }
 
 ///|
@@ -700,9 +734,41 @@ pub fn message_of(m : mbt_compat::MbtJson) -> Message {
             status: settings::text(a, "status"),
             provider: settings::text(a, "provider"),
             matched_name: settings::text(a, "matchedName"),
+            saved_folder: settings::text(a, "savedFolder"),
             answer: settings::text(a, "answer"),
             matched_item_id: settings::text(settings::field(a, "matchedItem"), "id"),
             matched_item_name: settings::text(settings::field(a, "matchedItem"), "name"),
+            folders: mbt_compat::arr_filter_map(settings::items(a, "folders"), fn(x) { match x { mbt_compat::MbtJson::String(s) => Some(s); _ => Option::None } }),
+            save: match settings::field(a, "save") {
+              sv if (match sv { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => Some(PasswordSaveAsk::{
+                name: settings::text(sv, "name"),
+                kind: settings::text(sv, "kind"),
+                source: settings::text(sv, "source"),
+                path: settings::text(sv, "path"),
+                command: settings::text(sv, "command"),
+                username: settings::text(sv, "username"),
+                uri: settings::text(sv, "uri"),
+                public_key: settings::text(sv, "publicKey"),
+                notes: settings::text(sv, "notes"),
+                folder: settings::text(sv, "folder"),
+                custom_fields: mbt_compat::arr_filter_map(settings::items(sv, "customFields"), fn(x) {
+                  match x {
+                    mbt_compat::MbtJson::Object(_) => {
+                      let n = settings::text(Some(x), "name")
+                      if n != "" { Some(PasswordSaveField::{ name: n, hidden: settings::flag(Some(x), "hidden") }) } else { Option::None }
+                    }
+                    _ => Option::None
+                  }
+                }),
+                typed: settings::flag(sv, "typed"),
+                has_grant: settings::flag(sv, "hasGrant"),
+                grant_mode: settings::text(sv, "grantMode"),
+                grant_hosts: mbt_compat::arr_filter_map(settings::items(sv, "grantHosts"), fn(x) { match x { mbt_compat::MbtJson::String(s) => Some(s); _ => Option::None } }),
+                grant_how_text: settings::text(sv, "grantHowText"),
+                grant_command: settings::text(sv, "grantCommand"),
+              })
+              _ => Option::None
+            },
           })
           _ => Option::None
         },

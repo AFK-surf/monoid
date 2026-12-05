@@ -1,30 +1,46 @@
-// Third-party password-manager requests, cards, grants, and command runs on the station.
-// Completely separate from the built-in vault: the station keeps NO item listings and NO secret copies.
-// Pending requests wait for approval on the person's device; approved grants hold the opened secret in memory only.
+// Third-party password-manager requests, cards, grants, saves, and command runs on the station.
+// Completely separate from the built-in vault: the station keeps NO item listings and NO plaintext secret copies
+// on disk. Pending `password_save` requests store only `sealed[]` ciphertexts encrypted to the owner's lock-verified
+// `PasswordBoxCert` device keys, with an in-memory copy held solely to rebox newly connected devices.
 import { randomBytes } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
 import { resolve, sep } from "node:path";
-import type { LockState } from "../../../shared/lock.ts";
+import { type LockState, devicesFor, membersWithEmail } from "../../../shared/lock.ts";
 import { postCard } from "../sessions/card-place.ts";
 import { starterOf } from "../sessions/starter.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import type { SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
-import { ACCOUNT_VAR, SECRET_VAR, runWithGrant } from "../secret-run/run.ts";
+import { ACCOUNT_VAR, SECRET_VAR, capture, runWithGrant } from "../secret-run/run.ts";
 import {
   PASSWORD_KINDS,
   PASSWORD_MODES,
+  PASSWORD_SAVE_KINDS,
+  type PasswordBoxCert,
   type PasswordDeny,
   type PasswordGrant,
   type PasswordHistoryEntry,
   type PasswordKind,
   type PasswordMode,
   type PasswordRequest,
+  type PasswordSaveComplete,
+  type PasswordSaveCustomField,
+  type PasswordSaveGrantSpec,
+  type PasswordSaveKind,
+  type PasswordSaveMeta,
+  type PasswordSavePayload,
+  type PasswordSavedInfo,
+  type PasswordSealed,
   type PasswordTimeout,
   type PasswordUseEntry,
   passwordAccountOf,
+  passwordBoxCertOk,
+  passwordBoxCertOwners,
   passwordValueOf,
+  sealPasswordSave,
 } from "./crypto.ts";
 import { type CarriedPasswords, type HeldPassword, PasswordKeeper } from "./keeper.ts";
 
@@ -39,9 +55,24 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS password_requests (
 );
 CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner ON password_requests (ws, owner, status, at DESC);
 CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner_at ON password_requests (ws, owner, at DESC);
-CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);`;
+CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);
+CREATE TABLE IF NOT EXISTS password_boxes (
+  ws TEXT NOT NULL,
+  device TEXT NOT NULL,
+  signer TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  owner TEXT NOT NULL DEFAULT '',
+  sub TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  PRIMARY KEY (ws, device, signer)
+);
+CREATE INDEX IF NOT EXISTS password_boxes_by_ws ON password_boxes (ws, device);`;
 
 const RUN_MS = 10 * 60_000;
+const CAPTURE_MS = 30_000;
+const SAVE_MAX_BYTES = 64 * 1024;
+const SAVE_NOTES_MAX = 2000;
+const SAVE_FIELDS_MAX = 20;
 const PENDING_SECS = 86400;
 const MAX_USES_PER_REQUEST = 20;
 const MAX_HISTORY_ROWS = 50;
@@ -68,6 +99,7 @@ export type PasswordsDeps = {
   data: string;
   home: () => string | null;
   now: () => number;
+  lock?: (ws: string) => LockState | null;
   cardOutcomes?: CardOutcomeSaver;
   proxy?: Proxy;
   hub: {
@@ -109,6 +141,38 @@ export type AskPasswordParams = {
   env?: string;
   timeout?: PasswordTimeout;
   person?: string;
+};
+
+export type SavePasswordFieldParam = {
+  name: string;
+  value?: string;
+  hidden?: boolean;
+};
+
+export type SavePasswordGrantParam = {
+  mode?: string;
+  hosts?: string[];
+  env?: string;
+  command?: string;
+  timeout?: PasswordTimeout;
+};
+
+export type SavePasswordParams = {
+  name: string;
+  kind: string;
+  reason: string;
+  value?: string;
+  command?: string;
+  path?: string;
+  username?: string;
+  uri?: string;
+  public_key?: string;
+  notes?: string;
+  folder?: string;
+  fields?: SavePasswordFieldParam[];
+  person?: string;
+  grant?: SavePasswordGrantParam;
+  workspace: string;
 };
 
 export type RunPasswordParams = {
@@ -180,14 +244,16 @@ export class Passwords {
         .all(change.key) as { id: string; status: string; body: string }[];
       for (const row of rows) {
         this.#keeper.dropBox(row.id);
+        this.#keeper.dropUnsaved(row.id);
         if (row.status === "withdrawn") {
           const upd = this.#d.db
-            .prepare("UPDATE password_requests SET body = json_remove(body, '$.archivePendingNotify') WHERE id = ? AND json_extract(body, '$.archivePendingNotify') = 1")
+            .prepare("UPDATE password_requests SET body = json_remove(body, '$.archivePendingNotify', '$.sealed') WHERE id = ? AND json_extract(body, '$.archivePendingNotify') = 1")
             .run(row.id);
           if (Number(upd.changes) !== 1) continue;
           try {
             const parsed = JSON.parse(row.body) as PasswordRequest & { archivePendingNotify?: unknown };
             delete parsed.archivePendingNotify;
+            delete parsed.sealed;
             this.#closeCard(parsed, true);
             this.#emit(parsed);
           } catch {
@@ -245,11 +311,14 @@ export class Passwords {
       if (nowSec - r.at > PENDING_SECS) {
         r.status = "expired";
         r.decidedAt = nowSec;
+        delete r.sealed;
         this.#closeCard(r, true, () => this.#save(r));
         this.#keeper.dropBox(r.id);
+        this.#keeper.dropUnsaved(r.id);
         continue;
       }
-      if (!this.#keeper.hasBox(r.id)) {
+      const needsBox = r.save === undefined || r.save.grant !== undefined;
+      if (needsBox && !this.#keeper.hasBox(r.id)) {
         r.box = this.#keeper.open(r.id);
         this.#save(r);
       }
@@ -258,7 +327,7 @@ export class Passwords {
     return out;
   }
 
-  /// Recent request/grant/use/deny/withdraw/expire history for `ownerEmail` in `ws` (newest first).
+  /// Recent request/grant/save/use/deny/withdraw/expire history for `ownerEmail` in `ws` (newest first).
   history(ws: string, ownerEmail: string): PasswordHistoryEntry[] {
     const owner = ownerEmail.trim().toLowerCase();
     const rows = this.#d.db
@@ -272,6 +341,9 @@ export class Passwords {
       } catch {
         continue;
       }
+      const kind = r.save ? r.save.kind : r.kind;
+      const provider = r.saved?.provider ?? r.matched?.provider;
+      const matchedName = r.saved?.name ?? r.matched?.name;
       out.push({
         id: r.id,
         ws: r.ws,
@@ -279,18 +351,99 @@ export class Passwords {
         chat: r.chat,
         query: r.query,
         ...(r.uri ? { uri: r.uri } : {}),
-        ...(r.kind ? { kind: r.kind } : {}),
+        ...(kind ? { kind } : {}),
+        ...(r.save ? { action: "save" as const } : { action: "use" as const }),
         mode: r.mode,
         hosts: r.hosts,
         status: r.status,
         at: r.at,
         ...(r.decidedAt !== undefined ? { decidedAt: r.decidedAt } : {}),
-        ...(r.matched?.provider ? { provider: r.matched.provider } : {}),
-        ...(r.matched?.name ? { matchedName: r.matched.name } : {}),
+        ...(provider ? { provider } : {}),
+        ...(matchedName ? { matchedName } : {}),
         uses: Array.isArray(r.uses) ? r.uses : [],
       });
     }
     return out;
+  }
+
+  /// Store a verified device receive box certificate (`PUT /passwords/boxes`) and rebox any pending
+  /// `password_save` requests for its owner whose plaintext is still held in station RAM.
+  putBox(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, cert: PasswordBoxCert): string | null {
+    if (lock.ws !== viewerWorkspace) return "lock workspace mismatch";
+    const err = passwordBoxCertOk(lock, cert, viewerSub);
+    if (err !== null) return err;
+    const signer = cert.sig.key;
+    const existing = this.#d.db
+      .prepare("SELECT at, body FROM password_boxes WHERE ws = ? AND device = ? AND signer = ?")
+      .get(cert.ws, cert.device, signer) as { at: number; body: string } | undefined;
+    const encoded = JSON.stringify(cert);
+    if (existing !== undefined && cert.at < existing.at) {
+      // Stale certificate: ignore without downgrading.
+      return null;
+    }
+    const ownerEmail = viewerEmail.trim().toLowerCase();
+    if (existing === undefined || cert.at > existing.at || existing.body !== encoded) {
+      this.#d.db
+        .prepare(
+          `INSERT INTO password_boxes (ws, device, signer, at, owner, sub, body)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(ws, device, signer) DO UPDATE SET at = excluded.at, owner = excluded.owner, sub = excluded.sub, body = excluded.body`,
+        )
+        .run(cert.ws, cert.device, signer, cert.at, ownerEmail, viewerSub, encoded);
+    }
+    this.#reboxPending(cert.ws, ownerEmail, cert);
+    return null;
+  }
+
+  /// All valid `PasswordBoxCert`s currently belonging to `ownerEmail` in `lock` (revoked devices excluded).
+  #boxCertsForOwner(lock: LockState, ws: string, ownerEmail: string): PasswordBoxCert[] {
+    if (lock.ws !== ws) return [];
+    const members = membersWithEmail(lock, ownerEmail);
+    if (members.length === 0) return [];
+    const subs = new Set(members.map((m) => m.sub));
+    const deviceIds = new Set<string>();
+    for (const m of members) {
+      for (const dev of devicesFor(lock, m.sub)) deviceIds.add(dev);
+    }
+    if (deviceIds.size === 0) return [];
+    const sortedIds = [...deviceIds].sort();
+    const placeholders = sortedIds.map(() => "?").join(", ");
+    const rows = this.#d.db
+      .prepare(`SELECT body FROM password_boxes WHERE ws = ? AND device IN (${placeholders}) ORDER BY device, at DESC`)
+      .all(ws, ...sortedIds) as { body: string }[];
+    const byDevice = new Map<string, PasswordBoxCert>();
+    for (const row of rows) {
+      let cert: PasswordBoxCert;
+      try {
+        cert = JSON.parse(row.body) as PasswordBoxCert;
+      } catch {
+        continue;
+      }
+      if (!passwordBoxCertOwners(lock, cert).some((s) => subs.has(s))) continue;
+      const prev = byDevice.get(cert.device);
+      if (prev === undefined || cert.at > prev.at) byDevice.set(cert.device, cert);
+    }
+    return [...byDevice.values()];
+  }
+
+  /// Seal any pending in-memory `password_save` payloads of `(ws, owner)` to a newly registered `cert`.
+  #reboxPending(ws: string, owner: string, cert: PasswordBoxCert): void {
+    const nowSec = Math.floor(this.#d.now() / 1000);
+    for (const [id, entry] of this.#keeper.unsavedFor(ws, owner)) {
+      const req = this.#get(id);
+      if (req === null || req.status !== "pending" || req.save === undefined || req.save.typed) {
+        this.#keeper.dropUnsaved(id);
+        continue;
+      }
+      if (nowSec - req.at > PENDING_SECS) continue;
+      const current = Array.isArray(req.sealed) ? req.sealed : [];
+      if (current.some((s) => s.device === cert.device && s.box === cert.box)) continue;
+      const sealedEntry = sealPasswordSave(cert, ws, id, entry.payload);
+      const nextSealed: PasswordSealed[] = [...current.filter((s) => s.device !== cert.device), sealedEntry];
+      const updated: PasswordRequest = { ...req, sealed: nextSealed };
+      this.#save(updated);
+      this.#emit(updated);
+    }
   }
 
   #recordUse(id: string, command: string, host?: string): void {
@@ -432,11 +585,361 @@ export class Passwords {
     });
   }
 
+  /// Post a `password_save` approval card and pre-seal the secret to the owner's registered devices.
+  async save(session: string, p: SavePasswordParams): Promise<string> {
+    const name = p.name.trim();
+    const reason = p.reason.trim();
+    if (!name) throw new Error("name is required");
+    if (!reason) throw new Error("reason is required");
+    if (!PASSWORD_SAVE_KINDS.includes(p.kind as PasswordSaveKind)) {
+      throw new Error(`invalid kind "${p.kind}" (expected one of: ${PASSWORD_SAVE_KINDS.join(", ")})`);
+    }
+    const kind = p.kind as PasswordSaveKind;
+    const sources = [
+      p.value !== undefined ? "value" : null,
+      p.command !== undefined && p.command.trim() !== "" ? "command" : null,
+      p.path !== undefined && p.path.trim() !== "" ? "path" : null,
+    ].filter((x): x is string => x !== null);
+    if (sources.length > 1) {
+      throw new Error(`specify at most one of value, command, or path (got: ${sources.join(", ")})`);
+    }
+    const username = p.username?.trim() || undefined;
+    const uri = p.uri?.trim() || undefined;
+    const publicKey = p.public_key?.trim() || undefined;
+    const folder = p.folder?.trim() || undefined;
+    const rawNotes = p.notes !== undefined ? p.notes : undefined;
+    if (rawNotes !== undefined && kind !== "note" && rawNotes.length > SAVE_NOTES_MAX) {
+      throw new Error(`notes must be at most ${SAVE_NOTES_MAX} characters`);
+    }
+
+    const customFields: PasswordSaveCustomField[] = [];
+    if (p.fields !== undefined) {
+      if (!Array.isArray(p.fields) || p.fields.length > SAVE_FIELDS_MAX) {
+        throw new Error(`fields must be an array of at most ${SAVE_FIELDS_MAX} items`);
+      }
+      for (const f of p.fields) {
+        const fname = typeof f?.name === "string" ? f.name.trim() : "";
+        if (!fname) throw new Error("every custom field must have a non-empty name");
+        const fval = typeof f.value === "string" ? f.value : "";
+        if (Buffer.byteLength(fval, "utf8") > SAVE_MAX_BYTES) {
+          throw new Error(`custom field "${fname}" exceeds ${SAVE_MAX_BYTES} bytes`);
+        }
+        customFields.push({ name: fname, value: fval, ...(f.hidden ? { hidden: true } : {}) });
+      }
+    }
+
+    let grantSpec: PasswordSaveGrantSpec | undefined;
+    if (p.grant !== undefined) {
+      if (kind === "note") {
+        throw new Error("immediate grant is not supported for secure notes");
+      }
+      const gHosts = (p.grant.hosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
+      if (!gHosts.every(validHostPattern)) {
+        throw new Error("grant.hosts must be lowercase hostnames or *.domain patterns");
+      }
+      const rawMode = p.grant.mode ?? (kind === "ssh_key" ? "ssh" : gHosts.length > 0 ? "proxy" : "env");
+      if (!PASSWORD_MODES.includes(rawMode as PasswordMode)) {
+        throw new Error(`invalid grant.mode "${rawMode}" (expected one of: ${PASSWORD_MODES.join(", ")})`);
+      }
+      const gMode = rawMode as PasswordMode;
+      if (gMode === "proxy" && gHosts.length === 0) {
+        throw new Error("grant.mode=proxy requires at least one host in grant.hosts");
+      }
+      if (p.grant.env !== undefined && p.grant.env !== "" && !validEnvName(p.grant.env)) {
+        throw new Error(`invalid grant.env variable name "${p.grant.env}"`);
+      }
+      if (p.grant.timeout !== undefined) {
+        if (
+          (p.grant.timeout.kind !== "idle" && p.grant.timeout.kind !== "fixed") ||
+          !Number.isSafeInteger(p.grant.timeout.seconds) ||
+          p.grant.timeout.seconds < 60 ||
+          p.grant.timeout.seconds > 30 * 86400
+        ) {
+          throw new Error("grant.timeout must be {kind: 'idle'|'fixed', seconds: 60..2592000}");
+        }
+      }
+      grantSpec = {
+        mode: gMode,
+        hosts: gHosts,
+        ...(p.grant.env ? { env: p.grant.env } : {}),
+        ...(p.grant.command?.trim() ? { command: p.grant.command.trim() } : {}),
+        ...(p.grant.timeout ? { timeout: p.grant.timeout } : {}),
+      };
+    }
+
+    let secretValue: string | undefined;
+    let source: "value" | "command" | "path" | "typed" = "typed";
+    if (p.value !== undefined) {
+      if (Buffer.byteLength(p.value, "utf8") > SAVE_MAX_BYTES) {
+        throw new Error(`value exceeds ${SAVE_MAX_BYTES} bytes`);
+      }
+      secretValue = p.value;
+      source = "value";
+    } else if (p.command !== undefined && p.command.trim() !== "") {
+      const cap = await capture(p.command, p.workspace, baseEnv(), CAPTURE_MS);
+      if (cap.timedOut) throw new Error("command timed out");
+      if (cap.tooLong) throw new Error(`command output exceeds ${SAVE_MAX_BYTES} bytes`);
+      if (cap.code !== 0) {
+        const why = cap.signal ?? (cap.code !== null ? `exit ${cap.code}` : "error");
+        const detail = cap.err.trim() ? `: ${cap.err.trim()}` : "";
+        throw new Error(`command failed (${why})${detail}`);
+      }
+      const capturedVal = kind === "ssh_key" || kind === "note" ? (cap.raw ?? cap.out) : cap.out;
+      if (!capturedVal) throw new Error("command produced empty output");
+      secretValue = capturedVal;
+      source = "command";
+    } else if (p.path !== undefined && p.path.trim() !== "") {
+      const rawPath = p.path.trim();
+      const expanded = rawPath.startsWith("~/") || rawPath.startsWith("~\\") ? resolve(homedir(), rawPath.slice(2)) : rawPath;
+      const full = resolve(p.workspace, expanded);
+      const st = statSync(full);
+      if (!st.isFile()) throw new Error(`path is not a regular file: ${p.path}`);
+      if (st.size > SAVE_MAX_BYTES) throw new Error(`file exceeds ${SAVE_MAX_BYTES} bytes`);
+      const text = readFileSync(full, "utf8");
+      secretValue = kind === "token" || kind === "login" ? text.replace(/\r?\n$/, "") : text;
+      source = "path";
+    } else if (kind === "note" && rawNotes !== undefined && rawNotes !== "") {
+      if (Buffer.byteLength(rawNotes, "utf8") > SAVE_MAX_BYTES) {
+        throw new Error(`note content exceeds ${SAVE_MAX_BYTES} bytes`);
+      }
+      secretValue = rawNotes;
+      source = "value";
+    }
+
+    const typed = secretValue === undefined;
+    const notesPreview = kind === "note" ? undefined : rawNotes?.trim() || undefined;
+    const ws = this.#d.hub.store.sessionWs?.(session) ?? this.#d.hub.store.getSession(session)?.workspace ?? this.#d.home();
+    if (!ws) throw new Error("unknown workspace for this session");
+    const owner = this.#personFor(session, p.person);
+    const id = `p_${ulid(this.#d.now())}`;
+    const box = grantSpec !== undefined ? this.#keeper.open(id) : "";
+    const at = Math.floor(this.#d.now() / 1000);
+    const chat = this.#d.title?.(session) ?? session;
+
+    const saveMeta: PasswordSaveMeta = {
+      name,
+      kind,
+      source,
+      ...(source === "path" && p.path?.trim() ? { path: p.path.trim() } : {}),
+      ...(source === "command" && p.command?.trim() ? { command: p.command.trim() } : {}),
+      ...(username ? { username } : {}),
+      ...(uri ? { uri } : {}),
+      ...(publicKey ? { publicKey } : {}),
+      ...(notesPreview ? { notes: notesPreview } : {}),
+      ...(folder ? { folder } : {}),
+      ...(customFields.length > 0
+        ? { customFields: customFields.map((f) => ({ name: f.name, ...(f.hidden ? { hidden: true } : {}) })) }
+        : {}),
+      ...(typed ? { typed: true as const } : {}),
+      ...(grantSpec ? { grant: grantSpec } : {}),
+    };
+
+    let sealed: PasswordSealed[] | undefined;
+    const hasSecretPayload = !typed || customFields.some((f) => f.value.length > 0);
+    if (hasSecretPayload) {
+      const payloadFields: Record<string, string> = {};
+      if (secretValue !== undefined) {
+        if (kind === "token") payloadFields.value = secretValue;
+        else if (kind === "login") payloadFields.password = secretValue;
+        else if (kind === "ssh_key") payloadFields.private_key = secretValue;
+        else payloadFields.notes = secretValue;
+      }
+      if (username) payloadFields.username = username;
+      if (uri) payloadFields.uri = uri;
+      if (publicKey) payloadFields.public_key = publicKey;
+      if (notesPreview) payloadFields.notes = notesPreview;
+      const payload: PasswordSavePayload = {
+        kind,
+        fields: payloadFields,
+        ...(customFields.length > 0 ? { customFields } : {}),
+      };
+      const lock = this.#d.lock?.(ws) ?? null;
+      const certs = lock ? this.#boxCertsForOwner(lock, ws, owner) : [];
+      sealed = certs.map((cert) => sealPasswordSave(cert, ws, id, payload));
+      this.#keeper.holdUnsaved(id, { ws, session, owner, payload });
+    }
+
+    const req: PasswordRequest = {
+      id,
+      ws,
+      session,
+      chat,
+      owner,
+      query: name,
+      ...(uri ? { uri } : {}),
+      reason,
+      ...(grantSpec?.command ? { command: grantSpec.command } : {}),
+      mode: grantSpec?.mode ?? "env",
+      hosts: grantSpec?.hosts ?? [],
+      ...(grantSpec?.env ? { env: grantSpec.env } : {}),
+      ...(grantSpec?.timeout ? { timeout: grantSpec.timeout } : {}),
+      box,
+      at,
+      status: "pending",
+      save: saveMeta,
+      ...(sealed ? { sealed } : {}),
+    };
+
+    const latest = this.#d.hub.store.latestThread(session);
+    if (latest !== null) {
+      const card = {
+        type: "password",
+        assignee: owner,
+        password: {
+          request: id,
+          ws,
+          query: name,
+          ...(uri ? { uri } : {}),
+          reason,
+          ...(grantSpec?.command ? { command: grantSpec.command } : {}),
+          mode: req.mode,
+          hosts: req.hosts,
+          ...(grantSpec?.env ? { env: grantSpec.env } : {}),
+          ...(grantSpec?.timeout ? { timeout: grantSpec.timeout } : {}),
+          owner,
+          box,
+          save: saveMeta,
+        },
+      };
+      const label = uri ? `${name} (${uri})` : name;
+      const posted = await postCard(
+        this.#d.hub,
+        session,
+        latest,
+        tr(stationLang(), "station.password.save.card.title", { label, reason }),
+        card,
+        null,
+      );
+      if (posted !== null) {
+        req.thread = latest.thread.id;
+        req.cardTs = posted;
+      }
+    }
+    this.#save(req);
+    this.#emit(req);
+    const sealedCount = sealed?.length ?? 0;
+    const note =
+      hasSecretPayload && sealedCount === 0
+        ? "Approval card sent, but no registered password-manager receive device was found yet for this user. Do NOT delete any local source key file until the save is confirmed completed. End your turn with need_human and wait."
+        : "Approval card sent. End your turn with need_human and wait for approval; do not poll.";
+    return JSON.stringify({
+      request: id,
+      action: "save",
+      status: "pending",
+      owner,
+      name,
+      kind,
+      typed,
+      sealedDevices: sealedCount,
+      note,
+    });
+  }
+
+  /// Accept a signed save completion from the owner's device on `lock` (with optional immediate grant).
+  completeSave(
+    lock: LockState,
+    viewerWorkspace: string,
+    viewerSub: string,
+    viewerEmail: string,
+    complete: PasswordSaveComplete,
+  ): string | null {
+    const id = typeof complete?.request === "string" ? complete.request : "";
+    const req = this.#get(id);
+    if (req === null || req.ws !== viewerWorkspace) return "no such password request";
+    if (req.save === undefined) return "not a password save request";
+    if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can complete this password save";
+    const nowSec = Math.floor(this.#d.now() / 1000);
+    if (req.status === "pending" && nowSec - req.at > PENDING_SECS) {
+      const expired: PasswordRequest = { ...req, status: "expired", decidedAt: nowSec };
+      delete expired.sealed;
+      this.#closeCard(expired, true, () => this.#save(expired));
+      this.#keeper.dropBox(req.id);
+      this.#keeper.dropUnsaved(req.id);
+      this.#emit(expired);
+      return "the request is expired";
+    }
+    const err = this.#keeper.verifySaveComplete(lock, req, complete, viewerSub);
+    if (err !== null) return err;
+
+    let preparedGrant: (() => { error: string | null; held?: HeldPassword }) | null = null;
+    if (complete.grant !== undefined) {
+      if (req.save.grant === undefined || !req.box) {
+        return "this save request did not ask for an immediate grant";
+      }
+      const prep = this.#keeper.prepareAccept(lock, req, complete.grant, viewerSub);
+      if (typeof prep === "string") return prep;
+      preparedGrant = prep;
+    }
+
+    let grantErr: string | null = null;
+    let heldGrant: HeldPassword | undefined;
+    let updated!: PasswordRequest;
+    const savedInfo: PasswordSavedInfo = {
+      provider: complete.provider,
+      name: complete.name.trim(),
+      kind: complete.kind,
+      ...(complete.itemId ? { itemId: complete.itemId } : {}),
+      ...(complete.folder ? { folder: complete.folder } : {}),
+    };
+    this.#keeper.rollbackOnError(req.id, () => {
+      if (preparedGrant !== null) {
+        const res = preparedGrant();
+        if (res.error !== null || !res.held) {
+          grantErr = res.error ?? "failed to hold grant";
+          return;
+        }
+        heldGrant = res.held;
+      }
+      const base: PasswordRequest = heldGrant ? { ...heldGrant.request } : { ...req };
+      delete base.sealed;
+      updated = {
+        ...base,
+        status: "saved",
+        decidedAt: nowSec,
+        saved: savedInfo,
+        ...(heldGrant
+          ? {
+              granted: true,
+              matched: {
+                provider: savedInfo.provider,
+                name: savedInfo.name,
+                kind: heldGrant.secret.kind,
+              },
+            }
+          : {}),
+      };
+      this.#closeCard(updated, true, () => this.#save(updated));
+    });
+    if (grantErr !== null) return grantErr;
+    this.#keeper.dropUnsaved(req.id);
+    if (!heldGrant) this.#keeper.dropBox(req.id);
+    this.#emit(updated);
+
+    const lines = [
+      `Password manager save ${updated.id} completed (${savedInfo.provider}: ${savedInfo.name}${savedInfo.itemId ? `, item ${savedInfo.itemId}` : ""}).`,
+    ];
+    if (heldGrant && complete.grant) {
+      const account = passwordAccountOf(heldGrant.secret);
+      lines.push(
+        `Immediate grant also approved. Use password_run with grant="${updated.id}" (mode: ${complete.grant.mode}${complete.grant.hosts.length ? `, hosts: ${complete.grant.hosts.join(", ")}` : ""}).`,
+      );
+      if (complete.grant.mode === "proxy") {
+        lines.push(`Placeholder in ${req.env ?? SECRET_VAR}: ${placeholder(updated.id)}`);
+      }
+      if (account !== null) {
+        lines.push(`Username in ${ACCOUNT_VAR}: ${account}`);
+      }
+    }
+    this.#d.hub.notify(updated.session, lines.join("\n"));
+    return null;
+  }
+
   /// Accept a signed grant from the owner's device on `lock`.
   grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant): string | null {
     const id = typeof grant?.request === "string" ? grant.request : "";
     const req = this.#get(id);
     if (req === null || req.ws !== viewerWorkspace) return "no such password request";
+    if (req.save !== undefined) return "use /passwords/saves/complete for a password save request";
     if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can approve this password request";
     const nowSec = Math.floor(this.#d.now() / 1000);
     if (req.status === "pending" && nowSec - req.at > PENDING_SECS) {
@@ -478,11 +981,14 @@ export class Passwords {
     const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
     if (err !== null) return err;
     const updated: PasswordRequest = { ...req, status: "denied", decidedAt: Math.floor(this.#d.now() / 1000) };
+    delete updated.sealed;
     this.#closeCard(updated, true, () => this.#save(updated));
     this.#keeper.dropBox(req.id);
+    this.#keeper.dropUnsaved(req.id);
     this.#emit(updated);
     const reason = typeof deny.reason === "string" && deny.reason.trim() ? `: ${deny.reason.trim()}` : "";
-    this.#d.hub.notify(updated.session, `Password manager request ${updated.id} (${updated.query}) was denied${reason}.`);
+    const label = updated.save ? `Password manager save ${updated.id}` : `Password manager request ${updated.id}`;
+    this.#d.hub.notify(updated.session, `${label} (${updated.query}) was denied${reason}.`);
     return null;
   }
 
@@ -492,8 +998,10 @@ export class Passwords {
     if (req === null || req.session !== session) throw new Error(`no such password request ${requestId} for this chat`);
     if (req.status !== "pending") throw new Error(`password request ${requestId} is already ${req.status}`);
     const updated: PasswordRequest = { ...req, status: "withdrawn", decidedAt: Math.floor(this.#d.now() / 1000) };
+    delete updated.sealed;
     this.#closeCard(updated, true, () => this.#save(updated));
     this.#keeper.dropBox(req.id);
+    this.#keeper.dropUnsaved(req.id);
     this.#emit(updated);
     return JSON.stringify({ request: req.id, status: "withdrawn" });
   }
@@ -546,10 +1054,14 @@ export class Passwords {
 
   #isDbGrantActive(id: string, session: string): boolean {
     const row = this.#d.db
-      .prepare("SELECT status, session, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?")
-      .get(id) as { status: string; session: string; revoked_at: unknown } | undefined;
+      .prepare(
+        "SELECT status, session, json_extract(body, '$.revokedAt') AS revoked_at, json_extract(body, '$.granted') AS granted FROM password_requests WHERE id = ?",
+      )
+      .get(id) as { status: string; session: string; revoked_at: unknown; granted: unknown } | undefined;
     if (row === undefined) return false;
-    if (row.session !== session || row.status !== "granted") return false;
+    if (row.session !== session) return false;
+    const activeStatus = row.status === "granted" || (row.status === "saved" && (row.granted === 1 || row.granted === true));
+    if (!activeStatus) return false;
     if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
     const s = this.#d.hub.store.getSession(session);
     return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
@@ -563,6 +1075,8 @@ export class Passwords {
     const outcome: Record<string, unknown> = {
       status: req.status,
       ...(req.matched ? { matched: req.matched } : {}),
+      ...(req.saved ? { saved: req.saved } : {}),
+      ...(req.granted ? { granted: true } : {}),
     };
     if (this.#d.cardOutcomes) {
       this.#d.cardOutcomes.save({ thread: req.thread, ts: req.cardTs, agent: req.session, field: "password", close, outcome }, () => {
@@ -585,7 +1099,8 @@ export class Passwords {
       const sess = item?.request?.session;
       return typeof id === "string" && id !== "" && typeof sess === "string" && sess !== "" && this.#isDbGrantActive(id, sess);
     });
-    this.#keeper.carry({ boxes, held });
+    const unsaved = (c.unsaved ?? []).filter(([id]) => typeof id === "string" && id !== "" && this.#isDbBoxPending(id));
+    this.#keeper.carry({ boxes, held, unsaved });
   }
 
   async close(): Promise<void> {

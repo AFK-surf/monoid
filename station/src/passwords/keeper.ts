@@ -7,6 +7,7 @@ import { hostAllowed } from "../secret-run/host.ts";
 import {
   PASSWORD_KINDS,
   PASSWORD_MODES,
+  PASSWORD_SAVE_KINDS,
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
   type PasswordDeny,
@@ -14,9 +15,13 @@ import {
   type PasswordKind,
   type PasswordMode,
   type PasswordRequest,
+  type PasswordSaveComplete,
+  type PasswordSaveKind,
+  type PasswordSavePayload,
   type PasswordScope,
   type PasswordSecret,
   isPasswordProvider,
+  isPasswordSaveProvider,
   newBoxPair,
   openSeal,
   passwordGrantContext,
@@ -36,9 +41,17 @@ export type HeldPassword = {
   until?: number;
 };
 
+export type UnsavedPassword = {
+  ws: string;
+  owner: string;
+  session: string;
+  payload: PasswordSavePayload;
+};
+
 export type CarriedPasswords = {
   boxes: [string, string][];
   held: HeldPassword[];
+  unsaved?: [string, UnsavedPassword][];
 };
 
 export type PasswordKeeperDeps = {
@@ -53,6 +66,7 @@ export class PasswordKeeper {
   readonly #boxes = new Map<string, Uint8Array>();
   readonly #held = new Map<string, HeldPassword>();
   readonly #heldBySession = new Map<string, Set<string>>();
+  readonly #unsaved = new Map<string, UnsavedPassword>();
   readonly #timers = new Map<string, () => void>();
   /// Unix seconds.
   readonly #now: () => number;
@@ -78,18 +92,43 @@ export class PasswordKeeper {
     this.#boxes.delete(id);
   }
 
-  /// Restore this request's in-memory box and grant if its surrounding database save rolls back.
+  /// Hold an unsaved `password_save` payload in RAM only for reboxing to newly registered owner devices.
+  holdUnsaved(id: string, entry: UnsavedPassword): void {
+    this.#unsaved.set(id, entry);
+  }
+
+  getUnsaved(id: string): UnsavedPassword | null {
+    return this.#unsaved.get(id) ?? null;
+  }
+
+  dropUnsaved(id: string): void {
+    this.#unsaved.delete(id);
+  }
+
+  /// All pending unsaved payloads belonging to `(ws, owner)`.
+  unsavedFor(ws: string, owner: string): [string, UnsavedPassword][] {
+    const out: [string, UnsavedPassword][] = [];
+    for (const [id, entry] of this.#unsaved) {
+      if (entry.ws === ws && entry.owner === owner) out.push([id, entry]);
+    }
+    return out;
+  }
+
+  /// Restore this request's in-memory box, grant, and unsaved payload if its surrounding database save rolls back.
   rollbackOnError<T>(id: string, run: () => T): T {
     const box = this.#boxes.get(id);
     const held = this.#held.get(id);
+    const unsaved = this.#unsaved.get(id);
     try {
       return run();
     } catch (error) {
-      if (this.#boxes.get(id) === box && this.#held.get(id) === held) throw error;
+      if (this.#boxes.get(id) === box && this.#held.get(id) === held && this.#unsaved.get(id) === unsaved) throw error;
       this.#forget(id);
       if (held !== undefined) this.#hold(held);
       if (box === undefined) this.#boxes.delete(id);
       else this.#boxes.set(id, box);
+      if (unsaved === undefined) this.#unsaved.delete(id);
+      else this.#unsaved.set(id, unsaved);
       throw error;
     }
   }
@@ -183,6 +222,26 @@ export class PasswordKeeper {
     return null;
   }
 
+  /// Verify a signed `PasswordSaveComplete` from a device of `expectedSub` currently on `lock`.
+  verifySaveComplete(lock: LockState, request: PasswordRequest, complete: PasswordSaveComplete, expectedSub: string): string | null {
+    const c = complete as any;
+    if (c === null || typeof c !== "object" || c.v !== 1) return "a save completion is {v: 1, …}";
+    if (request.save === undefined) return "the request is not a password save request";
+    if (request.status !== "pending") return `the request is ${request.status}`;
+    if (c.ws !== request.ws || c.request !== request.id) return "the save completion is not for this request";
+    if (!isPasswordSaveProvider(c.provider)) return "the save completion must name a supported password manager provider (bitwarden, 1password)";
+    if (typeof c.name !== "string" || c.name.trim() === "" || c.name.trim().length > 200) return "the save completion must name the saved item";
+    if (!PASSWORD_SAVE_KINDS.includes(c.kind as PasswordSaveKind) || c.kind !== request.save.kind) return `the save completion's kind must match ${request.save.kind}`;
+    if (c.itemId !== undefined && (typeof c.itemId !== "string" || c.itemId.length > 200)) return "invalid itemId";
+    if (c.folder !== undefined && (typeof c.folder !== "string" || c.folder.length > 200)) return "invalid folder";
+    if (typeof c.at !== "number" || !Number.isSafeInteger(c.at) || c.at < 0) return "invalid save completion timestamp";
+    const by = typeof c.sig?.key === "string" ? signersOf(lock, c.sig.key) : [];
+    if (!by.some((s) => s.sub === expectedSub)) return "a password save completion must be signed by a device of the owner currently on their lock";
+    if (!signedOk(c, PASSWORD_TAG.saveComplete)) return "the save completion's signature is invalid";
+    if (c.grant !== undefined && request.save.grant === undefined) return "this save request did not ask for an immediate grant";
+    return null;
+  }
+
   #hold(h: HeldPassword): void {
     const id = h.request.id;
     this.#held.set(id, h);
@@ -269,22 +328,27 @@ export class PasswordKeeper {
     return out;
   }
 
-  /// Drop all grants for an archived or deleted session.
+  /// Drop all grants and unsaved payloads for an archived or deleted session.
   archive(session: string): void {
     const ids = this.#heldBySession.get(session);
-    if (ids === undefined) return;
-    for (const id of [...ids]) this.#forget(id);
+    if (ids !== undefined) {
+      for (const id of [...ids]) this.#forget(id);
+    }
+    for (const [id, entry] of [...this.#unsaved]) {
+      if (entry.session === session) this.#unsaved.delete(id);
+    }
   }
 
-  /// Export boxes and grants for process handover.
+  /// Export boxes, grants, and unsaved save payloads for process handover.
   carried(): CarriedPasswords {
     return {
       boxes: [...this.#boxes].map(([id, priv]) => [id, Buffer.from(priv).toString("base64")]),
       held: [...this.#held.values()],
+      unsaved: [...this.#unsaved.entries()],
     };
   }
 
-  /// Restore boxes and grants from predecessor process at handover.
+  /// Restore boxes, grants, and unsaved save payloads from predecessor process at handover.
   carry(c: CarriedPasswords): void {
     for (const [id, priv] of c.boxes ?? []) {
       if (!this.#boxes.has(id)) this.#boxes.set(id, new Uint8Array(Buffer.from(priv, "base64")));
@@ -292,10 +356,14 @@ export class PasswordKeeper {
     for (const h of c.held ?? []) {
       if (!this.#held.has(h.request.id)) this.#hold(h);
     }
+    for (const [id, entry] of c.unsaved ?? []) {
+      if (!this.#unsaved.has(id)) this.#unsaved.set(id, entry);
+    }
   }
 
   close(): void {
     for (const stop of this.#timers.values()) stop();
     this.#timers.clear();
+    this.#unsaved.clear();
   }
 }

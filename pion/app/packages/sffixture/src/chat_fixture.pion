@@ -1776,7 +1776,7 @@ pub fn with_cards(f : Fixture, v : mbt_compat::MbtJson, session : String) -> mbt
       None => rest
     }) }
   }
-  let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled"
+  let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled" || f.mode.starts_with("chat-bitwarden-save")
   if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden) {
     return v
   }
@@ -1860,6 +1860,53 @@ pub fn with_cards(f : Fixture, v : mbt_compat::MbtJson, session : String) -> mbt
       if f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled" {
         let ans = if f.mode == "chat-bitwarden-approve" { "approve" } else { "disabled" }
         all.push(msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), "请求使用 Bitwarden 条目「GitHub Deploy Token」", "刚刚", ({ let __mbt_pairs_2468_13 : Array[(String, mbt_compat::MbtJson)] = [("card", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("password")), ("assignee", mbt_compat::MbtJson::String("lin@example.com")), ("passwordAsk", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("request", mbt_compat::MbtJson::String("p_01DEMO_BW_1")), ("query", mbt_compat::MbtJson::String("GitHub Deploy Token")), ("uri", mbt_compat::MbtJson::String("https://api.github.com")), ("kind", mbt_compat::MbtJson::String("token")), ("reason", mbt_compat::MbtJson::String("触发生产环境发布流水线")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])), ("howText", mbt_compat::MbtJson::String("api.github.com")), ("command", mbt_compat::MbtJson::String("gh workflow run release.yml --ref main")), ("provider", mbt_compat::MbtJson::String("bitwarden")), ("answer", mbt_compat::MbtJson::String(ans)), ("matchedItem", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("bw-1")), ("name", mbt_compat::MbtJson::String("GitHub Deploy Token")), ("kind", mbt_compat::MbtJson::String("token"))])))])))]))), ("createdAt", mbt_compat::MbtJson::Number(1.0e9, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2468_13) })))
+      }
+      if f.mode.starts_with("chat-bitwarden-save") {
+        let is_typed = f.mode == "chat-bitwarden-save-typed"
+        let is_unsealed = f.mode == "chat-bitwarden-save-unsealed"
+        let ans = if is_unsealed { "unsealed" } else { "save" }
+        let src_kind = if is_typed { "typed" } else { "path" }
+        let save_obj : Array[(String, mbt_compat::MbtJson)] = [
+          ("name", mbt_compat::MbtJson::String("sayu-bot OAuth Secret")),
+          ("kind", mbt_compat::MbtJson::String("token")),
+          ("source", mbt_compat::MbtJson::String(src_kind)),
+          ("uri", mbt_compat::MbtJson::String("https://github.com/settings/apps/sayu-bot")),
+          ("folder", mbt_compat::MbtJson::String("still.fail")),
+          ("customFields", mbt_compat::MbtJson::Array([
+            mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+              ("name", mbt_compat::MbtJson::String("Client ID")),
+              ("hidden", mbt_compat::MbtJson::False),
+            ])),
+          ])),
+          ("typed", if is_typed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }),
+          ("hasGrant", mbt_compat::MbtJson::True),
+          ("grantMode", mbt_compat::MbtJson::String("proxy")),
+          ("grantHosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])),
+          ("grantHowText", mbt_compat::MbtJson::String("api.github.com")),
+        ]
+        if !is_typed {
+          save_obj.push(("path", mbt_compat::MbtJson::String("/tmp/sayu-bot-client-secret.txt")))
+        }
+        all.push(msg(61, "agent", by_agent("Anthropic", "claude", "s-c1"), "请求将「sayu-bot OAuth Secret」存入 Bitwarden", "刚刚", mbt_compat::ordered_map_from_array([
+          ("card", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+            ("type", mbt_compat::MbtJson::String("password")),
+            ("assignee", mbt_compat::MbtJson::String("lin@example.com")),
+            ("passwordAsk", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+              ("request", mbt_compat::MbtJson::String("p_01DEMO_BW_SAVE")),
+              ("query", mbt_compat::MbtJson::String("sayu-bot OAuth Secret")),
+              ("uri", mbt_compat::MbtJson::String("https://github.com/settings/apps/sayu-bot")),
+              ("kind", mbt_compat::MbtJson::String("token")),
+              ("reason", mbt_compat::MbtJson::String("保存新生成的 GitHub App OAuth 密钥到你的 Bitwarden")),
+              ("mode", mbt_compat::MbtJson::String("proxy")),
+              ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])),
+              ("provider", mbt_compat::MbtJson::String("bitwarden")),
+              ("answer", mbt_compat::MbtJson::String(ans)),
+              ("folders", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("still.fail"), mbt_compat::MbtJson::String("Work"), mbt_compat::MbtJson::String("Personal")])),
+              ("save", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(save_obj))),
+            ]))),
+          ]))),
+          ("createdAt", mbt_compat::MbtJson::Number(1.0e9, Option::None)),
+        ])))
       }
       // chat-ask-end's card, last of what was there: what was sent since comes after it, as it was said after it (put
       // at the end, words sent under it came to stand over it once the station had them, a whole row up in one frame)
