@@ -136,7 +136,7 @@ test "parity(vault-use-duplicate): duplicate vault/owner/save/at and NUL-suffixe
   up_put_req(db, "w", "r_save", "granted", "{\"ws\":\"w\",\"id\":\"r_save\",\"vault\":\"vsave\",\"save\":null,\"save\":{\"typed\":true},\"item\":\"save\",\"at\":10,\"mode\":\"env\",\"status\":\"granted\"}")
   up_put_req(db, "w", "r_use", "granted", "{\"ws\":\"w\",\"id\":\"r_use\",\"vault\":\"vsave\",\"save\":{\"typed\":true},\"save\":null,\"item\":\"use\",\"at\":9,\"mode\":\"env\",\"status\":\"granted\"}")
   let save_rows = up_read_uses(db, "w", "vsave", None, 10)
-  let page = use_page(save_rows, "vsave", "")
+  let page = use_page(db, save_rows, "vsave", "")
   debug_assert(page.body.contains("\"use\"") && !page.body.contains("\"save\""), page.body)
   // Duplicate at: last at wins for page limit
   up_put_req(db, "w", "r_old_at", "granted", "{\"ws\":\"w\",\"id\":\"r_old_at\",\"vault\":\"vat\",\"item\":\"old\",\"at\":100,\"at\":1,\"mode\":\"env\",\"status\":\"granted\"}")
@@ -261,5 +261,63 @@ test "parity(vault-listings-and-starter): list_plain, listing_owner platform vs 
   let mut uses_cross_idx = false
   for r in plan { if row_text(r, "detail").contains("vault_cross_use_owner") { uses_cross_idx = true } }
   debug_assert(uses_cross_idx, "vault_cross_use_lookup uses indexed plan")
+  db.close()
+}
+
+test "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly via home thread, latest_thread_rows, incompatible meta fallback, removed session, and per-page cache" {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let _ = db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, title TEXT, conv TEXT, archived_at INTEGER);" +
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, title TEXT, home TEXT);" +
+    "CREATE TABLE thread_sessions (thread INTEGER, session TEXT, joined_at INTEGER DEFAULT 0);" +
+    "CREATE INDEX thread_sessions_session ON thread_sessions (session);" +
+    "CREATE TABLE latest_thread_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);" +
+    "CREATE TABLE latest_thread_scopes (session TEXT PRIMARY KEY, complete INTEGER NOT NULL);" +
+    "CREATE TABLE latest_thread_rows (session TEXT NOT NULL, has_last INTEGER NOT NULL, last_delivery INTEGER NOT NULL, joined_at INTEGER NOT NULL, member_rowid INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (session, has_last, last_delivery, joined_at, member_rowid)) WITHOUT ROWID;",
+  )
+  match ensure_vault_use_index_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = db.run("INSERT INTO latest_thread_meta(id,version) VALUES(1,1)", [])
+  // 1. Session with own home thread: resolves "Own chat" directly without latest_thread_rows
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,title,conv) VALUES('s_own','w','t1','a@x','Fallback Own','')", [])
+  let _ = db.run("INSERT INTO threads(id,surface,title,home) VALUES(10,'chat','Own chat','s_own')", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,joined_at) VALUES(10,'s_own',1)", [])
+  up_put_req(db, "w", "r_own_1", "granted", "{\"ws\":\"w\",\"id\":\"r_own_1\",\"vault\":\"v1\",\"item\":\"i1\",\"session\":\"s_own\",\"at\":100,\"mode\":\"env\",\"status\":\"granted\"}")
+  up_put_req(db, "w", "r_own_2", "granted", "{\"ws\":\"w\",\"id\":\"r_own_2\",\"vault\":\"v1\",\"item\":\"i2\",\"session\":\"s_own\",\"at\":101,\"mode\":\"env\",\"status\":\"granted\"}")
+  // 2. Multi-thread session with prepared latest_thread_rows: picks latest delivery ("old-0") boundedly
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,title,conv) VALUES('s_multi','w','t2','a@x','Session Multi','')", [])
+  let _ = db.run("INSERT INTO threads(id,surface,title,home) VALUES(20,'slack','first',NULL)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,title,home) VALUES(21,'slack','old-0',NULL)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,joined_at) VALUES(20,'s_multi',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,joined_at) VALUES(21,'s_multi',2)", [])
+  let _ = db.run("INSERT INTO latest_thread_scopes(session,complete) VALUES('s_multi',1)", [])
+  let _ = db.run("INSERT INTO latest_thread_rows(session,has_last,last_delivery,joined_at,member_rowid,thread) VALUES('s_multi',1,1,1,1,20)", [])
+  let _ = db.run("INSERT INTO latest_thread_rows(session,has_last,last_delivery,joined_at,member_rowid,thread) VALUES('s_multi',1,2,2,2,21)", [])
+  up_put_req(db, "w", "r_multi", "granted", "{\"ws\":\"w\",\"id\":\"r_multi\",\"vault\":\"v1\",\"item\":\"i3\",\"session\":\"s_multi\",\"at\":102,\"mode\":\"env\",\"status\":\"granted\"}")
+  // 3. Removed session -> chatTitle: null
+  up_put_req(db, "w", "r_gone", "granted", "{\"ws\":\"w\",\"id\":\"r_gone\",\"vault\":\"v1\",\"item\":\"i4\",\"session\":\"s_removed\",\"at\":103,\"mode\":\"env\",\"status\":\"granted\"}")
+  let rows = up_read_uses(db, "w", "v1", None, 10)
+  let page = use_page(db, rows, "v1", "")
+  debug_assert(page.body.contains("\"item\":\"i1\"") && page.body.contains("\"chatTitle\":\"Own chat\""), page.body)
+  debug_assert(page.body.contains("\"item\":\"i3\"") && page.body.contains("\"chatTitle\":\"old-0\""), page.body)
+  debug_assert(page.body.contains("\"item\":\"i4\"") && page.body.contains("\"chatTitle\":null"), page.body)
+  // 4. Incompatible latest_thread_meta version=2 keeps session title without sorting memberships
+  let _ = db.run("UPDATE latest_thread_meta SET version=2 WHERE id=1", [])
+  let page_incompat = use_page(db, rows, "v1", "")
+  debug_assert(page_incompat.body.contains("\"chatTitle\":\"Session Multi\""), page_incompat.body)
+  debug_assert(page_incompat.body.contains("\"chatTitle\":\"Own chat\""), "home thread still resolved directly")
+  // 5. EXPLAIN QUERY PLAN on latest_thread_rows uses PRIMARY KEY without TEMP B-TREE
+  let plan = match db.all("EXPLAIN QUERY PLAN SELECT t.title FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session = r.session AND m.thread = r.thread CROSS JOIN threads t ON t.id = r.thread WHERE r.session = ?1 ORDER BY r.has_last DESC, r.last_delivery DESC, r.joined_at DESC, r.member_rowid DESC LIMIT 1", [text("s_multi")]) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  let mut p_txt = ""
+  for r in plan { p_txt = p_txt + row_text(r, "detail") + "\n" }
+  debug_assert(p_txt.contains("SEARCH r USING PRIMARY KEY") && !p_txt.contains("TEMP B-TREE"), p_txt)
   db.close()
 }

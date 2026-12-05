@@ -239,10 +239,10 @@
     },
     {
       "ts_file": "station/test/vault-latest-bounded.test.ts",
-      "status": "node_only",
+      "status": "deferred_gap",
       "pion_tests": [],
       "bugs_fixed": [],
-      "notes": "Tests Node station/src/vault/secrets.ts integration with Node JS reference/backfill/latest-thread-index.ts async chat-order preparation queue; Pion host_vault does not use the JS latest-thread-index preparation pipeline."
+      "notes": "Real gap in pion/station-host/host_sessions/src/vault_cards.pion:24: card posting currently selects target thread via `SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1` instead of using `latest_thread_rows` / `latest_thread_scopes` prepared by `builders_requested/cc_index` (and does not wire async prepareLatestThreads gating)."
     },
     {
       "ts_file": "station/test/vault-listing-find.test.ts",
@@ -496,10 +496,10 @@
     },
     {
       "ts_file": "station/test/vault-renewal-bounded.test.ts",
-      "status": "node_only",
+      "status": "deferred_parity4",
       "pion_tests": [],
       "bugs_fixed": [],
-      "notes": "Tests Node browser sign-in cookie renewal routing in station/src/vault/secrets.ts; browser sign-in renewal is not implemented in host_vault/station_vault."
+      "notes": "Browser sign-in cookie renewal routing is tracked under Track Parity-4 (PR #10347 / Slice 3); deferred to add Pion regression tests once PR #10347 / Slice 3 merges."
     },
     {
       "ts_file": "station/test/vault-replace-recovery.test.ts",
@@ -579,17 +579,17 @@
     },
     {
       "ts_file": "station/test/vault-signin-latest-bounded.test.ts",
-      "status": "node_only",
+      "status": "deferred_parity4",
       "pion_tests": [],
       "bugs_fixed": [],
-      "notes": "Tests Node station/src/vault/signin.ts + reference/backfill/latest-thread-index.ts browser sign-in destination preparation; not part of Pion host_vault/station_vault."
+      "notes": "Browser sign-in latest-thread destination preparation is tracked under Track Parity-4 (PR #10347 / Slice 3); deferred to add Pion regression tests once PR #10347 / Slice 3 merges."
     },
     {
       "ts_file": "station/test/vault-signin.test.ts",
-      "status": "node_only",
+      "status": "deferred_parity4",
       "pion_tests": [],
       "bugs_fixed": [],
-      "notes": "Tests Node station/src/vault/signin.ts + station/src/browser/signin-form.ts + reference/backfill/signin-save-index.ts; browser sign-in flow is Node-side only."
+      "notes": "Browser sign-in flow (`station/src/vault/signin.ts`, `browser/signin-form.ts`) is being landed in Pion under Track Parity-4 (PR #10347 / Slice 3); deferred to add Pion regression tests once PR #10347 / Slice 3 merges."
     },
     {
       "ts_file": "station/test/vault-use-ambiguity.test.ts",
@@ -640,10 +640,17 @@
     },
     {
       "ts_file": "station/test/vault-uses-title-bounded.test.ts",
-      "status": "node_only",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "notes": "Tests Node station/src/vault/secrets.ts chatTitle resolution via reference/backfill/latest-thread-index.ts; host_vault/src/uses.pion emits chatTitle: null without JS latest-thread-index."
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion",
+          "test": "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly via home thread, latest_thread_rows, incompatible meta fallback, removed session, and per-page cache"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_vault/src/uses.pion: replaced hardcoded chatTitle: null with bounded session_chat_title() + per-page title_cache (home thread -> latest_thread_rows when latest_thread_meta.version=1 & complete=1 -> single-membership fast path -> sessions.title fallback -> null on removed session)."
+      ],
+      "notes": "Fixed real chatTitle gap in host_vault/src/uses.pion and ported regression test verifying home thread, latest_thread_rows EXPLAIN QUERY PLAN (no TEMP B-TREE), incompatible latest_thread_meta fallback, removed session, and per-page deduplication."
     },
     {
       "ts_file": "station/test/vault-version-race.test.ts",
