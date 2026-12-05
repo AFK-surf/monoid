@@ -967,4 +967,12 @@ test("a chat moved without the login it runs on: refused, it needs it there firs
     return entries.get(`chats ${one.key}`) ?? null;
   }, both);
   assert.deepEqual(stopped, { item: { module: "chats", id: one.key }, waitsFor: { module: "accounts", id: account, label: "Claude Max", at: a.id }, ws: "w1" });
+
+  // ── a message delivered to the arrived-stopped chat stays queued without starting a turn while held ──
+  const betaThread = Number(new DatabaseSync(join(b.data, "stillfail.db")).prepare("SELECT id FROM threads WHERE home=?").get(one.key)?.id ?? 0);
+  assert.ok(betaThread > 0, "beta has the moved thread");
+  await send(w.beta.door, betaThread, "message while arrived stopped");
+  await new Promise((r) => setTimeout(r, 300));
+  const betaTurns = Number(new DatabaseSync(join(b.data, "stillfail.db")).prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key=?").get(one.key)?.n ?? -1);
+  assert.equal(betaTurns, 1, "no new turn started on beta while chat is arrived-stopped");
 });

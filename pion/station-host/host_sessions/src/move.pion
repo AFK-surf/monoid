@@ -30,8 +30,8 @@ pub enum MoveAsk {
   Retire(Bool,String,host_http::Pending)
   // station_retire's arguments, the asking session and its workspace ("": the home one), the JSON-RPC id it answers.
   RetireTool(String,String,String,String,host_http::Pending)
-  // POST /move/stop: who asked.
-  Stop(String,host_http::Pending)
+  // POST /move/stop: workspace and who asked.
+  Stop(String,String,host_http::Pending)
 }
 
 pub enum MoveTurn {
@@ -126,11 +126,14 @@ fn MoveHandle::set(self : MoveHandle, k : String, v : base_codec::Json) -> Unit 
   self.state.unlock()
 }
 
-// Takes the one turn there is: false while another is under way.
-fn MoveHandle::take(self : MoveHandle) -> Bool {
+// Takes the one turn there is for workspace `ws`: false while another is under way.
+fn MoveHandle::take(self : MoveHandle, ws : String) -> Bool {
   let m = self.state.lock()
   let free = m.get("busy") != Some("true")
-  if free { m.set("busy","true") }
+  if free {
+    m.set("busy","true")
+    m.set("turn_ws",ws)
+  }
   self.state.unlock()
   free
 }
@@ -175,14 +178,14 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
   let gate = host_mesh::SpoolGate::new()
   spawn(s,fn() -> Unit {
     let changed = fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } }
-    // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread)
+    // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread;
+    // arrived-stopped chats are already held by HandIns::show before leaving `coming:`)
     let shown = fn(keys : Array[String]) -> Unit {
       changed(keys)
       for k in keys { h.note("home:" + k,"") }
-      // (one that arrived stopped held so, waiting for what it needs: move_arrive.pion)
-      hold_arrived(data,box,Some(keys))
     }
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
+    let hooks = hooks_for(data,box)
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hooks.hold,release:hooks.release,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
     ins.settle(w)
     gate.reset(host_upkeep::hand_ins_taking(w,data))
     while true {
@@ -271,7 +274,11 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
       Some(MoveAsk::List(ws,q,done)) => { let _ = done.send(moved_list(data,plane,ws,q)) }
       Some(MoveAsk::Retire(post,ws,done)) => { let _ = done.send(retire_answer(w,lang,data,plane,ws,post)) }
       Some(MoveAsk::Tool(args,session,ws,rid,done)) => answer(rid,self.tool(w,lang,data,plane,session,ws,args),done)
-      Some(MoveAsk::Stop(by,done)) => { let _ = done.send(self.stop_reply(lang,by)) }
+      Some(MoveAsk::Stop(ws,by,done)) => {
+        let (_,home) = here_of(plane)
+        let eff_ws = if ws == "" { home } else { ws }
+        let _ = done.send(self.stop_reply(lang,eff_ws,by))
+      }
       Some(MoveAsk::RetireTool(args,session,ws,rid,done)) => answer(rid,retire_tool(w,lang,data,plane,session,ws,args),done)
       Some(MoveAsk::Send(read,station,ws,request,rid,done)) => {
         let sent = match base_codec::json_parse(request) { Ok(r) => ask_station(lang,plane,ws,station,r,None); Err(e) => Err(e) }
@@ -296,7 +303,11 @@ fn MoveHandle::tool(self : MoveHandle, w : World, lang : host_upkeep::Words, dat
     let r = self.begin(lang,plane,ws,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),session)
     return if r.status == 202 { Ok(base_codec::json_stringify(base_codec::json_obj([("underWay",base_codec::json_bool(true)),("say",base_codec::json_str("station_move " + action + " is under way: station_move status shows where each item stands, and its last says what came of it."))]))) } else { match base_codec::json_parse(r.body) { Ok(j) => Err(field(j,"error")); Err(_) => Err(r.body) } }
   }
-  if action == "stop" { return self.stop_tool(lang,session) }
+  if action == "stop" {
+    let (_,home) = here_of(plane)
+    let eff_ws = if ws == "" { home } else { ws }
+    return self.stop_tool(lang,eff_ws,session)
+  }
   if action != "plan" && action != "status" { return Err("action is plan, status, move, back or stop") }
   let module = field(args,"module")
   let limit = match base_codec::json_get(args,"limit") { Some(Num(n,_)) => n.to_int(); _ => 1 }
@@ -352,7 +363,7 @@ fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_
     Ok(open) => match base_codec::json_get(open,"on") { Some(Bool(true)) => (); _ => return move_error(409,move_words(lang,"station.move.offThere",[("station",name)])) }
   }
   let with_needs = match base_codec::json_get(b,"withNeeds") { Some(Bool(true)) => true; _ => false }
-  if !self.take() { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
+  if !self.take(home) { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
   let sent = if back { self.turns.send(Back(to,name,home,item,by)) } else {
     // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
     let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
@@ -383,6 +394,7 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   m.set("last:" + ws,base_codec::json_stringify(last))
   m.set("moving",base_codec::json_stringify(base_codec::json_null()))
   let _ = m.remove("stopping")
+  let _ = m.remove("turn_ws")
   let _ = m.remove("busy")
   self.state.unlock()
 }
@@ -451,6 +463,9 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
   }
   // (and the logins lent for nothing more: taken back where nothing there runs on them)
   self.lent_looked(w,data,plane,"",only,"")
+  // (recover chats waiting in stopped.log whose needed account is now locally available)
+  let (_,home) = here_of(plane)
+  settle_arrived(data,home,box)
 }
 
 fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {

@@ -69,19 +69,19 @@ pub fn DriveWatches::poll(self : DriveWatches, ask : host_mesh::MemberAsk, dir :
 }
 
 // A member's stream went: its following ended.
-pub fn DriveWatches::gone(self : DriveWatches, token : Int64) -> Unit { let _ = self.box.try_send(Gone(token)) }
+pub fn DriveWatches::gone(self : DriveWatches, token : Int64) -> Unit { let _ = self.box.send(Gone(token)) }
 
 fn changed_json(changed : Bool) -> String { if changed { "{\"changed\":true}" } else { "{\"changed\":false}" } }
 
 fn run_watches(w : World, box : host_runtime::Mailbox[WatchCmd], stop : host_runtime::CancelToken) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-  let reactor = match opened { Ok(r) => r; Err(_) => { box.stop(); return } }
+  let reactor = match opened { Ok(r) => r; Err(_) => { box.stop(); box.release(w); return } }
   // (each watch by its key: `\u0001<token>` a follower's, `<id>\u0000<dir>` a poll's), its descriptor's key
   let by : Map[String, Watched] = Map::new()
   let of_fd : Map[Int, String] = Map::new()
   // (askings with no watch to wait on, none to be had: answered with nothing once held)
   let unwatched : Array[(host_mesh::MemberAsk, Int64)] = []
-  if !reactor.add(w, box.fd, -1, net::EV_READ) { reactor.close(w); box.stop(); return }
+  if !reactor.add(w, box.fd, -1, net::EV_READ) { reactor.close(w); box.stop(); box.release(w); return }
   let mut next_ping = -1L
   let close = fn(key : String) -> Unit {
     match by.get(key) {
@@ -240,4 +240,5 @@ fn run_watches(w : World, box : host_runtime::Mailbox[WatchCmd], stop : host_run
   }
   reactor.close(w)
   box.stop()
+  box.release(w)
 }

@@ -151,3 +151,55 @@ pub fn forget_arrived(data : String, keys : Array[String]) -> Unit {
   if changed { let _ = save_stopped(data,log) }
   ARRIVED_LOCK.unlock()
 }
+
+// Reconciles stopped.log against locally available accounts (scheduler.ts `settleStopped`): recovers from lost
+// `move.arrived` notifications at startup and on reconnect/reconcile. Returns chat keys now ready to resume.
+pub fn take_arrived_ready(data : String, home : String) -> Result[Array[String],String] {
+  let _ = ARRIVED_LOCK.lock()
+  let profiles = match station_sys::read_file_strict(data + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(cfg) => match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
+      Err(_) => []
+    }
+    Err(_) => []
+  }
+  let log = load_stopped(data)
+  let going : Array[String] = []
+  let drop_keys : Array[String] = []
+  for k in log.keys() {
+    match log.get(k) {
+      Some(v) => match parse_stopped_chat(v) {
+        Some((chat_id,s)) => {
+          let wf = jget(s,"waitsFor")
+          let ws = jstr(s,"ws")
+          if jstr(wf,"module") == "accounts" {
+            let id = jstr(wf,"id")
+            let acct = if id.starts_with("share:") { Some(base_codec::json_obj([("share",base_codec::json_str(id.slice(6,id.length())))])) }
+            else if id.starts_with("key:") { Some(base_codec::json_obj([("key",base_codec::json_str(id.slice(4,id.length())))])) }
+            else if id.starts_with("own:") { Some(base_codec::json_obj([("own",base_codec::json_str(id.slice(4,id.length())))])) }
+            else { None }
+            match acct {
+              Some(a) => match account_here(profiles,a) {
+                Some(pid) => match profile_in(profiles,pid) {
+                  Some(p) if share_allowed_in(p,ws,home) => {
+                    going.push(chat_id)
+                    drop_keys.push(k)
+                  }
+                  _ => ()
+                }
+                None => ()
+              }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  for k in drop_keys { let _ = log.remove(k) }
+  let res = if going.length() > 0 { match save_stopped(data,log) { Ok(_) => Ok(going); Err(e) => Err(e) } } else { Ok(going) }
+  ARRIVED_LOCK.unlock()
+  res
+}

@@ -70,9 +70,9 @@ fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Sp
 // `cut`: the request whose method it names fails as a connection lost in the middle would; `again`: each rows page
 // asked twice, as one whose answer was lost.
 fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result[Unit,String] {
-  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
   let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-  let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a)}
+  let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
   host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
     let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
     if method == cut || (cut == "done-show" && base_codec::json_stringify(req).contains("\"done\":true")) { return Err("peer connection lost") }
@@ -243,7 +243,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     return nothing_there()
   }
   if case == "forged" {
-    let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
+    let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
     let begin = "{\"method\":\"handover.begin\",\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"h-x\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}}"
     debug_assert(ins.answer_from(w,"A","w2",begin,None).is_err(),"a workspace the mesh did not admit it in")
     debug_assert(ins.answer_from(w,"C","w1",begin,None).is_err(),"another station's name in its body")
@@ -286,7 +286,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"C","w1",other,None).is_err(),"another station's hand-over")
     return Ok(())
   }
-  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
+  let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
   let ask_b = fn(id : String, rest : String) -> String { "{\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"" + id + "\"," + rest + "}" }
   let begin_of = fn(id : String) -> String { ask_b(id,"\"method\":\"handover.begin\",\"keys\":[\"" + KEY + "\"],\"accounts\":{}") }
   if case == "exclusive" {
@@ -384,7 +384,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   if case == "letter-race" {
     // (the other takes no letters; one comes as it goes, after its rows were sent: it stays here, nothing of it there)
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a)}
+    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
     let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
       if method == "handover.counts" {
@@ -464,9 +464,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     // (removed where it went; moved back, it does not come back from what was left here)
     let _ = fs_remove(w,b + "/sessions/chat/c-1/workspace/notes.md")
     fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
-    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
+    let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b)}
+    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:""}
     host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f))
     })?

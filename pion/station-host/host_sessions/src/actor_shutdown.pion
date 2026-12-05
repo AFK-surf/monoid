@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_passwords"
 
 fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
@@ -25,6 +26,7 @@ fn refuse_stopping(req : Request) -> Unit {
     DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
     MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
+    HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     _ => ()
   }

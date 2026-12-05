@@ -51,3 +51,15 @@ fn hold_arrived(data : String, box : host_runtime::Mailbox[Request], keys : Opti
     let _ = hold(kv.0)
   }
 }
+
+// Reconciles stopped.log against locally available accounts (startup & reconnect recovery when `move.arrived` was lost).
+fn settle_arrived(data : String, home : String, box : host_runtime::Mailbox[Request]) -> Unit {
+  match host_upkeep::take_arrived_ready(data,home) {
+    Ok(going) => {
+      if going.length() == 0 { return }
+      let release = hooks_for(data,box).release
+      for k in going { release(k) }
+    }
+    Err(_) => ()
+  }
+}

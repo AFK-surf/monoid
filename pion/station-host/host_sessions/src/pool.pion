@@ -221,7 +221,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
     ("GET","/move") => self.moves.page_later(ws,self.query,done)
     ("POST","/move") => self.moves.start_later(ws,false,self.ask.body,by,done)
     ("POST","/move/back") => self.moves.start_later(ws,true,self.ask.body,by,done)
-    ("POST","/move/stop") => self.moves.stop_later(by,done)
+    ("POST","/move/stop") => self.moves.stop_later(ws,by,done)
     ("GET","/retire/preview") => self.moves.retire_later(ws,false,done)
     ("POST","/retire") => self.moves.retire_later(ws,true,done)
     // (nothing is retiring here, retire.ts `cancel` and `again`: called off answers at once, tried again is refused)

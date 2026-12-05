@@ -30,6 +30,9 @@ pub struct HandIns {
   pub mut lang : Words
   // The keys shown here, for the sessions to take up (their turns, devices told).
   pub shown : (Array[String]) -> Unit
+  // Hold/release a chat before it becomes schedulable (for `stoppedFor` handovers, move_arrive.pion).
+  pub hold : (String) -> Bool
+  pub release : (String) -> Unit
   // What is known of this machine's own logins (`MachineLogins::snapshot`), taken once for a hand-over.
   pub machines : () -> Map[String,Bool]
 }
@@ -577,6 +580,36 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   let ws = jstr(meta,"ws")
   let now = base_codec::json_int64(clock_now_ms(w))
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  // (a chat whose room had nothing in it brings no file: its room made here before any hold or start)
+  for k in keys {
+    match db.first("SELECT workspace FROM sessions WHERE key=?1",[base_codec::json_str(k)]) {
+      Ok(Some(row)) => match sql_db::row_val(row,"workspace") { Str(room) if room.starts_with(self.data + "/sessions/") && !room.contains("/../") && !room.ends_with("/..") => { let _ = fs_mkdir_p(w,room) }; _ => () }
+      _ => ()
+    }
+  }
+  // (one that arrived stopped: persist stopped.log and acquire hold BEFORE clearing `coming:` so deliver_pending never races ahead)
+  let held_stopped : Array[String] = []
+  match jget(meta,"stoppedFor") {
+    Obj(sf) => {
+      let waits : Array[(String,base_codec::Json)] = []
+      for x in sf { waits.push(x) }
+      waits.push(("at",base_codec::json_str(jstr(meta,"origin"))))
+      match note_arrived_stopped(self.data,keys,ws,base_codec::json_obj(waits)) {
+        Ok(_) => ()
+        Err(e) => { db.close(); return Err(e) }
+      }
+      for k in keys {
+        if !(self.hold)(k) {
+          for hk in held_stopped { (self.release)(hk) }
+          forget_arrived(self.data,keys)
+          db.close()
+          return Err("cannot hold arrived-stopped chat " + k)
+        }
+        held_stopped.push(k)
+      }
+    }
+    _ => ()
+  }
   let r = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in keys {
       let key = base_codec::json_str(k)
@@ -588,29 +621,13 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
     Ok(())
   })
   db.close()
-  match r { Err(e) => return Err(e.message); Ok(_) => () }
-  // (a chat whose room had nothing in it brings no file: its room made here, where its agent starts)
-  match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
-    Ok(d) => {
-      for k in keys {
-        match d.first("SELECT workspace FROM sessions WHERE key=?1",[base_codec::json_str(k)]) {
-          Ok(Some(row)) => match sql_db::row_val(row,"workspace") { Str(ws) if ws.starts_with(self.data + "/sessions/") && !ws.contains("/../") && !ws.ends_with("/..") => { let _ = fs_mkdir_p(w,ws) }; _ => () }
-          _ => ()
-        }
-      }
-      d.close()
+  match r {
+    Err(e) => {
+      for hk in held_stopped { (self.release)(hk) }
+      if held_stopped.length() > 0 { forget_arrived(self.data,keys) }
+      return Err(e.message)
     }
-    Err(_) => ()
-  }
-  // (one that arrived stopped kept so, waiting for what it needs, before it is shown: move_arrive.pion)
-  match jget(meta,"stoppedFor") {
-    Obj(sf) => {
-      let waits : Array[(String,base_codec::Json)] = []
-      for x in sf { waits.push(x) }
-      waits.push(("at",base_codec::json_str(jstr(meta,"origin"))))
-      note_arrived_stopped(self.data,keys,ws,base_codec::json_obj(waits))?
-    }
-    _ => ()
+    Ok(_) => ()
   }
   let shown = match with_step(meta,"shown") { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"shownAt",base_codec::json_int64(clock_now_ms(w))); base_codec::json_obj(c) }; o => o }
   save_meta(self.data,id,shown)?
