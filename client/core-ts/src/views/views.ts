@@ -1643,11 +1643,16 @@ export class Views implements Owner {
     this.#idle.delete(key);
     const live = this.#views.get(key);
     this.#views.delete(key);
-    // (nothing holds the list any more: told again as it is asked again)
-    if (view.topic === "chats") this.#windows.delete(windowKey(view));
+    // (nothing holds the list any more: told again as it is asked again; another topic of the same list, as another
+    // window or a keyed copy asks it, still held keeps it)
+    if (view.topic === "chats" && ![...this.#views.values()].some((l) => l.topic.topic === "chats" && windowKey(l.topic) === windowKey(view))) this.#windows.delete(windowKey(view));
     if (view.topic === "profilesOverview") this.#profilesOverviewListed.delete(String(view.scope));
-    // (nor the chat: its page tells its first window again before it asks it again)
-    if (view.topic === "chat") this.#chatWindows.delete(chatWindowKey(String(view.station), u64(view.thread), str(view.session) ?? null));
+    // (nor the chat: its page tells its first window again before it asks it again; another topic of it still held, a
+    // `compact` one beside it, keeps it)
+    if (view.topic === "chat") {
+      const chatKey = (t: Topic) => chatWindowKey(String(t.station), u64(t.thread), str(t.session) ?? null);
+      if (![...this.#views.values()].some((l) => l.topic.topic === "chat" && chatKey(l.topic) === chatKey(view))) this.#chatWindows.delete(chatKey(view));
+    }
     if (view.topic === "chat" || view.topic === "chatOutline") {
       const st = String(view.station);
       for (const k of [...this.#steadied.keys()]) {
@@ -5582,9 +5587,12 @@ export class Views implements Owner {
 
   /// A chat's page says how many of its messages it opens on at its end (`chat.window`): as many as fill its screen,
   /// told before the chat is asked; it asks more before them once it is read back and less than a screen of them is
-  /// above what shows (`chat.older` with its `rows`).
+  /// above what shows (`chat.older` with its `rows`). Told again while the chat is kept, it only grows (another window
+  /// showing the chat on a shorter screen never takes rows from one showing more), until its topic is let go of.
   setChatWindow(station: string, thread: number | null, session: string | null, rows: number): void {
-    this.#chatWindows.set(chatWindowKey(station, thread, session), rows);
+    const key = chatWindowKey(station, thread, session);
+    const was = this.#chatWindows.get(key);
+    this.#chatWindows.set(key, was === undefined ? rows : Math.max(was, rows));
   }
 
   /// How many of chat list `list`'s rows go out (`chatsWindow`'s): as it was told, WINDOW_UNTOLD where it was not.

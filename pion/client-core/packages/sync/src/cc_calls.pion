@@ -34,7 +34,10 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
       match was {
-        Some(topic) => self.topic_hidden(topic)
+        Some(topic) => {
+          self.chat_windows_let_go(topic)
+          self.topic_hidden(topic)
+        }
         None => ()
       }
       ev
@@ -54,6 +57,7 @@ pub fn ClientCore::drop_router_sub(self : ClientCore, id : Int64) -> Unit {
     Some(topic) => {
       let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false))
       self.close_chat_sub_snapshot(id)
+      self.chat_windows_let_go(topic)
       self.topic_hidden(topic)
     }
     None => ()

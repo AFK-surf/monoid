@@ -782,11 +782,30 @@ pub fn attend_noticed(
   focused : Bool,
   chat : Option[AttendChat],
 ) -> Array[views::NoticeItemInput] {
+  let in_front = visible && focused
+  let fronts : Array[AttendChat] = []
+  match chat {
+    Some(c) => if in_front { fronts.push(c) }
+    None => ()
+  }
+  attend_noticed_in(added, on, listened, muted, kinds, in_front, fronts)
+}
+
+/// `noticed`'s choice where the page has many windows (`attend.ts` `#focus` by window): `in_front`, any window in view
+/// and in front (`#inFront`); `fronts`, the chats such windows show (`looking`).
+pub fn attend_noticed_in(
+  added : Array[views::NoticeItemInput],
+  on : Bool,
+  listened : Bool,
+  muted : Array[String],
+  kinds : views::NotifyKindsInput,
+  in_front : Bool,
+  fronts : Array[AttendChat],
+) -> Array[views::NoticeItemInput] {
   let out : Array[views::NoticeItemInput] = []
   if !on || !listened {
     return out
   }
-  let in_front = visible && focused
   for n in added {
     if muted.contains(n.workspace) || !views::notice_wanted(kinds, n.kind, in_front) {
       continue
@@ -795,9 +814,11 @@ pub fn attend_noticed(
       Some(t) => Some(t.to_int64())
       None => None
     }
-    let looking = match chat {
-      Some(c) => in_front && attend_is(c, n.station, thread, Some(n.session))
-      None => false
+    let mut looking = false
+    for c in fronts {
+      if attend_is(c, n.station, thread, Some(n.session)) {
+        looking = true
+      }
     }
     if !looking {
       out.push(n)

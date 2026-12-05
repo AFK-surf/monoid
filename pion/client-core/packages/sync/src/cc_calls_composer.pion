@@ -102,16 +102,27 @@ fn ClientCore::call_chat_window(self : ClientCore, req : protocol::CoreRequest, 
   if th_opt.is_none() && sess_opt.is_none() {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread or session" }))
   }
+  // (told again while the chat is kept, it only grows: another window showing the chat on a shorter screen never takes
+  // rows from one showing more, `views.ts` `setChatWindow`; let go of with the chat's subscription, `cc_chat_subs.pion`)
   match th_opt {
-    Some(th) => self.chat_windows.set(st + ":t:" + th.to_string(), clamped_rows)
+    Some(th) => self.chat_window_grow(st + ":t:" + th.to_string(), clamped_rows)
     None => ()
   }
   match sess_opt {
-    Some(s) => self.chat_windows.set(st + ":s:" + s, clamped_rows)
+    Some(s) => self.chat_window_grow(st + ":s:" + s, clamped_rows)
     None => ()
   }
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   self.router.handle(req)
+}
+
+/// A chat's first window by its key, as told now or as told before where that was more.
+fn ClientCore::chat_window_grow(self : ClientCore, key : String, rows : Int) -> Unit {
+  match self.chat_windows.get(key) {
+    Some(was) => if was >= rows { return }
+    None => ()
+  }
+  self.chat_windows.set(key, rows)
 }
 
 /// `draft.get`.

@@ -149,6 +149,7 @@ fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
     return None
   }
   let removed = sess.runtime_subs[found_idx]
+  sess.core.runtime_chat_held(id, None)
   let next_subs : Array[RuntimeSub] = []
   for i in 0..<sess.runtime_subs.length() {
     if i != found_idx {
@@ -217,6 +218,7 @@ fn runtime_subscribe(
       if !replaced {
         sess.runtime_subs.push(sub)
       }
+      sess.core.runtime_chat_held(id, Some(topic))
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
@@ -247,6 +249,8 @@ fn release_sub_id(sess : RuntimeSession, id : Int64) -> Unit {
   match remove_runtime_sub(sess, id) {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
+      // (the windows its chat's page told let go of where nothing else holds them, it answered or not)
+      sess.core.chat_windows_let_go(removed.topic)
       sess.core.topic_hidden(removed.topic)
     }
     None => sess.core.drop_router_sub(id)
@@ -259,6 +263,7 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
   match remove_runtime_sub(sess, id) {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
+      sess.core.chat_windows_let_go(removed.topic)
       // (what it read let go of, as the core's own subscriptions are: what its stations' streams are asked for, a chat's
       // agents' transcripts, `cc_elsewhere.pion`)
       sess.core.topic_hidden(removed.topic)

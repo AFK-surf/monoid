@@ -104,9 +104,8 @@ pub fn StationActivity::is_active(self : StationActivity, addr : String, now : I
 /// Whether something the pages hold shows station `addr` (`isStationIdle`'s focus and topics): a page in view on one of
 /// its chats, or a topic of it in use that keeps it active.
 pub fn ClientCore::station_shown(self : ClientCore, addr : String) -> Bool {
-  match self.notices.chat {
-    Some(c) => if self.attend_shown() && c.station == addr { return true }
-    None => ()
+  if self.focus_shows_station(addr) {
+    return true
   }
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {

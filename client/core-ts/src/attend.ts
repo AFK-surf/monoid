@@ -90,7 +90,10 @@ export class Attend {
   #pushing = false;
   /// What the system lets this device do, as its app last said (`notify.permission`); not kept: said again each start.
   #permission: Permission = "unknown";
-  readonly #focus = new Map<ClientId, Focus>();
+  /// What each UI's windows show, by the UI and its window (`client.focus`'s `window`, 0 where it says none): one app
+  /// with one link and many windows is one UI, its windows each a focus of its own that another of its windows never
+  /// changes. A UI with no window left is not kept.
+  readonly #focus = new Map<ClientId, Map<number, Focus>>();
   /// Done when a page comes into view again (`untilShown`).
   #shownAgain = Deferred.makeUnsafe<void>();
   /// Done when no page is in view any more (`untilHidden`).
@@ -173,10 +176,17 @@ export class Attend {
     this.#pushing = on;
   }
 
+  /// Every window of every UI.
+  #windows(): Focus[] {
+    const out: Focus[] = [];
+    for (const windows of this.#focus.values()) for (const f of windows.values()) out.push(f);
+    return out;
+  }
+
   /// Any page in view.
   seen(): boolean {
     this.#seen.read("focus");
-    return [...this.#focus.values()].some((f) => f.visible);
+    return this.#windows().some((f) => f.visible);
   }
 
   /// Any page in view, or none said where it is (a UI that never says is taken as looking): what is measured only to
@@ -225,7 +235,7 @@ export class Attend {
 
   /// Any page in front: shown and focused.
   #inFront(): boolean {
-    return [...this.#focus.values()].some((f) => f.visible && f.focused);
+    return this.#windows().some((f) => f.visible && f.focused);
   }
 
   /// The workspaces the viewer is in; null while no UI says.
@@ -236,7 +246,7 @@ export class Attend {
 
   /// The workspaces the viewer is in, without recording a reactive read; null while no UI says.
   currentWorkspaces(): Set<string> | null {
-    const ofUis = (inView: boolean) => new Set([...this.#focus.values()].filter((f) => f.visible || !inView).flatMap((f) => (workspaceOf(f) !== null ? [workspaceOf(f)!] : [])));
+    const ofUis = (inView: boolean) => new Set(this.#windows().filter((f) => f.visible || !inView).flatMap((f) => (workspaceOf(f) !== null ? [workspaceOf(f)!] : [])));
     const shown = ofUis(true);
     const all = shown.size === 0 ? ofUis(false) : shown;
     return all.size > 0 ? all : null;
@@ -245,7 +255,7 @@ export class Attend {
   /// The station addresses whose chats are currently shown in a visible UI, without recording a reactive read.
   focusedStations(): Set<string> {
     const out = new Set<string>();
-    for (const f of this.#focus.values()) if (f.visible && f.chat !== null) out.add(f.chat.station);
+    for (const f of this.#windows()) if (f.visible && f.chat !== null) out.add(f.chat.station);
     return out;
   }
 
@@ -254,27 +264,39 @@ export class Attend {
     return c === null || c.has(workspace);
   }
 
-  /// A UI's focus changed.
+  /// A UI's window's focus changed (`closed`: that window went away, as `gone` takes a UI, its other windows kept).
   focus(client: ClientId, call: FocusCall): void {
-    let f = this.#focus.get(client);
+    let windows = this.#focus.get(client);
+    if (call.closed) {
+      if (!windows?.delete(call.window)) return;
+      if (windows.size === 0) this.#focus.delete(client);
+      this.#moved();
+      return;
+    }
+    if (!windows) {
+      windows = new Map();
+      this.#focus.set(client, windows);
+    }
+    let f = windows.get(call.window);
     if (!f) {
       f = { visible: false, focused: false, chat: null, workspace: null };
-      this.#focus.set(client, f);
+      windows.set(call.window, f);
     }
     if (call.visible !== null) f.visible = call.visible;
     if (call.focused !== null) f.focused = call.focused;
     if (call.left !== null && f.chat !== null && is(f.chat, call.left.station, call.left.thread, call.left.session)) f.chat = null;
     if (call.chat !== undefined) f.chat = call.chat;
     if (call.workspace !== null) f.workspace = call.workspace;
-    this.#endVisits();
-    this.#told();
-    this.onFocus();
-    this.#seen.touch("focus");
+    this.#moved();
   }
 
-  /// A UI went away.
+  /// A UI went away, every window of it.
   gone(client: ClientId): void {
     this.#focus.delete(client);
+    this.#moved();
+  }
+
+  #moved(): void {
     this.#endVisits();
     this.#told();
     this.onFocus();
@@ -282,7 +304,7 @@ export class Attend {
   }
 
   #endVisits(): void {
-    const focus = [...this.#focus.values()];
+    const focus = this.#windows();
     for (const [key, v] of [...this.visits]) {
       const at = key.indexOf("\u0001");
       const station = key.slice(0, at);
@@ -308,7 +330,7 @@ export class Attend {
   }
 
   #showing(station: string, thread: number | null, session: string | null): Focus[] {
-    return [...this.#focus.values()].filter((f) => f.chat !== null && is(f.chat, station, thread, session));
+    return this.#windows().filter((f) => f.chat !== null && is(f.chat, station, thread, session));
   }
 
   /// A chat's value as computed, with its unread line (and what was said and started while it showed) put in, and
