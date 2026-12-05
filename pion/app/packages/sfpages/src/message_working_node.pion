@@ -428,6 +428,10 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
   let arrive = motion::Way::new(1.0)
   let reveal = motion::Way::new(1.0)
   let swap = motion::Way::new(1.0)
+  let settle = motion::Way::new(1.0)
+  let settle_from : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+  let settle_to : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+  let last_w : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
   let changing : signals::Signal[Option[WorkingChange]] = signals::signal(Option::None)
   let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.owns(fn() { (due.v)() }) |> ignore
@@ -441,6 +445,8 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
     let under_way = changing.untracked()
     // (its first words: in glyph by glyph where its row came into its list as they began showing, else whole)
     if s.was == "" {
+      settle.put(1.0, loc="src/sfpages/message_working_node.mbt:452:9-452:24@stillfail")
+      last_w.v = Option::None
       changing.set(Option::None)
       reveal.put(1.0, loc="src/sfpages/message_working_node.mbt:452:9-452:24@stillfail")
       swap.put(1.0, loc="src/sfpages/message_working_node.mbt:453:9-453:22@stillfail")
@@ -481,12 +487,17 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
     reveal.go(1.0, motion::tween(sfbase::glyph_change_in_ms, ease=.Linear), at=s.at, loc="src/sfpages/message_working_node.mbt:495:7-495:86@stillfail")
     swap.put(0.0, loc="src/sfpages/message_working_node.mbt:496:7-496:20@stillfail")
     swap.go(1.0, motion::moved(over=sf::dmax(line, widened.abs())), at=s.at, loc="src/sfpages/message_working_node.mbt:497:7-497:75@stillfail")
+    settle.put(1.0, loc="src/sfpages/message_working_node.mbt:496:7-496:20@stillfail")
     let ends = sf::dmax(reveal.end(), swap.end())
     if ends <= v.cause_at() {
+      last_w.v = Some(ch.across(1.0, seen))
       changing.set(Option::None)
     } else {
       changing.set(Some(ch))
-      due.v = v.at_moment(ends, fn() { changing.set(Option::None) }, loc="src/sfpages/message_working_node.mbt:503:19-503:65@stillfail")
+      due.v = v.at_moment(ends, fn() {
+        last_w.v = Some(ch.across(1.0, signals::untracked(visible)))
+        changing.set(Option::None)
+      }, loc="src/sfpages/message_working_node.mbt:503:19-503:65@stillfail")
     }
   })
   v.pick(fn() { changing.get() }, at_once=true, fn(k, ch) {
@@ -496,11 +507,49 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
         k.box(fn(w) {
           // (how wide its words are whole, worked out as they, their face, their style or their size change, not as
           // they are drawn: what shows told again from another moment, the same words, changes none of those)
-          let said = signals::computed(fn(_) { (shown().said.words, shown().said.mono) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_working_node.mbt:514:22-514:116@stillfail")
+          let said = signals::computed(fn(_) { (shown().said.words, shown().said.mono, ui::style_words(style()), w.words_scale()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_working_node.mbt:514:22-514:116@stillfail")
           let whole = signals::computed(fn(_) {
-            let (words, mono) = said.get()
-            cells_wide(working_cells(words, ui::style_words(style()), w.words_scale(), mono=mono))
+            let (words, mono, look, scale) = said.get()
+            cells_wide(working_cells(words, look, scale, mono=mono))
           }, loc="src/sfpages/message_working_node.mbt:515:23-518:13@stillfail")
+          let settle_bound : signals::Ref[Bool] = mbt_compat::ref_new(false)
+          w.reacts(fn() { (changing.get() is Option::None, said.get()) }, fn(st) {
+            guard st.0 else { return }
+            let tw = signals::untracked(fn() { whole.get() })
+            let seen = signals::untracked(visible)
+            let to = sf::dmin(tw, seen)
+            let at = w.cause_at()
+            let from = if settle.goes_at(at) {
+              let p = settle.value_at(at)
+              Some(settle_from.v + (settle_to.v - settle_from.v) * p)
+            } else {
+              last_w.v
+            }
+            match from {
+              Some(fw) if (to - fw).abs() > 0.5 => {
+                if !settle_bound.v {
+                  settle_bound.v = true
+                  k.max_width(.By(fn() {
+                    let p = settle.shown_on(k)
+                    if p >= 1.0 {
+                      Option::None
+                    } else {
+                      Some(sf::dmin(settle_from.v + (settle_to.v - settle_from.v) * p, visible()))
+                    }
+                  }), loc="src/sfpages/message_working_node.mbt:510:9-510:50@stillfail")
+                  .clips(.By(fn() { settle.shown_on(k) < 1.0 }), loc="src/sfpages/message_working_node.mbt:510:9-510:50@stillfail")
+                  |> ignore
+                }
+                settle_from.v = fw
+                settle_to.v = to
+                let line = ui::tree_theme().text_size(.Meta).1
+                settle.put(0.0, loc="src/sfpages/message_working_node.mbt:519:11-527:12@stillfail")
+                settle.go(1.0, motion::moved(over=sf::dmax(line, (to - fw).abs())), at=at, loc="src/sfpages/message_working_node.mbt:519:11-527:12@stillfail")
+              }
+              _ => settle.put(1.0, loc="src/sfpages/message_working_node.mbt:519:11-527:12@stillfail")
+            }
+            last_w.v = Some(to)
+          })
           working_words(w, fn() { shown().said.words }, fn() { shown().said.mono }, style)
           // (cut short where the line has not the room: now_words' w=Cut, what holds it giving way with it)
           .cuts(.Is(true), loc="src/sfpages/message_working_node.mbt:519:11-521:26@stillfail")

@@ -75,8 +75,10 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
       Some(f) =>
       b.show(state_shown, fn(s) {
         style_node(s, fn() { head_state }, loc="src/controls/own_head_node.mbt:71:11-71:45@ui")
-        // (going on in the next line where its line has not the room: head_state's flow)
-        s.wraps(view::Live::Is(Some(0.0)), loc="src/controls/own_head_node.mbt:73:11-73:33@ui") |> ignore
+        // (going on in the next line on narrow where its line has not the room: wide keeps a non-wrapping row so state pills glide along_row)
+        if narrow {
+          s.wraps(view::Live::Is(Some(0.0)), loc="src/controls/own_head_node.mbt:73:11-73:33@ui") |> ignore
+        }
         f(s)
       }, loc="src/controls/own_head_node.mbt:70:9-75:11@ui")
       Option::None => ()
@@ -151,7 +153,7 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
         l.shrink(.Is(1.0), loc="src/controls/own_head_node.mbt:150:9-150:26@ui").min_width(.Is(Some(0.0)), loc="src/controls/own_head_node.mbt:150:9-150:51@ui") |> ignore
         // (short of room, its name is cut short, what follows it kept)
         words_node(l, name, fn() { head_name_wide }, loc="src/controls/own_head_node.mbt:152:9-152:53@ui").shrink(.Is(1.0), loc="src/controls/own_head_node.mbt:152:9-152:69@ui") |> ignore
-        l.show(busy, fn(s) { spinner_node(s, size=spinner_inline, loc="src/controls/own_head_node.mbt:153:30-153:66@ui") |> ignore }, loc="src/controls/own_head_node.mbt:153:9-153:79@ui")
+        l.show(busy, along_row=true, fn(s) { spinner_node(s, size=spinner_inline, loc="src/controls/own_head_node.mbt:153:30-153:66@ui") |> ignore }, loc="src/controls/own_head_node.mbt:153:9-153:79@ui")
         match rename {
           Some(f) => l.show(renames, fn(e) { icon_action_node(e, "edit", rename_label, f, loc="src/controls/own_head_node.mbt:155:46-155:90@ui") |> ignore }, loc="src/controls/own_head_node.mbt:155:22-155:103@ui")
           Option::None => ()

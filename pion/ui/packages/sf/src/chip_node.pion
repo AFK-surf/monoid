@@ -283,7 +283,7 @@ fn select_chip_look(v : view::View, on : () -> Bool, disabled : () -> Bool, cont
   motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.mbt:323:3-323:65@ui") |> ignore
   focus_ring_node(v)
   content(v)
-  v.show(at_once=true, on, fn(t) {
+  v.show(along_row=true, on, fn(t) {
     icon_node(t, "check", select_chip_tick, .By(fn() { theme().p.accent_text }), loc="src/controls/chip_node.mbt:327:5-327:80@ui") |> ignore
   }, loc="src/controls/chip_node.mbt:326:3-328:5@ui")
 }

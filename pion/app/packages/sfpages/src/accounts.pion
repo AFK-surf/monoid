@@ -507,48 +507,58 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
   let checking = fn() { settings::is_doing(core, ["profile.check"], on) }
   let refreshing_quota = fn() { settings::is_doing(core, ["profile.quota"], on) }
   let disabled_here = fn() { !(settings::has(p(), "enabled") && !settings::flag(p(), "enabled")) && settings::field(p(), "serves") is Some(mbt_compat::MbtJson::False) }
-  st.show(at_once=true, fn() { settings::text(p(), "checkTone") != "green" || disabled_here() }, fn(x) {
-    // (its tone as the check has it now: the pill made again in it)
-    x.pick(at_once=true, fn() { if disabled_here() { (sf::PillTone::Neutral, true) } else { (pill_tone(settings::text(p(), "checkTone")), false) } }, fn(y, state) {
-      let (tone, here_off) = state
-      sf::pill_node(y, fn() { if here_off { sf::t("core-views.present.profile.disabledHere") } else { settings::text(p(), "checkText") } }, tone=tone, loc="src/sfpages/accounts.mbt:587:7-587:137@stillfail") |> ignore
-    }, loc="src/sfpages/accounts.mbt:585:5-588:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:583:3-589:5@stillfail")
-  st.box(fn(b) {
-    sf::style_node(b, fn() { pf_state }, loc="src/sfpages/accounts.mbt:591:5-591:41@stillfail")
-    b.shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:592:5-592:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:592:5-592:47@stillfail") |> ignore
-    sf::words_node(b, fn() {
-      let pv = p()
-      let ago = settings::text(settings::field(settings::field(settings::field(pv, "check"), "time"), "checkedAt"), "ago")
-      let when = if checking() {
-        sf::t("android-settings.version.checking")
-      } else if refreshing_quota() {
-        sf::t("android-settings.quota.checking")
-      } else if ago != "" {
-        sf::t("web-pages.profiles.checkedAt", args=[("time", ago)])
+  let check_words = fn() {
+    let pv = p()
+    let ago = settings::text(settings::field(settings::field(settings::field(pv, "check"), "time"), "checkedAt"), "ago")
+    let when = if checking() {
+      sf::t("android-settings.version.checking")
+    } else if refreshing_quota() {
+      sf::t("android-settings.quota.checking")
+    } else if ago != "" {
+      sf::t("web-pages.profiles.checkedAt", args=[("time", ago)])
+    } else {
+      ""
+    }
+    let line = if settings::text(pv, "checkTone") == "green" && !checking() {
+      if !shows_quota(pv) {
+        let detail = settings::opt_text(settings::field(pv, "quota"), "detail").unwrap_or("")
+        if detail != "" { detail } else { settings::text(pv, "checkText") }
       } else {
-        ""
-      }
-      let line = if settings::text(pv, "checkTone") == "green" && !checking() {
-        if !shows_quota(pv) {
-          let detail = settings::opt_text(settings::field(pv, "quota"), "detail").unwrap_or("")
-          if detail != "" { detail } else { settings::text(pv, "checkText") }
+        let email = settings::text(pv, "email")
+        let raw = settings::text(pv, "checkLine")
+        if email != "" {
+          raw.replace("，" + email, "").replace(", " + email, "")
         } else {
-          let email = settings::text(pv, "email")
-          let raw = settings::text(pv, "checkLine")
-          if email != "" {
-            raw.replace("，" + email, "").replace(", " + email, "")
-          } else {
-            raw
-          }
+          raw
         }
-      } else {
-        ""
       }
-      settings::join([line, when], " · ")
-    }, fn() { pf_check_words }, loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
-    |> ignore
-    b.pick(at_once=true, acting, fn(x, busy) {
+    } else {
+      ""
+    }
+    settings::join([line, when], " · ")
+  }
+  let pill_state = fn() {
+    if disabled_here() {
+      Some((sf::PillTone::Neutral, true))
+    } else if settings::text(p(), "checkTone") != "green" {
+      Some((pill_tone(settings::text(p(), "checkTone")), false))
+    } else {
+      Option::None
+    }
+  }
+  let pill_in = fn(host : view::View) {
+    host.show(at_once=true, fn() { pill_state() is Some(_) }, fn(x) {
+      x.pick(at_once=true, pill_state, fn(y, state) {
+        match state {
+          Some((tone, here_off)) =>
+          sf::pill_node(y, fn() { if here_off { sf::t("core-views.present.profile.disabledHere") } else { settings::text(p(), "checkText") } }, tone=tone, loc="src/sfpages/accounts.mbt:587:7-587:137@stillfail") |> ignore
+          Option::None => ()
+        }
+      }, loc="src/sfpages/accounts.mbt:585:5-588:7@stillfail")
+    }, loc="src/sfpages/accounts.mbt:583:3-589:5@stillfail")
+  }
+  let action_in = fn(host : view::View) {
+    host.pick(at_once=true, acting, fn(x, busy) {
       if busy {
         sf::spinner_node(x, size=pf_spin, loc="src/sfpages/accounts.mbt:626:9-626:42@stillfail") |> ignore
       } else {
@@ -564,8 +574,34 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
         |> ignore
       }
     }, loc="src/sfpages/accounts.mbt:624:5-646:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:590:3-647:5@stillfail")
-  |> ignore
+  }
+  if sf::look_node(st) is .Wide {
+    st.box(fn(info) {
+      sf::style_node(info, fn() { pf_state }, loc="src/sfpages/accounts.mbt:591:5-591:41@stillfail")
+      info.shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:592:5-592:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:592:5-592:47@stillfail") |> ignore
+      info.reacts(fn() { (pill_state(), check_words()) }, at_start=false, fn(_) {
+        info.resizes(across=true, uncut=true, loc="src/sfpages/accounts.mbt:583:3-589:5@stillfail") |> ignore
+      })
+      pill_in(info)
+      sf::words_node(info, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+      |> ignore
+    }, loc="src/sfpages/accounts.mbt:590:3-639:5@stillfail")
+    |> ignore
+    action_in(st)
+  } else {
+    pill_in(st)
+    st.box(fn(b) {
+      sf::style_node(b, fn() { pf_state }, loc="src/sfpages/accounts.mbt:591:5-591:41@stillfail")
+      b.shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:592:5-592:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:592:5-592:47@stillfail") |> ignore
+      sf::words_node(b, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail") |> ignore
+      action_in(b)
+    }, loc="src/sfpages/accounts.mbt:590:3-639:5@stillfail")
+    |> ignore
+  }
 }
 
 ///|

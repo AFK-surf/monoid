@@ -161,13 +161,36 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
       Option::None => false
     }
   }
-  let leaves = fn(k : KeyPadKey) { if held(k) { 0 } else { k.drop } }
+  // Modifiers brought back onto the first face while held stay pinned there until the face turns,
+  // avoiding a single-frame key-row jump (and displaced-key pop-in) the moment the modifier is let go.
+  let pinned : collections::OrderedMap[String, signals::Signal[Bool]] = mbt_compat::ordered_map_new()
+  let pinned_of = fn(k : KeyPadKey) -> Bool {
+    match mbt_compat::ordered_map_get_mapkey(pinned, k.name) {
+      Some(s) => s.get()
+      Option::None => false
+    }
+  }
+  let leaves = fn(k : KeyPadKey) { if held(k) || pinned_of(k) { 0 } else { k.drop } }
   let on_face = fn(k : KeyPadKey) {
     let now = turned.get()
     now.is_empty() || now.contains(k.name)
   }
   let slots : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   parent.box(made_for=loc, fn(row) {
+    for k in keys {
+      if k.held is Some(_) && k.drop > 0 {
+        let pin = signals::signal(signals::untracked(fn() { turned.get().is_empty() && held(k) }))
+        pinned.set(k.name, pin)
+        row.reacts(fn() { (turned.get(), held(k)) }, at_start=false, fn(st) {
+          let (now, on) = st
+          if !now.is_empty() {
+            pin.set(false)
+          } else if on {
+            pin.set(true)
+          }
+        })
+      }
+    }
     style_node(row, look, in_row=true, loc="src/controls/key_pad_bar_node.mbt:202:5-202:39@ui")
     // (as wide as it is given, what has not the room there left out: View::drops)
     row.fits(.Is(true), loc="src/controls/key_pad_bar_node.mbt:204:5-204:23@ui").shrink(.Is(1.0), loc="src/controls/key_pad_bar_node.mbt:204:5-204:39@ui").min_width(.Is(Some(0.0)), loc="src/controls/key_pad_bar_node.mbt:204:5-204:64@ui") |> ignore

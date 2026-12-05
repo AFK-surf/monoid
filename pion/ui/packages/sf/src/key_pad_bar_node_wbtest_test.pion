@@ -98,4 +98,15 @@ test "a row short of room: its least used keys leave it for ⋯, which turns the
   tt.run_for(ui::move_most_ms)
   { let __mbt_aa_23 = shown("Shift"); if !(__mbt_aa_23) { panic("assertion failed at key_pad_bar_node_wbtest.mbt:96: expected true") } }
   { let __mbt_aa_24 = shown("Esc"); if !(__mbt_aa_24) { panic("assertion failed at key_pad_bar_node_wbtest.mbt:97: expected true") } }
+  // (released on the first face: stays pinned without jumping the row, visually released)
+  shift.set(false)
+  tt.run_for(ui::move_most_ms)
+  if !shown("Shift") { panic("expected Shift to stay pinned on first face after release") }
+  if tt.get(.Button, label="Shift").pressed == Some(true) { panic("expected Shift to show released") }
+  // (turning via ⋯ and back unpins it so the first face restores its default drop order)
+  tt.click(.Button, label=t("common.more"))
+  tt.run_for(ui::move_most_ms)
+  turned.set([])
+  tt.run_for(ui::move_most_ms)
+  if shown("Shift") { panic("expected Shift to unpin after turning away and back") }
 }
