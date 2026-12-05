@@ -453,6 +453,10 @@ fn persist_job_process(t : sql_db::Db, id : String, group : Int64, started : Int
   Ok(())
 }
 
+pub let JOB_PROCESS_TARGET_SQL : String = "SELECT pgid, COALESCE(ran_at, started_at) AS started_at FROM jobs WHERE id = ?1 AND (?2 IS NULL OR token = ?2) LIMIT 1"
+
+pub let DELETE_JOB_PROCESS_SQL : String = "DELETE FROM processes WHERE pgid = ?1 AND runtime = 'job' AND abs(started_at - ?2) < 5000"
+
 pub fn update_job_state(
   db : sql_db::Db,
   id : String,
@@ -470,10 +474,18 @@ pub fn update_job_state(
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     // Node uses this record to verify a process group before reattaching to it.
     if pgid.is_none() {
-      let _ = t.run(
-        "DELETE FROM processes WHERE runtime='job' AND pgid=(SELECT pgid FROM jobs WHERE id=?1 AND (?2 IS NULL OR token=?2) AND abs(processes.started_at-COALESCE(ran_at,jobs.started_at))<5000)",
-        [base_codec::json_str(id),opt_str_to_json(token)],
-      )?
+      match t.first(JOB_PROCESS_TARGET_SQL, [base_codec::json_str(id), opt_str_to_json(token)])? {
+        Some(r) => match (row_i64_opt(r, "pgid"), row_i64_opt(r, "started_at")) {
+          (Some(old_pgid), Some(job_started)) => {
+            let _ = t.run(
+              DELETE_JOB_PROCESS_SQL,
+              [sql_db::int64_to_json(old_pgid), sql_db::int64_to_json(job_started)],
+            )?
+          }
+          _ => ()
+        }
+        None => ()
+      }
     }
     let updated = t.run(
       "UPDATE jobs SET state = ?1, pgid = ?2, exit_code = ?3, ended_at = ?4, ran_at = COALESCE(?5, ran_at), restarts = COALESCE(?6, restarts), queued = COALESCE(?9, queued), started_at = COALESCE(?10, started_at) WHERE id = ?7 AND (?8 IS NULL OR token = ?8)",

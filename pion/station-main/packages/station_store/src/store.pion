@@ -989,11 +989,36 @@ fn complement_card_options(
   (card, options)
 }
 
+pub let LAST_READ_N_SQL : String =
+"WITH RECURSIVE few(viewer, count) AS (" +
+" SELECT (SELECT viewer FROM reads ORDER BY viewer LIMIT 1), 1" +
+" UNION ALL SELECT (SELECT viewer FROM reads WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1" +
+" FROM few v WHERE v.viewer IS NOT NULL AND v.count < 33" +
+"), more(viewer, count) AS (" +
+" SELECT (SELECT viewer FROM reads ORDER BY viewer LIMIT 1), 1" +
+" UNION ALL SELECT (SELECT viewer FROM reads WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1" +
+" FROM more v WHERE v.viewer IS NOT NULL AND v.count < 257" +
+"), all_viewers(viewer) AS (" +
+" SELECT (SELECT viewer FROM reads ORDER BY viewer LIMIT 1)" +
+" UNION ALL SELECT (SELECT viewer FROM reads WHERE viewer > v.viewer ORDER BY viewer LIMIT 1)" +
+" FROM all_viewers v WHERE v.viewer IS NOT NULL" +
+"), bounds(span) AS (" +
+" SELECT (SELECT MAX(rowid) FROM reads) - (SELECT MIN(rowid) FROM reads)" +
+") SELECT CASE WHEN (SELECT COUNT(*) FROM few WHERE viewer IS NOT NULL) <= 32" +
+" THEN (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM few v WHERE v.viewer IS NOT NULL)" +
+" WHEN (SELECT span FROM bounds) < 512 THEN (SELECT MAX(n) FROM reads WHERE thread = ?1)" +
+" WHEN (SELECT COUNT(*) FROM more WHERE viewer IS NOT NULL) <= 256" +
+" THEN (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM more v WHERE v.viewer IS NOT NULL)" +
+" WHEN (SELECT span FROM bounds) < 16384 THEN (SELECT MAX(n) FROM reads WHERE thread = ?1)" +
+" ELSE (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM all_viewers v WHERE v.viewer IS NOT NULL) END AS n"
+
+pub let MESSAGE_NUMBER_AT_SQL : String = "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1"
+
 fn last_known_in_tx(t : sql_db::Db, thread_id : Int64) -> Result[Int64, sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(thread_id)
-  let mut max_n = 0.to_int64()
+  let mut max_n : Option[Int64] = None
   let probes : Array[(String, String)] = [
-    ("reads", "SELECT MAX(n) AS n FROM reads WHERE thread = ?1"),
+    ("reads", LAST_READ_N_SQL),
     ("deliveries", "SELECT MAX(n) AS n FROM deliveries WHERE thread = ?1"),
   ]
   for i in 0..<probes.length() {
@@ -1006,17 +1031,18 @@ fn last_known_in_tx(t : sql_db::Db, thread_id : Int64) -> Result[Int64, sql_db::
       continue
     }
     match t.first(sql, [tid_j]) {
-      Ok(Some(r)) => {
-        let v = row_i64(r, "n", 0.to_int64())
-        if v > max_n {
-          max_n = v
+      Ok(Some(r)) => match row_i64_opt(r, "n") {
+        Some(v) => match max_n {
+          Some(cur) => if v > cur { max_n = Some(v) }
+          None => max_n = Some(v)
         }
+        None => ()
       }
       Ok(None) => ()
       Err(e) => return Err(e)
     }
   }
-  Ok(max_n)
+  Ok(max_n.unwrap_or(0.to_int64()))
 }
 
 fn bring_back_in_tx(
@@ -1139,7 +1165,7 @@ pub fn insert_message_in_tx(
   match explicit_ts {
     Some(ts_val) => {
       match t.first(
-        "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+        MESSAGE_NUMBER_AT_SQL,
         [tid_j, base_codec::json_str(ts_val)],
       ) {
         Ok(Some(r)) => return Ok((row_i64(r, "n", 0.to_int64()), false))
