@@ -1,6 +1,7 @@
 import "proc"
 
 extern "C" fn host_macos_pgrp_is_empty(pgid : Int) -> Int
+extern "C" fn host_macos_pgrp_list_is_empty(count : Int, err : Int) -> Int
 extern "C" fn host_tree_open(proc : Ptr, pid : Int) -> Int64
 extern "C" fn host_tree_kill(tree : Int64, pid : Int) -> Int
 extern "C" fn host_tree_close(tree : Int64) -> Unit
