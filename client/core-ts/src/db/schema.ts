@@ -839,8 +839,9 @@ export function ensureLetters(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// primary key read every leaf page of it (a chat's letters four rows a page): a busy station's burst of letters read a
 /// thousand pages of each chat it named to say whether the chat was behind (`event.letters` 2.7 s of a phone's
 /// `chat.open`, `put.letter` 41 ms of it, 2026-12-04). These indexes hold the numbers alone (a page holds some 150
-/// chats' worth), so those reads are of them only (`logs.ts` `logNumbers`, `logSpan`, `logCount`). Made where missing at
-/// every open, as `said`; made of the logs held once, in one statement each.
+/// chats' worth), so those reads are of them only (`logs.ts` `logNumbers`, `logSpan`, `logCount`). Built synchronously
+/// on open when a table is empty, and deferred to a one-time background step after first views (`Data.#ensureLogNumbers`)
+/// for non-empty upgrading tables while queries fall back to each table's primary key.
 export const LOG_NUMBERS: readonly (readonly [string, string])[] = [
   ["entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"],
   ["letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"],

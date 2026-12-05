@@ -2841,8 +2841,8 @@ export class Data {
     });
   }
 
-  /// Builds any `LOG_NUMBERS` covering indexes deferred on open (non-empty upgrading tables) one index per turn
-  /// after the first views have been answered (`mdTurn`), never blocking cold start.
+  /// Moves one-time `LOG_NUMBERS` covering index builds for non-empty upgrading tables off cold start to after the
+  /// first views (`mdTurn`), running one `CREATE INDEX` per turn outside active write transactions.
   #ensureLogNumbers(db: AccountDb): void {
     if (!db.hasPendingLogNumbers() || this.#indexingLogs.has(db)) return;
     this.#indexingLogs.add(db);

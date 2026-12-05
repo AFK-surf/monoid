@@ -71,24 +71,26 @@ pub fn ensure_log_numbers_on_open(db : sql::Sql, names : Map[String, Bool]) -> s
   sql::SqlResult::Ok(())
 }
 
-/// Creates at most one missing `log_numbers` index (background step after open); returns true while another may remain.
-pub fn ensure_log_number_step(db : sql::Sql) -> Bool {
+/// Creates at most one missing `log_numbers` index starting at `from` (background step after open); returns the next
+/// index position to check, or `None` once all entries have been checked or created (strictly bounded by `log_numbers().length()`).
+pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   let made = log_numbers()
-  for i in 0..<made.length() {
+  let mut i = if from < 0 { 0 } else { from }
+  while i < made.length() {
     let (name, stmt) = made[i]
     let exists = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
       sql::SqlResult::Ok(rows) => rows.length() > 0
-      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Err(_) => return None
     }
-    if exists {
-      continue
+    if !exists {
+      return match db.exec(stmt) {
+        sql::SqlResult::Ok(_) => if i + 1 < made.length() { Some(i + 1) } else { None }
+        sql::SqlResult::Err(_) => None
+      }
     }
-    match db.exec(stmt) {
-      sql::SqlResult::Ok(_) => return i + 1 < made.length()
-      sql::SqlResult::Err(_) => return false
-    }
+    i += 1
   }
-  false
+  None
 }
 
 /// A log's items `from..to` held (`logRange`), in order: `table` is `entry` or `letter`.
