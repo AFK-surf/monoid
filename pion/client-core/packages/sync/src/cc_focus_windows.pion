@@ -111,13 +111,23 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     _ => ()
   }
   match base_codec::json_get(params, "left") {
-    Some(l) => match (nc_chat_of(l), f.chat) {
-      (Some(left), Some(c)) => if present::attend_is(c, left.station, left.thread, left.session) {
-        f.chat = None
-        f.chat_ws = None
-        f.thread = None
+    Some(l) => match nc_chat_of(l) {
+      Some(left) => {
+        match f.chat {
+          Some(c) => if present::attend_is(c, left.station, left.thread, left.session) {
+            f.chat = None
+            f.chat_ws = None
+            f.thread = None
+          }
+          None => ()
+        }
+        // (a thread raised by the call's own `thread` alone, no chat said: left as that thread is)
+        match (f.thread, left.thread) {
+          (Some(th), Some(lt)) => if left.station == self.station && th.to_int64() == lt { f.thread = None }
+          _ => ()
+        }
       }
-      _ => ()
+      None => ()
     }
     None => ()
   }

@@ -249,3 +249,16 @@ test "focus windows: a chat or left not of attend-parse.ts's shape is refused be
   fw_focus(core, 3, "{\"window\":0,\"chat\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":8,\"end\":true,\"endSeq\":3,\"seen\":2,\"session\":\"k\"}}")
   ch_must(core.sync.focused_thread == Some(8), "a whole chat taken")
 }
+
+test "focus windows: a window that said only its own thread, no chat, lets it go as it leaves that thread" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  fw_focus(core, 1, "{\"window\":0,\"visible\":true,\"focused\":true,\"thread\":9}")
+  ch_must(core.sync.focused_thread == Some(9), "its own thread")
+  fw_focus(core, 2, "{\"window\":0,\"left\":{\"station\":\"other/st\",\"thread\":9}}")
+  ch_must(core.sync.focused_thread == Some(9), "another station's thread 9 left: kept")
+  fw_focus(core, 3, "{\"window\":0,\"left\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":8}}")
+  ch_must(core.sync.focused_thread == Some(9), "another thread left: kept")
+  fw_focus(core, 4, "{\"window\":0,\"left\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":9}}")
+  ch_must(core.sync.focused_thread.is_none(), "left: none")
+}
