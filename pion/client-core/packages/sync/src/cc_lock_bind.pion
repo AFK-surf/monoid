@@ -646,13 +646,88 @@ fn ClientCore::keep_to_person_after_refresh(
   self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, 0, false)
 }
 
-fn ClientCore::personal_head(self : ClientCore) -> String {
-  let p = self.personal_pinned()
-  if p.length() == 0 {
-    ""
-  } else {
-    lock_entry_hash(p[p.length() - 1], native_lock_crypto())
+/// Single-source-of-truth check for `keep_to_person_remove_k`, shared between sign-time `body_of`
+/// and pre-send `extra_may_send` so sign and send never drift.
+fn ClientCore::keep_remove_valid(
+  self : ClientCore,
+  sub : String,
+  root : String,
+  epoch : Int64,
+  gid : String,
+  st : lock::LockState,
+) -> Result[Unit, protocol::CoreError] {
+  if self.account_epoch != epoch {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
   }
+  if self.is_bound_busy(sub) {
+    return Err(protocol::CoreError::{ code: "keep_interrupted", message: "" })
+  }
+  if self.personal_root() != Some(root) || self.personal_standing() != "member" {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  let live_on = self.personal_live_base_ids(sub)
+  if live_on.get(gid).is_some() {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  let live_now = self.pair_now_secs()
+  match st.devices.get(gid) {
+    Some(d) => if d.sub != sub || d.kind != "app" || !lock_dev_live(d, live_now) {
+      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+    }
+    None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  Ok(())
+}
+
+/// Single-source-of-truth key selection for `keep_to_person_put_k`, shared between sign-time
+/// `body_of` and pre-send `extra_may_send` so cross-workspace or personal-lock key rotations
+/// before POST send are always detected and aborted.
+fn ClientCore::keep_put_choice(
+  self : ClientCore,
+  ws : String,
+  sub : String,
+  root : String,
+  epoch : Int64,
+  did : String,
+  st : lock::LockState,
+) -> Result[(String, String), protocol::CoreError] {
+  if self.account_epoch != epoch {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  if self.is_bound_busy(sub) {
+    return Err(protocol::CoreError::{ code: "keep_interrupted", message: "" })
+  }
+  if self.personal_root() != Some(root) || self.personal_standing() != "member" {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  let live_on = self.personal_live_base_ids(sub)
+  if live_on.get(did).is_none() {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  let live_now = self.pair_now_secs()
+  let live_sks = self.keep_person_sign_keys(ws, sub, root, st.devices, live_now)
+  let (live_lbl, live_sk, live_from_personal) = match live_sks.get(did) {
+    Some(v) => v
+    None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  match st.devices.get(did) {
+    Some(d) => if lock_dev_live(d, live_now) {
+      if live_from_personal && d.sign_key.is_some() {
+        return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+      }
+      if d.sign_key == Some(live_sk) {
+        return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+      }
+    }
+    None => ()
+  }
+  Ok((live_lbl, live_sk))
 }
 
 fn ClientCore::keep_to_person_remove_k(
@@ -680,34 +755,11 @@ fn ClientCore::keep_to_person_remove_k(
     return
   }
   let gid = gone[idx]
-  let sign_head : Array[String] = [""]
   self.lock_append_k(fence, "device.remove", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-    if self.account_epoch != epoch {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+    match self.keep_remove_valid(sub, root, epoch, gid, st) {
+      Ok(_) => Ok(form::Json::Obj([("id", form::Json::Str(gid))]))
+      Err(e) => Err(e)
     }
-    if self.is_bound_busy(sub) {
-      return Err(protocol::CoreError::{ code: "keep_interrupted", message: "" })
-    }
-    // Re-verify live at sign time: never remove a device that rejoined the personal lock meanwhile.
-    if self.personal_root() != Some(root) || self.personal_standing() != "member" {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    let live_on = self.personal_live_base_ids(sub)
-    if live_on.get(gid).is_some() {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    let live_now = self.pair_now_secs()
-    match st.devices.get(gid) {
-      Some(d) => if d.sub != sub || d.kind != "app" || !lock_dev_live(d, live_now) {
-        return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-      }
-      None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    sign_head[0] = self.personal_head()
-    Ok(form::Json::Obj([("id", form::Json::Str(gid))]))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let mut interrupted = false
     let next_did = match r {
@@ -730,7 +782,10 @@ fn ClientCore::keep_to_person_remove_k(
     }
     self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, idx + 1, next_did)
   }, extra_may_send=fn() -> Bool {
-    self.account_epoch == epoch && !self.is_bound_busy(sub) && self.personal_head() == sign_head[0]
+    match self.held_lock_state(ws) {
+      Some(cur_st) => match self.keep_remove_valid(sub, root, epoch, gid, cur_st) { Ok(_) => true; Err(_) => false }
+      None => false
+    }
   })
 }
 
@@ -760,44 +815,13 @@ fn ClientCore::keep_to_person_put_k(
     return
   }
   let (did, _, _, _) = to_put[idx]
-  let sign_head : Array[String] = [""]
+  let signed_choice : Array[Option[(String, String)]] = [None]
   self.lock_append_k(fence, "device", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-    if self.account_epoch != epoch {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+    let (live_lbl, live_sk) = match self.keep_put_choice(ws, sub, root, epoch, did, st) {
+      Ok(v) => v
+      Err(e) => return Err(e)
     }
-    if self.is_bound_busy(sub) {
-      return Err(protocol::CoreError::{ code: "keep_interrupted", message: "" })
-    }
-    if self.personal_root() != Some(root) || self.personal_standing() != "member" {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    let live_on = self.personal_live_base_ids(sub)
-    if live_on.get(did).is_none() {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    let live_now = self.pair_now_secs()
-    // Recompute candidate sign key from the latest verified state at sign time so an in-flight
-    // personal-lock key rotation never signs a stale pre-async `sk`.
-    let live_sks = self.keep_person_sign_keys(ws, sub, root, st.devices, live_now)
-    let (live_lbl, live_sk, live_from_personal) = match live_sks.get(did) {
-      Some(v) => v
-      None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    match st.devices.get(did) {
-      Some(d) => if lock_dev_live(d, live_now) {
-        if live_from_personal && d.sign_key.is_some() {
-          return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-        }
-        if d.sign_key == Some(live_sk) {
-          return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-        }
-      }
-      None => ()
-    }
-    sign_head[0] = self.personal_head()
+    signed_choice[0] = Some((live_lbl, live_sk))
     Ok(form::Json::Obj([
       ("id", form::Json::Str(did)),
       ("sub", form::Json::Str(sub)),
@@ -827,6 +851,13 @@ fn ClientCore::keep_to_person_put_k(
     }
     self.keep_to_person_put_k(fence, ws, sub, root, key, epoch, to_put, idx + 1, next_did)
   }, extra_may_send=fn() -> Bool {
-    self.account_epoch == epoch && !self.is_bound_busy(sub) && self.personal_head() == sign_head[0]
+    match (signed_choice[0], self.held_lock_state(ws)) {
+      (Some((want_lbl, want_sk)), Some(cur_st)) =>
+      match self.keep_put_choice(ws, sub, root, epoch, did, cur_st) {
+        Ok((cur_lbl, cur_sk)) => cur_lbl == want_lbl && cur_sk == want_sk
+        Err(_) => false
+      }
+      _ => false
+    }
   })
 }

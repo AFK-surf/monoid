@@ -589,7 +589,8 @@ fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-a", bound_sub="u-a", bound_session="s-a")
+  let cred_disk_delete_failed : Map[String, Bool] = Map::new()
+  let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-a", bound_sub="u-a", bound_session="s-a", shared_delete_failed=Some(cred_disk_delete_failed))
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
   let a = AccountInfo::{
     sub: "u-a",
@@ -630,7 +631,7 @@ fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "
   let sids : Map[String, String] = Map::new()
   sids.set(a.sub, a.session)
   set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([stored], sessions=Some(sids))))
-  let sess = new_runtime_session("/it", 1L, h.sh, db, core, [a], Map::new(), Some(cs), IT_ORIGIN, 1L, false)
+  let sess = new_runtime_session("/it", 1L, h.sh, db, core, [a], Map::new(), Some(cs), IT_ORIGIN, 1L, false, cred_disk_delete_failed=Some(cred_disk_delete_failed))
   wire_core_session_hooks(sess)
   wire_live_cloud_sync(sess, cs, "u-a", "s-a")
   sess

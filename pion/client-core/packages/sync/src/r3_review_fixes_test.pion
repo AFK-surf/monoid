@@ -693,3 +693,161 @@ test "r5 P1: extra_may_send aborts signed POST for stale key A when personal loc
   }
   r3_must(saw_b && !saw_a, "must abort stale POST A via extra_may_send and commit only rotated key B")
 }
+
+test "r6 P1: extra_may_send aborts signed POST for stale key A when only source workspace S rotates key A -> B (personal head and target T unchanged)" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "r6-p1", k, Some(k.a1_sign), st)
+  let ws_src = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+  core.membership.set_role(ws_src, "owner")
+  let _ = store::put_account_doc(
+    core.db,
+    "me",
+    "{\"sub\":\"u-alice\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"role\":\"owner\"},{\"id\":\"" + ws_src + "\",\"role\":\"owner\"}]}",
+  )
+  let _ = store::upsert_workspace(
+    core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"Target\",\"role\":\"owner\",\"stations\":[]}",
+  )
+  let _ = store::upsert_workspace(
+    core.db,
+    ws_src,
+    "{\"id\":\"" + ws_src + "\",\"name\":\"Source\",\"role\":\"owner\",\"stations\":[]}",
+  )
+
+  let a1_id = lw_pub_hex(k.a1_base)
+  let a1_key = ed25519_key_id(k.a1_sign)
+  let ph = PlHost::new(k.a1_sign)
+  ph.id = Some(a1_key)
+  core.set_personal_host(ph.host())
+  let dev2_id = lw_pub_hex(lw_seed(98))
+  let dev2_pkey = ed25519_key_id(lw_seed(99))
+  let key_a = ed25519_key_id(k.a2_sign)
+  let key_b = ed25519_key_id(k.b_sign)
+
+  // Personal lock has dev2 with NO sign_key (so sign_key comes solely from bound source workspace `ws_src`).
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(a1_id)),
+      ("key", lw_s(a1_key)),
+      ("label", lw_s("A1")),
+      ("sign_key", lw_s(a1_key)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let p1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("key", lw_s(dev2_pkey)),
+    ("label", lw_s("Dev2")),
+  ]))
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1]), "u-alice"), "pin personal log (no sign_key for dev2)")
+
+  // Target workspace T (`LW_WS`): bound to `root`, dev2 not yet present.
+  let g_t = lw_genesis(k, LW_WS)
+  let bind_t = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g_t)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(root)),
+  ]))
+  match core.apply_lock_chain([g_t, bind_t], lw_hash(g_t)) {
+    Ok(_) => ()
+    Err(e) => panic("apply target chain: " + e)
+  }
+
+  // Source workspace S (`ws_src`): bound to `root`, has dev2 with `own: true` and `sign_key = key_a`.
+  let g_s = lw_genesis(k, ws_src)
+  let bind_s = lw_entry(k.a1_sign, ws_src, 1, Some(lw_hash(g_s)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(root)),
+  ]))
+  let s_add_a = lw_entry(k.a1_sign, ws_src, 2, Some(lw_hash(bind_s)), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_a)),
+  ]))
+  let s_own_a = lw_entry(k.a2_sign, ws_src, 3, Some(lw_hash(s_add_a)), 3.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_a)),
+  ]))
+  match core.apply_lock_chain_for_workspace(ws_src, [g_s, bind_s, s_add_a, s_own_a], lw_hash(g_s), emit_rejected=false) {
+    Ok(_) => ()
+    Err(e) => panic("apply source chain A: " + e)
+  }
+
+  let cloud_posts : Array[String] = []
+  let deferred_post : Array[Option[(String, () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)]] = [None]
+  let deferred_once : Array[Bool] = [false]
+  core.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "POST" {
+      let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
+      if !deferred_once[0] {
+        deferred_once[0] = true
+        deferred_post[0] = Some((b, may, k_cb))
+        return
+      }
+      if !may() {
+        k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted by may_send" }))
+        return
+      }
+      cloud_posts.push(b)
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+    } else {
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg, p1]))]) }))
+    }
+  })
+
+  // 1. Trigger `keep_to_person(LW_WS)`: signs key_a (sourced from `ws_src`) and defers POST.
+  core.keep_to_person(LW_WS)
+  let _ = rt.run_ready()
+  r3_must(deferred_post[0].is_some(), "first signed POST (key A from source ws S) must be deferred")
+  r3_must(cloud_posts.length() == 0, "no POST sent yet while deferred")
+
+  // 2. While POST is waiting, ONLY source workspace S rotates dev2's key A -> B (personal head & target T unchanged!).
+  let s_rot_b = lw_entry(k.a2_sign, ws_src, 4, Some(lw_hash(s_own_a)), 4.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_b)),
+  ]))
+  let s_own_b = lw_entry(k.b_sign, ws_src, 5, Some(lw_hash(s_rot_b)), 5.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_b)),
+  ]))
+  match core.apply_lock_chain_for_workspace(ws_src, [g_s, bind_s, s_add_a, s_own_a, s_rot_b, s_own_b], lw_hash(g_s), emit_rejected=false) {
+    Ok(_) => ()
+    Err(e) => panic("apply source chain B: " + e)
+  }
+
+  // 3. Deferred executor checks `may()` -> MUST be false even though personal head & target T did not change!
+  match deferred_post[0] {
+    Some((b, may, k_cb)) => {
+      r3_must(b.contains(key_a), "deferred entry was signed with stale key A")
+      r3_must(!may(), "extra_may_send must return false after source workspace S rotated A -> B")
+      k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted by may_send" }))
+    }
+    None => panic("expected deferred POST")
+  }
+  let _ = rt.run_ready()
+
+  // 4. Stale key A POST count MUST be 0; recomputed retry commits ONLY rotated key B!
+  let mut count_a = 0
+  let mut count_b = 0
+  for i in 0..<cloud_posts.length() {
+    if cloud_posts[i].contains(dev2_id) {
+      if cloud_posts[i].contains(key_a) { count_a += 1 }
+      if cloud_posts[i].contains(key_b) { count_b += 1 }
+    }
+  }
+  r3_must(count_a == 0 && count_b == 1, "expected 0 POSTs with stale key A and 1 POST with rotated key B, got A=" + count_a.to_string() + " B=" + count_b.to_string())
+}

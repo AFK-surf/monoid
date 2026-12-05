@@ -514,7 +514,7 @@ fn CloudSync::save_persisted_cred(self : CloudSync, ws_id : String, device : Str
   match store::put_account_doc(self.db, cred_doc_name(ws_id), raw) {
     sql::SqlResult::Ok(_) => {
       self.cred_disk_invalidated.remove(ws_id)
-      self.cred_disk_delete_failed.remove(ws_id)
+      self.cred_disk_delete_failed.remove(self.cred_delete_fail_key(ws_id))
     }
     sql::SqlResult::Err(_) => ()
   }
