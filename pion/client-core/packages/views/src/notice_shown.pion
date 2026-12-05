@@ -14,19 +14,21 @@ import "store"
 /// its cloud (`origin`: a coded notice's words said as that product says them).
 pub struct NoticeContext {
   overview : base_codec::Json
+  profile_name : (String) -> Option[String]
   manages : Bool
   brand : String
   origin : String
 }
 
-pub fn NoticeContext::new(overview : base_codec::Json, manages : Bool, brand : String, origin : String = "") -> NoticeContext {
-  NoticeContext::{ overview: overview, manages: manages, brand: brand, origin: origin }
+pub fn NoticeContext::new(overview : base_codec::Json, manages : Bool, brand : String, origin : String = "", profile_name : Option[(String) -> Option[String]] = None) -> NoticeContext {
+  let name = match profile_name { Some(read) => read; None => fn(id : String) -> Option[String] { notice_profile_name(overview, id) } }
+  NoticeContext::{ overview, manages, brand, origin, profile_name: name }
 }
 
 /// None read of the station: still.fail's name, nothing offered.
 pub fn NoticeContext::none(brand : String = "") -> NoticeContext {
   let b = if brand != "" { brand } else { i18n::product_of("").name }
-  NoticeContext::{ overview: base_codec::json_null(), manages: false, brand: b, origin: "" }
+  NoticeContext::new(base_codec::json_null(), false, b)
 }
 
 /// The reasons a failed turn's notice offers 重试 for (station actor.ts `AGAIN`).
@@ -286,7 +288,7 @@ pub fn put_notice_fields(
   push_opt_str(mf, "profile", profile)
   push_opt_str(mf, "runtime", runtime)
   let name = match profile {
-    Some(p) => if p != "" { notice_profile_name(ctx.overview, p) } else { None }
+    Some(p) => if p != "" { (ctx.profile_name)(p) } else { None }
     None => None
   }
   let mut notice = notice_shown(text, code, profile.is_some(), name, lang, ctx.origin)

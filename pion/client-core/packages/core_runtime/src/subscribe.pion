@@ -233,7 +233,6 @@ fn runtime_subscribe(
       emit_wire(out_j, payload=out_b)
       if val_opt.is_some() { pool_chats_sent(sess, topic) }
       let _ = drain_and_emit(sess)
-      flush_session_md_stores(sess)
       return true
     }
     None => ()

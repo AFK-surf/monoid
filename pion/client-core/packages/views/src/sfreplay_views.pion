@@ -597,7 +597,7 @@ pub fn resolve_station_now(db : sql::Sql, address : String) -> String {
   if sid.length() == 0 {
     return address
   }
-  match store::list_stations(db, kind="overview") {
+  match store::station_page_documents(db, address.slice(0, slash), "formerly") {
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
         let r = rows[i]

@@ -85,12 +85,14 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
     Some(sess) => {
       let mut next_due = drain_and_emit(sess)
       flush_credential_receipts(sess)
-      if !sess.stopped { sess.core.rows_memo.flush_listed(sess.core.db) }
+      // Keep Markdown and list rows once queued foreground requests have yielded.
+      if !sess.stopped { flush_session_md_stores(sess) }
       // Pre-parse at most one cooperative batch (8 items) of queued Markdown AFTER all pending
       // `FrameOutbox` updates and topic refreshes have been emitted; return relative `0L`
       // (matching TS `laterSleep(0)`) while backlog remains — `core_pion.c` alternates
       // `last_ran_wake` with `g_head` so any queued UI message runs before the next batch,
       // `pion_core_runtime_send` never blocks on background Markdown, and `stop()` leaves 0 timers.
+      let cache_ready = !sess.stopped && sess.core.cache_usage_turn()
       let history_ready = !sess.stopped && runtime_former_history_turn(sess)
       if !sess.stopped && sess.core.md_ahead_has_work() {
         let more = sess.core.md_ahead_step()
@@ -105,7 +107,7 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
           None => ()
         }
       }
-      if history_ready { return 0L }
+      if history_ready || cache_ready { return 0L }
       match next_due {
         None => (-1).to_int64()
         Some(due_ms) => {
@@ -206,6 +208,10 @@ pub extern "C" fn pion_core_runtime_send(
       }
     }
     protocol::CoreRequest::Call(id, call_name, params, _) => {
+      if handle_comma_call(sess, id, call_name, params) {
+        let _ = drain_and_emit(sess)
+        return
+      }
       if call_name == "auth.begin" || call_name == "auth.cancel" {
         // Unify `login_gen` lifecycle: every new `auth.begin` or `auth.cancel` immediately
         // invalidates any in-flight `auth.complete` (token exchange, DB staging, or accounts write)!

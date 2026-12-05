@@ -3,6 +3,9 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.host.memory" => Some(LangEntries::{ zh: CatalogEntry::Plain("内存"), zh_tw: CatalogEntry::Plain("記憶體"), en: CatalogEntry::Plain("Memory"), ja: CatalogEntry::Plain("メモリ"), ko: CatalogEntry::Plain("메모리") })
+    "core-views.present.host.memory_left" => Some(LangEntries::{ zh: CatalogEntry::Plain("可用内存"), zh_tw: CatalogEntry::Plain("可用記憶體"), en: CatalogEntry::Plain("Memory left"), ja: CatalogEntry::Plain("空きメモリ"), ko: CatalogEntry::Plain("사용 가능 메모리") })
+    "core-views.present.host.memory_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("内存"), zh_tw: CatalogEntry::Plain("記憶體"), en: CatalogEntry::Plain("Mem"), ja: CatalogEntry::Plain("メモリ"), ko: CatalogEntry::Plain("메모리") })
     "core-views.present.host.memory_total" => Some(LangEntries::{ zh: CatalogEntry::Plain("总内存 {size}"), zh_tw: CatalogEntry::Plain("總記憶體 {size}"), en: CatalogEntry::Plain("of {size}"), ja: CatalogEntry::Plain("総メモリ {size}"), ko: CatalogEntry::Plain("총 메모리 {size}") })
     "core-views.present.host.remaining" => Some(LangEntries::{ zh: CatalogEntry::Plain("剩 {size} G"), zh_tw: CatalogEntry::Plain("剩 {size} G"), en: CatalogEntry::Plain("{size} G left"), ja: CatalogEntry::Plain("空き {size} G"), ko: CatalogEntry::Plain("{size} G 남음") })
     "core-views.present.host.total_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("总 {size}"), zh_tw: CatalogEntry::Plain("總 {size}"), en: CatalogEntry::Plain("of {size}"), ja: CatalogEntry::Plain("合計 {size}"), ko: CatalogEntry::Plain("총 {size}") })
@@ -1400,9 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.slack.newChatSubmit" => Some(LangEntries::{ zh: CatalogEntry::Plain("开始"), zh_tw: CatalogEntry::Plain("開始"), en: CatalogEntry::Plain("Start"), ja: CatalogEntry::Plain("開始"), ko: CatalogEntry::Plain("시작") })
     "station.slack.newChatTitle" => Some(LangEntries::{ zh: CatalogEntry::Plain("新对话"), zh_tw: CatalogEntry::Plain("新對話"), en: CatalogEntry::Plain("New chat"), ja: CatalogEntry::Plain("新しいチャット"), ko: CatalogEntry::Plain("새 대화") })
     "station.slack.newChatWords" => Some(LangEntries::{ zh: CatalogEntry::Plain("要说的话"), zh_tw: CatalogEntry::Plain("要說的話"), en: CatalogEntry::Plain("Message"), ja: CatalogEntry::Plain("メッセージ"), ko: CatalogEntry::Plain("메시지") })
-    "station.slack.newChatWordsHint" => Some(LangEntries::{ zh: CatalogEntry::Plain("会作为新 thread 的第一条消息发到这个频道"), zh_tw: CatalogEntry::Plain("會作為新 thread 的第一則訊息傳送到這個頻道"), en: CatalogEntry::Plain("Posted in this channel as the first message of a new thread"), ja: CatalogEntry::Plain("新しいスレッドの最初のメッセージとしてこのチャンネルに投稿されます"), ko: CatalogEntry::Plain("이 채널에 새 스레드의 첫 번째 메시지로 게시됩니다") })
-    "station.slack.replyHint" => Some(LangEntries::{ zh: CatalogEntry::Plain("在这个线程里回复作答"), zh_tw: CatalogEntry::Plain("在這個討論串中回覆作答"), en: CatalogEntry::Plain("Reply in this thread to answer"), ja: CatalogEntry::Plain("このスレッドに返信して回答"), ko: CatalogEntry::Plain("이 스레드에 답장하여 답변하세요") })
-    "station.slack.sessionFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法创建会话：{error}"), zh_tw: CatalogEntry::Plain("無法建立工作階段：{error}"), en: CatalogEntry::Plain("Couldn't create session: {error}"), ja: CatalogEntry::Plain("セッションを作成できませんでした: {error}"), ko: CatalogEntry::Plain("세션을 생성할 수 없습니다: {error}") })
     _ => catalog_entries_3(key)
   }
 }

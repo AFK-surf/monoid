@@ -139,7 +139,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     Some(s) => if s.online { s } else { return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None)) }
     None => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
   }
-  let overview = match self.choose_overview(st) {
+  let overview = match self.overview_part(st, "connects") {
     Some(o) => o
     None =>
     match self.station_events(st) {

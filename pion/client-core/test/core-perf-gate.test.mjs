@@ -60,7 +60,7 @@ const KNOWN_PLAN_GAPS = {
   "slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073": "SCAN transcript USING COVERING INDEX transcript_n",
   "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
   "transcript.pion:SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.stat #7c62c1": "USE TEMP B-TREE FOR ORDER BY",
-  "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN transcript USING COVERING INDEX transcript_n; SCAN x; SCAN x; SCAN x; USE TEMP B-TREE FOR ORDER BY",
+  "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY",
   "transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb": "SCAN log_use USING COVERING INDEX log_use_evicted"
 };
 /// (every one but `chat_tag.pion`'s fill of `chat_agent`, which runs once as the columns come, sorts as the TypeScript
@@ -163,12 +163,16 @@ const keyOf = (file, sql) => `${file}:${spaced(sql).slice(0, 72)} #${createHash(
 /// subquery's own rows are not tables) and sorts in a temporary B-tree.
 const fullScan = /^SCAN (\w+)(?: AS (\w+))?(?: USING (?:COVERING )?INDEX .+)?$/i;
 function badOf(planRows) {
+  const intermediate = new Set(planRows.flatMap(r => {
+    const match = /^(?:CO-ROUTINE|MATERIALIZE) (\w+)$/.exec(r.detail);
+    return match ? [match[1]] : [];
+  }));
   const bad = [];
   for (const r of planRows) {
     const d = String(r.detail);
     const scan = fullScan.exec(d);
     // (`sqlite_master`: the schema's own few rows, read as a table is made)
-    if (scan && !/^(json_each|json_tree|pragma_\w+|sqlite_master)$/i.test(scan[1])) bad.push(d);
+    if (scan && !intermediate.has(scan[1]) && !/^(json_each|json_tree|pragma_\w+|sqlite_master)$/i.test(scan[1])) bad.push(d);
     if (/USE TEMP B-TREE/.test(d)) bad.push(d);
   }
   return bad;
@@ -177,6 +181,8 @@ test("indexed full scans remain visible in SQLite plans", () => {
   const plans = ["SCAN said USING INDEX said_at", "SCAN c USING COVERING INDEX chat_listed"];
   assert.deepEqual(badOf([...plans, "SEARCH said USING INDEX said_at (at>?)"].map(detail => ({ detail }))), plans);
   assert.ok(readsChat("SELECT id FROM chat AS c", plans));
+  const cte = ["CO-ROUTINE opened_path", "SCAN opened_path", "SCAN moved", "SCAN opened_path"];
+  assert.deepEqual(badOf(cte.map(detail => ({ detail }))), ["SCAN moved"]);
 });
 
 /// The names `chat` goes by in `sql`: itself and each alias it is given (`FROM chat AS c`, `JOIN chat c`; `chat_tag`

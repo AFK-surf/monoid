@@ -78,15 +78,20 @@ void sf_shell_call(const void *s, uint64_t id, const char *op, const uint8_t *j,
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc < 4) return 2;
     storage_dir = argv[1];
     pion_pkg_0L13_core_uruntime_init_consts();
     pion_rt_test_accounts_set(argv[2], (int64_t)strlen(argv[2]));
     if (!pion_core_runtime_start(argv[1], (int64_t)strlen(argv[1]), "", 0, 0)) return 3;
     puts("{\"started\":true}");
     fflush(stdout);
-    pion_core_runtime_send(argv[3], (int64_t)strlen(argv[3]), NULL, 0);
-    pion_core_runtime_on_wake();
+    for (int i = 3; i < argc; ++i) {
+        printf("{\"requestIndex\":%d}\n", i - 3);
+        fflush(stdout);
+        if (strcmp(argv[i], "--wake") == 0) (void)pion_core_runtime_on_wake();
+        else pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
+    }
+    for (int i = 0; i < 100 && pion_core_runtime_on_wake() == 0; ++i) {}
     fputs(pion_rt_test_emitted_data(), stdout);
     return 0;
 }
