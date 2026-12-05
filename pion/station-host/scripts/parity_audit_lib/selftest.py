@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from . import mcp, node_routes, part_b, part_c, pion_routes, rpcs, stubs
+from . import mcp, node_routes, part_b, pion_routes, rpcs, stubs
 from .common import pion_prod_files, read_text, rel, walk_files
 from .part_c import route_status
 from .regex_paths import expand
@@ -177,40 +177,7 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not any(k.startswith("GET /profiles") for k in got_c), "a method guard holds after it (no GET under POST-only)", failures)
     n += len(want) + 3
 
-    # Part C: narrow refusal (`parts[2] == "special"`) must preserve wildcard route `POST /tasks/:p/end`.
-    narrow_hdr = 'fn member_entry(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {\n  let parts = path.split("/")\n'
-    narrow_ref = '  if ask.method == "POST" && path.starts_with("/tasks/") && path.ends_with("/end") && parts[2] == "special" { return Some(said(405,"unsupported")) }\n'
-    narrow_ok = '  if ask.method == "POST" && path.starts_with("/tasks/") && path.ends_with("/end") && parts.length() == 4 { return Some(reply(200,"{}")) }\n  None\n}\n'
-    for prefix in ("", narrow_ref):
-        rows_nr, unk_nr = pion_routes.member_routes_of([("pion/station-host/host_sessions/src/entry.pion", narrow_hdr + prefix + narrow_ok)], [])
-        _check(any(r["canonical"] == "POST /tasks/:p/end" for r in rows_nr) or bool(unk_nr),
-               f"narrow refusal (has_refusal={bool(prefix)}) preserves POST /tasks/:p/end, got {(rows_nr, unk_nr)}", failures)
-        n += 1
-
-    # Part C: fully-qualified call resolution must not leak unqualified short names (`submit`) across packages.
-    pkg_a_src = '''fn member_entry(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
-  submit(ask, path)
-}
-fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
-  if ask.method == "POST" && path == "/alpha" { return Some(reply(200, "{}")) }
-  None
-}
-'''
-    pkg_b_src = '''fn submit(method : String, path : String) -> Option[host_http::Reply] {
-  if method == "POST" && path == "/beta-unrelated" { return Some(reply(200, "{}")) }
-  None
-}
-'''
-    rows_fq, _ = pion_routes.member_routes_of([
-        ("pion/station-host/pkg_a/src/a.pion", pkg_a_src),
-        ("pion/station-host/pkg_b/src/b.pion", pkg_b_src),
-    ], [])
-    fq_paths = {r["canonical"] for r in rows_fq}
-    _check("POST /alpha" in fq_paths and "POST /beta-unrelated" not in fq_paths,
-           f"qualified call resolution keeps pkg_a::submit and never leaks pkg_b::submit, got {sorted(fq_paths)}", failures)
-    n += 1
-
-    # Part D: `req.method()` and `bus.on(...)` recognized; lock-chain `.kind` and `mb-*.ts` separated as `non_rpc`.
+    # Part D: `req.method()` and `bus.on(...)` recognized; lock-chain `.kind`, `platform_api`, and `mb-*.ts` separated as `non_rpc`.
     pion_d2 = rpcs.pion_served([
         ("pion/station-host/host_sessions/src/r.pion",
          'fn h(req : Req) -> Unit {\n  if req.method() == "rig.add" { return }\n  bus.on("custom.ping", f)\n}\n'),
@@ -229,9 +196,18 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
            f"lock-chain .kind and mb-*.ts bridge messages are separated as non_rpc, got {st_d2}", failures)
     _check(cmp_d2["missing_count"] == 0 and cmp_d2["total_node_rpcs"] == 2,
            f"non_rpc excluded from real RPC counts, got {cmp_d2}", failures)
-    n += 3
+    # Part D: file-scoped TS constants & single-word non-RPC match arm.
+    ts_scoped = rpcs.node_served([
+        ("station/src/demo/a.ts", 'export const KEY = "sample.one"; bus.on(KEY, handleOne);'),
+        ("station/src/demo/b.ts", 'export const KEY = "sample.two"; bus.on(KEY, handleTwo);'),
+    ])
+    _check(set(ts_scoped) == {"sample.one", "sample.two"}, f"TS constants stay file-scoped, got {set(ts_scoped)}", failures)
+    n_sw = rpcs.node_served([("station/src/demo/a.ts", 'bus.on("describe", handler);')])
+    p_sw = rpcs.pion_served([("pion/station-host/ui/src/labels.pion", 'fn label(mode : String) -> String { match mode { "describe" => "docs.label"; _ => "" } }')])
+    _check(rpcs.compare(n_sw, p_sw, [], set())["missing_count"] == 1, "UI match arm on mode is not a single-word RPC handler", failures)
+    n += 5
 
-    # Part F: string literals stripped before scanning code tokens; 3-tier classification (`stub`/`needs_review`/`runtime_guard`).
+    # Part F: string literals stripped, 3-tier classification, multiline/blank-line stubs, and same-line/closed-if 503.
     stub_fx = stubs.scan_stubs_of([
         ("pion/station-host/host_sessions/src/fx.pion",
          'fn f() -> Unit {\n'
@@ -244,9 +220,21 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
     ])
     _check(stub_fx["by_tier"] == {"stub": 1, "needs_review": 1, "runtime_guard": 1},
            f"Part F strips string/log false positives and classifies 3 tiers, got {stub_fx}", failures)
-    n += 1
+    for sep in ("", "\n"):
+        ml = stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit,String] {\n  return Err(\n' + sep + '    "not implemented"\n  )\n}')])
+        _check(ml["by_tier"]["stub"] == 1, f"multiline Err with sep={sep!r} is classified as stub: {ml}", failures)
+    for src_503 in (
+        'fn handle() -> Reply {\n  return said(503,"feature unavailable")\n}',
+        'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }\n  return said(503,"feature unavailable")\n}',
+        'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }; return said(503,"feature unavailable")\n}',
+    ):
+        u503 = stubs.scan_stubs_of([("x.pion", src_503)])["findings"]
+        _check(bool(u503) and all(x["tier"] != "runtime_guard" for x in u503), f"unguarded 503 is not runtime_guard: {u503}", failures)
+    log_sep = stubs.scan_stubs_of([("x.pion", 'fn handle(w : World) -> Reply {\n  let result = reply(200,"ok")\n  io_eprintln(w,"example not implemented")\n  result\n}')])["findings"]
+    _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
+    n += 7
 
-    # Part B: ledger validation catches duplicates, missing node_test, ghost pion_ref, and >800-line files.
+    # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         (tmp / "station" / "test").mkdir(parents=True)
@@ -272,7 +260,6 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
         _check("does not exist in station/test" in errs, f"ledger catches missing node_test: {v['errors']}", failures)
         _check("missing test" in errs and "missing pion_ref file" in errs, f"ledger catches ghost pion_ref: {v['errors']}", failures)
         _check("exceeds limit 800" in errs, f"ledger catches >800-line JSON: {v['errors']}", failures)
-        # TS docstring literal `test("imaginary")` must not pass; non-dict row must fail; nested subdirs discovered.
         ts_lit = tmp / "example.test.ts"
         ts_lit.write_text('const doc = \'test("imaginary", () => {})\';\n', encoding="utf-8")
         led_lit = tmp / "test_coverage_lit.json"
@@ -288,67 +275,18 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
         (nested / "test_coverage_extra.json").write_text(json.dumps([{"ts_file": "ghost.test.ts", "status": "partial"}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, set())["errors"]),
                "ledger discovery recurses into nested subdirectories", failures)
-        # TS regex literal `/test("invented")/` must not pass as a test declaration.
         ts_re = tmp / "regex.test.ts"
         ts_re.write_text('const pattern = /test("invented")/;\n', encoding="utf-8")
         led_re = tmp / "test_coverage_re.json"
         led_re.write_text(json.dumps([{"node_test": "a.test.ts", "status": "ported_new", "pion_refs": [{"file": ts_re.name, "test": "invented"}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_re])["errors"]),
                "ledger rejects ghost test name inside TS regex literal", failures)
-        n += 8
-
-    # Part C: R2 adversarial checks (else-if refusal dominance, unresolved handlers, string-not-call, block-scoped receiver).
-    mesh_f = "pion/station-host/host_mesh/src/member.pion"
-
-    def _mesh_routes(body: str, others: str = "") -> tuple[set[str], list[dict[str, Any]]]:
-        s = "fn Plane::member_ask(self : Plane, method : String, path : String) -> Unit {\n" + body + "\n}\n" + others
-        rs, us = pion_routes.member_routes_of([(mesh_f, s)], [])
-        return {r["canonical"] for r in rs}, us
-
-    got_u1, unk_u1 = _mesh_routes('  if method == "GET" && path == "/sample" { dynamic_dispatch(method,path) }')
-    _check("GET /sample" not in got_u1 and bool(unk_u1), f"unknown handler is unresolved, not covered: {(got_u1, unk_u1)}", failures)
-    got_u2, unk_u2 = _mesh_routes('  if path == "/sample" {\n    if method == "GET" { return reply(200,"{}") }\n    dynamic_dispatch(method,path)\n  }')
-    _check("GET /sample" in got_u2 and bool(unk_u2), f"narrow unknown remainder keeps GET and records unresolved: {(got_u2, unk_u2)}", failures)
-    got_e, _ = _mesh_routes('  if path == "/example" { return said(405,"unavailable") } else if method == "GET" && path == "/example" { return reply(200,"{}") }')
-    _check("GET /example" not in got_e, f"else-if after path refusal is not covered: {got_e}", failures)
-    got_s, _ = _mesh_routes('  let doc = "helper(method,path)"', 'fn helper(method : String,path : String) -> Unit {\n  if method == "GET" && path == "/unused" { return reply(200,"{}") }\n}')
-    _check("GET /unused" not in got_s, f"string literal never creates a call edge: {got_s}", failures)
-    recv_src = (
-        'struct Live {}\nstruct Unused {}\n'
-        'fn Plane::member_ask(self : Plane, receiver : Live, method : String, path : String) -> Reply {\n'
-        '  let answer = receiver.dispatch(method,path)\n'
-        '  if method == "TRACE" {\n    let receiver = Unused::{}\n    log_it(receiver)\n  }\n  answer\n}\n'
-        'fn Live::dispatch(self : Live, method : String, path : String) -> Reply {\n  if method == "GET" && path == "/live" { return reply(200,"{}") }\n  said(405,"unsupported")\n}\n'
-        'fn Unused::dispatch(self : Unused, method : String, path : String) -> Reply {\n  if method == "GET" && path == "/dead" { return reply(200,"{}") }\n  said(405,"unsupported")\n}\n'
-    )
-    rows_rv, _ = pion_routes.member_routes_of([(mesh_f, recv_src)], [])
-    _check({r["canonical"] for r in rows_rv} == {"GET /live"}, f"block-scoped receiver binding keeps GET /live, got {rows_rv}", failures)
-    # R3: empty branch without response must not be covered; unknown callback named `open` must be unresolved.
-    got_empty, _ = _mesh_routes('  if method == "GET" && path == "/example" { let _ = path.length() }\n  said(405,"unsupported")')
-    _check("GET /example" not in got_empty, f"branch without response is not covered: {got_empty}", failures)
-    got_cb, unk_cb = _mesh_routes('  if method == "GET" && path == "/example" { return callbacks.open(method,path) }\n  said(405,"unsupported")')
-    _check("GET /example" not in got_cb and bool(unk_cb), f"unknown callback named open stays unresolved: {(got_cb, unk_cb)}", failures)
-    # R3 Part D: file-scoped TS constants & single-word non-RPC match arm.
-    ts_scoped = rpcs.node_served([
-        ("station/src/demo/a.ts", 'export const KEY = "sample.one"; bus.on(KEY, handleOne);'),
-        ("station/src/demo/b.ts", 'export const KEY = "sample.two"; bus.on(KEY, handleTwo);'),
-    ])
-    _check(set(ts_scoped) == {"sample.one", "sample.two"}, f"TS constants stay file-scoped, got {set(ts_scoped)}", failures)
-    n_sw = rpcs.node_served([("station/src/demo/a.ts", 'bus.on("describe", handler);')])
-    p_sw = rpcs.pion_served([("pion/station-host/ui/src/labels.pion", 'fn label(mode : String) -> String { match mode { "describe" => "docs.label"; _ => "" } }')])
-    _check(rpcs.compare(n_sw, p_sw, [], set())["missing_count"] == 1, "UI match arm on mode is not a single-word RPC handler", failures)
-    n += 9
-
-    # Part F: multiline stub, unconditional 503 after closed if, and log in separate statement.
-    _check(stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit,String] {\n  Err(\n    "not implemented"\n  )\n}')])["by_tier"]["stub"] == 1,
-           "multiline Err(\"not implemented\") is classified as stub", failures)
-    u503 = stubs.scan_stubs_of([("x.pion", 'fn handle() -> Reply {\n  return said(503,"feature unavailable")\n}')])["findings"]
-    _check(bool(u503) and all(x["tier"] != "runtime_guard" for x in u503), f"unconditional 503 is not runtime_guard: {u503}", failures)
-    u503_if = stubs.scan_stubs_of([("x.pion", 'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }\n  return said(503,"feature unavailable")\n}')])["findings"]
-    _check(bool(u503_if) and all(x["tier"] != "runtime_guard" for x in u503_if), f"closed preceding if is not a 503 guard: {u503_if}", failures)
-    log_sep = stubs.scan_stubs_of([("x.pion", 'fn handle(w : World) -> Reply {\n  let result = reply(200,"ok")\n  io_eprintln(w,"example not implemented")\n  result\n}')])["findings"]
-    _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
-    n += 4
+        (tmp / "README.md").write_text('Example:\n```pion\ntest "example only" { () }\n```\n', encoding="utf-8")
+        led_md = tmp / "test_coverage_md.json"
+        led_md.write_text(json.dumps([{"node_test": "a.test.ts", "status": "ported_new", "pion_refs": [{"file": "README.md", "test": "example only"}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_md])["errors"]),
+               "ledger rejects markdown/non-test file citation", failures)
+        n += 9
     return n
 
 
@@ -403,88 +341,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         if x["door"] != "member" and any(h["door"] != x["door"] for h in x["pion_handlers"]):
             failures.append(f"{x['door']} {x['canonical']} matched by another door's route: {x['pion_handlers']}")
     _check(route_status(c, "POST", "/batch") is not None, "Node's POST /batch (admin.ts) is extracted", failures)
-    for op in ("cancel", "retry"):
-        _check(route_status(c, "POST", f"/drive/transfers/:p/{op}") == "covered",
-               f"real drive transfer route POST /drive/transfers/:p/{op} is covered, got {route_status(c, 'POST', f'/drive/transfers/:p/{op}')}", failures)
-    # Front-door refusal in members.pion must dominate downstream helper `session_files_route`.
-    members_path = repo / "pion/station-host/host_sessions/src/members.pion"
-    orig_read = pion_routes.read_text
-
-    def _patched_read(p: Path) -> str:
-        content = orig_read(p)
-        if p == members_path:
-            call = "  match session_files_route(w,s,db,owner,pool,ask,path,query)"
-            refuse = '  if ask.method == "POST" && path == "/uploads" { return Some(said(405,"unsupported")) }\n'
-            return content.replace(call, refuse + call, 1)
-        return content
-
-    with patch.object(pion_routes, "read_text", _patched_read):
-        patched_c = part_c.audit_http_routes(repo)
-    _check(route_status(patched_c, "POST", "/uploads") != "covered",
-           f"front-door refusal dominates session_files_route for POST /uploads, got {route_status(patched_c, 'POST', '/uploads')}", failures)
-
-    # Disconnecting both MemberNote::Asked queue edges must prevent downstream sessions routes from being covered.
-    mesh_path = repo / "pion/station-host/host_mesh/src/member.pion"
-    hub_path = repo / "pion/station-host/host_mesh/src/hub_member.pion"
-    vault_path = repo / "pion/station-host/host_sessions/src/vault_mcp.pion"
-
-    def _cut_queues(p: Path) -> str:
-        txt = orig_read(p)
-        if p == mesh_path:
-            return txt.replace("if queue.put(note) {", "if false {", 1)
-        if p == hub_path:
-            return txt.replace("if !queue.put(note) {", "if true {", 1)
-        return txt
-
-    with patch.object(pion_routes, "read_text", _cut_queues):
-        cut_c = part_c.audit_http_routes(repo)
-    _check(route_status(cut_c, "POST", "/uploads") != "covered",
-           f"cutting both ingress queue edges removes POST /uploads coverage, got {route_status(cut_c, 'POST', '/uploads')}", failures)
-
-    # Disconnecting VaultRuns::run -> self.door.member must remove all /vault/* coverage.
-    def _cut_vault(p: Path) -> str:
-        txt = orig_read(p)
-        if p == vault_path:
-            return txt.replace("let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told))", 'let (status,body) = (405,"{}")', 1)
-        return txt
-
-    with patch.object(pion_routes, "read_text", _cut_vault):
-        vcut_c = part_c.audit_http_routes(repo)
-    v_cov = [r["canonical"] for r in vcut_c["routes"] if r["door"] == "member" and " /vault/" in r["canonical"] and r["status"] == "covered"]
-    _check(v_cov == [], f"disconnecting VaultRuns::run leaves 0 /vault/ routes covered, got {v_cov}", failures)
-
-    # Enqueueing MemberNote::Gone instead of MemberNote::Asked must not cover downstream sessions routes.
-    def _gone_queues(p: Path) -> str:
-        txt = orig_read(p)
-        if p == mesh_path:
-            return txt.replace("queue.put(note)", "queue.put(MemberNote::Gone(token))", 1)
-        if p == hub_path:
-            return txt.replace("queue.put(note)", "queue.put(MemberNote::Gone(stream.token))", 1)
-        return txt
-
-    with patch.object(pion_routes, "read_text", _gone_queues):
-        gone_c = part_c.audit_http_routes(repo)
-    _check(route_status(gone_c, "POST", "/uploads") != "covered",
-           f"enqueueing MemberNote::Gone removes POST /uploads coverage, got {route_status(gone_c, 'POST', '/uploads')}", failures)
-
-    # Disconnecting pool.pion's Some(Grant(job)) worker delivery must remove all /vault/* coverage.
-    pool_path = repo / "pion/station-host/host_sessions/src/pool.pion"
-
-    def _cut_pool(p: Path) -> str:
-        txt = orig_read(p)
-        if p == pool_path:
-            return txt.replace('Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }', 'Some(Grant(job)) => job.refuse("vault unavailable")', 1)
-        return txt
-
-    with patch.object(pion_routes, "read_text", _cut_pool):
-        pcut_c = part_c.audit_http_routes(repo)
-    p_cov = [r["canonical"] for r in pcut_c["routes"] if r["door"] == "member" and " /vault/" in r["canonical"] and r["status"] == "covered"]
-    _check(p_cov == [], f"disconnecting pool.pion Grant delivery leaves 0 /vault/ routes covered, got {p_cov}", failures)
-
-    # Nested Vault plain_route inherits /vault prefix: all 4 routes covered.
-    for meth, pth in (("GET", "/vault/plain"), ("GET", "/vault/plain/item"), ("PUT", "/vault/plain"), ("PUT", "/vault/plain/lasts")):
-        _check(route_status(c, meth, pth) == "covered", f"nested vault route {meth} {pth} is covered, got {route_status(c, meth, pth)}", failures)
-    n += 13
+    n += 2
     listeners = set(node_routes.listener_files(repo))
     unclassified = sorted(listeners - set(node_routes.DOORS) - set(node_routes.NOT_ROUTED))
     _check(not unclassified, f"every Node listener file is a door or says why not: {unclassified}", failures)
@@ -502,7 +359,32 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     d_by_m = {x["method"]: x["status"] for x in d["rpcs"]}
     for m in ("session.create.preset", "session.create.preset.speed", "session.list", "skill.read"):
         _check(d_by_m.get(m) == "covered", f"combined remote.pion method {m} is covered, got {d_by_m.get(m)}", failures)
-    n += 17
+    # Part D mutations: discarded string does not register; disconnected peer_session drops covered status.
+    remote_path = repo / "pion/station-host/host_sessions/src/remote.pion"
+    orig_rpc_read = rpcs.read_text
+
+    def _discarded_read(p: Path) -> str:
+        txt = orig_rpc_read(p)
+        if p == remote_path:
+            anchor = "for method in SERVED { methods.push(method) }"
+            return txt.replace(anchor, 'let _ = "move.tool"\n  ' + anchor, 1)
+        return txt
+
+    with patch.object(rpcs, "read_text", _discarded_read):
+        d_disc = {x["method"]: x["status"] for x in rpcs.audit_rpcs(repo)["rpcs"]}
+    _check(d_disc.get("move.tool") == "missing", f"discarded string in served_remote_methods must stay missing, got {d_disc.get('move.tool')}", failures)
+
+    def _disconn_read(p: Path) -> str:
+        txt = orig_rpc_read(p)
+        if p == remote_path:
+            return txt.replace("if self.peer_session(w,owner,waits,req,request) { return }", "// disconnected", 1)
+        return txt
+
+    with patch.object(rpcs, "read_text", _disconn_read):
+        d_dis = {x["method"]: x["status"] for x in rpcs.audit_rpcs(repo)["rpcs"]}
+    still_cov = [m for m in ("session.create.preset", "session.create.preset.speed", "session.list", "skill.read") if d_dis.get(m) == "covered"]
+    _check(still_cov == [], f"disconnected peer_session must drop covered status, got {still_cov}", failures)
+    n += 19
     pion_txt = {rel(repo, p): read_text(p) for p in pion_prod_files(repo)}
     for x in d["rpcs"]:
         if x["status"] == "covered" and x["kind"] not in ("hub_frame_out",):

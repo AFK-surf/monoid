@@ -144,18 +144,19 @@ def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[str] | None:
-    """The strings of the array a `serve(...)` argument is: a literal, a `let NAME : Array[String] = [...]`, or a
-    function whose body returns literals and/or loops over package `Array[String]` constants."""
+def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[tuple[str, str | None]] | None:
+    """The `(name, via_const)` pairs of the array a `serve(...)` argument is: a literal, a
+    `let NAME : Array[String] = [...]`, or a function whose body explicitly pushes literals/arrays or returns an array
+    literal (never discarded strings like `let _ = "..."`)."""
     if ref.startswith("["):
-        return re.findall(r'"([^"]+)"', ref)
+        return [(s, None) for s in re.findall(r'"([^"]+)"', ref)]
     name = ref.rstrip("()")
     for src in (clean, pkg_clean):
         if not src:
             continue
         m = re.search(r"\blet\s+" + re.escape(name) + r"\b[^=]*=\s*(\[[^\]]*\])", src)
         if m:
-            return re.findall(r'"([^"]+)"', m.group(1))
+            return [(s, name) for s in re.findall(r'"([^"]+)"', m.group(1))]
     for src in (clean, pkg_clean):
         if not src:
             continue
@@ -170,13 +171,34 @@ def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[str] | None:
                 depth -= 1
             i += 1
         body = src[m.end():i - 1]
-        out = re.findall(r'"([^"]+)"', body)
-        for fm in re.finditer(r"\bfor\s+\w+\s+in\s+([A-Z][A-Z0-9_]*)\b", body):
-            sub = _array_names(clean, fm.group(1), pkg_clean)
+        out: list[tuple[str, str | None]] = []
+        # 1. Explicit `.push("...")` literals.
+        for pm in re.finditer(r'\.push\(\s*"([^"]+)"\s*\)', body):
+            out.append((pm.group(1), None))
+        # 2. Direct returned array literal `[...]` (when no `.push` loop is used).
+        ret_m = re.search(r"(?:^|\n)\s*(?:return\s+)?(\[[^\]]*\])\s*$", body.strip())
+        if ret_m:
+            for s in re.findall(r'"([^"]+)"', ret_m.group(1)):
+                out.append((s, None))
+        # 3. `for <v> in <IDENT> { <arr>.push(<v>) }` array-constant loops.
+        for fm in re.finditer(r"\bfor\s+(\w+)\s+in\s+([A-Z][A-Z0-9_]*)\s*\{[^{}]*\.push\(\s*\1\s*\)", body):
+            ident = fm.group(2)
+            sub = _array_names(clean, ident, pkg_clean)
             if sub:
-                out.extend(sub)
+                out.extend((s, ident) for s, _ in sub)
         return out
     return None
+
+
+def _const_dispatched_from_file(clean: str, const_name: str, pkg_fns: list[tuple[str, str]]) -> bool:
+    """Whether `clean` (the file calling `serve(...)`) dispatches `const_name` directly or calls a same-package
+    function whose body checks `const_name.contains(...)`."""
+    if re.search(r"\b" + re.escape(const_name) + r"\.contains\(", clean):
+        return True
+    dispatchers = [short for short, body in pkg_fns if re.search(r"\b" + re.escape(const_name) + r"\.contains\(", body)]
+    if not dispatchers:
+        return True  # Not a `.contains(...)`-dispatched table (ordinary direct `SERVED` array)
+    return any(re.search(r"(?:\b|\.)" + re.escape(fn_short) + r"\s*\(", clean) for fn_short in dispatchers)
 
 
 _HUB_FILE = re.compile(r"(?:^|/)hub[a-z_]*\.pion$")
@@ -204,9 +226,25 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     parsed: list[tuple[str, str, str]] = []  # (method, file, enum variant it is only turned into)
     texts = list(files)
     by_pkg_parts: dict[str, list[str]] = collections.defaultdict(list)
+    by_pkg_fns: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
     for f, raw in texts:
+        pkg = f.split("/src/")[0]
         if ": Array[String]" in raw:
-            by_pkg_parts[f.split("/src/")[0]].append(raw)
+            by_pkg_parts[pkg].append(raw)
+        if ".contains(" in raw:
+            c_raw = blank_comments(raw, ts=False)
+            for fm in re.finditer(r"^(?:pub(?:\([a-z]+\))?\s+)?fn\s+(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)\s*\(", c_raw, re.M):
+                brace = c_raw.find("{", fm.end())
+                if brace < 0:
+                    continue
+                depth, k = 1, brace + 1
+                while k < len(c_raw) and depth > 0:
+                    if c_raw[k] == "{":
+                        depth += 1
+                    elif c_raw[k] == "}":
+                        depth -= 1
+                    k += 1
+                by_pkg_fns[pkg].append((fm.group(1), c_raw[brace + 1:k - 1]))
     by_pkg = {k: blank_comments("\n".join(v), ts=False) for k, v in by_pkg_parts.items()}
     for f, raw in texts:
         if not _DOTTED.search(raw) and not _HUB_FILE.search(f):
@@ -225,12 +263,15 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             else:
                 exact[n].append(f)
         for m in _SERVE.finditer(clean):
-            names = _array_names(clean, m.group(1), by_pkg.get(f.split("/src/")[0], ""))
+            pkg = f.split("/src/")[0]
+            names = _array_names(clean, m.group(1), by_pkg.get(pkg, ""))
             if names is None:
                 continue
-            for n in names:
+            for n, via_const in names:
                 if n.endswith("."):
                     prefixes.append((n, f))
+                elif via_const and not _const_dispatched_from_file(clean, via_const, by_pkg_fns.get(pkg, [])):
+                    continue
                 else:
                     listed[n].append(f)
         if _HUB_FILE.search(f):

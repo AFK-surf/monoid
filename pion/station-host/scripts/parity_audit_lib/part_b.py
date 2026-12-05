@@ -22,6 +22,7 @@ from .common import _regex_context, _regex_end, blank_comments, read_text, rel, 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
 MAX_LEDGER_LINES = 800
+TEST_SOURCE_EXTS = frozenset({".pion", ".ts", ".mjs", ".js", ".py"})
 LEDGER_DIRS = (
     "pion/station-host/scripts/parity_audit_lib",
     "pion/station-host/tests",
@@ -324,6 +325,9 @@ def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[
                 target = repo / pf
                 if not target.is_file():
                     errors.append(f"{fname}: {ts_path} cites missing pion_ref file {pf}")
+                    continue
+                if target.suffix not in TEST_SOURCE_EXTS:
+                    errors.append(f"{fname}: {ts_path} cites non-test source file {pf} (expected one of {sorted(TEST_SOURCE_EXTS)})")
                     continue
                 if tn:
                     if tn not in _declared_names(target):

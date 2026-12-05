@@ -71,12 +71,20 @@ _GUARD_CONTEXT = re.compile(r"\b(?:if|match|else)\b|=>")
 
 def _has_503_guard_context(code_lines: list[str], idx: int) -> bool:
     """Whether a 503 reply at 1-based line `idx` sits inside an enclosing conditional/match guard (tracking `{}` brace
-    nesting so a closed preceding `if verbose { log_access() }` never counts as an enclosing guard)."""
+    nesting both on the same line before `503` and across preceding lines, so `if verbose { log(); }; return said(503)`
+    never counts as an enclosing guard)."""
     cur = code_lines[idx - 1] if 0 < idx <= len(code_lines) else ""
-    if _GUARD_CONTEXT.search(cur):
-        return True
+    at_503 = cur.find("503")
+    before = cur[:at_503] if at_503 >= 0 else cur
+    if _GUARD_CONTEXT.search(before):
+        # On the same line, `=>` after any closed `}` or an unclosed `{` from `if`/`else`/`match` is an active guard.
+        if before.count("{") > before.count("}"):
+            return True
+        tail = before.rsplit("}", 1)[-1] if "}" in before else before
+        if "=>" in tail or ("{" not in before and _GUARD_CONTEXT.search(tail)):
+            return True
     # Walk backward tracking net `{` vs `}`: a line only encloses `idx` when it opens an unclosed block (`depth > 0`).
-    depth = 0
+    depth = before.count("{") - before.count("}")
     for j in range(idx - 2, -1, -1):
         ln = code_lines[j]
         opens = ln.count("{")
@@ -91,20 +99,24 @@ def _has_503_guard_context(code_lines: list[str], idx: int) -> bool:
 
 def _enclosing_stmt(code_lines: list[str], idx: int) -> str:
     """The current statement/call containing 1-based line `idx`, walking backward only while parentheses/brackets are
-    unclosed (never crossing into a completed preceding statement)."""
+    unclosed (skipping blank lines inside a multiline call, never crossing into a completed preceding statement)."""
     cur = code_lines[idx - 1] if 0 < idx <= len(code_lines) else ""
     parts = [cur]
-    # Balance parens backward from `idx - 1`: if line `idx` has unmatched `)` or sits inside an open `(` on earlier
-    # lines, walk up until parens close.
     depth = cur.count(")") - cur.count("(")
     j = idx - 2
-    while j >= 0 and (depth > 0 or (code_lines[j].rstrip().endswith("(") or code_lines[j].rstrip().endswith(","))):
+    while j >= 0:
         ln = code_lines[j]
-        parts.append(ln)
-        depth += ln.count(")") - ln.count("(")
-        if depth <= 0 and not ln.rstrip().endswith(","):
-            break
-        j -= 1
+        if not ln.strip():
+            j -= 1
+            continue
+        if depth > 0 or ln.rstrip().endswith("(") or ln.rstrip().endswith(","):
+            parts.append(ln)
+            depth += ln.count(")") - ln.count("(")
+            if depth <= 0 and not ln.rstrip().endswith(","):
+                break
+            j -= 1
+            continue
+        break
     return "\n".join(reversed(parts))
 
 
