@@ -1,0 +1,71 @@
+fn pace_frame(stamp : Int64, at : Double, bytes : Int = 23000, key : Bool = false) -> ScreenFlight {
+  ScreenFlight::{stamp,at,bytes,key}
+}
+
+test "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline" {
+  let pace = ScreenPacer::new(1500000.0,0)
+  pace.sent_frame(pace_frame(1L,100.0))
+  debug_assert(pace.may_send(110.0),"a first undecoded frame does not hold the second")
+  pace.sent_frame(pace_frame(2L,110.0))
+  debug_assert(!pace.may_send(2099.0),"the startup window is bounded while acks are absent")
+  debug_assert(pace.may_send(2100.0) && pace.outstanding.length() == 0,"lost acks cannot freeze a stream")
+  pace.sent_frame(pace_frame(3L,2101.0))
+  pace.missing_keyframe(2102.0)
+  debug_assert(pace.may_send(2102.0),"a decoder's keyframe request retires the missing images")
+}
+
+test "screen acknowledgements credit viewer wait and never count a duplicate delivery" {
+  let pace = ScreenPacer::new(1500000.0,30)
+  pace.configure(1920,1080,16000000.0)
+  pace.sent_frame(pace_frame(1L,100.0))
+  debug_assert(!pace.may_send(112.0) && pace.may_send(118.0),"a frame may take the next cadence slot")
+  let ack = pace.ack(1L,20.0,133.0)
+  debug_assert(ack.is_some() && pace.rtt() == Some(13.0) && pace.rate == 1875000.0,"the pace subtracts viewer wait before measuring RTT and probes up")
+  debug_assert(pace.ack(1L,1.0,135.0).is_none() && pace.delivered.length() == 1,"a duplicate acknowledges nothing again")
+  pace.sent_frame(pace_frame(2L,140.0,key=true))
+  pace.sent_frame(pace_frame(3L,155.0))
+  debug_assert(!pace.backlogged(200.0),"viewer wait and keyframe credit protect an otherwise healthy path")
+  debug_assert(pace.backlogged(290.0),"a persistently late frame suppresses nonessential PCM")
+  let next = pace.ack(3L,5.0,300.0)
+  debug_assert(next.is_some() && pace.outstanding.length() == 0 && pace.rtt() == Some(13.0),"an ack is cumulative and keeps the quickest recent trip")
+}
+
+test "screen latency reports a median and omits foreign clock timestamps" {
+  let latency = ScreenLatency::new()
+  debug_assert(latency.ack(pace_frame(20000000L,1000.0),10.0,1010.0) == "","ignore a timestamp after its send time")
+  let result = latency.ack(pace_frame(990000L,1000.0),10.0,1010.0)
+  debug_assert(result.contains("\"frame\":15") && result.contains("\"before\":10"),"subtract one way back and measure capture to send")
+  debug_assert(latency.ack(pace_frame(1005000L,1013.0),12.0,1025.0) == "","latency is sent at most once per second")
+}
+
+test "screen sizing waits for sustained traffic and preserves original quality" {
+  let ask = desktop_video_options(base_codec::json_obj([input_int("maxWidth",1920),input_int("maxHeight",1080)]))
+  let sizer = ScreenSizer::new(ask)
+  let pace = ScreenPacer::new(1200000.0,0)
+  pace.configure(1920,1080,33000000.0)
+  pace.first_ack = Some(0.0)
+  debug_assert(sizer.step(pace,0.0).is_none() && sizer.step(pace,8500.0).is_none(),"a still screen does not downsize just for measured low throughput")
+  pace.delivered = [PaceSample::{at:10000.0,value:100000.0}]
+  debug_assert(sizer.step(pace,10000.0).is_none(),"wait for persistent demand")
+  pace.delivered = [PaceSample::{at:18000.0,value:100000.0}]
+  debug_assert(sizer.step(pace,18000.0) == Some((1280,720)),"downsize after eight seconds of demand")
+  pace.configure(1280,720,15000000.0)
+  pace.rate = 2800000.0
+  debug_assert(sizer.step(pace,18001.0).is_none() && sizer.step(pace,33000.0).is_none(),"allow fifteen seconds of recovery")
+  debug_assert(sizer.step(pace,33001.0) == Some((1920,1080)),"return to the original bounds after recovery")
+  let original = ScreenSizer::new(DesktopVideoOptions::{..ask,quality:"original"})
+  pace.rate = 1200000.0
+  debug_assert(original.step(pace,18000.0).is_none() && original.step(pace,30000.0).is_none(),"original quality stays at its requested size")
+}
+
+test "screen sharpening waits for actual quality recovery and observes a cooldown" {
+  let sharp = ScreenSharpener::new()
+  let pace = ScreenPacer::new(1000000.0,0)
+  sharp.sent(50.0,1000000.0,true)
+  pace.rate = 1800000.0
+  debug_assert(!sharp.refresh(pace,1049.0),"a frame still in motion is not refreshed")
+  pace.loss = 0.5
+  debug_assert(!sharp.refresh(pace,1050.0),"no quality refresh on a lossy path")
+  pace.loss = 0.0
+  debug_assert(sharp.refresh(pace,1050.0) && !sharp.refresh(pace,6049.0),"one refresh after a second still, then a five-second cooldown")
+}

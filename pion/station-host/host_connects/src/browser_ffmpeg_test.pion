@@ -1,0 +1,12 @@
+test "browser FFmpeg peak bitrate stays positive at 15, 20, and 25 Mbps" {
+  debug_assert(browser_max_rate(15000000) == 17250000L,"15 Mbps")
+  debug_assert(browser_max_rate(20000000) == 23000000L,"20 Mbps")
+  debug_assert(browser_max_rate(25000000) == 28750000L,"25 Mbps")
+}
+
+test "browser FFmpeg changes its active bitrate after the threshold and cooldown" {
+  debug_assert(!browser_rate_changed(13000000,20000000,2999999L),"cooldown")
+  debug_assert(!browser_rate_changed(13000001,20000000,3000000L),"35 percent threshold")
+  debug_assert(browser_rate_changed(13000000,20000000,3000000L),"restart when eligible")
+  debug_assert(browser_target_rate(100000) == 200000 && browser_target_rate(27000000) == 25000000,"bounds")
+}

@@ -1,34 +1,93 @@
 import "js_json"
 import "base_codec"
 import "host_runtime"
+import "host_mesh"
 import "host_upkeep"
 import "net"
 import "station_common"
 import "station_sys"
 
-fn SocketStream::input(self : SocketStream, state : ScreenInput, pipe : ScreenCapture, view : Option[ScreenView]) -> Result[Bool,String] {
+fn SocketStream::input(self : SocketStream, w : World, state : ScreenInput, pipe : ScreenCapture, view : Option[ScreenView], pace : ScreenPacer, latency : ScreenLatency, sizer : ScreenSizer) -> Result[Bool,String] {
   let mut keyframe = false
   while self.received.length() >= 5 {
-    let data = self.received.to_bytes()
+    let data = self.received.slice(0,5).to_bytes()
     let kind = data[0].to_int()
     let count = screen_u32(data,1)
-    if count > 65536L { return Err("oversized screen input") }
+    if count > (if kind == 19 { (CLIP_PNG_MAX+2).to_int64() } else { 65536L }) { return Err("oversized screen input") }
     let end = count.to_int()+5
-    if data.length() < end { break }
+    if self.received.length() < end { break }
     let payload = self.received.slice(5,end)
     self.received = self.received.slice(end,self.received.length())
+    if let Some(desktop) = pipe.desktop {
+      if kind == 20 { desktop.viewport.look(payload,desktop.options,desktop.write,sizer=Some(sizer))? }
+      if kind == 16 && desktop.wire is Helper && desktop.viewport.window_input(payload,desktop.write)? { continue }
+    }
     if kind == 16 {
       if let Some(reader) = view {
-        if reader.control.load() == 1 && reader.ended.load() == 0 { state.receive(pipe,payload)? }
+        if reader.control.load() == 1 && reader.ended.load() == 0 {
+          match (pipe.volume,screen_volume_request(payload)) {
+            (Some(volume),Some(level)) => {
+              let value = volume(level)
+              if reader.control.load() == 1 && reader.ended.load() == 0 { self.send_volume(w,value)? }
+            }
+            _ => state.receive(pipe,payload,driving=fn() -> Bool { reader.control.load() == 1 && reader.ended.load() == 0 })?
+          }
+        }
+      }
+    }
+    if screen_control(view) && !screen_view_ended(view) && [19,22,23].contains(kind) {
+      if kind == 19 { if let Some(clip) = pipe.browser_clip { clip.write_clip(payload)? } }
+      if let Some(mic) = pipe.browser_mic { mic.client(kind,payload) }
+      if let Some(desktop) = pipe.desktop {
+        if kind == 19 {
+          if let Some(clip) = desktop.clipboard { clip.write_clip(payload,desktop.write) }
+        } else {
+          if let Some(mic) = desktop.mic { mic.client(kind,payload,desktop.write) }
+          if let Some(mic) = desktop.linux_mic { (mic.packet)(kind,payload) }
+        }
       }
     }
     if kind == 18 && count == 0L { keyframe = true }
+    if kind == 17 && count >= 8L {
+      let data = payload.to_bytes()
+      let stamp = (screen_u32(data,0)<<32)|screen_u32(data,4)
+      let wait = if count >= 12L { screen_u32(data,8).to_double()/1000.0 } else { 0.0 }
+      let now = screen_clock_ms()
+      if let Some(sent) = pace.ack(stamp,wait,now) {
+        if sent.stamp == stamp {
+          let state = latency.ack(sent,pace.rtt().unwrap_or(0.0),now)
+          if state != "" { self.write(w,state)? }
+        }
+      }
+    }
+    if let Some(audio) = pipe.audio() { audio.client(kind,payload) }
   }
   Ok(keyframe)
 }
 
+fn screen_volume_request(raw : String) -> Option[Option[Int]] {
+  let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => return None }
+  if station_common::json_str_field(doc,"t") != Some("volume") { return None }
+  match base_codec::json_get(doc,"level") {
+    None => Some(None)
+    Some(Num(n,_)) if n >= 0.0 && n <= 1000.0 && n == n.to_int().to_double() => Some(Some(n.to_int()))
+    _ => None
+  }
+}
+
+fn SocketStream::send_volume(self : SocketStream, w : World, value : Option[base_codec::Json]) -> Result[Unit,String] {
+  match value {
+    Some(volume) => self.write(w,screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("volume",volume)]))))
+    None => Ok(())
+  }
+}
+
 fn screen_control(view : Option[ScreenView]) -> Bool {
   match view { Some(v) => v.control.load() == 1; None => false }
+}
+
+fn screen_view_ended(view : Option[ScreenView]) -> Bool {
+  match view { Some(v) => v.ended.load() == 1; None => false }
 }
 
 fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[ScreenView]) -> String {
@@ -64,20 +123,60 @@ fn screen_failure(link : SocketStream, w : World, status : Int, message : String
   link.write(w,"{\"status\":"+status.to_string()+",\"headers\":{\"content-type\":\"application/json\"}}\n"+body)
 }
 
+fn screen_reply(link : SocketStream, w : World, datagrams : Int64) -> Result[Unit,String] {
+  let media = if datagrams > 0L { ",\"x-screen-dgram\":\""+datagrams.to_string()+"\"" } else { "" }
+  link.write(w,"{\"status\":200,\"headers\":{\"content-type\":\"application/x-stillfail-screen\""+media+"}}\n")
+}
+
+fn screen_clock_ms() -> Double { clock_monotonic_us().to_double()/1000.0 }
+
+fn ScreenPacer::note_video(self : ScreenPacer, video : ScreenVideo) -> Unit {
+  let data = video.payload.to_bytes()
+  if data.length() <= 9 { return }
+  let stamp = (screen_u32(data,1)<<32)|screen_u32(data,5)
+  self.sent_frame(ScreenFlight::{stamp,at:screen_clock_ms(),bytes:data.length()-9,key:(data[0].to_int()&1) == 1})
+}
+
 pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
+  run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(base_codec::json_obj([])),ms,words,ScreenLinkStats::new(None))
+}
+
+fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats) -> Result[Unit,String] {
   let input = ScreenInput::new()
   let version = views.version()
   let driving = screen_control(view)
+  stats.request(screen_clock_ms())
+  let pace = stats.pacer(options)
+  screen_video_pace(pace,first.config,options)
+  pace.note_video(first)
   link.write(w,screen_state(views,pipe,view)+screen_packet(1,first.config)+screen_packet(2,first.payload))?
-  let result = screen_frames_loop(w,link,views,view,pipe,input,version,driving,first.config,ms,words)
-  if pipe.screen == "desktop" { input.release_helper(pipe) } else { input.release(pipe) }
+  if let Some(audio) = pipe.audio() { audio.note_video(first.payload) }
+  pipe.desktop_control(driving && !screen_view_ended(view))
+  if driving {
+    if let Some(volume) = pipe.volume {
+      let value = volume(None)
+      if screen_control(view) { link.send_volume(w,value)? }
+    }
+  }
+  let result = screen_frames_loop(w,link,views,view,pipe,input,version,driving,first.config,options,pace,stats,ms,words)
+  pipe.desktop_control(false)
+  if pipe.screen == "desktop" && (pipe.desktop is None || (pipe.desktop is Some(backend) && backend.wire is Helper)) {
+    input.release_helper(pipe)
+  } else { input.release(pipe) }
   result
 }
 
-fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first_version : Int, first_driving : Bool, first_config : String, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
+fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first_version : Int, first_driving : Bool, first_config : String, options : DesktopVideoOptions, pace : ScreenPacer, stats : ScreenLinkStats, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
   let mut version = first_version
   let mut driving = first_driving
   let mut config = first_config
+  let mut pointer_reported = false
+  let latency = ScreenLatency::new()
+  let sizer = ScreenSizer::new(options)
+  let sharpen = ScreenSharpener::new()
+  let mut force = false
+  let mut told_rate = 0.0
+  let mut pending : Option[ScreenVideo] = None
   while !link.eof && !host_runtime::cancelled(link.stop) {
     // timer: pace capture and let the client's input or FIN wake the view first.
     link.wait_input(w,ms)?
@@ -91,35 +190,131 @@ fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view 
     let current = views.version()
     if current != version {
       let control = screen_control(view)
-      if driving && !control { input.release(pipe) }
+      pipe.desktop_control(control && !screen_view_ended(view))
+      if driving && !control {
+        input.release(pipe)
+        if pipe.browser_mic.is_some() || (pipe.desktop is Some(desktop) && (desktop.mic.is_some() || desktop.linux_mic.is_some())) {
+          link.write(w,screen_packet(3,"{\"mic\":null}"))?
+        }
+        if pipe.browser_login.is_some() { link.write(w,screen_packet(3,"{\"login\":null}"))? }
+        if pipe.browser_passkeys.is_some() { link.write(w,screen_packet(3,"{\"passkey\":null}"))? }
+        if pipe.desktop is Some(desktop) && desktop.pads.is_some() { link.write(w,screen_packet(3,"{\"gamepad\":null}"))? }
+      }
       driving = control
       link.write(w,screen_state(views,pipe,view))?
       version = current
     }
-    let force = link.input(input,pipe,view)?
-    let next = match (pipe.next)(false,force)? { Some(frame) => frame; None => continue }
-    if next.config != config {
-      link.write(w,screen_packet(1,next.config))?
-      config = next.config
+    if let Some(reader) = view {
+      for child in reader.take_children() {
+        if screen_control(view) && !screen_view_ended(view) {
+          link.write(w,screen_packet(3,base_codec::json_stringify(base_codec::json_obj([input_word("childScreen",child)]))))?
+        }
+      }
     }
-    link.write(w,screen_packet(2,next.payload))?
+    let heard_at = screen_clock_ms()
+    let loss = stats.take(pace,options,heard_at)
+    if loss != "" { link.write(w,loss)? }
+    stats.request(heard_at)
+    if link.input(w,input,pipe,view,pace,latency,sizer)? { pace.missing_keyframe(screen_clock_ms()); force = true }
+    let now = screen_clock_ms()
+    let send = pace.may_send(now)
+    if let Some(rate) = pipe.rate {
+      if (pace.rate-told_rate).abs() >= told_rate*0.05 { told_rate = pace.rate; rate((told_rate+0.5).to_int()) }
+      if !options.peek && sharpen.refresh(pace,now) { force = true }
+    }
+    if let Some(desktop) = pipe.desktop {
+      if desktop.viewport.regions && !options.peek {
+        if let Some(bounds) = sizer.step(pace,now) { desktop.viewport.apply_bounds(bounds,desktop.write)? }
+      }
+      // The same native socket sends audio and control state. Keep reading it while the video window is closed.
+      if !send && pending.is_none() { pending = desktop.video(false,false,ask_picture=false)? }
+    }
+    if send {
+      let picture = match pending { Some(picture) if !force => Some(picture); _ => (pipe.next)(false,force)? }
+      pending = None
+      if let Some(next) = picture {
+        if next.config != config {
+          screen_video_pace(pace,next.config,options)
+          link.write(w,screen_packet(1,next.config))?
+          config = next.config
+        }
+        pace.note_video(next)
+        link.write(w,screen_packet(2,next.payload))?
+        let encoded_rate = if pipe.rate.is_some() && !next.config.contains("\"jpeg\"") { told_rate } else { 0.0 }
+        let picture = next.payload.to_bytes()
+        sharpen.sent(screen_clock_ms(),encoded_rate,picture.length() > 0 && (picture[0].to_int()&1) == 1)
+        if let Some(audio) = pipe.audio() { audio.note_video(next.payload) }
+      }
+      force = false
+    }
+    if let Some(audio) = pipe.audio() {
+      let packet = audio.take(backlogged=pace.backlogged(now))
+      if packet != "" { link.write(w,packet)? }
+    }
+    if let Some(clip) = pipe.browser_clip {
+      let packet = clip.state.take()
+      if packet != "" && screen_control(view) && !screen_view_ended(view) { link.write(w,packet)? }
+    }
+    if let Some(mic) = pipe.browser_mic {
+      let packet = mic.state.take()
+      if packet != "" && screen_control(view) && !screen_view_ended(view) { link.write(w,packet)? }
+    }
+    if let Some(passkeys) = pipe.browser_passkeys {
+      let driving_now = fn() -> Bool { screen_control(view) && !screen_view_ended(view) }
+      let packet = (passkeys.take)(driving_now)
+      if packet != "" && driving_now() { link.write(w,packet)? }
+    }
+    if let Some(login) = pipe.browser_login {
+      if screen_control(view) && !screen_view_ended(view) {
+        let packet = (login.take)()
+        if packet != "" && screen_control(view) && !screen_view_ended(view) { link.write(w,packet)? }
+      }
+    }
+    if let Some(desktop) = pipe.desktop {
+      if let Some(mic) = desktop.linux_mic {
+        let packet = (mic.take)()
+        if packet != "" && screen_control(view) && !screen_view_ended(view) { link.write(w,packet)? }
+      }
+      let locked = desktop.pointer_lock && screen_control(view) && !screen_view_ended(view)
+      if locked != pointer_reported {
+        let state = base_codec::json_obj([("pointerLock",base_codec::json_bool(locked))])
+        link.write(w,screen_packet(3,base_codec::json_stringify(state)))?
+        pointer_reported = locked
+      }
+      let cursor = desktop.cursor.take()
+      if cursor != "" { link.write(w,cursor)? }
+      let windows = desktop.viewport.take_windows()
+      if windows != "" { link.write(w,windows)? }
+      if let Some(pads) = desktop.pads {
+        let packet = pads.take(screen_control(view) && !screen_view_ended(view))
+        if packet != "" { link.write(w,packet)? }
+      }
+      if let Some(clip) = desktop.clipboard {
+        let packet = clip.take()
+        if packet != "" && screen_control(view) && !screen_view_ended(view) { link.write(w,packet)? }
+      }
+      if let Some(mic) = desktop.mic {
+        let packet = mic.take()
+        if packet != "" && screen_control(view) && !screen_view_ended(view) { link.write(w,packet)? }
+      }
+    }
   }
   if host_runtime::cancelled(link.stop) { Ok(()) } else { link.write(w,screen_ended("finished")) }
 }
 
-pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "") -> Unit {
+pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   if let Ok(reactor) = opened {
     if tcp_set_nonblock(w,fd,true) && reactor.add(w,fd,0,net::EV_READ) {
       let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop,received:"",eof:false}
-      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator)
+      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths)
     }
     reactor.close(w)
   }
   tcp_close(w,fd)
 }
 
-fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String) -> Result[Unit,String] {
+fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths]) -> Result[Unit,String] {
   let doc = match base_codec::json_parse(ask) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let options = desktop_video_options(doc)
   if options.codecs.length() == 0 { return screen_failure(link,w,400,"screen.codecs: one of h265, h264, jpeg") }
@@ -138,17 +333,28 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let title = match device { Some(sim) => sim.title; None => station_sys::hostname() }
   let mut started = false
   let words = host_upkeep::config_lang(w,data)
-  let use = fn(desktop : DesktopFrames) -> Result[Unit,String] {
+  let run_view = fn(desktop : DesktopFrames) -> Result[Unit,String] {
     let desktop_pipe = desktop_screen_capture(desktop,title)
     let pipe = if simulator == "" { desktop_pipe } else { ScreenCapture::{..desktop_pipe,screen:simulator} }
     let first = pipe.first_picture()?
-    link.write(w,"{\"status\":200,\"headers\":{\"content-type\":\"application/x-stillfail-screen\"}}\n")?
+    screen_reply(link,w,datagrams)?
     started = true
     let view = if preview { None } else { Some(views.join(pipe.screen,reader,allowed,taken,hc_wall_ms())) }
     let ms = if preview { 500 } else if options.fps > 0 { 1000/options.fps } else { 67 }
-    let run = screen_stream_loop(w,link,views,view,pipe,first,ms,words)
+    let run = run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,ScreenLinkStats::new(paths))
     if let Some(v) = view { views.leave(v.id) }
     run
+  }
+  let use = fn(desktop : DesktopFrames) -> Result[Unit,String] {
+    if preview || !allowed || !(desktop.wire is LinuxNative || desktop.wire is LinuxPortal) { return run_view(desktop) }
+    let mut result : Result[Unit,String] = Err("the microphone scope did not start")
+    scope(w,fn(children : Scope) -> Unit {
+      let mic = linux_mic_port(w,children,views.linux_mic)
+      result = run_view(DesktopFrames::{..desktop,linux_mic:Some(mic)})
+      let stop_mic = mic.watch
+      stop_mic(false)
+    })
+    result
   }
   let result = match device {
     Some(device) => match helper { Some(helper) => with_simulator_frames(w,link.stop,helper,options,device,use); None => Err("still.fail Helper is not installed on this Mac") }

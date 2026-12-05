@@ -131,6 +131,7 @@ pub enum Request {
   Profiled(ProfileDone)
   SiteSigninFound(SiteSigninReady)
   SiteSigninPostFailed(String)
+  ReplaySiteSignins
   SiteSigninFilled(SiteSigninFilled)
   // A chat's title a model made, to keep and answer with (member_infer.pion).
   Titled(TitleDone)

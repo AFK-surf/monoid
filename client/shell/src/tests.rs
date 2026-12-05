@@ -553,6 +553,26 @@ fn takes_zstd_apart_a_piece_at_a_time() {
     assert_eq!(zstd::stream::decode_all(&empty_frame[..]).unwrap(), b"");
     shell.call(call + 13, "zstd.close".into(), format!(r#"{{"id":{esid}}}"#).as_bytes(), None);
     assert_eq!(answer(call + 13).1, "");
+
+    // The streaming decoder honors the output budget, including an exactly full frame.
+    let packed = zstd::stream::encode_all(&second[..], 3).unwrap();
+    for (index, most) in [second.len(), second.len() - 1].into_iter().enumerate() {
+        let call = call + 14 + index as u64 * 3;
+        shell.call(call, "zstd.open".into(), b"{}", None);
+        let id = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+        shell.call(call + 1, "zstd.push".into(), format!(r#"{{"id":{id},"most":{most}}}"#).as_bytes(), Some(packed.clone()));
+        let (json, error, bytes) = answer(call + 1);
+        if most == second.len() {
+            assert_eq!(error, "");
+            assert_eq!(bytes.as_deref(), Some(second.as_slice()));
+            assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+        } else {
+            assert_eq!(error, format!("more than {most} bytes unpacked"));
+            assert!(bytes.is_none());
+        }
+        shell.call(call + 2, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+        assert_eq!(answer(call + 2).1, "");
+    }
 }
 
 #[test]

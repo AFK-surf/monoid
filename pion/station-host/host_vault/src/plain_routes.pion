@@ -315,6 +315,11 @@ pub struct VaultTold {
   pub key : String
 }
 
+fn plain_written(item : base_codec::Json) -> VaultTold {
+  let to = base_codec::json_obj([("workspace",text(field(item,"ws"))),("email",text(field(item,"owner")))])
+  VaultTold::{name:"vault-plain",data:plain_shown(item),to,key:"vault-plain\u{0}"+field(item,"id")}
+}
+
 // The plain library's routes of member `m`; None for another route. `told`: an item kept, to tell its owner's devices.
 fn plain_route(
   db : sql_db::Db,
@@ -386,8 +391,7 @@ fn plain_route(
       match plain_put(db, next) { Ok(_) => (); Err(_) => return Some(plain_said(500, "vault_error", "vault storage unavailable")) }
       let kept = match plain_row(db, ws, id) { Some(k) => k; None => return Some(plain_said(500, "vault_error", "vault storage unavailable")) }
       let shown = plain_shown(kept)
-      let to = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("email", base_codec::json_str(owner))])
-      told(VaultTold::{ name: "vault-plain", data: shown, to: to, key: "vault-plain\u{0}" + id })
+      told(plain_written(kept))
       Some((200, base_codec::json_stringify(base_codec::json_obj([("item", shown)]))))
     }
     _ => None

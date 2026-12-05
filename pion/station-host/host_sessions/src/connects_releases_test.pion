@@ -103,13 +103,13 @@ test "R2 P2: release version accepts any 0.<digits>.<build> minor and rejects no
   debug_assert(!is_valid_release_version("0.2.998", 999L), "wrong build rejected")
 }
 
-test "sign-in transitions update the request and its card in one transaction" {
+test "sign-in transitions save the request and queue the matching card in one transaction" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE signin_asks (id TEXT PRIMARY KEY, owner TEXT, status TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, target INTEGER, card TEXT)")
   let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
   let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target,card) VALUES(7,1,'message','1700.001','agent','bot','sign in',1700000,NULL,'{\"type\":\"signin\",\"signin\":{\"id\":\"si_1\"}}')", [])
-  let _ = db.run("INSERT INTO signin_asks(id,owner,status,body) VALUES('si_1','alice@example.com','pending','{\"id\":\"si_1\",\"status\":\"pending\",\"thread\":7,\"cardTs\":\"1700.001\"}')", [])
+  let _ = db.run("INSERT INTO signin_asks(id,owner,status,body) VALUES('si_1','alice@example.com','pending','{\"id\":\"si_1\",\"session\":\"bot\",\"status\":\"pending\",\"thread\":7,\"cardTs\":\"1700.001\"}')", [])
 
   let pending = signin_by_id(db,"si_1").unwrap_or(base_codec::json_null())
   debug_assert(signin_record_state(db,1700002L,pending,"person",why="self").is_ok(),"enter manual sign-in")
@@ -119,6 +119,8 @@ test "sign-in transitions update the request and its card in one transaction" {
   debug_assert(signin_record_state(db,1700003L,person,"done",close=true).is_ok(),"complete sign-in")
   debug_assert(field(signin_by_id(db,"si_1").unwrap_or(base_codec::json_null()),"status") == "done","persist completion")
   debug_assert(db.first("SELECT n FROM closed_cards WHERE thread=7 AND n=1",[]) is Ok(Some(_)),"close the member's card")
+  debug_assert(next_signin_card(db,1700004L,None) is Ok(true),"replay the manual sign-in")
+  debug_assert(next_signin_card(db,1700005L,None) is Ok(true),"replay the completion")
   let edit = match db.first("SELECT card FROM entries WHERE thread=7 AND kind='edit' ORDER BY n DESC LIMIT 1",[]) { Ok(Some(edit)) => edit; _ => panic("expected an edit") }
   debug_assert(text_column(edit,"card").contains("\"status\":\"done\""),"card edit records outcome.status")
   db.close()

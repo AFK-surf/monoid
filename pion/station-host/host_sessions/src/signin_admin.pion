@@ -29,13 +29,14 @@ fn write_signin_card_outcome_in_tx(
   thread_id : Int64,
   card_ts : String,
   outcome_status : String,
+  agent : String,
   close : Bool = true,
   metadata : Option[base_codec::Json] = None,
 ) -> Result[Option[base_codec::Json], sql_db::SqlError] {
   if thread_id <= 0L || card_ts == "" { return Ok(None) }
   let row = match tx.first(
-    "SELECT n, author, text, card FROM entries WHERE thread=?1 AND kind='message' AND ts=?2 LIMIT 1",
-    [base_codec::json_int64(thread_id), base_codec::json_str(card_ts)],
+    "SELECT n, text, card FROM entries WHERE thread=?1 AND kind='message' AND ts=?2 AND author_kind='agent' AND author=?3 AND card IS NOT NULL LIMIT 1",
+    [base_codec::json_int64(thread_id), base_codec::json_str(card_ts), base_codec::json_str(agent)],
   )? {
     Some(r) => r
     None => return Ok(None)
@@ -44,9 +45,19 @@ fn write_signin_card_outcome_in_tx(
     Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
     _ => return Ok(None)
   }
-  let author = match row.get("author") { Some(Str(s)) => s; _ => "" }
-  let orig_text = match row.get("text") { Some(Str(s)) => s; _ => "sign in" }
-  let orig_card_str = match row.get("card") { Some(Str(s)) => s; _ => "{}" }
+  let args = [base_codec::json_int64(thread_id),base_codec::json_int64(target_n)]
+  let latest = tx.first(
+    "SELECT text, card FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+    args,
+  )?.unwrap_or(row)
+  let orig_text = match latest.get("text") { Some(Str(s)) => s; _ => "sign in" }
+  let latest_card = if latest.get("card") is Some(Str(_)) { latest } else {
+    tx.first(
+      "SELECT card FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' AND card IS NOT NULL ORDER BY n DESC LIMIT 1",
+      args,
+    )?.unwrap_or(row)
+  }
+  let orig_card_str = match latest_card.get("card") { Some(Str(s)) => s; _ => return Ok(None) }
   if close {
     let _ = tx.run(
       "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'',?3)",
@@ -77,14 +88,14 @@ fn write_signin_card_outcome_in_tx(
       base_codec::json_int64(thread_id),
       base_codec::json_int64(next_n),
       base_codec::json_str(edit_ts),
-      base_codec::json_str(author),
+      base_codec::json_str(agent),
       base_codec::json_str(orig_text),
       base_codec::json_int64(now),
       base_codec::json_int64(target_n),
       base_codec::json_str(base_codec::json_stringify(updated)),
     ],
   )?
-  Ok(Some(card_thread_entry(thread_id,next_n,edit_ts,author,orig_text,updated,now,target=Some(target_n))))
+  Ok(Some(card_thread_entry(thread_id,next_n,edit_ts,agent,orig_text,updated,now,target=Some(target_n))))
 }
 
 pub fn read_signin_ask(data : String, id : String) -> Option[base_codec::Json] {

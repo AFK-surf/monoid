@@ -280,6 +280,7 @@ pub fn card_outcome_heads(
   db : sql_db::Db,
   after : String,
   limit : Int = 64,
+  field : Option[String] = None,
 ) -> Result[Array[CardOutcome], sql_db::SqlError] {
   if limit < 1 || limit > 64 {
     return Err(sql_db::sql_error(1, "card outcome page must contain 1 to 64 cards"))
@@ -288,11 +289,16 @@ pub fn card_outcome_heads(
   if !installed {
     return Ok([])
   }
+  let args = [base_codec::json_str(after),base_codec::json_int(limit)]
+  let filter = match field {
+    Some(field) => { args.push(base_codec::json_str(field)); " AND q.field = ?3" }
+    None => ""
+  }
   let rows = db.all(
     "SELECT CAST(q.id AS TEXT) AS id, q.thread, q.ts, q.agent, q.field, q.close_card, q.outcome" +
     " FROM card_outbox_head h CROSS JOIN card_outbox q ON q.thread = h.thread AND q.ts = h.ts AND q.id = h.id" +
-    " WHERE h.id > CAST(?1 AS INTEGER) ORDER BY h.id LIMIT ?2",
-    [base_codec::json_str(after), base_codec::json_int(limit)],
+    " WHERE h.id > CAST(?1 AS INTEGER)" + filter + " ORDER BY h.id LIMIT ?2",
+    args,
   )?
   let out : Array[CardOutcome] = []
   for i in 0..<rows.length() {

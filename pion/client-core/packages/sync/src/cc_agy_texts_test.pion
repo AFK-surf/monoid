@@ -228,6 +228,8 @@ test "agy: a station from before parts takes the file whole; a refusal takes the
   ag_must(sent.contains("\"text\":\"\"") && sent.contains(AG_PATH), "sent with it: " + sent)
   st.answer("POST", "/threads/4/messages", 200, "{\"n\":11}")
   let _ = rt.run_ready()
+  let key = j_str(shape_parse(sent), "clientKey")
+  b6b_event(core, "thread", "{\"id\":4,\"entries\":[{\"n\":11,\"kind\":\"message\",\"clientKey\":\"" + key + "\"}]}")
   // refused (too large): taken back
   ag_send(core, 2, "again")
   let _ = rt.run_ready()
@@ -275,7 +277,10 @@ test "agy: a message's words not here read once of the station, kept and shown; 
   let _ = rt.run_ready()
   ag_must(st.count("GET", "/sessions/s-1/files") == 2, "a file its station has not: not asked again")
   // the workspace let go of: its words too
-  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  match core.drop_workspace(CH_WS) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
   ag_must(core.agy_text_of(ch_st("st1"), AG_PATH).is_none(), "let go of with the workspace")
 }
 

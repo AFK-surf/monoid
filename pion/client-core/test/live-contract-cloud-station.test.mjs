@@ -22,6 +22,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { gzipSync, zstdCompressSync } from "node:zlib";
 import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,11 +79,22 @@ const STATION = {
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
 };
+const hubRoutes = read("station/src/api/routes/hub.ts");
+const sessionRoutes = read("station/src/api/routes/sessions.ts");
+const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.ts", "([^/]+))?(?:");
+const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
+const markRoutes = read("station/src/mesh/serve.ts");
+const paceRoutes = read("station/src/api/routes/accounts.ts");
 const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "client/core-ts/src/station/oldest.ts", "OLDEST_STATION");
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
+  ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
+  ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
+  ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
+
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
   ["cloud/src/index.ts", indexTs, ['if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);', 'if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);']],
@@ -607,6 +619,31 @@ class Loopback {
       res.on("close", () => this.sse.delete(res));
       return;
     }
+    if (method === "GET" && movedRoute.test(p)) {
+      const after = url.searchParams.get("after");
+      const limit = Number(url.searchParams.get("limit"));
+      if (after === null || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+        return this.#refuse(res, `GET ${p}: invalid page ${url.search}`, 400, "bad_request");
+      }
+      return this.#json(res, 200, { moved: [], complete: true }, headers);
+    }
+    if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "GET" && this.fileFixture) {
+      const match = openSession.exec(p);
+      if (match?.[1] === "s-1" && match[2] === "peek") {
+        const file = url.searchParams.get("path");
+        if (file !== this.fileFixture.path) {
+          return this.#refuse(res, `GET ${p}: wrong Windows path ${file}`, 400, "bad_request");
+        }
+        const json = JSON.stringify({ kind: "text", path: file, text: "report" });
+        const encoding = this.fileFixture.encoding;
+        if (!encoding) return this.#json(res, 200, JSON.parse(json), headers);
+        const bytes = encoding === "gzip" ? gzipSync(json) : zstdCompressSync(json);
+        res.writeHead(200, { ...headers, "content-type": "application/json", "content-encoding": encoding });
+        res.end(this.fileFixture.cut ? bytes.subarray(0, -1) : bytes);
+        return;
+      }
+    }
     if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
     if (method === "GET" && p === "/chats") {
       const kind = url.searchParams.get("shared") === "1" ? "shared"
@@ -878,6 +915,24 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     assert.equal(station.posted.length, 1);
     assert.equal(station.posted[0].text, "contract hello");
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
+    await station.heard((e) => e.path === "/moved");
+    await station.heard((e) => e.path === "/station-marks");
+    const file = String.raw`C:\work\报告.md`;
+    station.fileFixture = { path: file };
+    const params = { station: STATION_ID, key: "s-1", path: file };
+    const preview = await core.call(18, "file.peek", params);
+    assert.equal(preview.ok?.kind, "text", JSON.stringify(preview));
+    for (const [i, encoding] of ["gzip", "zstd"].entries()) {
+      station.fileFixture = { path: file, encoding, cut: true };
+      const cut = await core.call(20 + 2 * i, "file.peek", params);
+      assert.ok(cut.error, `a cut ${encoding} reply fails: ${JSON.stringify(cut)}`);
+      station.fileFixture.cut = false;
+      const whole = await core.call(21 + 2 * i, "file.peek", params);
+      assert.equal(whole.ok?.kind, "text", JSON.stringify(whole));
+    }
+    const fileAsks = station.seen.filter((e) => e.path === "/sessions/s-1/peek");
+    assert.equal(fileAsks.length, 5);
+    for (const ask of fileAsks) assert.equal(ask.headers["accept-encoding"], "zstd", "regular reads opt into station compression");
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
     for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
@@ -1282,6 +1337,8 @@ test("a new directory owner signs the same account in again after a refused seco
   await next.exited;
   const restarted = start();
   assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
+  // (its own start reads /v1/me too: one answered after this call's makes this one's stale, so wait it out first)
+  await settle(restarted, cloud);
   const result = await restarted.call(3, "cloud.sync");
   assert.equal(result.ok?.email, account.email, JSON.stringify(result));
   assert.equal(saved().session, later.session);

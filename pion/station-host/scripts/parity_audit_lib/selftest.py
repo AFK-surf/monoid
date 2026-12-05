@@ -98,7 +98,10 @@ fn call_devices(name : String, args : Json) -> Option[Json] {
     _check("session_send" not in side["arms"], "a name test that only sets a flag is no dispatch", failures)
     _check({"station_list", "device_list", "device_use", "phone_use"} <= set(side["arms"]), f"arms and predicate branches dispatch: {sorted(side['arms'])}", failures)
     _check("phone_use" in side["hidden"] and "phone_use" not in side["exposed"], "a hidden tool is hidden, not exposed", failures)
-    n += 4
+    _check(mcp._headless_stub('text_result("screen control unavailable on headless host", true)'), "recognizes the legacy headless screen reply", failures)
+    _check(mcp._headless_stub('let _ = args\ntext_result("This station is not a Mac; macOS Helper permissions do not apply.", false)'), "recognizes the unconditional legacy permissions reply", failures)
+    _check(not mcp._headless_stub('if os != "darwin" { return text_result("This station is not a Mac; macOS Helper permissions do not apply.", false) }\nhelper.report()'), "runtime platform refusal precedes a live permissions handler", failures)
+    n += 7
 
     # Part D: a method a library only turns into an enum variant nobody matches on is not served; `terminal_hub.pion`
     # is no hub protocol file.
@@ -370,6 +373,25 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_g4], pion_covered_node_tests=set())["errors"],
                "ledger accepts station/side/pion-scale-gate.test.ts as Pion evidence", failures)
         n += 27
+
+    file = "pion/station-host/host_sessions/src/mounted_fixture.pion"
+    mounted = '''fn decide(action : String) -> host_http::Reply {
+  if denied() { return said(403,"no") }
+  match action {
+    "fill" | "self" => decide_now(action)
+    "removed" => said(404,"no")
+    _ => said(404,"no")
+  }
+}
+'''
+    routes, _ = pion_routes.member_routes_of([(file, mounted)], [{
+        "fn": "decide", "file": file, "prefix": "", "strip": "", "methods": frozenset({"POST"}),
+        "segments": (("browser", "sign-ins"), 4, "action"),
+    }])
+    got = {r["canonical"] for r in routes}
+    _check(got == {"POST /browser/sign-ins/:p/fill", "POST /browser/sign-ins/:p/self"},
+           f"mount names only handled actions, got {got}", failures)
+    n += 1
     return n
 
 

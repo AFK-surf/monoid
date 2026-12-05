@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "host_upkeep"
 import "station_sys"
 
@@ -12,6 +13,7 @@ pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[Brow
   for screen in self.user_screens.listed(self.screen_views) { screens.push(screen) }
   for screen in agents { screens.push(screen.shape(self.screen_views)) }
   for screen in simulators { screens.push(screen.shape(self.screen_views)) }
+  for screen in self.android_listing() { screens.push(screen) }
   let fields = [("screens",base_codec::json_arr(screens))]
   if self.user_screens.available { fields.push(("browser",base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
@@ -42,10 +44,12 @@ pub fn ConnectsHandle::desktop_screen_route(self : ConnectsHandle, words : host_
     let key = browser_screen_key(raw_id).unwrap_or("")
     if key != "" && self.user_screens.get(key).is_some() { "browser:"+key }
     else if agent_screen != "" && agent_browser_screen_id(raw_id) == Some(agent_screen) { agent_screen }
+    else if let Some(android) = self.android_screen(raw_id) { android.id }
     else { return Some(screen_admin_error(404,words.tr("station.screen.notFound",[]))) }
   }
   if debug_get || debug_post || debug_more || chrome {
-    if read_only && !chrome { return Some(screen_admin_error(403,"a read-only member does not read an app's logs")) }
+    if chrome { return Some(screen_admin_error(404,words.tr("station.screen.notFound",[]))) }
+    if read_only { return Some(screen_admin_error(403,"a read-only member does not read an app's logs")) }
     return Some(screen_admin_error(405,words.tr("station.screen.noDebug",[])))
   }
   if tab {
@@ -58,13 +62,50 @@ pub fn ConnectsHandle::desktop_screen_route(self : ConnectsHandle, words : host_
   }
   let view = if view_op { bits[4] } else { "" }
   let op = if view_op { bits[5] } else { "end" }
-  Some(match self.screen_views.change_view(id,view,op,by) {
-    Ok(n) => host_http::Reply::{status:200,body:if end_all { "{\"ended\":"+n.to_string()+"}" } else { "{}" }}
+  Some(screen_view_reply(self.screen_views,words,id,view,op,by,end_all))
+}
+
+fn screen_view_reply(views : ScreenViews, words : host_upkeep::Words, id : String, view : String, op : String, by : String, all : Bool) -> host_http::Reply {
+  match views.change_view(id,view,op,by) {
+    Ok(n) => host_http::Reply::{status:200,body:if all { "{\"ended\":"+n.to_string()+"}" } else { "{}" }}
     Err((404,_)) => screen_admin_error(404,words.tr("station.screen.viewGone",[]))
     Err((code,_)) => screen_admin_error(code,words.tr("station.screen.viewNotEnded",[]))
-  })
+  }
 }
 
 fn digit_panel(part : String) -> Bool {
   part.length() == 1 && part.code_unit_at(0) >= 48 && part.code_unit_at(0) <= 57
+}
+
+pub fn is_android_screen_close(method : String, path : String) -> Bool {
+  let parts = path.split("/")
+  method == "POST" && parts.length() == 4 && parts[1] == "screens" &&
+  parts[3] == "close" && android_screen_id(parts[2]).is_some()
+}
+
+fn ConnectsHandle::android_screen(self : ConnectsHandle, raw : String) -> Option[AndroidScreen] {
+  match (self.android_screens,android_screen_id(raw)) {
+    (Some(screens),Some(id)) => screens.find(id)
+    _ => None
+  }
+}
+
+pub fn ConnectsHandle::close_android_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, path : String) -> host_http::Reply {
+  match self.android_screen(path.split("/")[2]) {
+    None => screen_admin_error(404,words.tr("station.screen.notFound",[]))
+    Some(screen) if screen.since == 0L => screen_admin_error(405,words.tr("station.screen.notClosed",[]))
+    Some(screen) => match android_adb_output(w,stop,screen.adb,screen.serial,["emu","kill"]) {
+      Ok(_) => host_http::Reply::{status:200,body:"{}"}
+      Err(e) => screen_admin_error(502,words.tr("station.screen.failed",[("said",e)]))
+    }
+  }
+}
+
+pub fn ConnectsHandle::android_listing(self : ConnectsHandle) -> Array[base_codec::Json] {
+  let screens : Array[base_codec::Json] = []
+  if let Some(android) = self.android_screens {
+    android.asked()
+    for screen in android.shown() { screens.push(screen.shape(self.screen_views)) }
+  }
+  screens
 }

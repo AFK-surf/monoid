@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.slack.newChatTitle" => Some(LangEntries::{ zh: CatalogEntry::Plain("新对话"), zh_tw: CatalogEntry::Plain("新對話"), en: CatalogEntry::Plain("New chat"), ja: CatalogEntry::Plain("新しいチャット"), ko: CatalogEntry::Plain("새 대화") })
+    "station.slack.newChatWords" => Some(LangEntries::{ zh: CatalogEntry::Plain("要说的话"), zh_tw: CatalogEntry::Plain("要說的話"), en: CatalogEntry::Plain("Message"), ja: CatalogEntry::Plain("メッセージ"), ko: CatalogEntry::Plain("메시지") })
     "station.slack.newChatWordsHint" => Some(LangEntries::{ zh: CatalogEntry::Plain("会作为新 thread 的第一条消息发到这个频道"), zh_tw: CatalogEntry::Plain("會作為新 thread 的第一則訊息傳送到這個頻道"), en: CatalogEntry::Plain("Posted in this channel as the first message of a new thread"), ja: CatalogEntry::Plain("新しいスレッドの最初のメッセージとしてこのチャンネルに投稿されます"), ko: CatalogEntry::Plain("이 채널에 새 스레드의 첫 번째 메시지로 게시됩니다") })
     "station.slack.replyHint" => Some(LangEntries::{ zh: CatalogEntry::Plain("在这个线程里回复作答"), zh_tw: CatalogEntry::Plain("在這個討論串中回覆作答"), en: CatalogEntry::Plain("Reply in this thread to answer"), ja: CatalogEntry::Plain("このスレッドに返信して回答"), ko: CatalogEntry::Plain("이 스레드에 답장하여 답변하세요") })
     "station.slack.sessionFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法创建会话：{error}"), zh_tw: CatalogEntry::Plain("無法建立工作階段：{error}"), en: CatalogEntry::Plain("Couldn't create session: {error}"), ja: CatalogEntry::Plain("セッションを作成できませんでした: {error}"), ko: CatalogEntry::Plain("세션을 생성할 수 없습니다: {error}") })

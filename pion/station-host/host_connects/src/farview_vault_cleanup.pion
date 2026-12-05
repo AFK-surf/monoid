@@ -40,6 +40,17 @@ fn BrowserManager::clean_inherited_farview(self : BrowserManager, w : World, chi
       _ => return Err(CONTEXTS_ERROR)
     }
     if engine == "chrome" { remaining.push(row); continue }
+    let key = browser_grant_key(session,tab_string(row,"request"),"farview")
+    if self.vault_sign_ins.get(key) is Some(held) && held.retry_at == 0L && held.grant.active(w) {
+      remaining.push(row)
+      continue
+    }
+    if engine == "farview" && self.vault_sign_ins.get(key).is_none() &&
+    self.restore_browser_grant(w,session,row) is Some(grant) {
+      self.vault_sign_ins.set(key,InstalledBrowserGrant::{grant,engine,context:"",retry_at:0L})
+      remaining.push(row)
+      continue
+    }
     let names = match base_codec::json_get(row,"sites") { Some(Arr(names)) => names; _ => return Err(CONTEXTS_ERROR) }
     let names_raw : Array[String] = []
     for name in names { if let Str(value) = name { names_raw.push(value) } else { return Err(CONTEXTS_ERROR) } }
