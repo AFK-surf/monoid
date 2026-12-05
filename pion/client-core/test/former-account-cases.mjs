@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-export function formerAccountCases(Core, Loopback, signedIn, untilFile) {
+export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWorkspace) {
   const imported = (dir, sub, core) => untilFile(
     path.join(dir, encodeURIComponent("former-imported/account-" + sub)),
     text => JSON.parse(text).kind === "imported", core,
@@ -84,6 +85,71 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile) {
     await close(await boot());
     check("u-live", db => assert.equal(db.prepare("SELECT count(*) n FROM chat").get().n,1));
     assert.ok(fs.existsSync(path.join(dir,encodeURIComponent(thread + "/0"))));
+  });
+  test("workspace revocation during former history import keeps removed rows out of SQLite", { timeout: 40_000 }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "former-revoked-"));
+    const cloud = await new Loopback().listen();
+    cloud.cloudDown = true;
+    signedIn(dir, cloud);
+    const removed = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const gone = removed + "/old", kept = keptWorkspace + "/old";
+    const source = new DatabaseSync(path.join(dir, "core.db"));
+    source.exec("CREATE TABLE records(tbl TEXT,key TEXT,value BLOB,PRIMARY KEY(tbl,key))");
+    const insert = source.prepare("INSERT INTO records VALUES(?,?,?)");
+    const put = (tbl, key, value) => insert.run(tbl, key, Buffer.from(JSON.stringify(value)));
+    source.exec("BEGIN");
+    put("me", "u-live", {sub: "u-live", workspaces: [{id: removed}, {id: keptWorkspace}]});
+    for (const station of [gone, kept]) {
+      const ws = station.split("/")[0];
+      put("workspace", ws, {id: ws, stations: [{id: "old"}]});
+      for (let n = 1; n <= 129; n++) put("entry", [station, "7", n].join("\x01"), {n});
+      put("transcript", [station, "s", 0].join("\x01"), {kind: "user"});
+    }
+    source.exec("COMMIT");
+    source.close();
+    const storage = key => path.join(dir, encodeURIComponent(key));
+    const logs = [gone, kept].map(station => "transcript/" + station + "/s");
+    fs.writeFileSync(storage("kept"), JSON.stringify({[logs[0]]:{station: gone}, [logs[1]]:{station: kept}}));
+    for (const log of logs) fs.writeFileSync(storage(log + "/meta"), JSON.stringify({first: 1, last: 129}));
+    const items = JSON.stringify(Array.from({length: 129}, () => ({kind: "assistant"})));
+    fs.writeFileSync(storage(logs[1] + "/0"), items);
+    // Hold the revoked station's chunk until /v1/me has committed the removal.
+    const fifo = storage(logs[0] + "/0");
+    execFileSync("mkfifo", [fifo]);
+    const core = new Core(dir, cloud.origin);
+    core.signal = t.signal;
+    let writer;
+    t.after(async () => {
+      if (writer !== undefined) fs.closeSync(writer);
+      await core.stop();
+      await cloud.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    });
+    assert.ok((await core.waitFor(m => m.auth || m.fatal)).auth);
+    let id = 20;
+    while (writer === undefined) {
+      try {
+        writer = fs.openSync(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+      } catch (e) {
+        if (e.code !== "ENXIO") throw e;
+        await core.call(id++, "prefs.get");
+      }
+    }
+    cloud.cloudDown = false;
+    assert.equal((await core.call(id++, "cloud.sync", {workspace: keptWorkspace})).ok?.email, "lin@example.com");
+    fs.writeFileSync(writer, items);
+    fs.closeSync(writer);
+    writer = undefined;
+    await imported(dir, "u-live", core);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"), {readOnly: true});
+    const counts = station => ["entry", "transcript"].map(tbl =>
+      db.prepare("SELECT count(*) AS n FROM " + tbl + " WHERE station=?").get(station).n);
+    try {
+      assert.deepEqual(counts(gone), [0, 0]);
+      assert.deepEqual(counts(kept), [129, 130]);
+    } finally { db.close(); }
   });
   test("sign-out, password sign-in and cold open keep a former account's records deleted", {timeout: 40_000}, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(),"former-signed-out-"));

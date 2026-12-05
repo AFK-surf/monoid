@@ -565,7 +565,10 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_session_invalidated(fn(_sub : String) -> Unit {
     let _ = bump_runtime_session_gen(sess)
   })
-  core.set_on_workspace_dropped(fn(_ws : String, stations : Array[String]) -> Unit {
+  core.set_on_workspace_dropped(fn(ws : String, stations : Array[String]) -> Unit {
+    for sub in sess.pool.histories.keys() {
+      match sess.pool.histories.get(sub) { Some(history) => history.drop_workspace(ws); None => () }
+    }
     forget_dropped_stations(sess, stations)
     reconcile_hub_routes(sess)
   })

@@ -1471,4 +1471,4 @@ test("confirmed 401 eviction deletes the former credentials in the running proce
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,"accounts"))),[]);
 });
 
-formerAccountCases(Core, Loopback, signedIn, untilFile);
+formerAccountCases(Core, Loopback, signedIn, untilFile, WS);

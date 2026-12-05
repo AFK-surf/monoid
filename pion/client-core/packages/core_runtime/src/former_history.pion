@@ -51,6 +51,21 @@ fn FormerHistory::stop(self : FormerHistory) -> Unit {
   if !self.source.is_closed() { self.source.close() }
 }
 
+fn FormerHistory::drop_workspace(self : FormerHistory, ws : String) -> Unit {
+  for i in 0..<self.owned.length() {
+    if self.owned[i] == ws {
+      self.owned[i] = self.owned[self.owned.length() - 1]
+      let _ = self.owned.pop()
+      break
+    }
+  }
+  match self.next {
+    FormerStep::Chunk(log) | FormerStep::Save(log, _) if former_workspace(log.station) == ws =>
+    self.next = FormerStep::NextLog
+    _ => ()
+  }
+}
+
 fn FormerHistory::fail(self : FormerHistory,e : String) -> Unit {
   log_runtime_warn("former history import: " + e)
   self.stop()
@@ -74,7 +89,7 @@ fn former_history_turn(pool : AccountDbPool, changed : (String,String,Map[String
   advanced
 }
 
-fn FormerHistory::read(self : FormerHistory,key : String,k : (Option[base_codec::Json]) -> Unit) -> Unit {
+fn FormerHistory::read(self : FormerHistory,key : String,k : (Option[base_codec::Json]) -> Unit, station : String = "") -> Unit {
   self.next = FormerStep::Waiting
   let _ = self.sh.rt.fork_quiet_named("former-history:read", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     match self.next {
@@ -86,6 +101,7 @@ fn FormerHistory::read(self : FormerHistory,key : String,k : (Option[base_codec:
       done(effect::Exit::Succeeded(()))
       if self.target.is_closed() { self.stop(); return }
       match self.next { FormerStep::Waiting => (); _ => return }
+      if station != "" && !self.owned.contains(former_workspace(station)) { self.next = FormerStep::NextLog; return }
       match read {
         sync::HostStorageRead::Found(value) => k(Some(value))
         sync::HostStorageRead::Absent => k(None)
@@ -176,7 +192,7 @@ fn FormerHistory::next_log(self : FormerHistory) -> Unit {
     let last = former_log_number(meta,"last")
     if first < (if thread { 1 } else { 0 }) || last < first { return }
     self.next = FormerStep::Chunk(FormerChunk::{key,station,id,thread,first,last,items:[]})
-  })
+  }, station=station)
 }
 
 fn FormerHistory::read_chunk(self : FormerHistory, log : FormerChunk) -> Unit {
@@ -194,10 +210,11 @@ fn FormerHistory::read_chunk(self : FormerHistory, log : FormerChunk) -> Unit {
     }
     if last < log.last { self.next = FormerStep::Chunk(log); return }
     self.next = FormerStep::Save(log, 0)
-  })
+  }, station=log.station)
 }
 
 fn FormerHistory::save_page(self : FormerHistory, log : FormerChunk, offset : Int, changed : (String,Map[String,Bool]) -> Unit) -> Unit {
+  if !self.owned.contains(former_workspace(log.station)) { self.next = FormerStep::NextLog; return }
   let end = if log.items.length()-offset > 128 { offset+128 } else { log.items.length() }
   let table = if log.thread { "entry" } else { "transcript" }
   let wrote = [false]

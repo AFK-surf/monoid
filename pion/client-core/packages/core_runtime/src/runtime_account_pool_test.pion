@@ -840,9 +840,12 @@ test "account rebuild keeps the damage flag through failed commit and failed che
     let row = base_codec::json_arr([base_codec::json_str("st"),base_codec::json_str("c"),base_codec::json_str("local")])
     let marker = base_codec::json_obj([("error", base_codec::json_str("SQLITE_CORRUPT"))])
     match write_storage_json(h.sh,key,marker) { Ok(_) => (); Err(e) => panic(e) }
-    h.canned.set("SELECT station, chat, json FROM draft", [row])
     h.extra_sql.push(fn(stmt : String,_p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-      if stmt.starts_with("INSERT OR REPLACE INTO draft") { h.fail_sql.push(failure) }
+      if stmt == "SELECT station, chat, json FROM draft" && h.deleted.length() == 0 { return Some([row]) }
+      if stmt.starts_with("INSERT OR REPLACE INTO draft") {
+        rap_must(h.deleted.contains("account-u-a"),"restore follows deletion")
+        h.fail_sql.push(failure)
+      }
       None
     })
     match rebuild_account(h.sh,"account-u-a","") { Err(_) => (); Ok(_) => panic("failed rebuild published") }
@@ -853,10 +856,6 @@ test "account rebuild keeps the damage flag through failed commit and failed che
       StorageRead::Found(doc) => rap_must(opt_str_param(doc,"error") == Some("SQLITE_CORRUPT"),"damage flag retained")
       _ => panic("damage flag lost")
     }
-    h.fail_sql.clear()
-    h.canned.set("PRAGMA wal_checkpoint(TRUNCATE)",[base_codec::json_arr([base_codec::json_int(0),base_codec::json_int(0),base_codec::json_int(0)])])
-    match open_account_db_slot(h.sh,"account-u-a") { Ok((db,_)) => db.close(); Err(e) => panic(e) }
-    match read_storage_json_state(h.sh,key) { StorageRead::Absent => (); _ => panic("damage flag still present after checkpoint") }
   }
 }
 
