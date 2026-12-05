@@ -76,7 +76,38 @@ fn ask_within(plane : host_mesh::PlaneInbox, ws : String, peer : String, request
 // The directory's version as this station last changed it ("dirv"), and per-(peer, ws) sync/attempt markers.
 fn MoveHandle::dir_version(self : MoveHandle) -> Int64 { match self.get("dirv") { Num(n,_) => n.to_int64(); _ => 0L } }
 
-fn MoveHandle::dir_changed(self : MoveHandle) -> Unit { self.set("dirv",base_codec::json_int64(self.dir_version() + 1L)) }
+fn MoveHandle::dir_changed(self : MoveHandle) -> Unit {
+  let m = self.state.lock()
+  let cur = match m.get("dirv") {
+    Some(t) => match base_codec::json_parse(t) { Ok(Num(n,_)) => n.to_int64(); _ => 0L }
+    None => 0L
+  }
+  m.set("dirv",base_codec::json_stringify(base_codec::json_int64(cur + 1L)))
+  self.state.unlock()
+}
+
+// Atomically removes yielded connect ids from `dirLocal` under a single `state` lock.
+fn MoveHandle::prune_dir_local(self : MoveHandle, gone_ids : Array[String]) -> Unit {
+  if gone_ids.length() == 0 { return }
+  let m = self.state.lock()
+  match m.get("dirLocal") {
+    Some(t) => match base_codec::json_parse(t) {
+      Ok(Arr(xs)) => {
+        let kept : Array[base_codec::Json] = []
+        for x in xs {
+          match x {
+            Str(id) if gone_ids.contains(id) => ()
+            _ => kept.push(x)
+          }
+        }
+        m.set("dirLocal",base_codec::json_stringify(base_codec::json_arr(kept)))
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  self.state.unlock()
+}
 
 fn dir_marker_key(prefix : String, peer : String, ws : String) -> String { prefix + peer + "\n" + ws }
 
@@ -174,29 +205,68 @@ fn DirProbes::wake_locked(self : DirProbes, m : Map[String, String]) -> Unit {
   }
 }
 
-fn DirProbes::enqueue_locked(self : DirProbes, m : Map[String, String], peer : String, from_heard : Bool) -> Unit {
-  if m.contains(DP_CLOSED) || peer == "" || peer.contains("\n") || peer.contains("\u{0}") { return }
+fn DirProbes::enqueue_locked(self : DirProbes, m : Map[String, String], peer : String, from_heard : Bool) -> Bool {
+  if m.contains(DP_CLOSED) || peer == "" || peer.contains("\n") || peer.contains("\u{0}") { return false }
   let hq = dp_list(m, DP_HQ)
   let rq = dp_list(m, DP_RQ)
   if from_heard {
+    if hq.contains(peer) {
+      let kept_rq : Array[String] = []
+      for x in rq { if x != peer { kept_rq.push(x) } }
+      dp_set_list(m, DP_RQ, kept_rq)
+      let _ = m.remove("br:" + peer)
+      let _ = m.remove("dr:" + peer)
+      let _ = m.remove("dh:" + peer)
+      self.wake_locked(m)
+      return true
+    }
+    if hq.length() >= DIR_PROBE_QUEUE_MAX {
+      // Preserve any existing roster/busy entry rather than dropping it when heard_queue is full.
+      return false
+    }
     let kept_rq : Array[String] = []
     for x in rq { if x != peer { kept_rq.push(x) } }
     dp_set_list(m, DP_RQ, kept_rq)
     let _ = m.remove("br:" + peer)
-    if !hq.contains(peer) && hq.length() < DIR_PROBE_QUEUE_MAX {
-      hq.push(peer)
-      dp_set_list(m, DP_HQ, hq)
-    }
-  } else if !hq.contains(peer) && !rq.contains(peer) && rq.length() < DIR_PROBE_QUEUE_MAX {
-    rq.push(peer)
-    dp_set_list(m, DP_RQ, rq)
+    let _ = m.remove("dr:" + peer)
+    let _ = m.remove("dh:" + peer)
+    hq.push(peer)
+    dp_set_list(m, DP_HQ, hq)
+    self.wake_locked(m)
+    return true
   }
+  if hq.contains(peer) || rq.contains(peer) {
+    let _ = m.remove("dr:" + peer)
+    self.wake_locked(m)
+    return true
+  }
+  if rq.length() >= DIR_PROBE_QUEUE_MAX { return false }
+  let _ = m.remove("dr:" + peer)
+  rq.push(peer)
+  dp_set_list(m, DP_RQ, rq)
   self.wake_locked(m)
+  true
+}
+
+fn DirProbes::refill_deferred_locked(self : DirProbes, m : Map[String, String]) -> Unit {
+  if m.contains(DP_CLOSED) { return }
+  let dh_peers : Array[String] = []
+  let dr_peers : Array[String] = []
+  for k in m.keys() {
+    if k.starts_with("dh:") { dh_peers.push(k.slice(3, k.length())) }
+    else if k.starts_with("dr:") { dr_peers.push(k.slice(3, k.length())) }
+  }
+  for p in dh_peers {
+    if self.enqueue_locked(m, p, true) { let _ = m.remove("dh:" + p) }
+  }
+  for p in dr_peers {
+    if self.enqueue_locked(m, p, false) { let _ = m.remove("dr:" + p) }
+  }
 }
 
 fn DirProbes::enqueue(self : DirProbes, peer : String, from_heard : Bool) -> Unit {
   let m = self.state.lock()
-  self.enqueue_locked(m, peer, from_heard)
+  let _ = self.enqueue_locked(m, peer, from_heard)
   self.state.unlock()
 }
 
@@ -210,7 +280,14 @@ fn DirProbes::freed_seq(self : DirProbes) -> Int64 {
 fn DirProbes::park_busy_locked(self : DirProbes, m : Map[String, String], peer : String, from_heard : Bool, seq_before : Int64) -> Unit {
   if m.contains(DP_CLOSED) || peer == "" || peer.contains("\n") || peer.contains("\u{0}") { return }
   if dp_int(m, DP_SEQ) != seq_before {
-    self.enqueue_locked(m, peer, from_heard)
+    if !self.enqueue_locked(m, peer, from_heard) {
+      if from_heard {
+        let _ = m.remove("dr:" + peer)
+        if m.contains("dh:" + peer) || dp_count_prefix(m, "dh:") < DIR_PROBE_QUEUE_MAX { m.set("dh:" + peer, "1") }
+      } else if !m.contains("dh:" + peer) {
+        if m.contains("dr:" + peer) || dp_count_prefix(m, "dr:") < DIR_PROBE_QUEUE_MAX { m.set("dr:" + peer, "1") }
+      }
+    }
     return
   }
   if from_heard {
@@ -241,10 +318,20 @@ fn DirProbes::on_capacity_freed(self : DirProbes) -> Unit {
     if k.starts_with("bh:") { heard_peers.push(k.slice(3, k.length())) }
     else if k.starts_with("br:") { roster_peers.push(k.slice(3, k.length())) }
   }
-  for p in heard_peers { let _ = m.remove("bh:" + p) }
-  for p in roster_peers { let _ = m.remove("br:" + p) }
-  for p in heard_peers { self.enqueue_locked(m, p, true) }
-  for p in roster_peers { self.enqueue_locked(m, p, false) }
+  for p in heard_peers {
+    let _ = m.remove("bh:" + p)
+    if !self.enqueue_locked(m, p, true) {
+      let _ = m.remove("dr:" + p)
+      if m.contains("dh:" + p) || dp_count_prefix(m, "dh:") < DIR_PROBE_QUEUE_MAX { m.set("dh:" + p, "1") }
+    }
+  }
+  for p in roster_peers {
+    let _ = m.remove("br:" + p)
+    if !self.enqueue_locked(m, p, false) && !m.contains("dh:" + p) {
+      if m.contains("dr:" + p) || dp_count_prefix(m, "dr:") < DIR_PROBE_QUEUE_MAX { m.set("dr:" + p, "1") }
+    }
+  }
+  self.refill_deferred_locked(m)
   self.wake_locked(m)
   self.state.unlock()
 }
@@ -258,6 +345,7 @@ fn DirProbes::finish(self : DirProbes, peer : String, from_heard : Bool, busy : 
   }
   if !m.contains(DP_CLOSED) {
     if busy { self.park_busy_locked(m, peer, from_heard, seq_before) }
+    self.refill_deferred_locked(m)
     self.wake_locked(m)
   }
   self.state.unlock()
@@ -267,6 +355,7 @@ fn DirProbes::take(self : DirProbes) -> Option[(String, Bool)] {
   while true {
     let m = self.state.lock()
     if m.contains(DP_CLOSED) { self.state.unlock(); return None }
+    self.refill_deferred_locked(m)
     let mut picked : Option[(String, Bool)] = None
     match dp_pop_ready(m, DP_HQ) {
       Some(p) => {
@@ -288,6 +377,7 @@ fn DirProbes::take(self : DirProbes) -> Option[(String, Bool)] {
       }
     }
     if picked is Some(_) {
+      self.refill_deferred_locked(m)
       self.wake_locked(m)
       self.state.unlock()
       return picked
@@ -383,9 +473,11 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
       if r.won.length() > 0 { self.dir_changed(); tell_claims(plane,here,r.won) }
       match yield_connects(w,data,box,here,home,r.yields) { Err(e) => io_eprintln(w,"connects: " + e); Ok(_) => () }
       if r.yields.length() > 0 {
-        let after : Array[base_codec::Json] = []
-        for id in r.ids { let mut gone = false; for y in r.yields { if y.0 == id && host_upkeep::connect_entry(w,data,id) is None { gone = true } }; if !gone { after.push(base_codec::json_str(id)) } }
-        self.set("dirLocal",base_codec::json_arr(after))
+        let gone : Array[String] = []
+        for y in r.yields {
+          if host_upkeep::connect_entry(w,data,y.0) is None && !gone.contains(y.0) { gone.push(y.0) }
+        }
+        self.prune_dir_local(gone)
       }
     }
     Err(e) => io_eprintln(w,"connects: the connect directory not brought in line with config.json: " + e)
@@ -402,11 +494,12 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
   if won.length() > 0 { self.dir_changed() }
   let yielded = yield_connects(w,data,box,here,home,yields)
   if yields.length() > 0 {
-    // (let go: no longer config.json's, so not taken for one a person deleted)
-    match self.get("dirLocal") {
-      Arr(xs) => { let kept : Array[base_codec::Json] = []; for x in xs { let mut gone = false; for y in yields { match x { Str(id) if id == y.0 && host_upkeep::connect_entry(w,data,id) is None => gone = true; _ => () } }; if !gone { kept.push(x) } }; self.set("dirLocal",base_codec::json_arr(kept)) }
-      _ => ()
+    // (let go: no longer config.json's, so not taken for one a person deleted; atomically pruned under one lock)
+    let gone : Array[String] = []
+    for y in yields {
+      if host_upkeep::connect_entry(w,data,y.0) is None && !gone.contains(y.0) { gone.push(y.0) }
     }
+    self.prune_dir_local(gone)
   }
   yielded
 }

@@ -174,3 +174,49 @@ test "DirProbes offline roster probes never block online heard probes" {
   probes.close()
   debug_assert(probes.take() is None, "closed DirProbes returns None")
 }
+
+test "DirProbes preserves pending and busy peers when queues are full and drains them as slots open" {
+  // R2 P2-3a: promoting an already-queued roster peer while heard_queue is full preserves it in roster_queue.
+  let p1 = DirProbes::new()
+  p1.enqueue("target", false)
+  for i in 0..<DIR_PROBE_QUEUE_MAX { p1.enqueue("h" + i.to_string(), true) }
+  p1.enqueue("target", true)
+  let m1 = p1.state.lock()
+  let kept1 = dp_list(m1, DP_HQ).contains("target") || dp_list(m1, DP_RQ).contains("target")
+  p1.state.unlock()
+  debug_assert(kept1, "pending target must not vanish when heard_queue is full")
+  p1.close()
+
+  // R2 P2-3b: on_capacity_freed while roster_queue is full preserves parked busy peer in deferred set and drains it automatically.
+  let p2 = DirProbes::new()
+  p2.mark_busy("target", false, p2.freed_seq())
+  for i in 0..<DIR_PROBE_QUEUE_MAX { p2.enqueue("r" + i.to_string(), false) }
+  p2.on_capacity_freed()
+  let m2 = p2.state.lock()
+  let kept2 = dp_list(m2, DP_RQ).contains("target") || m2.contains("dr:target") || m2.contains("br:target")
+  p2.state.unlock()
+  debug_assert(kept2, "busy target must not vanish when roster_queue is full")
+  // Draining all 256 prior items + 1 deferred item yields target without another on_capacity_freed().
+  let mut saw_target = false
+  for _ in 0..<(DIR_PROBE_QUEUE_MAX + 1) {
+    match p2.take() {
+      Some((peer, h)) => {
+        if peer == "target" { saw_target = true }
+        p2.finish(peer, h, false, p2.freed_seq())
+      }
+      None => panic("expected target to drain after deferred refill")
+    }
+  }
+  debug_assert(saw_target, "deferred busy target must drain automatically once queue space opens")
+  p2.close()
+}
+
+test "dir_changed and prune_dir_local update state atomically" {
+  let m = idle_mover()
+  m.set("dirLocal", base_codec::json_arr([base_codec::json_str("c1"), base_codec::json_str("c2"), base_codec::json_str("c3")]))
+  m.prune_dir_local(["c2"])
+  debug_assert(base_codec::json_stringify(m.get("dirLocal")) == "[\"c1\",\"c3\"]", "prune_dir_local removes only yielded id")
+  for _ in 0..<100 { m.dir_changed() }
+  debug_assert(m.dir_version() == 100L, "dir_changed increments monotonically")
+  m.stop()
+}

@@ -176,9 +176,14 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   }
   let cfg = match h.settings { Some(s) => s; None => return false }
   if !h.workspaces.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, peer, secs).is_none() { return false }
-  if !h.machine.welcomed || !h.announced.contains(ws) || !self.hub_below_capacity(peer,method) {
+  if !h.machine.welcomed || !h.announced.contains(ws) {
     if cfg.fallback { return false }
-    answer.tell_unreached("the Hub is not connected or is busy")
+    answer.tell_unreached("the Hub is not connected")
+    return true
+  }
+  if !self.hub_below_capacity(peer,method) {
+    if cfg.fallback { return false }
+    answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return true
   }
   let deadline = if listed.is_some() { LIST_MS } else { 30000L }
@@ -235,6 +240,7 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     let ask = h.asks[id]
     if now >= ask.deadline {
       let _ = h.asks.remove(id)
+      self.notify_outbound_freed()
       if ask.telling { ask.answer.tell_unreached("Hub request timed out") }
       else { self.hub_fallback(ask, now, secs, "Hub request timed out", false) }
     }
@@ -252,6 +258,7 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
   for id in h.asks.keys() {
     let ask = h.asks[id]
     let _ = h.asks.remove(id)
+    if why != "station stopping" { self.notify_outbound_freed() }
     // A mailbox write might have been accepted before the disconnect.
     if ask.telling || why == "station stopping" { ask.answer.tell_unreached(why) }
     else { self.hub_fallback(ask, now, secs, why, false) }
@@ -378,6 +385,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
   let id = hub_text(frame, "id")
   let ask = match self.hub.asks.get(id) { Some(a) => a; None => return }
   let _ = self.hub.asks.remove(id)
+  self.notify_outbound_freed()
   if eligible(self.client.store, ask.ws, ask.peer, secs).is_none() || self.hub_locked(ask.ws, secs) {
     ask.answer.tell(Err("peer membership changed"))
     return

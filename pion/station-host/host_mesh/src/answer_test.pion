@@ -276,6 +276,44 @@ test "PeerHeardLatch coalesces non-blockingly, respects cap, and wakes on admitt
   let q_out_ex = exchange_for("st-b", "w1", Bytes::new(0), None, None, Some(q_out_reply), -1L, Read, 999999L)
   p.on_outbound_freed(q_out_ex)
   debug_assert(freed.wait_timeout(100L), "outbound exchange must wake freed_latches")
+
+  // Hub fallback=false capacity exhaustion returns PEER_TRANSPORT_BUSY (distinct from disconnected),
+  // and hub_peer_result releasing a Hub slot wakes freed_latches.
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  p.hub.workspaces.push("w1")
+  let dir_req = base_codec::json_obj([("method", base_codec::json_str("connect.directory")), ("workspace", base_codec::json_str("w1"))])
+  let q_disc = ReplyQueue::new(1)
+  debug_assert(p.hub_ask(Some("w1"), "st-b", dir_req, None, Reply::{ queue: q_disc, token: 1L, wake: 0L }, 1000L, WR_SECS), "hub_ask handles fallback=false when disconnected")
+  match q_disc.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "the Hub is not connected", "disconnected error: " + e)
+      _ => panic("expected disconnected error")
+    }
+    _ => panic("expected disconnected reply")
+  }
+  p.hub.machine.welcomed = true
+  p.hub.announced.push("w1")
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    p.hub.asks.set("bg-" + i.to_string(), HubAsk::{
+      ws: "w1", peer: "st-b", request: dir_req, listed: None,
+      answer: Reply::{ queue: ReplyQueue::new(1), token: i.to_int64(), wake: 0L },
+      fallback: false, telling: false, deadline: 50000L,
+    })
+  }
+  let q_busy = ReplyQueue::new(1)
+  debug_assert(p.hub_ask(Some("w1"), "st-b", dir_req, None, Reply::{ queue: q_busy, token: 2L, wake: 0L }, 1000L, WR_SECS), "hub_ask handles fallback=false when at capacity")
+  match q_busy.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == PEER_TRANSPORT_BUSY, "expected PEER_TRANSPORT_BUSY on Hub capacity full, got: " + e)
+      _ => panic("expected Hub busy error")
+    }
+    _ => panic("expected Hub busy reply")
+  }
+  // Completing a Hub ask frees its slot and wakes freed_latches.
+  let ok_frame = base_codec::json_obj([("id", base_codec::json_str("bg-0")), ("result", base_codec::json_obj([]))])
+  p.hub_peer_result(ok_frame, "ask.ok", 1000L, WR_SECS)
+  debug_assert(freed.wait_timeout(100L), "hub_peer_result must wake freed_latches")
+
   freed.close()
   debug_assert(!freed.wait(), "closed freed latch returns false")
 }

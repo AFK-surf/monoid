@@ -24,9 +24,9 @@ let MAX_OUTGOING_EXCHANGES : Int = MAX_EXCHANGES - MAX_INCOMING_EXCHANGES
 let MAX_NORMAL_OUTGOING : Int = MAX_OUTGOING_EXCHANGES - 8
 let MAX_NORMAL_PER_PEER : Int = 4
 // What keeps the stations level by itself (locks, persons' logs and bodies, ways, marks, the mesh's directory, the
-// memory) goes on with this many exchanges a station at most, apart from the ordinary ones: as a station comes on the
-// mesh every one of them asks at once, and a person's or an agent's request (a move, a login, a task) must never find
-// its station's ordinary slots taken by them.
+// memory, the connect directory) goes on with this many exchanges a station at most, apart from the ordinary ones: as a
+// station comes on the mesh every one of them asks at once, and a person's or an agent's request (a move, a login, a
+// task) must never find its station's ordinary slots taken by them.
 let MAX_BACKGROUND_PER_PEER : Int = 2
 let MAX_EXCHANGES_PER_PEER : Int = 8
 // A request's packed pieces at most (dirsync.ts `PACKED`) and its head.
@@ -374,7 +374,7 @@ fn PeerTransport::new() -> PeerTransport {
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
 fn background_peer_method(method : String) -> Bool {
   method.starts_with("lock.") || method.starts_with("memory.") || method.starts_with("ways.") || method.starts_with("stationMarks.") ||
-  method == "meshScopes.exchange" || method == "meshRelays.exchange"
+  method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "connect.directory"
 }
 
 fn priority_peer_method(method : String) -> Bool {
@@ -448,8 +448,7 @@ fn Plane::issue(self : Plane,call : mesh_door::ShellEnvelope) -> Int64 {
   serial
 }
 
-fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
-  if q.priority.is_none() { return }
+fn Plane::notify_outbound_freed(self : Plane) -> Unit {
   if self.ways_sync.busy_keys.length() > 0 {
     self.ways_sync.busy_keys.clear()
     self.ways_sync.dirty = true
@@ -465,6 +464,11 @@ fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
   for l in self.net.freed_latches {
     l.notify()
   }
+}
+
+fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
+  if q.priority.is_none() { return }
+  self.notify_outbound_freed()
 }
 
 fn Plane::end_exchange(self : Plane,q : Exchange,result : Result[PeerAnswer,String]) -> Unit {
