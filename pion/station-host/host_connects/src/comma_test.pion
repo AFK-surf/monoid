@@ -245,3 +245,50 @@ test "index_follow_all timeout reuses pending Follow registration, retries INDEX
   let _ = index_tick(-1L, bridge, "w1", "cm", closed_follows, 2000L, 1, wait_ms=5L)
   debug_assert(closed_follows[0].step is Ended, "closed keeper must end retries immediately")
 }
+
+test "a Task run on another station keeps where it runs, invited anew takes where it is invited now, and its connect's asks go to the relayed queue" {
+  let dir = "/tmp/comma_relay_test_" + random_hex_str(6)
+  let _ = hc_mkdir_p(dir.as_cstr())
+  let path = dir + "/comma-tasks.json"
+  // As Node keeps it (tasks.ts `TaskPlace`).
+  let node_json = "{\"cm\":{\"cnv_1\":{\"task\":\"cnv_1\",\"threadTs\":\"" + comma_thread_ts_of("cnv_1") + "\",\"start\":{\"requester\":\"u\",\"title\":null,\"runtime\":\"claude\",\"model\":null},\"fetched\":2,\"answered\":0,\"targetStation\":\"st_t\"}},\"cm@st_r\":{\"cnv_2\":{\"task\":\"cnv_2\",\"threadTs\":\"" + comma_thread_ts_of("cnv_2") + "\",\"start\":{\"requester\":\"u\",\"title\":null,\"runtime\":\"claude\",\"model\":null},\"fetched\":0,\"answered\":0,\"relayStation\":\"st_r\",\"workspace\":\"ws_1\"}}}"
+  debug_assert(write_atomic_bytes(path, node_json.to_bytes()), "seed")
+  match CommaTasksStore::load_strict_path(path) {
+    Ok(st) => {
+      match st.get("cm", "cnv_1") { Some(r) => debug_assert(r.extra_str("targetStation") == "st_t" && r.extra_str("relayStation") == "", "target kept"); None => debug_assert(false, "missing cnv_1") }
+      match st.get("cm@st_r", "cnv_2") { Some(r) => debug_assert(r.extra_str("relayStation") == "st_r" && r.workspace == "ws_1", "relay kept"); None => debug_assert(false, "missing cnv_2") }
+    }
+    Err(e) => debug_assert(false, e)
+  }
+  let start = CommaTaskStart::{ requester: "u", title: "", runtime: Some("claude"), model: None, memory: None, extra: [] }
+  // Taking part already: where it runs stays.
+  match comma_tasks_invited(path, "cm", "cnv_1", start, 0L, None, place=[("targetStation", base_codec::json_str("st_x"))]) {
+    Ok(r) => debug_assert(r.extra_str("targetStation") == "st_t", "active keeps its station")
+    Err(e) => debug_assert(false, e)
+  }
+  // Left, then invited here: none of its old place.
+  debug_assert(comma_tasks_mark_left(path, "cm", "cnv_1").is_ok(), "left")
+  match comma_tasks_invited(path, "cm", "cnv_1", start, 0L, None) {
+    Ok(r) => debug_assert(r.extra_str("targetStation") == "" && !r.left, "invited here anew")
+    Err(e) => debug_assert(false, e)
+  }
+  // New, on another station.
+  match comma_tasks_invited(path, "cm", "cnv_3", start, 0L, None, workspace="ws_1", place=[("targetStation", base_codec::json_str("st_t"))]) {
+    Ok(r) => debug_assert(r.extra_str("targetStation") == "st_t" && r.workspace == "ws_1", "new placed")
+    Err(e) => debug_assert(false, e)
+  }
+  match read_file_bytes(path) {
+    Ok(b) => debug_assert(b.to_string().contains("\"targetStation\":\"st_t\"") && b.to_string().contains("\"relayStation\":\"st_r\""), "kept in Node's shape")
+    Err(_) => debug_assert(false, "read")
+  }
+  // A relayed connect has no worker: what its sessions ask goes to the relayed queue; another without one is refused.
+  let bridge = CommaBridge::new()
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  debug_assert(bridge.send_outbound("cm@st_r", CommaOutboundCmd::Ask("ws_1", "task.post", "{}", 1000L, reply)).is_ok(), "relayed queued")
+  match bridge.relayed_out.try_recv() {
+    Ok(Some(out)) => debug_assert(out.connect_id == "cm@st_r", "relayed connect named")
+    _ => debug_assert(false, "nothing relayed")
+  }
+  let reply2 : Channel[Result[String, String]] = Channel::new(1)
+  debug_assert(bridge.send_outbound("cm", CommaOutboundCmd::Ask("ws_1", "task.post", "{}", 1000L, reply2)).is_err(), "unconnected refused")
+}
