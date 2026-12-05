@@ -190,8 +190,15 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   }
   self.ran.push(stmt)
 
+  if op == "sql.all" && stmt == "SELECT name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')" {
+    return shell::AskResult::Ok(base_codec::json_arr([]))
+  }
+
   if op == "sql.exec" {
     if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() {
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == sql_budget_indexes() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == sql_ensure_pending_station() {

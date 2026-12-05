@@ -13,9 +13,9 @@ struct PolicyBase {
   show_kept : Bool
 }
 
-/// A topic's policy as `evaluateTopicPolicy` says it (the parts the core reads: `opts.topicPolicy` is never
-/// switched off in the core, so it changes nothing here).
+/// A topic's effective retention policy, including the replay switch used by older clients.
 pub struct TopicPolicy {
+  pub lazy_when_idle : Bool
   pub retention : String
   pub sensitive : Bool
   pub lasting : Bool
@@ -135,13 +135,22 @@ fn has_search_param(t : Topic) -> Bool {
 
 /// `topic-policy.ts` `evaluateTopicPolicy(t.topic, t)`: an unknown topic `live`, `byParam` read, `sensitive`
 /// the ceiling, what is typed for (`q`, a `query`) never kept nor shown kept and a `swr` one `live`.
-pub fn evaluate_topic_policy(t : Topic) -> TopicPolicy {
-  if !is_known_topic(t.name) {
-    return TopicPolicy::{ retention: "live", sensitive: false, lasting: false, keep: 0, keep_before_views: 0, show_kept: false }
+pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPolicy {
+  let lazy_when_idle = t.name == "profilesOverview"
+  let gated = match t.name {
+    "chatFeedback" | "fonts" | "jobLog" | "otherPresets" | "presets" | "profilesOverview" | "releases" | "usageWorkload" => true
+    "stationMove" => match t.param("to") {
+      Some(base_codec::Json::Str(to)) => to == ""
+      _ => false
+    }
+    _ => false
+  }
+  if !is_known_topic(t.name) || (!topic_policy && gated) {
+    return TopicPolicy::{ lazy_when_idle: lazy_when_idle, retention: "live", sensitive: false, lasting: false, keep: 0, keep_before_views: 0, show_kept: false }
   }
   let eff = policy_by_param(t, policy_base_of(t.name))
   if eff.retention == "sensitive" {
-    return TopicPolicy::{ retention: "sensitive", sensitive: true, lasting: false, keep: 0, keep_before_views: 0, show_kept: false }
+    return TopicPolicy::{ lazy_when_idle: lazy_when_idle, retention: "sensitive", sensitive: true, lasting: false, keep: 0, keep_before_views: 0, show_kept: false }
   }
   let typed = has_search_param(t)
   let lasting = eff.lasting && !typed
@@ -160,6 +169,7 @@ pub fn evaluate_topic_policy(t : Topic) -> TopicPolicy {
   }
   let retention = if typed && eff.retention == "swr" { "live" } else { eff.retention }
   TopicPolicy::{
+    lazy_when_idle: lazy_when_idle,
     retention: retention,
     sensitive: false,
     lasting: lasting,

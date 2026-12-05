@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_mesh"
 import "host_shim"
 import "host_upkeep"
 import "station_common"
@@ -22,6 +23,7 @@ struct ProfileLogin {
   runtime : String
   home : String
   fresh : Bool
+  workspace : String
   mut state : String
   mut url : Option[String]
   mut user_code : Option[String]
@@ -45,6 +47,7 @@ struct ProfileLogins {
   pending : Map[String, ProfileLogin]
   events : Map[Int64, String]
   mut next_event : Int64
+  mut dirty : Bool
 }
 
 fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] = None) -> ProfileLogins {
@@ -54,6 +57,7 @@ fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] =
     pending: Map::new(),
     events: Map::new(),
     next_event: PROFILE_LOGIN_EVENTS,
+    dirty: false,
   }
 }
 
@@ -73,11 +77,19 @@ fn profile_login_job_json(p : ProfileLogin) -> base_codec::Json {
   ])
 }
 
-fn ProfileLogins::overview_json(self : ProfileLogins) -> Array[base_codec::Json] {
+fn ProfileLogins::overview_json(self : ProfileLogins, viewer : Option[host_mesh::Viewer] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  match viewer {
+    Some(v) if v.read_only() => return out
+    _ => ()
+  }
   for id in self.pending.keys() {
     let p = self.pending[id]
     if !p.fresh { continue }
+    match viewer {
+      Some(v) => if p.workspace == "" || p.workspace != v.workspace { continue }
+      None => ()
+    }
     let created_j = match p.created { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
     let cerr_j = match p.create_error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
     out.push(base_codec::json_obj([
@@ -304,19 +316,27 @@ fn login_path(path : String, shims : String, no_keychain : Option[String]) -> St
   match no_keychain { Some(dir) => dir + ":" + base; None => base }
 }
 
-fn ProfileLogins::start_login(self : ProfileLogins, body : String) -> host_http::Reply {
+fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "") -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
   let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
-  self.launch_login(id,field(parsed,"runtime").trim(),self.data+"/homes/"+id,true)
+  self.launch_login(id,field(parsed,"runtime").trim(),self.data+"/homes/"+id,true,workspace=workspace)
 }
 
-fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool) -> host_http::Reply {
+fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "") -> host_http::Reply {
   if runtime != "codex" && runtime != "claude" && runtime != "grok" {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
   let now = host_shim::wall_ms()
-  if self.pending.contains(id) { let _ = self.drop_login(id) }
+  match self.pending.get(id) {
+    Some(existing) => {
+      if workspace != "" && !profile_login_same_workspace(existing, workspace) {
+        return reply(403, "{\"error\":\"cannot replace a login started by another workspace\"}")
+      }
+      let _ = self.drop_login(id)
+    }
+    None => ()
+  }
   if !station_sys::mkdir_p(home) { return said(500,"cannot prepare the profile's home") }
   let run_dir = self.data + "/run"
   let shims = run_dir + "/login-shims"
@@ -384,6 +404,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
         runtime: runtime,
         home: home,
         fresh:fresh,
+        workspace: workspace,
         state: "starting",
         url: None,
         user_code: None,
@@ -410,10 +431,16 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
 }
 
-fn ProfileLogins::drop_login(self : ProfileLogins, id : String) -> host_http::Reply {
+fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Option[String] = None) -> host_http::Reply {
   let p = match self.pending.get(id) {
     Some(x) => x
     None => return reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no route DELETE /logins/" + id))])))
+  }
+  match workspace {
+    Some(ws) if !profile_login_same_workspace(p, ws) => {
+      return reply(403, "{\"error\":\"cannot cancel a login started by another workspace\"}")
+    }
+    _ => ()
   }
   let _ = self.pending.remove(id)
   let _ = self.events.remove(p.event_id)
@@ -434,12 +461,18 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String) -> host_http::Re
 
 // `POST /admin-api/logins/:id/code` (matching `station/src/accounts/login.ts:807` `submitCode`).
 // Returns `(reply, changed)`.
-fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, from_profile : Bool = false, words : Option[host_upkeep::Words] = None) -> (host_http::Reply, Bool) {
+fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, from_profile : Bool = false, words : Option[host_upkeep::Words] = None, workspace : Option[String] = None) -> (host_http::Reply, Bool) {
   let lang = fn(key : String,fallback : String) -> String { match words { Some(w) => w.tr(key,[]); None => fallback } }
   let not_waiting = lang("station.login.notWaitingForCode","sign-in is not waiting for a code")
   let p = match self.pending.get(id) {
     Some(x) => x
     None => return (if from_profile { said(400,not_waiting) } else { said(404,"no route POST /logins/"+id+"/code") },false)
+  }
+  match workspace {
+    Some(ws) if p.workspace == "" || p.workspace != ws => {
+      return (reply(403, "{\"error\":\"cannot submit a code for a login started by another workspace\"}"), false)
+    }
+    _ => ()
   }
   let parsed = match base_codec::json_parse(body) {
     Ok(v) => v
@@ -482,7 +515,19 @@ fn is_active_login_state(state : String) -> Bool {
   state != "done" && state != "failed" && state != "cancelled"
 }
 
+fn ProfileLogins::open_browser(self : ProfileLogins, id : String) -> host_http::Reply {
+  let p = match self.pending.get(id) {
+    Some(x) => x
+    None => return reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no route POST /logins/" + id + "/browser"))])))
+  }
+  if p.url.is_none() {
+    return reply(409, "{\"error\":\"no sign-in page to open yet\"}")
+  }
+  reply(409, "{\"error\":\"station browser is not available\"}")
+}
+
 fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
+  if self.dirty { return 0L }
   let mut best = -1L
   for id in self.pending.keys() {
     let p = self.pending[id]
@@ -495,7 +540,8 @@ fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
 
 // Expires any pending sign-in past `expires_at` (15 min, matching `station/src/accounts/login.ts:441`).
 fn ProfileLogins::tick(self : ProfileLogins, now : Int64) -> Bool {
-  let mut changed = false
+  let mut changed = self.dirty
+  self.dirty = false
   for id in self.pending.keys() {
     let p = self.pending[id]
     if !is_active_login_state(p.state) || now < p.expires_at { continue }

@@ -114,9 +114,9 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     conn_seq=Some(device_conn_seq),
   )
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
-  seed_core_prefs(db, prefs_map, core)
+  let account_prefs = seed_core_prefs(db, prefs_map, core)
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
-  core.asks_follow_app(startup_own_app(prefs_map, db))
+  core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
   wire_core_storage(core, sh, prefs_map)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
@@ -144,10 +144,10 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     origin,
     device_conn_seq,
     accounts_unread,
+    checked_db=true,
   )
   wire_core_session_hooks(sess)
-  // (every other account signed in here has its database opened beside the one mounted, `data.ts` `open`)
-  pool_open_signed_in(sess)
+  pool_defer_startup(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
   // dynamic-token `/v1/events` WebSocket consumption when signed in with an access token.
   match sess.cloud {
@@ -334,6 +334,8 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql) -> Result[Int64, St
   }
   g_last_device_conn_seq[0] = device_conn_seq
   g_last_conn_seq_persist_err[0] = persist_err
+  // Device storage owns this counter across accounts. Fall back to SQLite when its write fails.
+  if persist_err.is_none() { return Ok(device_conn_seq) }
   match store::put_account_doc(db, "conn_seq", device_conn_seq.to_string()) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => {
@@ -346,30 +348,27 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql) -> Result[Int64, St
 }
 
 /// Seed SQLite `account_doc("prefs")` from host `device/prefs` on first boot and take the core's language from it.
-fn seed_core_prefs(db : sql::Sql, prefs_map : Map[String, base_codec::Json], core : sync::ClientCore) -> Unit {
-  match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(base_codec::Json::Obj(existing_fs)) => {
-      if existing_fs.length() == 0 && prefs_map.keys().length() > 0 {
-        let seed_pairs : Array[(String, base_codec::Json)] = []
-        let pks = prefs_map.keys()
-        for i in 0..<pks.length() {
-          match prefs_map.get(pks[i]) {
-            Some(v) => seed_pairs.push((pks[i], v))
-            None => ()
-          }
-        }
-        let _ = store::put_account_doc(db, "prefs", base_codec::json_stringify(base_codec::json_obj(seed_pairs)))
-      }
-    }
-    _ => ()
+fn seed_core_prefs(db : sql::Sql, prefs_map : Map[String, base_codec::Json], core : sync::ClientCore) -> base_codec::Json {
+  let mut prefs = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(value) => value
+    sql::SqlResult::Err(_) => return base_codec::json_obj([])
   }
-  match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-      Some(base_codec::Json::Str(s)) => { core.set_row_language(i18n::normalize_lang(s)) }
+  if (match prefs { base_codec::Json::Obj(fs) => fs.length() == 0; _ => false }) && prefs_map.keys().length() > 0 {
+    let pairs : Array[(String, base_codec::Json)] = []
+    for key in prefs_map.keys() {
+      match prefs_map.get(key) { Some(v) => pairs.push((key, v)); None => () }
+    }
+    let seeded = base_codec::json_obj(pairs)
+    match store::put_account_doc(db, "prefs", base_codec::json_stringify(seeded)) {
+      sql::SqlResult::Ok(_) => prefs = seeded
       _ => ()
     }
+  }
+  match base_codec::json_get(prefs, "lang") {
+    Some(base_codec::Json::Str(s)) => core.set_row_language(i18n::normalize_lang(s))
     _ => ()
   }
+  prefs
 }
 
 /// The device's `choice` record as the host read it, and where it is written: one there that could not be read is
@@ -484,7 +483,12 @@ fn mount_startup_account(
       access_expires: ai.access_expires,
     })
   }
-  persist_accounts_doc(db, core)
+  let accounts_json = base_codec::json_stringify(views::project_accounts_topic(core.auth_store))
+  match store::get_account_doc(db, "accounts") {
+    sql::SqlResult::Ok(Some(previous)) => if previous == accounts_json { return }
+    _ => ()
+  }
+  let _ = store::put_account_doc(db, "accounts", accounts_json)
 }
 
 /// Hooks from `sess.core` back into the runtime session (wire sink, auth boundaries, mesh admission).
@@ -731,8 +735,7 @@ fn startup_dir_sync_retry_step(
         }
       }
       sync_mem_accounts_from_list(sess, stored_list, sessions_map)
-      // (every other account signed in here has its database opened beside the one mounted, as `start_runtime` does)
-      pool_open_signed_in(sess)
+      pool_defer_startup(sess)
       let verified_role = verified_viewer_role(sess.core)
       sess.core.set_viewer(r0.email, sub=r0.sub, role=verified_role)
       persist_accounts_doc(sess.db, sess.core)
@@ -760,7 +763,7 @@ fn start_startup_dir_sync_retry(sess : RuntimeSession) -> Unit {
 
 /// Whether this core runs in still.fail's own app as the device last said (`prefs.ts` `followApp`: no `client` in what
 /// it said of itself, `deviceSaid(data, "client")`): the device's own `device/prefs` first, else the account's copy.
-fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql) -> Bool {
+fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql, cached : Option[base_codec::Json] = None) -> Bool {
   let said = fn(prefs : base_codec::Json) -> Option[String] {
     match base_codec::json_get(prefs, "device") {
       Some(d) => match base_codec::json_get(d, "client") {
@@ -775,6 +778,7 @@ fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql) -> 
     None => None
   }
   let from_db = fn() -> String {
+    match cached { Some(p) => return said(p).unwrap_or(""); None => () }
     match store::get_device_prefs(db) {
       sql::SqlResult::Ok(pj) => match said(pj) { Some(c) => c; None => "" }
       _ => ""

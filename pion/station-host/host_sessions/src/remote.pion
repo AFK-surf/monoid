@@ -16,7 +16,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
-let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed"]
+let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "connect.event"]
 fn served_remote_methods() -> Array[String] {
   let methods : Array[String] = []
   for method in SERVED { methods.push(method) }
@@ -431,6 +431,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     })
     return
   }
+  if req.method() == "connect.event" { self.connect_event(w, s, engine, owner, req, request); return }
   if req.method() == "comma.read_file" {
     handle_peer_comma_read_file(Some((w, s, owner)), self.db, self.data, req.workspace, request, fn(res : Result[base_codec::Json, String]) -> Unit {
       req.answer(match res {

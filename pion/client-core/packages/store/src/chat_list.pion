@@ -82,7 +82,7 @@ pub fn sql_chat_by_thread_any() -> String {
 }
 
 pub fn sql_chat_by_session() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND session = ? ORDER BY ord, id LIMIT 1"
+  "SELECT station, archived, id, json FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
 }
 
 pub fn sql_chat_by_session_any() -> String {
@@ -382,7 +382,7 @@ pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) ->
 /// A listed chat named by its session (`client/core-ts/src/db/chat-reads.ts` `session`: its id and title, of
 /// `chat_session`, no record read).
 pub fn sql_chat_named_by_session() -> String {
-  "SELECT station, archived, id, title FROM chat WHERE station = ? AND +archived = 0 AND session = ? ORDER BY ord, id LIMIT 1"
+  "SELECT station, archived, id, title FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
 }
 
 /// The listed chat an agent's session is among the agents of, the first in the list's order (`chat-reads.ts`

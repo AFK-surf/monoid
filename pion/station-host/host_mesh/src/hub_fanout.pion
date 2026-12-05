@@ -17,6 +17,8 @@ let HUB_SAMPLE_MS : Int64 = 30000L
 struct HubFanout {
   reply : Reply
   deadline : Int64
+  ws : String
+  describe : Bool
 }
 
 // A serverless station's sleep (hub-sleep.ts `HubSleep`): the state, the `sleep.req` under way and its deadline.
@@ -80,7 +82,7 @@ fn Plane::hub_fanout(self : Plane, ws : String, request : base_codec::Json, time
   let id = "f" + self.serial.to_string()
   match station_mesh::hub_encode(station_mesh::hub_fanout_ask(id, ws, request, timeout_ms)) {
     Ok(text) => {
-      h.fanouts.set(id, HubFanout::{ reply: to, deadline: now + timeout_ms + HUB_ANSWER_MORE_MS })
+      h.fanouts.set(id, HubFanout::{ reply: to, deadline: now + timeout_ms + HUB_ANSWER_MORE_MS, ws, describe: hub_text(request, "method") == "describe" })
       if !self.hub_enqueue(HubText(text), text.length()) {
         let _ = h.fanouts.remove(id)
         to.tell(Err("the hub connection closed"))
@@ -102,6 +104,12 @@ fn Plane::hub_answered(self : Plane, frame : base_codec::Json, kind : String, no
     Some(f) => {
       let _ = h.fanouts.remove(id)
       if kind == "fanout.ask.ok" {
+        if f.describe {
+          match base_codec::json_get(frame, "answers") {
+            Some(Obj(all)) => { for kv in all { match base_codec::json_get(kv.1, "ok") { Some(ok) if ok is Obj(_) => self.rescue_heard(f.ws, kv.0, "", ok, secs); _ => () } } }
+            _ => ()
+          }
+        }
         f.reply.tell(Ok(PeerAnswer::of(base_codec::json_get(frame, "answers").unwrap_or(base_codec::json_obj([])), None)))
       } else {
         f.reply.tell(Err(station_common::json_str_field(frame, "error").unwrap_or(hub_text(frame, "code"))))

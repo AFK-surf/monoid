@@ -22,3 +22,9 @@ pub fn command(w : World, token : host_runtime::CancelToken, args : Array[String
   ptr_free(p)
   Ok(text)
 }
+
+/// What `args` writes to its standard output once it exits 0 within `timeout` ms (8 MiB at most), the station stopping
+/// (`token`) ending it at once: a command other parts run off their actor (a link preview's `gh api`).
+pub fn run_output(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {
+  command(w, token, args, timeout)
+}

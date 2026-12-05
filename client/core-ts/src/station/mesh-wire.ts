@@ -439,6 +439,19 @@ export class MeshWire implements StationWire {
     return Effect.flatMap(this.#env.mesh(), (mesh) => mesh.remeasure(station.toString()));
   }
 
+  warmP2p(station: StationAddr): Effect.Effect<void, CoreError> {
+    const env = this.#env;
+    const key = station.toString();
+    return Effect.gen(function* () {
+      const cur = env.meshNow()?.current(key) ?? null;
+      if (cur !== null && cur.usable()) return;
+      const mesh = yield* env.mesh();
+      const again = mesh.current(key);
+      if (again !== null && again.usable()) return;
+      yield* mesh.link(key, env.credentials(station.workspace), env.relays(station.workspace), env.off?.(station.workspace), "p2p");
+    });
+  }
+
   socket(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, import("effect").Scope.Scope> {
     const env = this.#env;
     const self = this;

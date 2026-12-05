@@ -158,13 +158,172 @@ fn read_cached_release(w : World, data : String) -> Option[base_codec::Json] {
   }
 }
 
-fn handle_station_version_mcp(w : World, data : String, args : base_codec::Json) -> base_codec::Json {
+fn parse_wait_spec_json(spec : String) -> Result[base_codec::Json, String] {
+  let s = spec.trim()
+  if s.starts_with("pr:") {
+    let rest = s.slice(3, s.length())
+    match base_codec::parse_int64_str(rest) {
+      Some(n) if n > 0L => return Ok(base_codec::json_obj([("kind", base_codec::json_str("pr")), ("value", base_codec::json_int64(n))]))
+      _ => return Err("invalid wait condition: " + s)
+    }
+  }
+  if s.starts_with("fix:FB-") || s.starts_with("fix:fb-") {
+    let rest = s.slice(7, s.length())
+    match base_codec::parse_int64_str(rest) {
+      Some(n) if n > 0L => return Ok(base_codec::json_obj([("kind", base_codec::json_str("fix")), ("value", base_codec::json_int64(n))]))
+      _ => return Err("invalid wait condition: " + s)
+    }
+  }
+  if s.starts_with("commit:") {
+    let h = station_common::ascii_lower(s.slice(7, s.length()))
+    if h.length() >= 7 && h.length() <= 40 {
+      return Ok(base_codec::json_obj([("kind", base_codec::json_str("commit")), ("value", base_codec::json_str(h))]))
+    }
+    return Err("invalid wait condition: " + s)
+  }
+  if s.starts_with("version:") {
+    let v = s.slice(8, s.length())
+    if v.starts_with("0.") {
+      return Ok(base_codec::json_obj([("kind", base_codec::json_str("version")), ("value", base_codec::json_str(v))]))
+    }
+    return Err("invalid wait condition: " + s)
+  }
+  if s.starts_with("after:") {
+    let v = s.slice(6, s.length())
+    if v.starts_with("0.") {
+      return Ok(base_codec::json_obj([("kind", base_codec::json_str("after")), ("value", base_codec::json_str(v))]))
+    }
+    return Err("invalid wait condition: " + s)
+  }
+  Err("invalid wait condition: " + s + " (expected pr:N, fix:FB-N, commit:SHA, version:0.x.y, or after:0.x.y)")
+}
+
+fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] {
+  match fs_read(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(cfg) => match base_codec::json_get(cfg, "autoUpdateWhen") {
+        Some(Obj(fs)) => Some(base_codec::json_obj(fs))
+        _ => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+// P1-6: Read the real `OVERRIDE` file written in the app directory (station/src/updates/override.ts:79, update.pion:773).
+fn has_release_override(app_dir : String) -> Bool {
+  if app_dir == "" { return false }
+  match station_sys::read_file_strict(app_dir + "/OVERRIDE") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      Ok(doc) => {
+        let k = field(doc, "kind")
+        k == "bundle" || k == "overlay"
+      }
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
+
+fn read_auto_update_enabled(w : World, data : String) -> Bool {
+  match fs_read(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(doc) => match base_codec::json_get(doc, "autoUpdate") { Some(Bool(b)) => b; _ => false }
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
+
+fn apply_station_version_wait(
+  fs : Array[(String, base_codec::Json)],
+  parsed_conds : Option[Array[base_codec::Json]],
+  has_ov : Bool,
+  now_ms : Int64,
+) -> Bool {
+  match parsed_conds {
+    None => {
+      let kept : Array[(String, base_codec::Json)] = []
+      let mut removed = false
+      let mut restore_auto = false
+      for kv in fs {
+        if kv.0 == "autoUpdateWhen" {
+          removed = true
+          restore_auto = match base_codec::json_get(kv.1, "restoreAuto") { Some(Bool(true)) => true; _ => false }
+        } else {
+          kept.push(kv)
+        }
+      }
+      if removed {
+        if !has_ov && restore_auto {
+          base_codec::json_obj_set(kept, "autoUpdate", base_codec::json_bool(true))
+        }
+        fs.clear()
+        for kv in kept { fs.push(kv) }
+      }
+      removed
+    }
+    Some(conds) => {
+      let cur = base_codec::json_obj(fs)
+      let restore_auto = match base_codec::json_get(cur, "autoUpdateWhen") {
+        Some(ex) => match base_codec::json_get(ex, "restoreAuto") { Some(Bool(b)) => b; _ => false }
+        None => match base_codec::json_get(cur, "autoUpdate") { Some(Bool(b)) => b; _ => false }
+      }
+      let when_fs : Array[(String, base_codec::Json)] = [
+        ("wait", base_codec::json_arr(conds)),
+        ("restoreAuto", base_codec::json_bool(restore_auto)),
+        ("setAt", sql_db::int64_to_json(now_ms)),
+      ]
+      if has_ov { when_fs.push(("forOverride", base_codec::json_bool(true))) }
+      base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(false))
+      base_codec::json_obj_set(fs, "autoUpdateWhen", base_codec::json_obj(when_fs))
+      true
+    }
+  }
+}
+
+fn handle_station_version_mcp(w : World, data : String, app_dir : String, args : base_codec::Json) -> base_codec::Json {
   let act = field(args, "action").trim()
   let effective = if act == "" { "list" } else { act }
   if effective != "list" && effective != "update" && effective != "back" && effective != "wait" {
     return text_result("action: list, update, back or wait", true)
   }
-  if effective != "list" {
+  if effective == "wait" {
+    let clear = match base_codec::json_get(args, "clear") { Some(Bool(true)) => true; _ => false }
+    let has_ov = has_release_override(app_dir)
+    if clear {
+      match host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+        Ok(apply_station_version_wait(fs, None, has_ov, clock_now_ms(w)))
+      }) {
+        Ok(_) => ()
+        Err(e) => return text_result("failed to clear wait conditions: " + e, true)
+      }
+    } else {
+      let parsed_conds : Array[base_codec::Json] = []
+      match base_codec::json_get(args, "until") {
+        Some(Arr(items)) => {
+          for it in items {
+            match it {
+              Str(s) => match parse_wait_spec_json(s) {
+                Ok(c) => parsed_conds.push(c)
+                Err(e) => return text_result(e, true)
+              }
+              _ => return text_result("wait: pass until (array of conditions) or clear: true", true)
+            }
+          }
+        }
+        _ => return text_result("wait: pass until (array of conditions) or clear: true", true)
+      }
+      let now_ms = clock_now_ms(w)
+      match host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+        Ok(apply_station_version_wait(fs, Some(parsed_conds), has_ov, now_ms))
+      }) {
+        Ok(_) => ()
+        Err(e) => return text_result("failed to save wait conditions: " + e, true)
+      }
+    }
+  } else if effective != "list" {
     return text_result("release updates require the release launcher", true)
   }
   let ver = current_station_version(w, data)
@@ -181,18 +340,23 @@ fn handle_station_version_mcp(w : World, data : String, args : base_codec::Json)
     Str(lv) => lv != "" && lv != ver
     _ => false
   }
+  let auto_on = read_auto_update_enabled(w, data)
   // Key order matters: ["version", "latest", "newer", "channel", "auto", "autoAfter", "earlier", "state"]
-  let out = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("version", base_codec::json_str(ver)),
     ("latest", latest_v),
     ("newer", base_codec::json_bool(newer)),
     ("channel", base_codec::json_str(ch)),
-    ("auto", base_codec::json_bool(false)),
+    ("auto", base_codec::json_bool(auto_on)),
     ("autoAfter", base_codec::json_null()),
     ("earlier", base_codec::json_arr([])),
     ("state", base_codec::json_str("idle")),
-  ])
-  text_result(base_codec::json_stringify(out), false)
+  ]
+  match read_auto_update_when(w, data) {
+    Some(aw) => fields.push(("autoWhen", aw))
+    None => ()
+  }
+  text_result(base_codec::json_stringify(base_codec::json_obj(fields)), false)
 }
 
 fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double, Double, Double)] {

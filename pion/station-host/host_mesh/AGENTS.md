@@ -101,6 +101,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   roster's backoff, never at once (a loop of them once filled the plane's inbox before the station was ready); no peer
   is asked to exchange before the endpoint answered one of them (asked earlier, each says only that this station is not
   on the mesh yet).
+- `src/rescue_plane.pion`, `rescue_dial.pion` are the station's side of the rescue: `describe`'s binding, the trust
+  snapshot, the verified peers, and one-shot `stillfail/rescue/1` dials (`RescueTarget`, `RescueDial`), never a peer
+  request's connection.
 - `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the
   request through the plane's loopback gateway, which carries it as a forwarded connection (`tcp: true`), one request
   a connection; the gateway takes only a door's JSON line, so a web page's request is refused there too.

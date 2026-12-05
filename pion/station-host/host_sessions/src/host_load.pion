@@ -82,7 +82,7 @@ fn colab_advertisements(w : World, data : String, cfg : base_codec::Json, cloud 
 }
 
 // This is the only thread that collects the host description. Both actors see complete cached snapshots.
-pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Unit {
+pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let poll = match opened { Ok(p) => p; Err(e) => { io_eprintln(w,"host load: " + e); return } }
   let mut disk_low = false
@@ -110,6 +110,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       }
       None => ()
     }
+    match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu) }; None => () }
     match (sample.disk.free_bytes,sample.disk.total_bytes) {
       (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
       _ => ()
@@ -145,6 +146,10 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     plane.set_host_description(info,disk_low,accepts,boxes,pressure)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,10000) { Ok(_) => (); Err(_) => break }
+  }
+  match (workload, db) {
+    (Some(wl), Some(d)) => wl.flush_now(w, data, d)
+    _ => ()
   }
   match db { Some(d) => d.close(); None => () }
   poll.close(w)

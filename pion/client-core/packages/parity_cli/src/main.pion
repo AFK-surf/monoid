@@ -208,6 +208,7 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     Some(r) => return r
     None => ()
   }
+  if op.starts_with("budget.") { return budget_call(op, args, sess, world) }
   match handle_l5_op(op, args, sess, world) {
     Some(r) => return r
     None => ()

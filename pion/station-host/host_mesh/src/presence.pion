@@ -113,6 +113,8 @@ pub enum PlaneMessage {
   CommitRigDue(String, Bool, Channel[Result[Bool, String]])
   PersistRigPendingLock(String, String, Channel[Result[Unit, String]])
   PersistRigFullPending(String, Int64, Channel[Result[Unit, String]])
+  // POST /mode: `rig_pending[ws]` (owner, their email, name, person's lock), when it was asked.
+  PersistRigPending(String, String, String, String, String, Int64, Channel[Result[Unit, (Int, String)]])
   VerifyRigAdd(String, String, Channel[Option[Bool]])
   TakeRigAdd(String, String, String, String, Option[String], Channel[Result[Option[String], (Int, String)]])
   ReloadCloud(Channel[Unit])
@@ -134,6 +136,9 @@ pub enum PlaneMessage {
   EnrollReply(Int64,Bool,String)
   EnrollWatchPush(Int64,String)
   EnrollWatchClose(Int64,Int,String)
+  // station_rescue's asks (rescue_dial.pion): a workspace's station's rescue; a frame sent to one (addr, frame, ms).
+  RescueTarget(String,String,Reply)
+  RescueDial(String,String,Int64,Reply)
 }
 
 pub struct PlaneInbox {
@@ -360,6 +365,8 @@ struct Plane {
   // The mesh directory's endpoint operations under way, and who is told the front's scopes (mesh_plane.pion).
   mesh_ops : MeshOps
   mut mesh_watch : Option[Reply]
+  // This station's side of the rescue (rescue_plane.pion).
+  rescue : RescueSide
 }
 
 fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
@@ -565,7 +572,7 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
 }
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
-  self.mesh_op_completed(d) || self.enroll_completed(d, now) || self.peer_completed(d, now, secs) ||
+  self.mesh_op_completed(d) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
   self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
@@ -585,13 +592,14 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
 fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data)),hub:HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS"))),mesh_ops:MeshOps::new(),mesh_watch:None}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data)),hub:HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS"))),mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.hub_on_change(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+  p.rescue_trust_changed(0L)
   p.front_start()
   p.gate_start()
   let mut stopping : Option[Channel[Bool]] = None
@@ -626,6 +634,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.relay_look(now)
     p.tick(w,now,secs)
     p.hub_tick(now,secs)
+    p.rescue_tick(now,secs)
     let status=p.client.last_presence_json
     if status!="" && status!=p.last {
       match (fs.write_private_text)(path,status) { Ok(_) => p.last=status; Err(e) => io_eprintln(w,e) }
@@ -688,6 +697,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
         let _ = reply.send(res)
       }
+      Ok(Some(PersistRigPending(ws, owner, email, name, person, at_s, reply))) => p.rig_pending_asked(store, ws, station_cloud::RigSelf::{ owner: owner, owner_email: email, owner_name: name, person: person }, at_s, secs, reply)
       Ok(Some(VerifyRigAdd(ws, signed_json, reply))) => {
         let _ = reply.send(verify_rig_add_in_store(store, ws, signed_json, clock_now_ms(w) / 1000L))
       }
@@ -701,6 +711,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(MeshRosters(reply))) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))
       Ok(Some(MeshOp(op,args,reply))) => p.mesh_op(op,decoded(args),reply)
       Ok(Some(MeshWatch(reply))) => p.mesh_watch = Some(reply)
+      Ok(Some(RescueTarget(ws,station,reply))) => reply.tell(match p.rescue_target(ws,station,secs) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
+      Ok(Some(RescueDial(addr,frame,ms,reply))) => p.rescue_dial(decoded(addr),frame.to_bytes(),ms,reply,now)
       Ok(Some(WaysRelays(ws,action,url,by,reply))) => reply.tell(match p.ways_relays(ws,action,url,by,now,secs,clock_now_ms(w)) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
       Ok(Some(EnrollReply(eid,ok,line))) => p.enroll_reply(eid,ok,line,clock_monotonic_us()/1000L)
       Ok(Some(EnrollWatchPush(eid,payload))) => p.enroll_watch_push(eid,payload,clock_monotonic_us()/1000L)
@@ -758,6 +770,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       None => ()
     }
   }
+  p.rescue_stop_all()
   p.tools.stop_all(w)
   for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }

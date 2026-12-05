@@ -1,0 +1,73 @@
+import "sql"
+
+// Check names together. Data-derived tables still check the stored trigger definitions
+// and their backfill markers when all objects are present.
+fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
+  match db.all("SELECT name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for row in rows { names.set(sql::col_text(row, 0), true) }
+    }
+  }
+  let missing = fn(required : Array[String]) -> Bool {
+    for name in required { if !names.get(name).is_some() { return true } }
+    false
+  }
+  if missing(["log_use"]) {
+    match ensure_kept(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if missing(["said", "entry_edit", "entry_person", "said_put", "said_drop"]) ||
+  names.get("said_index").is_some() || names.get("said_index_put").is_some() ||
+  names.get("said_index_drop").is_some() || names.get("said_index_set").is_some() {
+    match ensure_said(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if missing(["moved"]) {
+    match ensure_moved(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if missing(["letter"]) {
+    match ensure_letters(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers(db) }
+  if missing(["shared_sidecar", "shared_mark", "shared_meta"]) {
+    match ensure_shared_sidecar(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  match ensure_chat_tag(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  if missing(["session_active_list", "chat_session_order", "log_use_evicted", "station_kind_address", "said_station_at", "said_at"]) {
+    match db.exec(sql_budget_indexes()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  match ensure_log_bytes(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn sql_budget_indexes() -> String {
+  "CREATE INDEX IF NOT EXISTS session_active_list ON session(station, coalesce(last_active, 0) DESC, ord) WHERE listed = 1;" +
+  "CREATE INDEX IF NOT EXISTS chat_session_order ON chat(station, session, archived, ord, id);" +
+  "CREATE INDEX IF NOT EXISTS log_use_evicted ON log_use(kind, station, id) WHERE evicted = 1;" +
+  "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);" +
+  "CREATE INDEX IF NOT EXISTS said_station_at ON said(station, at DESC, seq DESC);" +
+  "CREATE INDEX IF NOT EXISTS said_at ON said(at DESC, seq DESC);"
+}
