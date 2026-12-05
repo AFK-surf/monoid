@@ -145,3 +145,20 @@ test "Hub cancellation holds the decoder's memory until the shell answers" {
   debug_assert(p.members.buffered == 0 && !p.hub.unpacking.contains(call), "completion returns exactly the remaining reservation")
   debug_assert(again.size == 0 && again.inbound_size == 0, "a reused stream ID never receives the old result")
 }
+
+test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" {
+  let plain = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", None)))
+  debug_assert(!plain.contains("\"dscp\""), plain)
+  let marked = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", Some(43))))
+  debug_assert(marked.contains("\"dscp\":43"), marked)
+  let ok = HubRuntime::new("/hub-unit", "", "", stream_test_plane("/hub-unit", "", false).hub.fs, 0L, dscp_env=Some("43"))
+  debug_assert(ok.dscp == Some(43) && ok.dscp_refused == "", "valid DSCP stored on HubRuntime")
+  let bad = HubRuntime::new("/hub-unit", "", "", stream_test_plane("/hub-unit", "", false).hub.fs, 0L, dscp_env=Some("99"))
+  debug_assert(bad.dscp.is_none() && bad.dscp_refused.contains("1 to 63"), bad.dscp_refused)
+  let p = stream_test_plane("/hub-unit", "", false, dscp_env=Some("99"))
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  p.hub.workspaces = ["w1"]
+  p.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
+  p.hub_tick(100L, 1L)
+  debug_assert(p.hub.opening == 0L, "invalid DSCP must refuse to open an unmarked Hub socket")
+}
