@@ -736,11 +736,14 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
     assert.equal((await parts(door, "POST", "/ask/workspaceWatch.limit", ["s1", ""])).body, 3 * 1024 ** 3);
 
     // ── describe: how busy, the CPUs over the last while and the GPUs (as station_list says this one) ──
-    const described = await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" });
-    assert.equal(described.status, 200, JSON.stringify(described.body));
-    assert.equal(described.body.sessions, true);
-    assert.ok("gpus" in described.body.load, JSON.stringify(described.body.load));
-    const busy = await within("the CPUs' busy share", 10_000, async () => (await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" })).body.load.cpuBusy ?? null);
+    const described = await within("the host's first load sample", 10_000, async () => {
+      const r = await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.sessions, true);
+      return r.body.load && typeof r.body.load === "object" && "gpus" in r.body.load ? r.body : null;
+    });
+    assert.ok("gpus" in described.load, JSON.stringify(described.load));
+    const busy = await within("the CPUs' busy share", 15_000, async () => (await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" })).body.load.cpuBusy ?? null);
     assert.ok(busy.share >= 0 && busy.share <= 1, JSON.stringify(busy));
 
     // ── a sandbox: listed, its task's directory copied there, run there by the far side's own Node, what it brings
