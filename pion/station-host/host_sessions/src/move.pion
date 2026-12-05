@@ -158,7 +158,7 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 }
 
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
-let MOVE_SERVED : Array[String] = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved"]
+let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
@@ -180,7 +180,11 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       if req.is_cancelled() { req.discard_spool(); continue }
       let method = req.method()
       let lang = host_upkeep::config_lang(w,data)
-      if method.starts_with("handover.") {
+      if method == "handover.still" || method == "handover.usage" {
+        // (beside the hand-over a chat takes: handover_asked.pion)
+        let (_,home) = here_of(plane)
+        match handover_asked(w,data,home,req,method,lang) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+      } else if method.starts_with("handover.") {
         let (here,home) = here_of(plane)
         ins.here = here
         ins.home = home
@@ -194,6 +198,9 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           match host_upkeep::hand_in_taking(w,data,id) { Some((o,ws,t)) => gate.set(o,ws,id,t); None => gate.set(req.peer,req.workspace,id,false) }
         }
         match r { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+      } else if method.starts_with("retire.") {
+        // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
+        spawn(s,fn() -> Unit { match retire_asked(w,data,plane,req,lang) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) } })
       } else if method == "move.open" {
         req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("on",base_codec::json_bool(true))]),None)))
       } else if method == "move.arrived" {
@@ -225,6 +232,20 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
   // (a hand-over's files written as they come, never held in memory whole: host_mesh peer_stream.pion)
   let _ = plane.serve(MOVE_SERVED,base_codec::json_obj([("move",base_codec::json_int(1))]),h.peers,0L,spooled=["handover.put"],spool_dir=host_upkeep::HANDOVER_SPOOL,gate=Some(gate))
   h
+}
+
+// `handover.still` and `handover.usage` (handover.ts `answers`): from a station of the chat's workspace, of its own
+// hand-overs; a page of calls taken, the chat's usage said again by them.
+fn handover_asked(w : World, data : String, home : String, req : host_mesh::PeerRequest, method : String, lang : host_upkeep::Words) -> Result[base_codec::Json,String] {
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let ws = field(request,"workspace")
+  if ws == "" || ws != req.workspace || field(request,"origin") != req.peer { return Err(move_words(lang,"station.move.why.notStationOfWs",[])) }
+  let id = field(request,"id")
+  if !host_upkeep::valid_handover_id(id) { return Err(move_words(lang,"station.move.why.badRequest",[("detail","not a hand-over")])) }
+  if method == "handover.still" { return Ok(host_upkeep::handover_still(w,data,req.peer,id)) }
+  let (answer,recount) = host_upkeep::handover_usage(w,data,home,req.peer,ws,request,lang)?
+  if recount { match recount_session_usage(w,data,field(request,"session")) { Err(e) => io_eprintln(w,"move: a handed chat's usage not said again: " + e); Ok(_) => () } }
+  Ok(answer)
 }
 
 fn query_of(q : String, k : String) -> String { http::query_params(q).get(k).unwrap_or("") }

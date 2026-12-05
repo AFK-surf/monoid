@@ -195,8 +195,11 @@ fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool
     ("POST","/drive/grant") => "grant"
     ("POST","/drive/transfers") => "transfers_post"
     ("GET","/drive/transfers") => "transfers"
+    // (POST /drive/transfers/<id>/cancel or /retry: the id handed on as `id`)
+    ("POST",p) if p.starts_with("/drive/transfers/") && (p.ends_with("/cancel") || p.ends_with("/retry")) && p.split("/").length() == 5 => if p.ends_with("/cancel") { "transfer_cancel" } else { "transfer_retry" }
     _ => return Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
+  let query = if action == "transfer_cancel" || action == "transfer_retry" { "id=" + path.split("/")[3] } else { query }
   let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
 }

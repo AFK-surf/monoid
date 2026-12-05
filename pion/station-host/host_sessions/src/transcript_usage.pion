@@ -1,6 +1,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_usage"
+import "host_native"
 import "host_runtime"
 import "host_shim"
 import "readops_core"
@@ -110,4 +111,22 @@ fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int
     }
   }
   db.close()
+}
+
+// A chat's usage said again by its calls (handover.ts `#usageOf`): calls of it put in apart from its turns (a page of
+// them handed here after the chat), counted on the station's shell the way the counter counts them.
+pub fn recount_session_usage(w : World, data : String, key : String) -> Result[Unit,String] {
+  if !host_native::acquire_shell(data + "/shell") { return Err("this station's shell is not available") }
+  let r = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => {
+      let state = readops_core::ReaderState::new(builders_core::ShellClient::new(),"/")
+      let saved = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { save_count(t,state,key) })
+      db.close()
+      match saved { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    }
+    Err(e) => Err(e.message)
+  }
+  host_native::release_shell()
+  let _ = w
+  r
 }

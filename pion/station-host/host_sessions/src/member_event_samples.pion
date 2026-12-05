@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "station_devices"
 import "station_jobs"
@@ -81,6 +82,7 @@ fn Remoting::event_samples_opened(self : Remoting, token : Int64) -> Unit {
 
 fn Remoting::event_samples_tick(self : Remoting, now : Int64) -> Unit {
   let ev = self.events
+  self.event_drive_transfers()
   if now >= ev.samples.host_at {
     let targets : Array[Int64] = []
     for token in ev.clients.keys() { if ev.clients[token].host { targets.push(token) } }
@@ -171,5 +173,21 @@ fn Remoting::event_login_screens(self : Remoting, c : EventClient) -> Unit {
     if c.logins.get(id) == Some(msg) { continue }
     c.logins.set(id, msg)
     self.events.to_members([c.ask.token()], "event: login-screen\ndata: " + msg + "\n\n")
+  }
+}
+
+// The drive's transfers as they changed, told to each asker's own streams, the latest kept for one coming back
+// (drive/module.ts `changed`); this actor woken as one changes.
+fn Remoting::event_drive_transfers(self : Remoting) -> Unit {
+  match host_connects::drive_transfers_of(self.data) {
+    Some(t) => {
+      t.wake_told_with(1L)
+      for told in t.take_told() {
+        let (email, shown, id) = told
+        let transfer = match base_codec::json_parse(shown) { Ok(v) => v; Err(_) => continue }
+        self.events.tell("drive-transfers", base_codec::json_obj([("transfer", transfer)]), base_codec::json_obj([("email", base_codec::json_str(email))]), Some("drive-transfer\u{0}" + id))
+      }
+    }
+    None => ()
   }
 }

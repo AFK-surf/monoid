@@ -27,8 +27,15 @@ workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder (t
 home member who may write, roots pinned through host_upkeep's `update_config`, a member's transfers their own, `GET
 /overview`'s drive `GET /drive`'s (host_connects `drive_view.pion`); a zip is made apart in the temporary files and read
 from its own `root`; a file or folder sent in a chat (`POST /drive/stage`) waits where uploads wait, named and placed
-by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; `transfers: false` until copies between stations are made here; no `/drive/watch` over the door
-(`watch: false`), the app reading a folder as it shows it. Session attachment reads (`GET /sessions/:key/files`,
+by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; no `/drive/watch` over the door
+(`watch: false`), the app reading a folder as it shows it. Copies into the drive (drive/transfers.ts, grants.ts,
+module.ts) are host_connects' `DriveService`: a grant signed with `<data>/drive-grant.key` in Node's form (`drive_grants.pion`,
+so either engine checks the other's), other stations' `drive.walk`/`drive.part`/`drive.release` answered over
+`PlaneInbox::serve` as the member the grant names would read, and the transfers run one at a time on a thread of their
+own, kept in `<data>/drive-transfers/<id>.json` in Node's form and taken up after a restart (`drive_transfer_*.pion`),
+another station's files read a part at a time; told to the asker's streams as `drive-transfers` by host_sessions' event
+samples (`member_event_samples.pion`, the sessions actor woken as one changes). A removal goes to the machine's trash
+(`drive_trash.pion`: Finder's, the freedesktop one with its `.trashinfo`), for good only when asked. Session attachment reads (`GET /sessions/:key/files`,
 `GET /sessions/:key/parts` with `stillfail-total` and archived `workspace.tar.zst` fallback) and staged uploads
 (`POST /uploads`, `POST /uploads/parts` with per-`id` serialization, `O_NOFOLLOW` `.part-<id>` assembly, overlap
 idempotency, and optional `sha256` dedup) run on `host_sessions`' `WaitPool` (`member_files.pion`, `uploads.pion`),
@@ -154,8 +161,9 @@ chunks there and never older, files by hash, a fold only by the station a copy i
 every batch and file, no copy taken while the disk is low). A separate worker sends this station's own copies to
 `backup.s3` with SigV4 and SFB1. It lists each target on startup and after a failed request, then sends missing objects.
 It publishes a chat head before sending transcripts. Changes to `config.json` wake the worker and cancel any old request.
-The backup settings read shows target progress without credentials. Copies are not handed over between keepers or read
-back for a handoff here yet.
+The backup settings read shows target progress without credentials. One chat of a copy kept here is read for another
+station's handoff (`replica.chat`, `copies_chat.pion`: `--builder replica-chat` in a process of its own, one at a time,
+three waiting at most, one asked again meanwhile sharing its reading, the last four kept). Copies are not handed over between keepers here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
@@ -199,7 +207,14 @@ kept with the connect as `movedIn`), a bare word of a station from before never 
 it is asked again, the connect taking nothing here meanwhile), and runs its
 connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
-(replica/module.ts `RETIRE_STARTS`). Each profile home's transcript directories (every runtime it runs) are links to
+(replica/module.ts `RETIRE_STARTS`); of the peers' `retire.*` (`retire_asked.pion`) only `retire.ask`'s `preview`,
+`status` and `cancel` and `retire.room` are answered, every step of a retirement refused in station_retire's words for one
+switched off. What a move carries besides chats and logins, as the station taking it answers, is host_sessions'
+`MoveItems` (`move_items.pion`, its own threads and sink): `move.repo.*` (host_upkeep `move_repos.pion`: a clone in
+`<data>/repos` answered at once and its end told by `move.repo.made`, a bundle's bytes spooled, its fetch and a clone's
+removal told steps; `<data>/move/repos.json`), `move.setting.put`/`.back` (`move_settings.pion`, `<data>/move/settings.json`),
+`move.job.start`/`.stop` (asked of the sessions actor) and `move.sizes` (`move_sizes.pion`); `handover.still` and
+`handover.usage` beside the hand-over a chat takes (`handover_asked.pion`). Each profile home's transcript directories (every runtime it runs) are links to
 `<data>/transcripts/<runtime>` (`agent_transcripts.pion`: as the station starts and as the share actor makes a home), so
 a hand-over carries every transcript of a chat whichever home wrote it; a file there of its own bytes is kept aside,
 never taken for another.

@@ -41,8 +41,8 @@ fn drive_roots_view(data : String, viewer : DriveViewer) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-// GET /drive: its roots, what the viewer may do, and for one who reaches every folder, the home to start from. Copies
-// between stations are not made here yet: `transfers` says so.
+// GET /drive: its roots, what the viewer may do, and for one who reaches every folder, the home to start from; copies
+// into it, from its own folders or another station's, are made here (`transfers`).
 pub fn drive_view_json(w : World, data : String, viewer : DriveViewer) -> base_codec::Json {
   let anywhere = viewer.home && viewer.allow_anywhere
   let fields : Array[(String, base_codec::Json)] = [
@@ -56,7 +56,7 @@ pub fn drive_view_json(w : World, data : String, viewer : DriveViewer) -> base_c
   }
   fields.push(("watch", base_codec::json_bool(viewer.watch)))
   if anywhere { fields.push(("zip", base_codec::json_bool(true))) }
-  fields.push(("transfers", base_codec::json_bool(false)))
+  fields.push(("transfers", base_codec::json_bool(true)))
   base_codec::json_obj(fields)
 }
 
