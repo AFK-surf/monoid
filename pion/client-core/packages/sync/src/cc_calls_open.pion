@@ -29,6 +29,7 @@ struct OpenCall {
   epoch : Int64
   /// Lets go of what it holds; answers nothing.
   mut stop : () -> Unit
+  mut on_cancel : Option[() -> Unit]
   mut over : Bool
 }
 
@@ -75,6 +76,7 @@ fn ClientCore::open_call_begin(self : ClientCore, id : Int64, st : String) -> Op
     gen: self.auth.workspace_auth_gen(ws),
     epoch: self.account_epoch,
     stop: fn() -> Unit { () },
+    on_cancel: None,
     over: false,
   }
   self.open_calls.calls.set(id, c)
@@ -132,6 +134,7 @@ fn ClientCore::open_call_answer(self : ClientCore, c : OpenCall, ev : protocol::
   let stop = c.stop
   // (what it holds let go of, its own way to stop too: nothing it reached holds the call any more)
   c.stop = fn() -> Unit { () }
+  c.on_cancel = None
   stop()
   self.reply_later(ev)
 }
@@ -159,8 +162,13 @@ fn ClientCore::open_call_stale(self : ClientCore, c : OpenCall) -> Unit {
 /// any other is not stopped.
 fn ClientCore::call_cancel(self : ClientCore, id : Int64) -> Unit {
   match self.open_calls.calls.get(id) {
-    Some(c) =>
-    self.open_call_answer(c, protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }))
+    Some(c) => {
+      match c.on_cancel {
+        Some(on_cancel) if self.open_call_stands(c) => on_cancel()
+        _ => ()
+      }
+      self.open_call_answer(c, protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }))
+    }
     None => ()
   }
 }
