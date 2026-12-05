@@ -5,6 +5,8 @@ import "effect"
 import "i18n"
 import "present"
 import "protocol"
+import "sql"
+import "store"
 
 struct SoftwareBatch {
   id : Int64
@@ -106,6 +108,25 @@ fn ClientCore::software_batch_state(self : ClientCore, batch : SoftwareBatch, an
   self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.progressUnreadable"))))
 }
 
+fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : base_codec::Json) -> Unit {
+  if !(updates is base_codec::Json::Arr(_)) {
+    return
+  }
+  let held = match store::get_station_doc(self.db, st, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => fields
+      _ => return
+    }
+    _ => return
+  }
+  let next = j_set_field(base_codec::json_obj(held), "updates", updates)
+  match self.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
+    sql::SqlResult::Ok(_) => self.outbox.tell(overview_changed(st))
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
 fn ClientCore::software_batch_overview(self : ClientCore, st : String) -> Unit {
   let batch = match self.software_batches.get(st) { Some(b) => b; None => return }
   let overview = match self.choose_overview(st) { Some(v) => v; None => return }
@@ -146,6 +167,7 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
     }
     match got {
       StationGot::Answered(status, value) if status >= 200 && status < 300 => {
+        self.keep_software_updates(batch.station, value)
         if id == "station" {
           self.software_batch_finish(batch, Ok(value))
           return

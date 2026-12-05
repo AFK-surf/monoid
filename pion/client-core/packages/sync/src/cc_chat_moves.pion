@@ -204,7 +204,9 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
           None => false
         }
         self.chat_back_at(target.station, session, target.thread, source_open=source_open)
-        self.move_chat_draft(st, target.station, session)
+        if move_chat_draft(self.db, st, target.station, session) {
+          self.outbox.tell(CoreEvent::OverlayApplied(st, "draft", session))
+        }
         self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
       }
       _ => ()
@@ -268,15 +270,15 @@ fn ClientCore::read_returned_chat(self : ClientCore, st : String, thread : Int) 
   })
 }
 
-fn ClientCore::move_chat_draft(self : ClientCore, origin : String, dest : String, session : String) -> Unit {
-  let draft = match store::get_draft(self.db, origin, session) {
+fn move_chat_draft(db : sql::Sql, origin : String, dest : String, session : String) -> Bool {
+  let draft = match store::get_draft(db, origin, session) {
     sql::SqlResult::Ok(Some(row)) => row
-    _ => return
+    _ => return false
   }
-  if !(store::get_draft(self.db, dest, session) is sql::SqlResult::Ok(None)) {
-    return
+  if !(store::get_draft(db, dest, session) is sql::SqlResult::Ok(None)) {
+    return false
   }
-  let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let key = base_codec::json_str(session)
     match b.run(store::sql_draft_put(), params=[base_codec::json_str(dest), key, base_codec::json_str(draft.json)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -287,6 +289,7 @@ fn ClientCore::move_chat_draft(self : ClientCore, origin : String, dest : String
       _ => sql::SqlResult::Ok(())
     }
   })
+  result is sql::SqlResult::Ok(())
 }
 
 fn short_station_id(st : String) -> String {

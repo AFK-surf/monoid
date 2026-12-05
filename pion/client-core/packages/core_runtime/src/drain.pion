@@ -142,6 +142,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           emit_topic_refresh(sess, "stations")
           emit_topic_refresh(sess, "station")
           emit_topic_refresh(sess, "workspace")
+        } else if kind == "draft" {
+          emit_topic_refresh(sess, "draft")
         } else if kind == "overview" {
           refresh_stations = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)

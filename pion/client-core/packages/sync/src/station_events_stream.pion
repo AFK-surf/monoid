@@ -388,6 +388,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let retold_marks : Array[SharedMarkChange] = []
   let deferred_rows : Array[(String, Option[base_codec::Json])] = []
   let pending_events : Array[CoreEvent] = []
+  let updates_told = [false]
   let missed_flag : Array[Bool] = [false]
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
@@ -514,6 +515,14 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         sql::SqlResult::Ok(n) => {
           applied += n
           if n > 0 {
+            if ev_name == "overview" {
+              updates_told[0] = base_codec::json_get(payload, "updates").is_some()
+            } else if ev_name == "overview-patch" {
+              let set = base_codec::json_get(payload, "set").unwrap_or(base_codec::Json::Null)
+              if base_codec::json_get(set, "updates").is_some() {
+                updates_told[0] = true
+              }
+            }
             if ev_name == "session" && j_opt_str(payload, "from").is_some() {
               memory_events.push(("session-came", payload, false))
             }
@@ -613,7 +622,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       if overview_written {
         let cb = self.on_overview_written
-        cb(self.station)
+        cb(self.station, updates_told[0])
       }
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])

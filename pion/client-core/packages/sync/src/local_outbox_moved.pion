@@ -209,6 +209,9 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
     sql::SqlResult::Ok(Some(target)) => target
     _ => return false
   }
+  if move_chat_draft(self.db, station, target.station, session) {
+    self.outbox.tell(CoreEvent::OverlayApplied(station, "draft", session))
+  }
   let followed = self.move_chat_work(rt, station, session, dest.thread, target)
   if followed && self.online {
     match overlay {

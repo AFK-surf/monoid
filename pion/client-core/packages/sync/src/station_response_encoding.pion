@@ -25,9 +25,12 @@ fn decoded_station_reply(reply : HttpReply, bytes : Bytes) -> effect::Exit[HttpR
   effect::Exit::Succeeded(HttpReply::{ status: reply.status, headers, body: bytes })
 }
 
+fn station_preview_path(path : String) -> Bool {
+  path.starts_with("/preview/") || path.starts_with("/admin/api/preview/")
+}
+
 fn station_encoding_headers(path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
-  if path.starts_with("/preview/") || path.starts_with("/admin/api/preview/") ||
-  header_said(headers, "accept-encoding").is_some() {
+  if station_preview_path(path) || header_said(headers, "accept-encoding").is_some() {
     return headers
   }
   let negotiated = headers.copy()
@@ -42,6 +45,10 @@ fn response_header(headers : Array[(String, String)], name : String) -> String {
 fn StationTransport::with_decoded_replies(self : StationTransport, sh : shell::Shell) -> StationTransport {
   StationTransport::{
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if station_preview_path(path) {
+        (self.request_k)(method, path, headers, body, k)
+        return
+      }
       (self.request_k)(method, path, station_encoding_headers(path, headers), body, fn(answer : effect::Exit[HttpReply]) -> Unit {
         match answer {
           effect::Exit::Succeeded(reply) => {
@@ -183,6 +190,10 @@ fn EncodedRead::decode_k(self : EncodedRead, sink : (Bytes) -> Unit, k : (effect
 fn StationStreams::with_decoded_streams(self : StationStreams, sh : shell::Shell) -> StationStreams {
   StationStreams::{
     read_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if station_preview_path(path) {
+        (self.read_k)(method, path, headers, body, head, piece, k)
+        return
+      }
       let run = EncodedRead::{ sh, inbox: effect::Queue::unbounded(), queued: 0, decoded_size: 0, encoding: "", live: false }
       let encoded : effect::Deferred[Bool] = effect::Deferred::new()
       effect::all_k([fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {

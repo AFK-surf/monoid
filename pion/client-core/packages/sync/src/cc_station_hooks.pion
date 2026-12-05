@@ -240,11 +240,13 @@ fn ClientCore::wire_station_hooks(
     self.local_outbox.retire_renamed_rows(st, rows)
     self.notices_rows_changed(st, rows, first)
   })
-  events.set_on_overview_written(fn(st : String) -> Unit {
+  events.set_on_overview_written(fn(st : String, updates_told : Bool) -> Unit {
     self.choose_overview_came(st)
     self.forms_station_changed(st)
     self.station_origin_noted(st)
-    self.software_batch_overview(st)
+    if updates_told {
+      self.software_batch_overview(st)
+    }
     self.read_profile_pace_if_shown(st)
   })
 }

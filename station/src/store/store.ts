@@ -3137,9 +3137,15 @@ export class Store {
   }
   readonly #handed = new Map<string, HandedChat | null>();
 
-  /// The chats handed from here, by session after `after`, at most `limit`.
-  handedChats(after: string, limit: number): HandedChat[] {
-    return this.#all("SELECT * FROM handed_over WHERE session > ? ORDER BY session LIMIT ?", after, limit).map((r) => ({ session: r.session, station: r.station, ws: r.ws ?? null, thread: r.thread ?? null, there: r.there ?? null, at: r.at }));
+  /// A page of moves after `after`. Recovery omits the workspace to include unfinished handovers too.
+  handedChats(after: string, limit: number, workspace?: string | null): HandedChat[] {
+    const rows = workspace === undefined
+      ? this.#all("SELECT * FROM handed_over WHERE session > ? ORDER BY session LIMIT ?", after, limit)
+      : this.#all(`SELECT h.session, h.station, h.ws, h.thread, h.there, h.at
+          FROM handed_over h JOIN sessions s ON s.key = h.session
+          WHERE h.session > ? AND (h.ws IS NULL OR ? IS NULL OR h.ws = ?) AND s.ws LIKE 'handed:%'
+          ORDER BY h.session LIMIT ?`, after, workspace, workspace, limit);
+    return rows.map((r) => ({ session: r.session, station: r.station, ws: r.ws ?? null, thread: r.thread ?? null, there: r.there ?? null, at: r.at }));
   }
 
   /// What a chat handed here is told of it, once, as its next turn starts (`untoldMovedNote`): said anew where it came

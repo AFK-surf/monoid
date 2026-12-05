@@ -74,9 +74,37 @@ test("a migration's reads go by an index and a limit, on a store with many chats
     pages.push(["sessions of a workspace", store.sessionsOfWs("other", "home", "", 2).length]);
     pages.push(["sessions of a connect", store.sessionsOfConnect("cl", 2).length]);
     pages.push(["handed", store.handedChats("", 2).length]);
+    pages.push(["visible handovers", store.handedChats("", 2, "home").length]);
     for (const [what, n] of pages) assert.ok(n <= 2, `${what}: ${n} rows for a page of 2`);
     assert.ok(seen.length >= CHAT_TABLES.length, "every read was watched");
     for (const s of [...seen]) assert.deepEqual(scans(db, s.sql, s.args), [], `a scan in: ${s.sql}`);
+  } finally {
+    store.close();
+  }
+});
+
+test("a workspace's first moved page skips 500 other workspaces' rows", () => {
+  const store = Store.open(":memory:");
+  try {
+    const keys = Array.from({ length: 501 }, (_, i) => `k${String(i).padStart(4, "0")}`);
+    for (const [i, key] of keys.entries()) {
+      store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: `/d/${key}`, token: key, createdAt: 1, lastActiveAt: 1, ws: i < 500 ? "B" : "A" });
+    }
+    store.handOff(keys, "peer", "A", { k0500: { thread: 7, there: 42 } });
+    assert.deepEqual(store.handedChats("", 500, "A").map((row) => [row.session, row.thread, row.there]), [["k0500", 7, 42]]);
+    const pending = "k0501";
+    store.insertSession({ key: pending, connect: "ember", runtime: "claude", profile: "cc", workspace: `/d/${pending}`, token: pending, createdAt: 1, lastActiveAt: 1, ws: "A" });
+    store.goneTo([pending], "peer", {});
+    const legacy = "k0502";
+    store.insertSession({ key: legacy, connect: "ember", runtime: "claude", profile: "cc", workspace: `/d/${legacy}`, token: legacy, createdAt: 1, lastActiveAt: 1, ws: null });
+    store.handOff([legacy], "peer", "A", {});
+
+    assert.deepEqual(store.handedChats("", 1, "A").map((row) => [row.session, row.thread, row.there]), [["k0500", 7, 42]]);
+    assert.deepEqual(store.handedChats("k0500", 500, "A").map((row) => row.session), [legacy]);
+    assert.deepEqual(store.handedChats(legacy, 500, "A"), []);
+    assert.deepEqual(store.handedChats("k0499", 500, "B").map((row) => row.session), [legacy]);
+    assert.equal(store.handedChats("", 500, null).length, 500, "an unscoped reader sees other workspaces too");
+    assert.deepEqual(store.handedChats("k0500", 500).map((row) => row.session), [pending, legacy], "recovery includes unfinished moves");
   } finally {
     store.close();
   }

@@ -801,7 +801,7 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
                 self.overview_refused = None
                 self.outbox.tell(overview_changed(self.station))
                 let cb = self.on_overview_written
-                cb(self.station)
+                cb(self.station, base_codec::json_obj_get(fs, "updates").is_some())
               }
               sql::SqlResult::Err(_) => ()
             }

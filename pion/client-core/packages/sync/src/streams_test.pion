@@ -795,20 +795,20 @@ test "b6c1b streams: a stopped live response keeps the decoded bytes while trunc
     let id = i + 1
     let live = i != 1
     let content = if live { " Text/Event-Stream; charset=utf-8 " } else { "application/json" }
-    let _ = dl_call(core, id, "station.preview", "{\"station\":\"" + DL_ST + "\",\"port\":8080,\"method\":\"GET\",\"path\":\"/feed\",\"stream\":true}")
+    let _ = dl_call(core, id, "station.file.part", "{\"station\":\"" + DL_ST + "\",\"key\":\"k\",\"name\":\"feed\",\"offset\":0,\"length\":13,\"stream\":true}")
     let _ = rt.run_ready()
-    sx_must(sx.reads.length() == id && sx.reads[i].path == "/preview/8080/feed", "preview uses the station route")
+    sx_must(sx.reads.length() == id && sx.reads[i].path.starts_with("/sessions/k/parts?"), "file part uses the station route")
     let read = sx.reads[i]
-    sx_must(header_said(read.headers, "accept-encoding").is_none(), "preview does not opt into station compression")
-    (read.on_head)(200, [("content-type", content), ("content-encoding", " ZSTD ")])
+    sx_must(header_said(read.headers, "accept-encoding") == Some("zstd"), "file parts negotiate station compression")
+    (read.on_head)(200, [("content-type", content), ("content-encoding", " ZSTD "), ("stillfail-total", "13")])
     (read.on_piece)("encoded".to_bytes())
     let _ = rt.run_ready()
     let frames = sx_of(sx_said(core), id)
     let words : Array[String] = []
     for frame in frames { words.push(frame.0) }
-    sx_must(frames.length() == (if live { 2 } else { 1 }), "preview before EOF: " + words.join(",") + " host: " + calls.join(","))
+    sx_must(frames.length() == (if live { 1 } else { 0 }), "file part before EOF: " + words.join(",") + " host: " + calls.join(","))
     if live {
-      sx_must(sx_bytes(frames[1].1) == "data: hello\n\n", "live preview receives the decoded bytes")
+      sx_must(sx_bytes(frames[0].1) == "data: hello\n\n", "the live file part receives the decoded bytes")
     }
     if i == 2 {
       let _ = core.handle_wire("{\"id\":3,\"cancel\":true}")
@@ -818,7 +818,7 @@ test "b6c1b streams: a stopped live response keeps the decoded bytes while trunc
     let _ = rt.run_ready()
     let end = sx_of(sx_said(core), id)
     sx_must(end.length() == 1, "one final reply")
-    let expected = if i == 2 { "cancelled" } else if live { "\"ok\":null" } else { "\"error\":" }
+    let expected = if i == 2 { "cancelled" } else if live { "\"ok\":" } else { "\"error\":" }
     sx_must(end[0].0.contains(expected), "a live stream may end mid-frame, a finite result must be whole, and user cancellation is reported")
     sx_must(closed.length() == id && closed[i] == 1, "every decoder closes once, including cancellation")
   }
