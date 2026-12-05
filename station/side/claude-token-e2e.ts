@@ -63,6 +63,7 @@ const until = async <T>(what: () => Promise<T | null | undefined | false>, label
 let cloud: ChildProcess | null = null;
 let cloudStderr = "";
 let cloudExit: string | null = null;
+let cloudClosed: Promise<void> = Promise.resolve();
 const appendCloudStderr = (chunk: unknown) => {
   cloudStderr += String(chunk);
   if (cloudStderr.length > 8192) cloudStderr = cloudStderr.slice(-8192);
@@ -76,6 +77,7 @@ async function startCloud() {
     p.once("exit", (code, signal) => {
       cloudExit = `code=${code ?? "null"} signal=${signal ?? "null"}`;
     });
+    cloudClosed = new Promise<void>((resolve) => p.once("close", () => resolve()));
     const up = await new Promise<boolean>((resolve) => {
       let out = "";
       let done = false;
@@ -90,7 +92,7 @@ async function startCloud() {
         }
       };
       p.stdout!.on("data", onOut);
-      p.once("exit", () => {
+      p.once("close", () => {
         if (!done) {
           done = true;
           resolve(false);
@@ -450,6 +452,10 @@ try {
   ok = await main();
 } catch (e) {
   console.error("e2e stopped:", e);
+  // If dev.ts just crashed and closed its socket, the outer `pnpm exec` wrapper can take
+  // a few milliseconds longer to flush stderr and emit `close`; wait briefly before cleanup
+  // kills it, while leaving `cloudExit` null if the server is still alive.
+  if (cloud) await Promise.race([cloudClosed, sleep(500)]);
   if (cloudExit) console.error("dev cloud exited:", cloudExit);
   if (cloudStderr.trim()) console.error("dev cloud stderr:\n" + cloudStderr.trim());
 } finally {
