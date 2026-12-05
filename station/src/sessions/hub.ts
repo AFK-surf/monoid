@@ -1260,7 +1260,9 @@ export class Hub {
     let handed: Handover;
     let text: string;
     try {
-      sessions = await Promise.all(taking);
+      sessions = (await Promise.all(taking)).map((s) =>
+        s.notices.length > 0 ? { ...s, notices: s.notices.map(redactPasswordNoticeForHandover) } : s,
+      );
       const snapped = new Map(sessions.map((s) => [s.key, s]));
       for (const key of this.abortedHandoverOpens) {
         const row = this.store.getSession(key);
@@ -3588,4 +3590,27 @@ export function connectOf(config: HubConfig, id: string): Connect {
   const connect = config.connects.find((c) => c.id === id);
   if (!connect) throw new Error(`unknown connect ${id}`);
   return connect;
+}
+
+/// Strip item field values and usernames from an undelivered password-manager approval notice
+/// before writing `run/handover.json`, so no password item values touch disk across restart.
+export function redactPasswordNoticeForHandover(text: string): string {
+  const lines = text.split("\n");
+  const head = lines[0] ?? "";
+  if (!head.startsWith("Password manager request ") || !head.includes(" was approved")) {
+    return text;
+  }
+  let stripped = false;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith("Field ") || line.startsWith("Username in ")) {
+      stripped = true;
+      continue;
+    }
+    kept.push(line);
+  }
+  if (stripped) {
+    kept.push("Note: item username and custom field values were omitted from this handover notice across station restart.");
+  }
+  return kept.join("\n");
 }

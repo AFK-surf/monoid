@@ -41,6 +41,9 @@ pub fn RunGrant::scrubber(self : RunGrant) -> station_vault::Scrubber {
       None => ()
     }
   }
+  for i in 0..<self.extra_scrub.length() {
+    hidden.push(self.extra_scrub[i])
+  }
   station_vault::Scrubber::new(hidden)
 }
 

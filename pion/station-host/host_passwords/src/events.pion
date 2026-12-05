@@ -7,9 +7,10 @@ pub struct PasswordEvent {
   pub workspace : String
   pub email : String
   pub data_json : String
-  /// Non-empty when a grant or denial also inserted a station notice for a session
-  /// and the sessions actor should wake its inbox.
+  /// Non-empty when a grant or denial should notify the requesting session via its
+  /// session-only inbox notice queue (never persisted as a chat entry).
   pub wake_session : String
+  pub notice_text : String
 }
 
 pub struct PasswordEventsQueue {
@@ -41,7 +42,8 @@ pub fn PasswordEventsQueue::push(self : PasswordEventsQueue, ev : PasswordEvent)
   for i in 0..<arr.length() {
     if arr[i].key == ev.key {
       let keep_wake = if ev.wake_session != "" { ev.wake_session } else { arr[i].wake_session }
-      arr[i] = PasswordEvent::{ ..ev, wake_session: keep_wake }
+      let keep_notice = if ev.notice_text != "" { ev.notice_text } else { arr[i].notice_text }
+      arr[i] = PasswordEvent::{ ..ev, wake_session: keep_wake, notice_text: keep_notice }
       replaced = true
       break
     }

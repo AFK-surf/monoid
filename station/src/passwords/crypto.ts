@@ -98,12 +98,24 @@ export type PasswordHistoryEntry = {
 };
 
 /// Plaintext secret sealed by the approving device to `request.box` under `passwordGrantContext`.
+/// `fields.custom`, when the item has custom fields: a JSON string of `[{name, value, hidden}]` (kept as a string
+/// so stations predating custom fields still accept the grant).
 export type PasswordSecret = {
   kind: PasswordKind;
   name: string;
   provider: string;
   fields: Record<string, string>;
 };
+
+/// One decrypted custom field carried inside `PasswordSecret.fields.custom`.
+export type PasswordCustomField = {
+  name: string;
+  value: string;
+  hidden: boolean;
+};
+
+/// Minimum UTF-8 byte length for a hidden custom field to be exported (matches `Scrubber`'s minimum redaction length).
+export const MIN_HIDDEN_SCRUB_BYTES = 4;
 
 /// Signed grant returned by the approving device.
 export type PasswordGrant = {
@@ -143,4 +155,91 @@ export function passwordValueOf(secret: PasswordSecret): string | null {
 export function passwordAccountOf(secret: PasswordSecret): string | null {
   const u = secret.kind === "login" ? secret.fields?.username : undefined;
   return typeof u === "string" && u !== "" ? u : null;
+}
+
+/// Fold ASCII control characters (including CR, LF, NUL, ESC) and Unicode line/paragraph
+/// separators (U+2028, U+2029) into single spaces and trim.
+export function sanitizeFieldName(raw: string): string {
+  return raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").trim();
+}
+
+/// Fold ASCII control characters and Unicode line/paragraph separators in a field value shown
+/// in an agent notice so it cannot inject lines.
+export function foldNoticeValue(raw: string): string {
+  return raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").trim();
+}
+
+/// Parse custom fields from `secret.fields.custom` JSON. Control characters in names are folded; entries with
+/// non-boolean `hidden` default to hidden (fail-closed).
+export function passwordFieldsOf(secret: PasswordSecret): PasswordCustomField[] {
+  const raw = secret.fields?.custom;
+  if (typeof raw !== "string" || raw === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: PasswordCustomField[] = [];
+  for (const item of parsed) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== "string" || typeof rec.value !== "string" || rec.value === "") continue;
+    const name = sanitizeFieldName(rec.name);
+    if (name === "") continue;
+    out.push({ name, value: rec.value, hidden: rec.hidden !== false });
+  }
+  return out;
+}
+
+/// Map each custom field to its unique `STILLFAIL_FIELD_<NAME>` env variable name, or null when empty or colliding.
+export function passwordFieldVars(fields: readonly PasswordCustomField[]): { field: PasswordCustomField; envVar: string | null }[] {
+  const suffixes = fields.map((f) =>
+    f.name
+      .replace(/[^A-Za-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .toUpperCase(),
+  );
+  const counts = new Map<string, number>();
+  for (const s of suffixes) {
+    if (s !== "") counts.set(s, (counts.get(s) ?? 0) + 1);
+  }
+  return fields.map((field, i) => {
+    const s = suffixes[i]!;
+    return { field, envVar: s !== "" && counts.get(s) === 1 ? `STILLFAIL_FIELD_${s}` : null };
+  });
+}
+
+/// Environment variables and scrubber secrets derived from custom fields for a grant running in `mode`.
+/// Hidden fields are exported ONLY in `env` mode and ONLY when >= 4 UTF-8 bytes so the output scrubber can mask them.
+export function passwordFieldEnv(secret: PasswordSecret, mode: PasswordMode): { env: Record<string, string>; hidden: string[] } {
+  const env: Record<string, string> = {};
+  const hidden: string[] = [];
+  const allowHidden = mode === "env";
+  for (const { field, envVar } of passwordFieldVars(passwordFieldsOf(secret))) {
+    if (envVar === null) continue;
+    if (field.hidden) {
+      if (!allowHidden) continue;
+      if (Buffer.byteLength(field.value, "utf8") < MIN_HIDDEN_SCRUB_BYTES) continue;
+      hidden.push(field.value);
+    }
+    env[envVar] = field.value;
+  }
+  return { env, hidden };
+}
+
+/// Notice lines added to the agent's approval notification describing available custom fields.
+export function passwordFieldNotes(secret: PasswordSecret, mode: PasswordMode): string[] {
+  const out: string[] = [];
+  const allowHidden = mode === "env";
+  for (const { field, envVar } of passwordFieldVars(passwordFieldsOf(secret))) {
+    if (!field.hidden) {
+      const shown = foldNoticeValue(field.value);
+      out.push(envVar !== null ? `Field ${field.name} (in ${envVar}): ${shown}` : `Field ${field.name}: ${shown}`);
+    } else if (allowHidden && envVar !== null && Buffer.byteLength(field.value, "utf8") >= MIN_HIDDEN_SCRUB_BYTES) {
+      out.push(`Hidden field ${field.name} in ${envVar} (redacted in output)`);
+    }
+  }
+  return out;
 }

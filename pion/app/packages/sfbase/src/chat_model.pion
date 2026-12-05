@@ -169,6 +169,8 @@ pub struct PasswordAsk {
   pub answer : String
   pub matched_item_id : String
   pub matched_item_name : String
+  pub matched_notice_fields : Array[String]
+  pub matched_env_fields : Array[String]
 }
 
 ///|
@@ -703,6 +705,8 @@ pub fn message_of(m : mbt_compat::MbtJson) -> Message {
             answer: settings::text(a, "answer"),
             matched_item_id: settings::text(settings::field(a, "matchedItem"), "id"),
             matched_item_name: settings::text(settings::field(a, "matchedItem"), "name"),
+            matched_notice_fields: mbt_compat::arr_filter_map(settings::items(settings::field(a, "matchedItem"), "noticeFields"), fn(x) { match x { mbt_compat::MbtJson::String(s) => Some(s); _ => Option::None } }),
+            matched_env_fields: mbt_compat::arr_filter_map(settings::items(settings::field(a, "matchedItem"), "envFields"), fn(x) { match x { mbt_compat::MbtJson::String(s) => Some(s); _ => Option::None } }),
           })
           _ => Option::None
         },
