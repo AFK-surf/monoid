@@ -49,6 +49,45 @@ fn wx_reg_find(regs : WeixinRegistrations, id : String) -> Option[base_codec::Js
   }
 }
 
+fn wx_has_header(hs : Array[(String, String)], name : String, value : String) -> Bool {
+  for h in hs {
+    if h.0 == name && h.1 == value { return true }
+  }
+  false
+}
+
+test "weixin QR HTTP builders match Node iLink protocol (POST fetch, verify_code, headers, _cradle_hostname)" {
+  let u_fetch = weixin_fetch_qr_url("https://ilinkai.weixin.qq.com/", "")
+  debug_assert(u_fetch == "https://ilinkai.weixin.qq.com/ilink/bot/get_bot_qrcode?bot_type=3", "fetch qr url: " + u_fetch)
+  let u_fetch_rt = weixin_fetch_qr_url("https://ilinkai.weixin.qq.com", "r42")
+  debug_assert(
+    u_fetch_rt == "https://ilinkai.weixin.qq.com/ilink/bot/get_bot_qrcode?bot_type=3&_cradle_hostname=gr42",
+    "fetch qr url with routeTag: " + u_fetch_rt,
+  )
+  let h_fetch = weixin_qr_headers("r42", true)
+  debug_assert(
+    wx_has_header(h_fetch, "iLink-App-Id", "bot") &&
+    wx_has_header(h_fetch, "iLink-App-ClientVersion", "196608") &&
+    wx_has_header(h_fetch, "SKRouteTag", "r42") &&
+    wx_has_header(h_fetch, "Content-Type", "application/json"),
+    "fetch qr headers match Node",
+  )
+
+  let u_poll = weixin_poll_qr_url("https://ilinkai.weixin.qq.com/", "qr-tok", Some("123456"), "r42")
+  debug_assert(
+    u_poll == "https://ilinkai.weixin.qq.com/ilink/bot/get_qrcode_status?qrcode=qr-tok&verify_code=123456&_cradle_hostname=gr42",
+    "poll qr url uses verify_code and _cradle_hostname: " + u_poll,
+  )
+  debug_assert(!u_poll.contains("verifycode="), "must not use misspelled verifycode=")
+  let h_poll = weixin_qr_headers("", false)
+  debug_assert(
+    wx_has_header(h_poll, "iLink-App-Id", "bot") &&
+    wx_has_header(h_poll, "iLink-App-ClientVersion", "196608") &&
+    !wx_has_header(h_poll, "Content-Type", "application/json"),
+    "poll qr headers match Node",
+  )
+}
+
 test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel" {
   let dir = station_sys::tmpdir() + "/host-sessions-wxreg-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -98,9 +137,9 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   debug_assert(ch1, "scanned triggers overview change")
   debug_assert(match wx_reg_find(regs, reg_id) { Some(r) => field(r, "state") == "scanned"; None => false }, "state is scanned")
 
-  // 3. Poll -> need_verifycode -> state moves to verify; submit PIN stays strictly in memory
+  // 3. Poll -> substring need_verifycode (e.g. scaned_need_verifycode) -> state moves to verify; submit PIN stays strictly in memory
   let poll_verify = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
-    Ok(wx_jp("{\"status\":\"need_verifycode\"}"))
+    Ok(wx_jp("{\"status\":\"scaned_need_verifycode\"}"))
   }
   let r1 = match wx_reg_find(regs, reg_id) { Some(v) => v; None => panic("missing reg") }
   let ch2 = poll_weixin_registration_with(regs, r1, 3000L, poll_verify, fetch_qr)
@@ -121,7 +160,7 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   debug_assert(saw_pin == "654321", "in-memory PIN passed on next poll")
   debug_assert(match wx_reg_find(regs, reg_id) { Some(r) => field(r, "pollBaseUrl") == "https://ilink.weixin.qq.com"; None => false }, "trusted redirect host accepted")
 
-  // 5. Poll -> expired refreshes QR code
+  // 5. Poll -> expired refreshes QR code; verify_code_blocked also refreshes QR code
   let poll_expired = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
     Ok(wx_jp("{\"status\":\"expired\"}"))
   }
@@ -131,7 +170,18 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   debug_assert(match wx_reg_find(regs, reg_id) {
     Some(r) => field(r, "state") == "waiting" && field(r, "qrcode") == "qr-2" && match prop(r, "refreshes") { Num(n, _) => n.to_int() == 1; _ => false }
     None => false
-  }, "QR refreshed")
+  }, "QR refreshed on expired")
+
+  let poll_blocked = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
+    Ok(wx_jp("{\"status\":\"verify_code_blocked\"}"))
+  }
+  let r3b = match wx_reg_find(regs, reg_id) { Some(v) => v; None => panic("missing reg") }
+  let ch3b = poll_weixin_registration_with(regs, r3b, 5500L, poll_blocked, fetch_qr)
+  debug_assert(ch3b, "verify_code_blocked refresh triggers overview change")
+  debug_assert(match wx_reg_find(regs, reg_id) {
+    Some(r) => field(r, "state") == "waiting" && field(r, "qrcode") == "qr-3" && match prop(r, "refreshes") { Num(n, _) => n.to_int() == 2; _ => false }
+    None => false
+  }, "QR refreshed on verify_code_blocked")
 
   // 6. Poll -> confirmed captures credentials and validates trusted baseurl
   let poll_confirmed = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
@@ -153,11 +203,28 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
     clear_bound_weixin_registration(cur, "wx-conn-1")
   })
   let disk_after = match station_sys::read_file_strict(dir + "/weixin-registrations.json") { Ok(b) => b.to_string(); Err(_) => "" }
-  debug_assert(!disk_after.contains("secret-tok-1") && !disk_after.contains("liteapp.weixin.qq.com") && !disk_after.contains("qr-2"), "bind scrubs token, url, qrcode from disk")
+  debug_assert(!disk_after.contains("secret-tok-1") && !disk_after.contains("liteapp.weixin.qq.com") && !disk_after.contains("qr-3"), "bind scrubs token, url, qrcode from disk")
   debug_assert(match wx_reg_find(regs, reg_id) {
     Some(r) => field(r, "state") == "done" && field(r, "connectId") == "wx-conn-1" && prop(r, "confirmed") is Null && field(r, "url") == "" && field(r, "qrcode") == ""
     None => false
   }, "done state scrubbed")
+
+  // 7b. Poll -> confirmed missing ilink_user_id must fail (never save an unbound userId)
+  let no_uid_reg = match begin_weixin_registration_with(regs, "alice@test", "", "", wx_jp("{\"botName\":\"NoUid\"}"), "ws1", "", 7000L, fetch_qr) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  let no_uid_id = field(no_uid_reg, "id")
+  let poll_no_uid = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
+    Ok(wx_jp("{\"status\":\"confirmed\",\"bot_token\":\"tok-no-uid\",\"ilink_bot_id\":\"bot-no-uid\",\"baseurl\":\"https://ilinkai.weixin.qq.com\"}"))
+  }
+  let ch_no_uid = poll_weixin_registration_with(regs, no_uid_reg, 7500L, poll_no_uid, fetch_qr)
+  debug_assert(ch_no_uid, "missing ilink_user_id triggers failure update")
+  debug_assert(match wx_reg_find(regs, no_uid_id) {
+    Some(r) => field(r, "state") == "failed" && field(r, "error").contains("ilink_user_id") && prop(r, "confirmed") is Null
+    None => false
+  }, "missing ilink_user_id fails registration")
+  let _ = cancel_weixin_registration_disk(regs, no_uid_id, "alice@test", "ws1")
 
   // 8. Expired registrations (> 24h past expiresAt) hidden from overview
   let shown_expired = weixin_registrations_shown_disk(dir, "alice@test", "ws1", 6000.0 + 300000.0 + 25.0 * 3600.0 * 1000.0)

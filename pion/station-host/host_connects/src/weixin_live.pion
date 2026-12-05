@@ -357,7 +357,7 @@ pub fn run_weixin_worker(
     let cancel_fd = host_runtime::subscribe(stop)
     let resp = http_request_fd(
       "POST",
-      base_url + "/ilink/bot/getupdates",
+      weixin_api_url(base_url, "/ilink/bot/getupdates", cfg.weixin_route_tag),
       hdrs,
       req_body,
       poll_timeout_ms + 5000,
@@ -458,7 +458,7 @@ pub fn weixin_post_message(
   for chunk in chunks {
     let cid = "sf-" + now_ms.to_string() + "-" + idx.to_string()
     let body = base_codec::json_stringify(station_connects::build_weixin_send_text_body(to_user_id, chunk, ctx_opt, cid))
-    match http_request("POST", base_url + "/ilink/bot/sendmessage", hdrs, body, 15000) {
+    match http_request("POST", weixin_api_url(base_url, "/ilink/bot/sendmessage", cfg.weixin_route_tag), hdrs, body, 15000) {
       Ok((status, resp_body, _)) if status >= 200 && status < 300 => {
         match base_codec::json_parse(resp_body) {
           Ok(j) => {
@@ -483,8 +483,119 @@ pub fn weixin_post_message(
   Ok(last_id)
 }
 
+fn weixin_api_url(base_url : String, path : String, route_tag : String) -> String {
+  let rt = route_tag.trim()
+  if rt != "" {
+    base_url + path + "?_cradle_hostname=" + wx_url_encode_component("g" + rt)
+  } else {
+    base_url + path
+  }
+}
+
+fn wx_url_origin_with_port(raw : String) -> Option[String] {
+  let s = raw.trim()
+  let bytes = s.to_bytes()
+  let mut sep = -1
+  let mut i = 0
+  while i + 2 < bytes.length() {
+    if bytes[i].to_int() == 58 && bytes[i + 1].to_int() == 47 && bytes[i + 2].to_int() == 47 {
+      sep = i
+      break
+    }
+    i = i + 1
+  }
+  if sep <= 0 {
+    return None
+  }
+  let scheme_sb = StringBuilder()
+  let mut k = 0
+  while k < sep {
+    let c = bytes[k].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      scheme_sb.write_byte((c + 32).to_byte())
+    } else {
+      scheme_sb.write_byte(bytes[k])
+    }
+    k = k + 1
+  }
+  let scheme = scheme_sb.to_string()
+  if scheme != "http" && scheme != "https" {
+    return None
+  }
+  let auth_start = sep + 3
+  let mut auth_end = bytes.length()
+  let mut j = auth_start
+  while j < bytes.length() {
+    let c = bytes[j].to_int() & 0xFF
+    if c == 47 || c == 63 || c == 35 {
+      auth_end = j
+      break
+    }
+    if c == 64 || c <= 32 || c >= 127 {
+      return None
+    }
+    j = j + 1
+  }
+  if auth_end <= auth_start {
+    return None
+  }
+  let auth_sb = StringBuilder()
+  let mut m = auth_start
+  while m < auth_end {
+    let c = bytes[m].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      auth_sb.write_byte((c + 32).to_byte())
+    } else {
+      auth_sb.write_byte(bytes[m])
+    }
+    m = m + 1
+  }
+  let mut auth = auth_sb.to_string()
+  if scheme == "http" && auth.ends_with(":80") {
+    auth = auth.slice(0, auth.length() - 3)
+  } else if scheme == "https" && auth.ends_with(":443") {
+    auth = auth.slice(0, auth.length() - 4)
+  }
+  Some(scheme + "://" + auth)
+}
+
+pub fn weixin_resolve_media_download_url(
+  cfg : LiveConnectConfig,
+  desc : station_connects::WeixinCdnDescriptor,
+  standin_cdn_override : Option[String],
+) -> Result[String, String] {
+  let standin = match standin_cdn_override {
+    Some(v) if v.trim() != "" => Some(v.trim())
+    _ => None
+  }
+  if desc.full_url != "" {
+    match standin {
+      Some(base) => {
+        match (wx_url_origin_with_port(base), wx_url_origin_with_port(desc.full_url)) {
+          (Some(expected), Some(actual)) if expected == actual => Ok(desc.full_url.trim())
+          _ => Err("untrusted WeChat media URL: origin does not match stand-in CDN")
+        }
+      }
+      None => station_connects::validate_trusted_weixin_cdn_url(desc.full_url)
+    }
+  } else {
+    let cdn = match standin {
+      Some(v) => {
+        let mut end = v.length()
+        while end > 0 && v.slice(end - 1, end) == "/" { end = end - 1 }
+        v.slice(0, end)
+      }
+      None => match weixin_resolve_cdn_url(cfg.weixin_cdn_base_url) {
+        Ok(u) => u
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(cdn + "/download?encrypted_query_param=" + wx_url_encode_component(desc.encrypt_query_param))
+  }
+}
+
 // Downloads a media attachment referenced by a `weixin-cdn://...` descriptor.
-// Enforces trusted HTTPS CDN origin pinning and streaming byte limits.
+// Enforces trusted HTTPS CDN origin pinning (or exact stand-in origin match) and streaming byte limits.
 pub fn weixin_download_media(
   cfg : LiveConnectConfig,
   descriptor_url : String,
@@ -493,22 +604,11 @@ pub fn weixin_download_media(
     Some(d) => d
     None => return Err("invalid weixin-cdn descriptor")
   }
-  let target_url = if desc.full_url != "" {
-    match station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL") {
-      Some(_) => desc.full_url
-      None => match station_connects::validate_trusted_weixin_cdn_url(desc.full_url) {
-        Ok(u) => u
-        Err(e) => return Err(e)
-      }
-    }
-  } else {
-    let cdn = match weixin_resolve_cdn_url(cfg.weixin_cdn_base_url) {
-      Ok(u) => u
-      Err(e) => return Err(e)
-    }
-    cdn + "/download?encrypted_query_param=" + wx_url_encode_component(desc.encrypt_query_param)
+  let target_url = match weixin_resolve_media_download_url(cfg, desc, station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL")) {
+    Ok(u) => u
+    Err(e) => return Err(e)
   }
-  match http_request_bytes("GET", target_url, [], "", 30000) {
+  match http_request_bytes_most("GET", target_url, [], "", 30000, station_connects::WEIXIN_MAX_MEDIA_BYTES.to_int()) {
     Ok((status, bytes)) if status >= 200 && status < 300 => {
       if bytes.length().to_int64() > station_connects::WEIXIN_MAX_MEDIA_BYTES {
         return Err("weixin media exceeds max size")

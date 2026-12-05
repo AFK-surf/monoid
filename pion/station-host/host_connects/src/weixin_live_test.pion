@@ -183,7 +183,7 @@ test "apply_connect_config_patch pins weixin origins and requires fresh botToken
   debug_assert(cfgs.length() == 1 && cfgs[0].weixin_base_url == "https://hk.ilinkai.weixin.qq.com" && cfgs[0].weixin_bot_token == "tok-new", "config updated")
 }
 
-test "weixin_download_media rejects untrusted non-CDN media URLs" {
+test "weixin_download_media rejects untrusted non-CDN media URLs and pins stand-in origin" {
   let cfg = test_weixin_cfg("wx-media", "owner@im.wechat", "bind-m")
   let evil_desc = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
     encrypt_query_param: "",
@@ -199,4 +199,45 @@ test "weixin_download_media rejects untrusted non-CDN media URLs" {
     full_url: "http://novac2c.cdn.weixin.qq.com/c2c/file.bin",
   })
   debug_assert(weixin_download_media(cfg, http_desc) is Err(_), "http media URL rejected")
+
+  // With STILLFAIL_WEIXIN_CDN_BASE_URL stand-in: only matching origin is allowed
+  let standin = Some("http://127.0.0.1:18443/c2c")
+  let ok_standin = station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "http://127.0.0.1:18443/c2c/download?id=1",
+  }
+  debug_assert(
+    weixin_resolve_media_download_url(cfg, ok_standin, standin) == Ok("http://127.0.0.1:18443/c2c/download?id=1"),
+    "matching stand-in origin allowed",
+  )
+  let wrong_host = station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "https://evil.example.com/file.bin",
+  }
+  debug_assert(weixin_resolve_media_download_url(cfg, wrong_host, standin) is Err(_), "stand-in rejects foreign host")
+  let wrong_port = station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "http://127.0.0.1:18444/c2c/file.bin",
+  }
+  debug_assert(weixin_resolve_media_download_url(cfg, wrong_port, standin) is Err(_), "stand-in rejects different port")
+  let userinfo_spoof = station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "http://127.0.0.1:18443@evil.example.com/file.bin",
+  }
+  debug_assert(weixin_resolve_media_download_url(cfg, userinfo_spoof, standin) is Err(_), "stand-in rejects userinfo spoof")
+  let prefix_spoof = station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "http://127.0.0.1:18443.evil.example.com/file.bin",
+  }
+  debug_assert(weixin_resolve_media_download_url(cfg, prefix_spoof, standin) is Err(_), "stand-in rejects prefix-spoofed host")
 }
