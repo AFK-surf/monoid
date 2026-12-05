@@ -53,8 +53,6 @@ const KNOWN_PLAN_GAPS = {
   "cache_usage.pion:SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY s #e50a21": "SCAN entry",
   "cache_usage.pion:SELECT 'transcript', station, session, sum(length(json)) FROM transcript #a63b4e": "SCAN transcript",
   "chat_held.pion:SELECT n, json FROM entry INDEXED BY entry_person WHERE station = ?1 AND #fa30e9": "USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a": "SCAN pending; USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ? #c3f63b": "SCAN station",
   "chat_list.pion:DELETE FROM station WHERE kind = ? #27b4b1": "SCAN station",
   "history_reads.pion:SELECT key FROM session WHERE station = ? AND listed = 1 ORDER BY COALES #38e6c5": "USE TEMP B-TREE FOR ORDER BY",
   "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177": "SCAN job",
@@ -70,10 +68,9 @@ const KNOWN_PLAN_GAPS = {
 /// core's own declarations do on this database: `chat-reads.ts`' `window*` the stations' order after the index's,
 /// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
 const KNOWN_CHAT_PLAN_GAPS = {
-  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #1ecd33": "USE TEMP B-TREE FOR ORDER BY; USE TEMP B-TREE FOR ORDER BY; USE TEMP B-TREE FOR ORDER BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60": "USE TEMP B-TREE FOR ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #0efc5c": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e70658": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND +arch #8d2290": "USE TEMP B-TREE FOR ORDER BY",
   "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND +arch #28cd61": "USE TEMP B-TREE FOR ORDER BY",
   "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND sessi #f56966": "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
   "chat_list.pion:SELECT station, archived, id, title FROM chat WHERE station = ? AND +arc #c82e3e": "USE TEMP B-TREE FOR ORDER BY",
@@ -84,24 +81,18 @@ const KNOWN_CHAT_PLAN_GAPS = {
   "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #cfbf94": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #68b827": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #e4d197": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "ran:SELECT CASE WHEN c.project IS NULL OR c.project = '' THEN 1 ELSE 2 END A #6ac7de": "USE TEMP B-TREE FOR GROUP BY",
+  "ran:SELECT CASE WHEN c.project IS NULL OR c.project = '' THEN 1 ELSE 2 END A #083906": "USE TEMP B-TREE FOR GROUP BY",
 };
 /// Statements that do not prepare on the database both cores made.
 const KNOWN_UNPREPARED = {};
-/// Reads that read more at 3× than at 1×: `<read>` → the measures that grow. The chats' list: one statement a row it
-/// shows (`SELECT json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?`, 50 for a window of 50) and five
-/// a station (`moved`, `pending`, `draft`, `changing`, its count), so it grows with the stations (2 → 6); a filter's
-/// window fills as 3× the chats give it more rows. `slack.said`: every saying of the session read whole for its chat
-/// (`slack_said_of`), however many its page shows.
+/// A filtered window may fill up as the workspace grows. The statement count must stay fixed.
 const GROWS = {
-  "chats.0:{}": "statements 61→81, rows 102→106",
-  "chats.1:{\"unread\":true}": "statements 35→81, rows 50→106, bytes 3688→7822",
-  "chats.2:{\"mine\":true}": "statements 61→81, rows 102→106",
-  "chats.3:{\"project\":\"Alpha\"}": "statements 41→81, rows 62→106, bytes 4387→7465",
-  "chats.4:{\"unclassified\":true}": "statements 42→82, rows 62→106, bytes 4296→7315",
-  "chats.5:{\"tag\":\"red\"}": "statements 41→81, rows 62→106, bytes 4296→7315",
-  "chats.6:{\"unread\":true,\"tag\":\"red\"}": "statements 17→49, rows 14→42, bytes 871→2650",
-  "chats.7:{\"groupBy\":\"project\"}": "statements 63→87, rows 106→118",
+  "chats.1:{\"unread\":true}": "rows 49→101, bytes 4002→8500",
+  "chats.3:{\"project\":\"Alpha\"}": "rows 61→101, bytes 4779→8137",
+  "chats.4:{\"unclassified\":true}": "rows 61→101, bytes 4688→7987",
+  "chats.5:{\"tag\":\"red\"}": "rows 61→101, bytes 4688→7987",
+  "chats.6:{\"unread\":true,\"tag\":\"red\"}": "rows 13→37, bytes 949→2896",
+  // slackSaid reads the full session in both cores.
   "slack.said": "rows 1093→3423, bytes 87847→276617",
 };
 
@@ -256,8 +247,9 @@ class Pion {
     this.proc.on("exit", (code, signal) => {
       if (!this.closing) die(`exited (code ${code}, signal ${signal})`);
     });
+    this.proc.stdout.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+      this.buf += chunk;
       for (let nl; (nl = this.buf.indexOf("\n")) >= 0; ) {
         const msg = JSON.parse(this.buf.slice(0, nl));
         this.buf = this.buf.slice(nl + 1);
@@ -458,6 +450,10 @@ test("no read the pages ask grows at 3× the workspace (statements, rows, bytes)
     const a = m[1][name];
     const b = m[3][name];
     const g = [];
+    if (name.startsWith("chats.")) {
+      assert.equal(b.statements, a.statements, `${name} statement count at 2 and 6 stations`);
+      assert.ok(b.statements <= 8, `${name} uses at most eight statements`);
+    }
     if (b.statements > a.statements) g.push(`statements ${a.statements}→${b.statements}`);
     // (rows and bytes: 3× the workspace may change which rows a window holds, not how many; 5% and 1 KB of slack for
     // the words of the rows that come in another's place)
@@ -518,4 +514,32 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   assert.deepEqual(chatGaps, KNOWN_CHAT_PLAN_GAPS, "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)");
   assert.deepEqual(unprepared, KNOWN_UNPREPARED, "statements that do not prepare (KNOWN_UNPREPARED only falls)");
   assert.deepEqual(gaps, KNOWN_PLAN_GAPS, "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)");
+});
+
+test("scoped marks probe the composite key and return the same rows at 10 and 1000 marks", () => {
+  const source = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/sync/src/station_shared_row.pion"), "utf8");
+  const definition = source.slice(source.indexOf("let shared_mark_points_sql"));
+  const sql = literals(definition).slice(0, 2).map(({ value }) => value).join("");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE shared_mark (station TEXT, kind TEXT, k TEXT, v TEXT, PRIMARY KEY (station, kind, k)) WITHOUT ROWID");
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
+    assert.deepEqual(badOf(plan), []);
+    assert.ok(plan.some(({ detail }) => /SEARCH m USING PRIMARY KEY \(station=\? AND kind=\? AND k=\?\)/.test(detail)), JSON.stringify(plan));
+    const put = db.prepare("INSERT INTO shared_mark VALUES (?, ?, ?, ?)");
+    const read = db.prepare(sql);
+    put.run("example", "pin", "row-key", "9000");
+    put.run("example", "read", "2", "7");
+    put.run("other", "pin", "row-key", "1234");
+    const keys = JSON.stringify([["pin", "row-key"], ["read", "2"], ["hidden", "2"], ["dismissed", "2:12"]]);
+    const query = () => read.all({ 1: keys, 2: "example" }).map(({ kind, k, v }) => [kind, k, v]);
+    const add = (from, to) => { for (let i = from; i < to; ++i) put.run("example", "read", String(100 + i), "1"); };
+    add(0, 10);
+    const small = query();
+    add(10, 1000);
+    assert.deepEqual(small, [["pin", "row-key", "9000"], ["read", "2", "7"]]);
+    assert.deepEqual(query(), small);
+  } finally {
+    db.close();
+  }
 });

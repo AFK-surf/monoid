@@ -258,6 +258,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   }
   scope(w, fn(owners : Scope) -> Unit {
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
+    spawn(owners, fn() -> Unit { host_sessions::run_host_load(w,data,plane,token) })
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)

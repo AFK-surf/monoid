@@ -13,6 +13,7 @@ pub enum Route {
   SessionEvents
   Status
   Handle((Request) -> Handler)
+  HandleJson((Request) -> Handler)
   Hijack((Request) -> HijackDecision)
 }
 

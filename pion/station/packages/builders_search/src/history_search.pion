@@ -240,7 +240,10 @@ pub fn HistoriesStepper::new(
   limit : Int,
   offset : Int,
   now_ms : Int64,
+  until_ms : Option[Int64] = None,
 ) -> HistoriesStepper {
+  let own_deadline = now_ms+HISTORY_BUDGET_MS
+  let deadline = match until_ms { Some(at) if at < own_deadline => at; _ => own_deadline }
   HistoriesStepper::{
     data: data,
     sep: sep,
@@ -249,7 +252,7 @@ pub fn HistoriesStepper::new(
     limit: limit,
     offset: offset,
     want: offset + limit + 1,
-    until: now_ms + HISTORY_BUDGET_MS,
+    until: deadline,
     stopped: false,
     expired: false,
     sessions: [],
@@ -1028,6 +1031,7 @@ pub struct ActiveQuery {
   limit : Int
   offset : Int
   wants_history : Bool
+  until_ms : Option[Int64]
   reading : ReadingStepper
   mut reading_yielded : Bool
   mut stage : QueryStage
@@ -1039,6 +1043,7 @@ pub fn ActiveQuery::new(
   sep : String,
   told : base_codec::Json,
   words : Array[String],
+  until_ms : Option[Int64] = None,
 ) -> ActiveQuery {
   let id_json = sql_db::stringify_json(id)
   let kinds : Option[Array[String]] = match builders_core::json_get_last(told, "kinds") {
@@ -1082,6 +1087,7 @@ pub fn ActiveQuery::new(
     limit: limit,
     offset: offset,
     wants_history: wants_history,
+    until_ms: until_ms,
     reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset),
     reading_yielded: false,
     stage: QueryStage::Reading,
@@ -1112,6 +1118,22 @@ pub fn ActiveQuery::step(
       if self.reading_yielded && is_cancelled {
         return QueryStepResult::Failed("the search took too long")
       }
+      match self.until_ms {
+        Some(at) if host_shim::now_ms() >= at => {
+          let groups : Array[String] = []
+          for raw in self.reading.pages.result_raw() {
+            match base_codec::json_parse(raw) {
+              Ok(Obj(fields)) => {
+                base_codec::json_obj_set(fields,"more",base_codec::json_bool(true))
+                groups.push(base_codec::json_stringify(base_codec::json_obj(fields)))
+              }
+              _ => ()
+            }
+          }
+          return QueryStepResult::Done(stringify_raw_array(groups))
+        }
+        _ => ()
+      }
       match self.reading.step(db, client) {
         ReadStepResult::Yielded => {
           self.reading_yielded = true
@@ -1131,6 +1153,7 @@ pub fn ActiveQuery::step(
             self.limit,
             self.offset,
             host_shim::now_ms(),
+            until_ms=self.until_ms,
           )
           self.stage = QueryStage::History(groups, hist)
           // Immediately take first history step (matches MoonBit continuing without extra pause into Histories::hits)

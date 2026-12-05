@@ -16,7 +16,8 @@ let END : Int = -2
 let FAILED : Int = -3
 let FRAME_MOST : Int = 1048576
 
-struct Asked { serial : Int64; op : String }
+struct Asked { serial : Int64; op : String; conn : Int64 }
+let FRONT_KEPT_MOST : Int = 1024
 
 // A stream's socket: its frames read into `chunks` until a read takes them.
 struct Sock {
@@ -53,12 +54,17 @@ struct FrontLink {
   asks : Map[Int64,Asked]
   calls : Map[Int64,LinkCall]
   socks : Map[Int64,Sock]
+  // A complete RPC response has no further reader. Drain its FIN without tying up the parent connection.
+  draining : Map[Int64,Int64]
   // Streams the other end opened, by connection, not taken yet; and the `acceptBi`s waiting for one.
   incoming : Map[Int64,Array[Int64]]
   takers : Map[Int64,Array[Int64]]
   // `openBi`s answered whose socket has not come, by stream; and sockets come before their answer.
-  wanted : Map[Int64,Int64]
+  wanted : Map[Int64,(Int64,Int64)]
   came : Map[Int64,Bool]
+  failed_sockets : Map[Int64,(Int64,String)]
+  forgotten : Array[Int64]
+  mut forgotten_next : Int
   remotes : Map[Int64,String]
   alpns : Map[Int64,String]
   // Per-connection `conn.closed` subscriptions (`conn -> true`, `ask_id -> conn`), matching `front.ts:545`.
@@ -77,7 +83,7 @@ fn dir_of(path : String) -> String {
 // Its streams' socket is named as Node names its own (front.ts `Front.open`, `mesh-<pid>-<n>.sock`, Node's `n` from 1),
 // so whichever engine comes next takes away the one a process that is gone left (`sweep_streams`, front.ts `sweepStreams`).
 fn FrontLink::new(path : String, pid : Int) -> FrontLink {
-  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
+  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
 }
 
 fn rest(xs : Array[Int64]) -> Array[Int64] {
@@ -158,7 +164,8 @@ fn Plane::front_start(self : Plane) -> Unit {
 fn Plane::front_ask(self : Plane, serial : Int64, op : String, fields : Array[(String,base_codec::Json)]) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
   f.next+=1L
-  f.asks.set(f.next,Asked::{serial:serial,op:op})
+  let conn = station_common::json_int64_field(base_codec::json_obj(fields),"conn").unwrap_or(-1L)
+  f.asks.set(f.next,Asked::{serial:serial,op:op,conn:conn})
   let all : Array[(String,base_codec::Json)]=[("id",base_codec::json_int64(f.next)),("op",base_codec::json_str(op))]
   for kv in fields { all.push(kv) }
   let line=base_codec::json_stringify(base_codec::json_obj(all))+"\n"
@@ -208,6 +215,8 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_ask(serial,"bind",[("streams",base_codec::json_str(f.streams)),("key",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("options",options)])
     }
     "iroh.accept" => self.front_ask(serial,"accept",[])
+    "iroh.relayStatus" => self.front_ask(serial,"relayStatus",[])
+    "iroh.probeRelay" => self.front_ask(serial,"probeRelay",[("args",base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]))])
     // An endpoint gone with its link is not closed on the next one: `close` there would end the new link's client.
     "iroh.close" => if f.control<0L { self.deliver(serial,"",base_codec::json_obj([]),None) } else { self.front_ask(serial,"close",[]) }
     // (the relays kept, as the ways want them now: front_wire's `insertRelay`, `removeRelay`, `keep`)
@@ -289,11 +298,29 @@ fn Plane::front_watch_closed(self : Plane, conn : Int64) -> Unit {
 
 fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
+  if !f.forgotten.contains(conn) {
+    if f.forgotten.length() < FRONT_KEPT_MOST {
+      f.forgotten.push(conn)
+    } else {
+      f.forgotten[f.forgotten_next] = conn
+      f.forgotten_next = (f.forgotten_next+1) % FRONT_KEPT_MOST
+    }
+  }
   let _=f.watched_conns.remove(conn)
   for serial in f.takers.get(conn).unwrap_or([]) { self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None) }
   let _=f.takers.remove(conn)
   for sid in f.incoming.get(conn).unwrap_or([]) { self.sock_close(sid) }
   let _=f.incoming.remove(conn)
+  for sid in f.wanted.keys() {
+    let (owner,serial) = f.wanted[sid]
+    if owner == conn {
+      let _ = f.wanted.remove(sid)
+      self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None)
+    }
+  }
+  for sid in f.failed_sockets.keys() {
+    if f.failed_sockets[sid].0 == conn { let _ = f.failed_sockets.remove(sid) }
+  }
   for sid in f.socks.keys() { if f.socks[sid].conn==conn { self.sock_close(sid) } }
   let _=f.remotes.remove(conn)
   let _=f.alpns.remove(conn)
@@ -301,6 +328,8 @@ fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
 
 fn Plane::sock_close(self : Plane, sid : Int64) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
+  let _=f.draining.remove(sid)
+  let _=f.came.remove(sid)
   match f.socks.get(sid) {
     Some(s) => {
       let _=f.socks.remove(sid)
@@ -328,8 +357,11 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
   f.closed_asks.clear()
   for conn in f.takers.keys() { for serial in f.takers[conn] { self.deliver(serial,why,base_codec::json_obj([]),None) } }
   f.takers.clear()
-  for sid in f.wanted.keys() { self.deliver(f.wanted[sid],why,base_codec::json_obj([]),None) }
+  for sid in f.wanted.keys() { self.deliver(f.wanted[sid].1,why,base_codec::json_obj([]),None) }
   f.wanted.clear()
+  f.failed_sockets.clear()
+  f.forgotten.clear()
+  f.forgotten_next=0
   for sid in f.socks.keys() { self.sock_close(sid) }
   f.incoming.clear()
   f.came.clear()
@@ -343,6 +375,9 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
 // The control socket opened again once its retry is due.
 fn Plane::front_tick(self : Plane, now : Int64) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
+  for sid in f.draining.keys() {
+    if f.draining[sid] <= now { self.sock_close(sid) }
+  }
   if f.control>=0L || f.opening || now<f.again_at { return }
   f.opening=true
   if f.listener<0L { self.link_issue(LinkListen,"unix.listen",[("path",base_codec::json_str(f.streams))],None); return }
@@ -353,6 +388,24 @@ fn Sock::ready_to_reclaim(self : Sock) -> Bool {
   self.eof_delivered && self.end_flushed && self.waiting == 0L
 }
 
+fn Plane::front_response_ended(self : Plane, serial : Int64, sid : Int64) -> Bool {
+  match self.members.calls.get(serial) {
+    Some(call) => match call.step {
+      AnswerEnd(_) => !self.members.discarding.contains(sid)
+      StreamEnd(_) => true
+      _ => false
+    }
+    None => match self.net.active.get(serial) { Some(q) => q.stage is End; None => false }
+  }
+}
+
+fn Plane::front_drain_response(self : Plane, sid : Int64, s : Sock, now : Int64) -> Unit {
+  let f=match self.front { Some(f) => f; None => return }
+  // timer: a deadline for a peer that sends no FIN after a complete response.
+  f.draining.set(sid,now+2000L)
+  self.sock_give(sid,s)
+}
+
 fn Plane::sock_maybe_done(self : Plane, sid : Int64, s : Sock) -> Unit {
   if s.ready_to_reclaim() {
     self.sock_close(sid)
@@ -361,6 +414,14 @@ fn Plane::sock_maybe_done(self : Plane, sid : Int64, s : Sock) -> Unit {
 
 // A read waiting on `sid` given what came, its end, or what failed it; else the socket read on.
 fn Plane::sock_give(self : Plane, sid : Int64, s : Sock) -> Unit {
+  let draining = match self.front { Some(f) => f.draining.contains(sid); None => false }
+  if draining {
+    s.chunks.clear()
+    if s.over || s.failed != "" {
+      self.sock_close(sid)
+      return
+    }
+  }
   if s.waiting!=0L {
     let serial=s.waiting
     if s.chunks.length()>0 {
@@ -386,6 +447,17 @@ fn Plane::sock_give(self : Plane, sid : Int64, s : Sock) -> Unit {
 }
 
 fn Plane::front_holds(self : Plane, sid : Int64) -> Bool { match self.front { Some(f) => f.socks.contains(sid); None => false } }
+
+fn Plane::front_give_up_dial(self : Plane, serial : Int64) -> Unit {
+  let f=match self.front { Some(f) => f; None => return }
+  for id in f.asks.keys() {
+    let q = f.asks[id]
+    if q.serial == serial && q.op == "connect" {
+      self.front_ask(0L,"giveUp",[("of",base_codec::json_int64(id))])
+      return
+    }
+  }
+}
 
 // Frames read off a stream's socket.
 fn Sock::frames(self : Sock, data : Bytes) -> Unit {
@@ -422,6 +494,26 @@ fn Sock::frames(self : Sock, data : Bytes) -> Unit {
 fn Plane::front_line(self : Plane, line : String) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
   let said=decoded(line)
+  if station_common::json_str_field(said,"event") == Some("streamNotHanded") {
+    let sid = station_common::json_int64_field(said,"stream").unwrap_or(-1L)
+    let conn = station_common::json_int64_field(said,"conn").unwrap_or(-1L)
+    let error = station_common::json_str_field(said,"error").unwrap_or("the front did not hand over the stream")
+    match f.wanted.get(sid) {
+      Some((_,serial)) => {
+        let _ = f.wanted.remove(sid)
+        self.deliver(serial,error,base_codec::json_obj([]),None)
+      }
+      None if sid >= 0L && !f.forgotten.contains(conn) => {
+        if f.failed_sockets.length() >= FRONT_KEPT_MOST {
+          let keys = f.failed_sockets.keys()
+          let _ = f.failed_sockets.remove(keys[0])
+        }
+        f.failed_sockets.set(sid,(conn,error))
+      }
+      None => ()
+    }
+    return
+  }
   let n=station_common::json_int64_field(said,"id").unwrap_or(-1L)
   match f.closed_asks.get(n) {
     Some(conn) => {
@@ -434,12 +526,14 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   }
   let asked=match f.asks.get(n) { Some(a) => a; None => return }
   let _=f.asks.remove(n)
+  if asked.serial==0L { return }
   match station_common::json_str_field(said,"error") {
     Some(e) => { self.deliver(asked.serial,e,base_codec::json_obj([]),None); return }
     None => ()
   }
   let ok=base_codec::json_get(said,"ok").unwrap_or(base_codec::json_null())
   match asked.op {
+    "relayStatus" => self.deliver(asked.serial,"",base_codec::json_obj([("value",ok)]),None)
     "bind" => self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(0L)),("sockets",base_codec::json_get(ok,"sockets").unwrap_or(base_codec::json_arr([])))]),None)
     "accept" | "connect" => {
       let conn=station_common::json_int64_field(ok,"conn").unwrap_or(-1L)
@@ -451,7 +545,20 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
     }
     "openBi" => {
       let sid=station_common::json_int64_field(ok,"stream").unwrap_or(-1L)
-      if f.came.contains(sid) { let _=f.came.remove(sid); self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None) } else { f.wanted.set(sid,asked.serial) }
+      if sid < 0L || f.forgotten.contains(asked.conn) {
+        self.deliver(asked.serial,"the connection is closed",base_codec::json_obj([]),None)
+      } else if f.came.contains(sid) {
+        let _=f.came.remove(sid)
+        self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None)
+      } else {
+        match f.failed_sockets.get(sid) {
+          Some((_,error)) => {
+            let _ = f.failed_sockets.remove(sid)
+            self.deliver(asked.serial,error,base_codec::json_obj([]),None)
+          }
+          None => f.wanted.set(sid,(asked.conn,asked.serial))
+        }
+      }
     }
     _ => self.deliver(asked.serial,"",match ok { Obj(_) => ok; _ => base_codec::json_obj([]) },None)
   }
@@ -464,13 +571,13 @@ fn Plane::front_stream(self : Plane, handle : Int64, head : Bytes) -> Unit {
   let sid=read_be64(head,8)
   let kind=head[16].to_int()&255
   let skip=if kind==2 || kind==3 { 25 } else { 17 }
-  if kind==3 { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None); return }
+  if kind==3 || f.forgotten.contains(conn) { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None); return }
   let s=Sock::{handle:handle,conn:conn,chunks:[],head:Bytes::new(0),left:0,over:false,end_flushed:false,eof_delivered:false,failed:"",reading:false,waiting:0L}
   f.socks.set(sid,s)
   s.frames(head.slice(skip,head.length()))
   if kind==1 {
     match f.wanted.get(sid) {
-      Some(serial) => { let _=f.wanted.remove(sid); self.deliver(serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None) }
+      Some((_,serial)) => { let _=f.wanted.remove(sid); self.deliver(serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None) }
       None => f.came.set(sid,true)
     }
   } else {
@@ -521,7 +628,10 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
       self.front_flush()
       self.link_issue(ControlRead,"tcp.read",[("id",base_codec::json_int64(f.control))],None)
     }
-    ControlWrite => { f.writing=false; self.front_flush() }
+    ControlWrite => {
+      f.writing=false
+      if d.error!="" { self.front_lost("the mesh front write failed: "+d.error) } else { self.front_flush() }
+    }
     ControlRead => {
       match d.bytes {
         Some(b) if b.length()>0 && d.error=="" => {
@@ -576,9 +686,15 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
       self.deliver(serial,d.error,base_codec::json_obj([]),None)
       if d.error=="" {
         match f.socks.get(sid) {
-          Some(s) => { s.end_flushed=true; self.sock_maybe_done(sid,s) }
+          Some(s) => {
+            s.end_flushed=true
+            if self.front_response_ended(serial,sid) { self.front_drain_response(sid,s,clock_monotonic_us()/1000L) }
+            else { self.sock_maybe_done(sid,s) }
+          }
           None => ()
         }
+      } else {
+        self.sock_close(sid)
       }
     }
     LinkIgnore => ()

@@ -39,15 +39,17 @@ struct PillMorphState {
   along : view::Along
   direction : glass::PillDirection
   pill_layer : Int
+  pill : view::View
+  anchor : view::View
   aw : Double
   ah : Double
   pill_pad : Double
-  pill_x : Double
-  pill_y : Double
-  pill_w : Double
-  pill_h : Double
-  tx_win : Double
-  ty_win : Double
+  mut pill_x : Double
+  mut pill_y : Double
+  mut pill_w : Double
+  mut pill_h : Double
+  mut tx_win : Double
+  mut ty_win : Double
   rest_glass : () -> paint::Glass
   has_press_scale : Bool
   is_closing : signals::Signal[Bool]
@@ -60,6 +62,12 @@ struct PillMorphState {
   mut eval_py : Double
   mut eval_w : Double
   mut eval_h : Double
+  mut eval_pill_x : Double
+  mut eval_pill_y : Double
+  mut eval_pill_w : Double
+  mut eval_pill_h : Double
+  mut eval_tx : Double
+  mut eval_ty : Double
   mut eval_closing : Bool
   mut eval_t : Double
   mut eval_cf : (Double, Double, Double, Double)
@@ -70,7 +78,36 @@ struct PillMorphState {
 // moved to 00_init_order.pion: pill_morph_lent
 
 ///|
+/// Refreshes the trigger pill and anchor laid-out window coordinates on `pm` so morph trajectories,
+/// Blob A geometry, and recoil splash follow live trigger resizing or relocation (for example when
+/// picking a workspace updates the workspace switcher label width right before the popover closes).
+/// `placed_window_now()` returns pure laid layout boxes without `drawn_off`/`scale`/`ground_drawn`,
+/// so calling it during property evaluation never introduces a feedback loop.
+fn pill_morph_refresh_trigger(pm : PillMorphState) -> Unit {
+  if pm.pill.alive() {
+    let (px, py, pw, ph) = pm.pill.placed_window_now()
+    if pw > 0.0 && ph > 0.0 {
+      pm.pill_x = px
+      pm.pill_y = py
+      pm.pill_w = pw
+      pm.pill_h = ph
+    }
+  }
+  if pm.anchor.alive() {
+    let (ax, ay, aw, ah) = pm.anchor.placed_window_now()
+    if aw > 0.0 && ah > 0.0 {
+      pm.tx_win = ax + aw * 0.5
+      pm.ty_win = ay + ah * 0.5
+    }
+  } else {
+    pm.tx_win = pm.pill_x + pm.pill_w * 0.5
+    pm.ty_win = pm.pill_y + pm.pill_h * 0.5
+  }
+}
+
+///|
 fn pill_morph_eval(pm : PillMorphState, px_win : Double, py_win : Double, menu_w : Double, menu_h : Double, closing : Bool, t : Double) -> glass::LiquidMorphFrame {
+  pill_morph_refresh_trigger(pm)
   let cf = if closing { pm.close_from.v } else { (0.0, 0.0, 1.0, 1.0) }
   if pm.eval_frame is Some(cached) &&
   pm.eval_closing == closing &&
@@ -79,6 +116,12 @@ fn pill_morph_eval(pm : PillMorphState, px_win : Double, py_win : Double, menu_w
   pm.eval_py == py_win &&
   pm.eval_w == menu_w &&
   pm.eval_h == menu_h &&
+  pm.eval_pill_x == pm.pill_x &&
+  pm.eval_pill_y == pm.pill_y &&
+  pm.eval_pill_w == pm.pill_w &&
+  pm.eval_pill_h == pm.pill_h &&
+  pm.eval_tx == pm.tx_win &&
+  pm.eval_ty == pm.ty_win &&
   (!closing || pm.eval_cf == cf) {
     return cached
   }
@@ -107,6 +150,12 @@ fn pill_morph_eval(pm : PillMorphState, px_win : Double, py_win : Double, menu_w
   pm.eval_py = py_win
   pm.eval_w = menu_w
   pm.eval_h = menu_h
+  pm.eval_pill_x = pm.pill_x
+  pm.eval_pill_y = pm.pill_y
+  pm.eval_pill_w = pm.pill_w
+  pm.eval_pill_h = pm.pill_h
+  pm.eval_tx = pm.tx_win
+  pm.eval_ty = pm.ty_win
   pm.eval_closing = closing
   pm.eval_t = t
   pm.eval_cf = cf
@@ -258,11 +307,8 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       let (pill_x, pill_y, pill_w_raw, pill_h_raw) = trig.pill.placed_window_now()
       let pill_h_eff = if pill_h_raw > 0.0 { pill_h_raw } else if pill_h > 0.0 { pill_h } else { ah }
       let pill_w = if pill_w_raw > 0.0 { pill_w_raw } else if pill_h > 0.0 { pill_h } else { aw }
-      let core = dmin(pill_w, pill_h_eff)
       let tx_win = ax + aw * 0.5
       let ty_win = ay + ah * 0.5
-      let tx_mid = dclamp(tx_win - pill_x, core * 0.5, dmax(core * 0.5, pill_w - core * 0.5))
-      let ty_mid = dclamp(ty_win - pill_y, core * 0.5, dmax(core * 0.5, pill_h_eff - core * 0.5))
       let is_closing = signals::signal(false)
       let t_way = motion::NodeWay::new(0.0)
       let shell_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
@@ -273,6 +319,8 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         along: along,
         direction: trig.direction,
         pill_layer: pill_layer,
+        pill: trig.pill,
+        anchor: anchor,
         aw: aw,
         ah: ah,
         pill_pad: pill_pad,
@@ -294,6 +342,12 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         eval_py: 0.0,
         eval_w: 0.0,
         eval_h: 0.0,
+        eval_pill_x: 0.0,
+        eval_pill_y: 0.0,
+        eval_pill_w: 0.0,
+        eval_pill_h: 0.0,
+        eval_tx: 0.0,
+        eval_ty: 0.0,
         eval_closing: false,
         eval_t: 0.0,
         eval_cf: (0.0, 0.0, 1.0, 1.0),
@@ -360,6 +414,13 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       |> ignore
       trig.pill.ground_drawn(view::Live::By(fn() {
         let (t, closing, f) = eval_trig()
+        let pill_x = pm.pill_x
+        let pill_y = pm.pill_y
+        let pill_w = pm.pill_w
+        let pill_h_eff = pm.pill_h
+        let core = dmin(pill_w, pill_h_eff)
+        let tx_mid = dclamp(pm.tx_win - pill_x, core * 0.5, dmax(core * 0.5, pill_w - core * 0.5))
+        let ty_mid = dclamp(pm.ty_win - pill_y, core * 0.5, dmax(core * 0.5, pill_h_eff - core * 0.5))
         { let __mbt_ms_2 = trig.direction; match __mbt_ms_2 {
           glass::PillDirection::Horizontal => if !closing {
             let wp = glass::lm_open_trigger_width(t)
@@ -435,12 +496,6 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           continue
         }
         let (cx0, cy0, cw0, ch0) = child.placed_window_now()
-        let child_cx_local = cx0 + cw0 * 0.5 - pill_x
-        let child_cx_off = child_cx_local - pill_w * 0.5
-        let child_to_tx = tx_mid - child_cx_local
-        let child_cy_local = cy0 + ch0 * 0.5 - pill_y
-        let child_cy_off = child_cy_local - pill_h_eff * 0.5
-        let child_to_ty = ty_mid - child_cy_local
         child.alpha(.By(fn() {
           let t = t_way.shown(child)
           if is_closing.get() {
@@ -452,6 +507,26 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         |> ignore
         child.drawn_off(.By(fn() {
           let t = t_way.shown(child)
+          pill_morph_refresh_trigger(pm)
+          let pill_x = pm.pill_x
+          let pill_y = pm.pill_y
+          let pill_w = pm.pill_w
+          let pill_h_eff = pm.pill_h
+          let core = dmin(pill_w, pill_h_eff)
+          let tx_mid = dclamp(pm.tx_win - pill_x, core * 0.5, dmax(core * 0.5, pill_w - core * 0.5))
+          let ty_mid = dclamp(pm.ty_win - pill_y, core * 0.5, dmax(core * 0.5, pill_h_eff - core * 0.5))
+          let (cx_now, cy_now, cw_now, ch_now) = if child.alive() {
+            let (x, y, w, h) = child.placed_window_now()
+            if w > 0.0 && h > 0.0 { (x, y, w, h) } else { (cx0, cy0, cw0, ch0) }
+          } else {
+            (cx0, cy0, cw0, ch0)
+          }
+          let child_cx_local = cx_now + cw_now * 0.5 - pill_x
+          let child_cx_off = child_cx_local - pill_w * 0.5
+          let child_to_tx = tx_mid - child_cx_local
+          let child_cy_local = cy_now + ch_now * 0.5 - pill_y
+          let child_cy_off = child_cy_local - pill_h_eff * 0.5
+          let child_to_ty = ty_mid - child_cy_local
           { let __mbt_ms_3 = trig.direction; match __mbt_ms_3 {
             glass::PillDirection::Horizontal => if !is_closing.get() {
               let wp = glass::lm_open_trigger_width(t)

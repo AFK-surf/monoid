@@ -181,7 +181,6 @@ fn apply_grants_bucket(
 // signed `settings`, signed `deviceSettings`, and `scopedGrants`/`grants`) into `rebuilt` for `(rebuilt.workspace, rebuilt.rig_id)`.
 // Always rebuilds snapshot fields from empty; never copies stale snapshot devices or `open` forward.
 fn apply_rig_grants_json_for_rig(
-  w : World,
   store : DevicesStore,
   path : String,
   rebuilt : RigState,
@@ -375,7 +374,7 @@ fn apply_rig_grants_json_for_rig(
   }
   for item in backfill {
     let (rid, used_ms) = item
-    persist_rig_grant_used_at_json(w, path, rebuilt.workspace, rid, used_ms)
+    persist_rig_grant_used_at_json(path, rebuilt.workspace, rid, used_ms)
   }
   Ok(has_devices)
 }
@@ -535,7 +534,7 @@ fn handle_sync_rigs_from_cloud(
       }
     }
     let sub_reply : Channel[Result[Unit, String]] = Channel::new(1)
-    handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, Some(e.workspace), e.rig_id, sub_reply)
+    handle_reload_rig_grants(cfg, store, rigs, rig_tunnels, now_secs, Some(e.workspace), e.rig_id, sub_reply)
     match sub_reply.recv() {
       Some(Err(err)) if first_err.length() == 0 => first_err = err
       _ => ()
@@ -597,7 +596,6 @@ fn update_json_obj_field(fields : Array[(String, form::Json)], key : String, new
 // Atomically writes renewed `usedAt` (ms) back to `<data>/rig/grants.json` so Node `RigGrants`
 // observes the same renewal on handover (preserving all other signed fields untouched).
 fn persist_rig_grant_used_at_json(
-  w : World,
   path : String,
   workspace : String,
   request_id : String,
@@ -656,12 +654,7 @@ fn persist_rig_grant_used_at_json(
     _ => ()
   }
   if !changed { return }
-  let tmp = path + ".tmp." + os_self_pid().to_string()
-  if fs_write(w, tmp, form::json_stringify(form::Json::Obj(root))).is_ok() {
-    if !fs_rename(w, tmp, path) {
-      let _ = fs_remove(w, tmp)
-    }
-  }
+  let _ = fs_write_atomic_bytes(path, form::json_stringify(form::Json::Obj(root)).to_bytes())
 }
 
 pub fn DevicesService::probe_rig_tunnel(

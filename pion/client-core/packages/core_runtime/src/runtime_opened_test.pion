@@ -100,7 +100,7 @@ test "runtime: a chat's opened chats, each where it stands, in their order, told
       base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\"}"),
     ]),
   ])
-  h.canned.set("SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [
+  h.canned.set(store::sql_chat_by_thread(), [
     base_codec::json_arr([
       base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
       base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"Lead\",\"agents\":[],\"opened\":[{\"session\":\"s-run\",\"led\":true},{\"session\":\"s-two\",\"title\":\"Given\"},{\"session\":\"s-old\"},{\"title\":\"no session\"}]}"),
@@ -121,12 +121,13 @@ test "runtime: a chat's opened chats, each where it stands, in their order, told
   ro_must(!first.contains("Old copy"), "a listed row before an archived one of the same session: " + first)
   ro_must(first.contains("\"session\":\"s-old\",\"title\":\"Archived one\",\"stationName\":\"S0\",\"archived\":true,\"note\":\"已归档\"}") && !first.contains("\"mark\":\"failed\""), "an archived one by its title alone, none of its record read: " + first)
   ro_must(first.index_of("Running one") < first.index_of("\"Given\"") && first.index_of("\"Given\"") < first.index_of("Archived one"), "at work, then ended, then archived: " + first)
+  let initial = emitted_view(50L)
   // one of them failed on its station: told again, first
   held.set(station + "\ns-two", (0, "s-two", "", ro_row("s-two", "", RO_FAILED)))
   pion_rt_test_emitted_clear()
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["s-two"]))
   let _ = drain_and_emit(sess)
-  let again = emitted_text()
+  let again = base_codec::json_stringify(emitted_view(50L, previous=initial))
   ro_must(emitted("\"id\":50,") >= 1 && again.contains("\"mark\":\"failed\"") && again.contains("\"tone\":\"alert\""), "told again as it failed: " + again)
   // the workspace taken away: the chat's page says its error, none of its opened chats with it
   pion_rt_test_emitted_clear()

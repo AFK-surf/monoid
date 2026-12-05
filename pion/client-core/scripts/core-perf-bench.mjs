@@ -120,8 +120,9 @@ class CoreProc {
     };
     this.proc.on("error", (e) => die(`failed: ${e.message}`));
     this.proc.on("exit", (code, signal) => die(`exited (code ${code}, signal ${signal})`));
+    this.proc.stdout.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      buf += chunk;
       for (let nl; (nl = buf.indexOf("\n")) >= 0; ) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);

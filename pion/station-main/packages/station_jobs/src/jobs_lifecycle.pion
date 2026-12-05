@@ -205,6 +205,7 @@ pub fn JobManager::relaunch(
         continue
       }
     }
+    if job.queued && job.state is JobState::Running && job.pgid.is_none() { continue }
     match self.read_exit_file(job.id) {
       Some(code) => {
         if !ours {
@@ -296,6 +297,8 @@ pub fn JobManager::adopt_from_store(
     self.token_to_job.set(rec.token, rec.id)
   }
   let is_remote = station_common::str_has_prefix(rec.session, "remote:") || station_common::str_has_prefix(rec.id, "remote_")
+  // A task still in the admission queue has no process to adopt.
+  if is_remote && rec.queued && rec.state is JobState::Running && rec.pgid.is_none() { return true }
   // Node's `JOBS_UP` contract stores a web service waiting for restart backoff as
   // `state = 'exited' AND port IS NOT NULL`. Adopt it as `Queued` and schedule restart.
   match rec.state {

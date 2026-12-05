@@ -30,16 +30,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const tokenRequests: { station: string; fingerprint: string }[] = [];
   let conn: WebSocket | null = null;
   let presence: WebSocket | null = null;
-  const server = createServer(async (req, res) => {
-    if (req.method !== "POST" || req.url !== "/v1/stations/hub/token") return void res.writeHead(404).end();
-    const parts: Buffer[] = [];
-    for await (const b of req) parts.push(b);
-    const json = JSON.parse(Buffer.concat(parts).toString());
-    tokenRequests.push({ station: String(req.headers["x-stillfail-station"]), fingerprint: json.pk_sha256 });
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      token: "test-hub-token", expires_at: Math.floor(Date.now() / 1000) + 1200, workspaces: ["w1"],
-    }));
-  });
+  const server = createServer();
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const authority = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   const state = {
@@ -47,6 +38,17 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     peers: [{ id: station.id, name: "test", ips: [] }, { id: peer, name: "peer", ips: [] }],
     relay_url: "", relay_urls: [], hub: { url: `ws://${authority}/hub`, workspaces: ["w1"] },
   };
+  server.on("request", async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/v1/stations/hub/token") return void res.writeHead(404).end();
+    const parts: Buffer[] = [];
+    for await (const b of req) parts.push(b);
+    const json = JSON.parse(Buffer.concat(parts).toString());
+    tokenRequests.push({ station: String(req.headers["x-stillfail-station"]), fingerprint: json.pk_sha256 });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      hub_url: state.hub.url, token: "test-hub-token",
+      expires_at: Math.floor(Date.now() / 1000) + 1200, workspaces: state.hub.workspaces,
+    }));
+  });
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
     wss.handleUpgrade(req, socket, head, (ws) => {

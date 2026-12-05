@@ -97,6 +97,16 @@ fn emit_topic_refresh(
                   let (dj, db) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Delta(sub.id, ops, None, false))
                   emit_wire(dj, payload=db)
                 }
+              } else if topic_name == "chat" {
+                // The chat can be large. Use the same ordinary delta and size test as store.ts #flush.
+                let ops = protocol::diff(prev_val, new_val)
+                let ev = if protocol::larger_than(ops, new_val) {
+                  protocol::CoreEvent::Value(sub.id, new_val, None)
+                } else {
+                  protocol::CoreEvent::Delta(sub.id, ops, None, false)
+                }
+                let (j, b) = sess.core.encode_sub_event(sub.topic, ev)
+                emit_wire(j, payload=b)
               } else {
                 let (vj, vb) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Value(sub.id, new_val, None))
                 emit_wire(vj, payload=vb)

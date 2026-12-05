@@ -104,15 +104,20 @@ pub enum Request {
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
 // full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
 fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  if box.try_send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "the station is busy or stopping; try again shortly" }) }
+  let is_mcp = command is Mcp(_,_)
+  if box.try_send(Request::Http(command, done)) { wake() } else {
+    let words = "the station is busy or stopping; try again shortly"
+    let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }
+    let _ = done.send(host_http::Reply::{status:503,body:body})
+  }
 }
 
 pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
-  routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
-    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::Mcp(auth,json::stringify(body)), done)
+    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      dispatch_later(box, Command::Mcp(auth,body), done)
     })
   }))
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {

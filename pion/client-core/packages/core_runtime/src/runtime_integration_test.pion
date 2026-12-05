@@ -10,6 +10,7 @@ import "effect"
 import "protocol"
 import "shell"
 import "sql"
+import "store"
 import "sync"
 import "views"
 
@@ -39,6 +40,30 @@ fn emitted(needle : String) -> Int {
 /// The frames emitted since the session was made, one a line (for a failing check's message).
 fn emitted_text() -> String {
   ptr_to_string(pion_rt_test_emitted_data(), pion_rt_test_emitted_len())
+}
+
+/// Apply the wire updates an unkeyed subscriber received since the last clear.
+fn emitted_view(id : Int64, previous : base_codec::Json = base_codec::Json::Null) -> base_codec::Json {
+  let mut value = previous
+  let prefix = "{\"id\":" + id.to_string() + ","
+  for line in emitted_text().split("\n") {
+    if !line.starts_with(prefix) {
+      continue
+    }
+    match base_codec::json_parse(line) {
+      base_codec::JsonParseResult::Ok(frame) => {
+        match base_codec::json_get(frame, "value") {
+          Some(v) => value = v
+          None => match base_codec::json_get(frame, "delta") {
+            Some(base_codec::Json::Arr(ops)) => value = protocol::apply(value, ops)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  value
 }
 
 /// Keep `value` sealed under `key` (`secure.*`, the only value kept).
@@ -329,14 +354,14 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.station_docs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
   } else if stmt == "DELETE FROM station WHERE address = ? AND kind = ?" {
     self.station_docs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))
-  } else if stmt == "DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ?" || stmt == "DELETE FROM station WHERE kind = ?" {
-    let whole = stmt == "DELETE FROM station WHERE kind = ?"
+  } else if stmt == store::sql_station_doc_delete_ws_kind() || stmt == store::sql_station_doc_delete_kind() {
+    let whole = stmt == store::sql_station_doc_delete_kind()
     let ks = self.station_docs.keys()
     for i in 0..<ks.length() {
       let at = ks[i].index_of("\u{1}")
       let addr = ks[i].slice(0, at)
       let kind = ks[i].slice(at + 1, ks[i].length())
-      if (whole && kind == param_text(p, 0)) || (!whole && addr.starts_with(param_text(p, 0)) && kind == param_text(p, 2)) {
+      if (whole && kind == param_text(p, 0)) || (!whole && addr >= param_text(p, 0) && addr < param_text(p, 1) && kind == param_text(p, 2)) {
         self.station_docs.remove(ks[i])
       }
     }

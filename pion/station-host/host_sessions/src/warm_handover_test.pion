@@ -23,9 +23,10 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let owner = TurnOwner::{
+    opener: None,
     site_instructions: "",
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
-    failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
+    notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: Map::new(), box: req_box, data: dir, port: 0, nudging: Map::new(), waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
@@ -150,7 +151,7 @@ test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declare
   // Turn 2: ordinary interrupted turn with no card
   debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-plain','s-plain',10,'message',1000)", []).is_ok(), "turn plain")
 
-  debug_assert(end_cut_off_in_db(db, "s-card", "t-card", 2000L).is_ok(), "end_cut_off card")
+  debug_assert(end_cut_off_in_db(db, "s-card", "t-card", 2000L) is Ok(true), "end_cut_off card")
   match db.first("SELECT outcome, detail, declared, about_n, about_ts FROM turns WHERE id='t-card'", []) {
     Ok(Some(r)) => {
       debug_assert(text_column(r, "outcome") == "aborted", "card outcome aborted")
@@ -166,7 +167,8 @@ test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declare
     _ => panic("count messages")
   }
 
-  debug_assert(end_cut_off_in_db(db, "s-plain", "t-plain", 2500L).is_ok(), "end_cut_off plain")
+  debug_assert(end_cut_off_in_db(db, "s-plain", "t-plain", 2500L) is Ok(true), "end_cut_off plain")
+  debug_assert(end_cut_off_in_db(db, "s-plain", "t-plain", 2700L) is Ok(false), "retry does not end or notify again")
   match db.first("SELECT outcome, detail, declared, about_n FROM turns WHERE id='t-plain'", []) {
     Ok(Some(r)) => {
       debug_assert(text_column(r, "outcome") == "aborted", "plain outcome aborted")
