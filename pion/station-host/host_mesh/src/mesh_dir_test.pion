@@ -290,3 +290,141 @@ test "mesh plane: a scope configured before the endpoint is bound waits for it, 
   p.mesh_ops_bound()
   debug_assert(p.mesh_ops.held.length() == 0 && p.mesh_ops.calls.length() == 1, "asked once bound")
 }
+
+test "P1-1: launcher front_drain dispatches meshConfigure and meshRemove through shared SSOT helper" {
+  let plane = stream_test_plane("/tmp/front-mesh-op-ssot", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", true)
+  plane.net.endpoint = 7L
+  let queue = ReplyQueue::new()
+  let drain = fn() -> Unit {
+    plane.front_drain_with(fn(d, now, secs) -> Unit { let _ = plane.dispatch_endpoint_done(d, now, secs) })
+  }
+  // Issue meshConfigure over front_link
+  plane.mesh_op("iroh.meshConfigure", base_codec::json_obj([("scope", base_codec::json_str("s1"))]), Reply::{ queue, token: 11L, wake: 0L })
+  let cfg_serials = plane.mesh_ops.calls.keys()
+  debug_assert(cfg_serials.length() == 1, "one configure call in flight")
+  let cfg_serial = cfg_serials[0]
+  plane.deliver(cfg_serial, "", base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
+  drain()
+  debug_assert(plane.mesh_ops.calls.length() == 0, "configure call cleared after front_drain")
+  match queue.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 11L && r.result.is_ok(), "configure reply delivered via front_drain")
+    _ => debug_assert(false, "configure reply missing")
+  }
+  // Issue sequential meshRemove over front_link
+  plane.mesh_op("iroh.meshRemove", base_codec::json_obj([("scope", base_codec::json_str("s1"))]), Reply::{ queue, token: 12L, wake: 0L })
+  let rm_serials = plane.mesh_ops.calls.keys()
+  debug_assert(rm_serials.length() == 1, "one remove call in flight")
+  let rm_serial = rm_serials[0]
+  plane.deliver(rm_serial, "", base_codec::json_obj([]), None)
+  drain()
+  debug_assert(plane.mesh_ops.calls.length() == 0, "remove call cleared after front_drain")
+  match queue.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 12L && r.result.is_ok(), "remove reply delivered via front_drain")
+    _ => debug_assert(false, "remove reply missing")
+  }
+}
+
+test "P1-2: relay enrollment redeems one-use token once, rejects replay, and supports resume" {
+  let a = md_station(11, "enroll")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  a.dir.last_rosters = md_rosters([a.dir.id])
+  debug_assert(a.dir.apply_rosters().is_ok(), "rosters applied")
+  let issued = match relay_token_issue(a.dir.db, a.dir.id, sid, "edge-1", "lin", clock_now_ms_wall(), md_seed(19)) {
+    Ok(v) => v
+    Err(e) => { panic(e); base_codec::json_null() }
+  }
+  let token = station_common::json_str_field(issued, "token").unwrap_or("")
+  let relay_node = md_id(md_seed(23))
+  let req = base_codec::json_stringify(base_codec::json_obj([
+    ("op", base_codec::json_str("enroll")), ("scope", base_codec::json_str(sid)), ("token", base_codec::json_str(token)),
+  ]))
+  let (ok1, line1) = a.dir.enroll_answer(relay_node, req)
+  debug_assert(ok1, "first redeem succeeds: " + line1)
+  let parsed1 = match base_codec::json_parse(line1) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let ok_body = base_codec::json_get(parsed1, "ok").unwrap_or(base_codec::json_null())
+  let signed = match SignedRecord::of(ok_body) { Some(s) => s; None => { panic("signed record"); SignedRecord::{ body: "", signature: "" } } }
+  let rec = match relay_record_of(signed, sid, [a.dir.id]) { Ok(r) => r; Err(e) => { panic(e); RelayRegistration::{ sid: "", node: "", issuer: "", generation: 0L, name: "", made_by: "", revoked: 0 } } }
+  debug_assert(rec.node == relay_node && rec.generation == 1L && rec.revoked == 0, "valid signed registration")
+  // Second redeem of the same token MUST be rejected
+  let (ok2, line2) = a.dir.enroll_answer(relay_node, req)
+  debug_assert(!ok2 && line2.contains("already used"), "second redeem rejected: " + line2)
+  // Resume succeeds for the enrolled relay
+  let resume_req = base_codec::json_stringify(base_codec::json_obj([
+    ("op", base_codec::json_str("resume")), ("scope", base_codec::json_str(sid)),
+  ]))
+  let (ok3, line3) = a.dir.enroll_answer(relay_node, resume_req)
+  debug_assert(ok3, "resume succeeds: " + line3)
+  a.dir.db.close()
+}
+
+test "P2-1: hub-carried workspace exchanges mesh directory via HUB_PEER and reacts to HubChanged" {
+  let a = md_station(31, "hub_a")
+  let b_id = md_id(md_seed(32))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let rosters = base_codec::json_obj([
+    ("station", base_codec::json_str(a.dir.id)), ("current", base_codec::json_bool(true)),
+    ("scopes", base_codec::json_arr([base_codec::json_obj([
+      ("workspace", base_codec::json_str(MD_WS)), ("scope", base_codec::json_str(sid)),
+      ("nodes", base_codec::json_arr([base_codec::json_str(a.dir.id), base_codec::json_str(b_id)])),
+      ("relayUrls", base_codec::json_arr([])), ("off", base_codec::json_arr([])),
+      ("globals", base_codec::json_arr([])), ("viaHub", base_codec::json_bool(true)),
+      ("endpoint", base_codec::json_obj([("id", base_codec::json_str(a.dir.id))])),
+    ])])),
+  ])
+  a.dir.last_rosters = rosters
+  debug_assert(a.dir.apply_rosters().is_ok(), "hub rosters applied")
+  let hub_key = sid + ":" + station_mesh::HUB_PEER
+  debug_assert(a.dir.jobs.length() == 1 && a.dir.jobs.contains(hub_key), "single HUB_PEER job created")
+  let job = a.dir.jobs[hub_key]
+  job.done = "some-word"
+  job.wait = 5000L
+  job.due = 99999L
+  a.dir.hub_changed(MD_WS)
+  debug_assert(job.done == "" && job.wait == 0L && job.due == 0L, "hub_changed clears done and retry delay")
+  a.dir.db.close()
+}
+
+test "P2-2: front failure backoff grows across roster refreshes and resets only after apply succeeds" {
+  let a = md_station(41, "backoff")
+  let b_id = md_id(md_seed(42))
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let rosters = md_rosters([a.dir.id, b_id])
+  let step_roster_then_fail = fn(at : Int64) -> Unit {
+    a.dir.asking_rosters = true
+    a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false }, at)
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(_, _, reply))) => reply.tell(Err("front temporary failure"))
+      _ => debug_assert(false, "expected MeshOp")
+    }
+    match a.dir.answers.try_recv() {
+      Ok(Some(r)) => match a.dir.asks.get(r.token) {
+        Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, at) }
+        None => debug_assert(false, "expected ask")
+      }
+      _ => debug_assert(false, "expected failure answer")
+    }
+  }
+  step_roster_then_fail(0L)
+  debug_assert(a.dir.roster_wait == 1000L && a.dir.roster_due == 1000L, "first failure waits 1s")
+  step_roster_then_fail(1000L)
+  debug_assert(a.dir.roster_wait == 2000L && a.dir.roster_due == 3000L, "second failure doubles to 2s despite roster Ok")
+  step_roster_then_fail(3000L)
+  debug_assert(a.dir.roster_wait == 4000L && a.dir.roster_due == 7000L, "third failure doubles to 4s")
+  // Now roster + configure succeeds -> roster_wait resets to 0
+  a.dir.asking_rosters = true
+  a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false }, 7000L)
+  debug_assert(a.dir.roster_wait == 4000L, "still 4s until configure answers")
+  match a.plane.input.try_recv() {
+    Ok(Some(MeshOp(_, _, reply))) => reply.tell(Ok(PeerAnswer::of(md_descriptor(a.seed, sid, 0L), None)))
+    _ => debug_assert(false, "expected MeshOp")
+  }
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) {
+      Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 7000L) }
+      None => debug_assert(false, "expected ask")
+    }
+    _ => debug_assert(false, "expected success answer")
+  }
+  debug_assert(a.dir.roster_wait == 0L, "backoff resets to 0 once configure succeeds")
+  a.dir.db.close()
+}

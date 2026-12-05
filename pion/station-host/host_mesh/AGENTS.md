@@ -76,7 +76,8 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   ALPNs in its order, `dht` only when false, no `relayOnly`, `bindAddr`/`dscp` only when set, a DSCP not 1 to 63 refusing the bind as Node's, config.json's congestion
   controller). The front keeps one endpoint for both engines by those options (front `identity_of`): any other word
   of them makes it bind the station anew at each handover, cutting every connection. The ALPNs only Node serves
-  (`stillfail/station/1`, Comma's tools, enrollment) are closed as they come (`unserved_alpn`).
+  (`stillfail/station/1`, Comma's tools) are closed as they come (`unserved_alpn`); `stillfail/mesh-enrollment/1`
+  is served by `src/mesh_enroll.pion` and `MeshDir::enroll`.
 - `src/member.pion` is the member door (`stillfail/admin/1`, station/src/mesh/serve.ts): `mesh_door::DoorConn` runs the
   hello, renewals and one request a stream; `credential_member` checks the credential as credential.ts `verifyMember`
   does, `lock::admit` the device where the workspace's lock is pinned; an app device of a member the lock binds by a

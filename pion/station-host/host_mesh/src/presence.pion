@@ -130,6 +130,8 @@ pub enum PlaneMessage {
   MeshWatch(Reply)
   // The `relays` tool's change of a workspace's ways: workspace, action, url, by.
   WaysRelays(String,String,String,String,Reply)
+  // Enrollment answer from `MeshDir` back to `Plane` (mesh_enroll.pion).
+  EnrollReply(Int64,Bool,String)
 }
 
 pub struct PlaneInbox {
@@ -560,6 +562,18 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
   }
 }
 
+fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
+  self.mesh_op_completed(d) || self.enroll_completed(d, now) || self.peer_completed(d, now, secs) ||
+  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.gate_completed(d, now, secs) ||
+  self.forward_completed(d, now, secs)
+}
+
+fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Unit {
+  if !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
+    self.completed(w, d, now, secs)
+  }
+}
+
 pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
     run_presence_in(w,proc_scope,data,version,fs,move key,inbox)
@@ -606,6 +620,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.drain_ways_sync_replies(now,secs)
     p.sync_ways_tick(now,secs)
     p.mesh_tick(w,now)
+    p.enroll_tick(now)
     p.relay_look(now)
     p.tick(w,now,secs)
     p.hub_tick(now,secs)
@@ -625,7 +640,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}
         let at=clock_monotonic_us()/1000L
         let wall=clock_now_ms(w)/1000L
-        if !p.hub_completed(d,at,wall) && !p.front_completed(d) && !p.mesh_op_completed(d) && !p.mesh_completed(w,d,at,wall) { p.completed(w,d,at,wall) }
+        if !p.hub_completed(d,at,wall) && !p.front_completed(d) { p.dispatch_shell_done(w,d,at,wall) }
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
@@ -685,6 +700,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(MeshOp(op,args,reply))) => p.mesh_op(op,decoded(args),reply)
       Ok(Some(MeshWatch(reply))) => p.mesh_watch = Some(reply)
       Ok(Some(WaysRelays(ws,action,url,by,reply))) => reply.tell(match p.ways_relays(ws,action,url,by,now,secs,clock_now_ms(w)) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
+      Ok(Some(EnrollReply(eid,ok,line))) => p.enroll_reply(eid,ok,line,clock_monotonic_us()/1000L)
       Ok(Some(SwitchOrigin(origin, reply))) => {
         let res = store.switch_to_monoid_origin(origin)
         match res {

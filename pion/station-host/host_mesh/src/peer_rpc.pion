@@ -800,6 +800,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
   if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.member_accepted(handle,id); return }
+  if alpn==hex_of(station_mesh::ENROLLMENT_ALPN) || alpn==station_mesh::ENROLLMENT_ALPN { self.enroll_accepted(handle,id,now); return }
   // (bound as Node binds, so the launcher's front keeps one endpoint for both engines: what Node alone serves is closed)
   if unserved_alpn(alpn) { let _=self.issue(mesh_door::direct_conn_close(handle,1,"not served by this station")); return }
   let is_peer_http=alpn==hex_of(station_mesh::PEER_HTTP_ALPN) || alpn==station_mesh::PEER_HTTP_ALPN

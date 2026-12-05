@@ -88,6 +88,67 @@ pub fn relay_token_issue(db : sql_db::Db, issuer : String, sid : String, name : 
   }, sql_said)
 }
 
+fn is_enrollment_token(token : String) -> Bool {
+  if token.length() != 43 { return false }
+  for i in 0..<43 {
+    let c = token.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+/// enrollment.ts `RelayEnrollment.redeem`: one-use token redeemed atomically for `node` (authenticated by transport).
+pub fn relay_token_redeem(db : sql_db::Db, issuer : String, sid : String, token : String, node : String, now : Int64) -> Result[RelayRegistration, String] {
+  if !is_mesh_key(sid) || !is_mesh_key(node) { return Err("invalid mesh identity or scope") }
+  if !is_enrollment_token(token) { return Err("invalid relay enrollment token") }
+  let digest = crypto::sha256_hex(token.to_bytes())
+  db.tx_err(fn(t : sql_db::Db) -> Result[RelayRegistration, String] {
+    let pending = match first_of(t, "SELECT name, made_by FROM mesh_relay_tokens WHERE hash=?1 AND scope=?2 AND expires>?3",
+      [base_codec::json_str(digest), base_codec::json_str(sid), sql_db::int64_to_json(now)])? {
+      Some(p) => p
+      None => return Err("relay enrollment token is invalid, expired, or already used")
+    }
+    let old = first_of(t, "SELECT issuer, generation, revoked FROM mesh_relay_registrations WHERE scope=?1 AND node=?2",
+      [base_codec::json_str(sid), base_codec::json_str(node)])?
+    match old {
+      Some(o) if text_of(o, "issuer") != issuer => return Err("relay registration belongs to another issuer")
+      _ => ()
+    }
+    let counts = first_of(t, "SELECT COUNT(*) AS total, SUM(CASE WHEN revoked = 0 THEN 1 ELSE 0 END) AS active FROM mesh_relay_registrations WHERE scope=?1",
+      [base_codec::json_str(sid)])?
+    let total = match counts { Some(c) => int_of(c, "total"); None => 0L }
+    let active = match counts { Some(c) => int_of(c, "active"); None => 0L }
+    let was_revoked = match old { Some(o) => int_of(o, "revoked") != 0L; None => true }
+    if (old.is_none() && total >= RECORDS_MOST) || (was_revoked && active >= ACTIVE_MOST) {
+      return Err("workspace relay registration limit reached")
+    }
+    let generation = match old { Some(o) => int_of(o, "generation") + 1L; None => 1L }
+    if generation > 9007199254740991L { return Err("relay generation exhausted") }
+    let name = text_of(pending, "name")
+    let made_by = text_of(pending, "made_by")
+    let _ = run_of(t,
+      "INSERT INTO mesh_relay_registrations(scope, node, issuer, generation, name, made_by, revoked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0) " +
+      "ON CONFLICT(scope, node) DO UPDATE SET generation=excluded.generation, name=excluded.name, made_by=excluded.made_by, revoked=0",
+      [base_codec::json_str(sid), base_codec::json_str(node), base_codec::json_str(issuer), sql_db::int64_to_json(generation),
+        base_codec::json_str(name), base_codec::json_str(made_by)],
+    )?
+    let _ = run_of(t, "DELETE FROM mesh_relay_tokens WHERE hash=?1", [base_codec::json_str(digest)])?
+    Ok(RelayRegistration::{ sid, node, issuer, generation, name, made_by, revoked: 0 })
+  }, sql_said)
+}
+
+/// Reads this issuer's registration of `node` in `sid` for enrollment `resume`.
+pub fn relay_registration_read(db : sql_db::Db, issuer : String, sid : String, node : String) -> Result[Option[RelayRegistration], String] {
+  if !is_mesh_key(sid) || !is_mesh_key(node) { return Err("invalid mesh identity or scope") }
+  let old = first_of(db, "SELECT generation, name, made_by, revoked FROM mesh_relay_registrations WHERE scope=?1 AND node=?2 AND issuer=?3",
+    [base_codec::json_str(sid), base_codec::json_str(node), base_codec::json_str(issuer)])?
+  match old {
+    Some(o) => Ok(Some(RelayRegistration::{ sid, node, issuer, generation: int_of(o, "generation"), name: text_of(o, "name"), made_by: text_of(o, "made_by"), revoked: int_of(o, "revoked").to_int() }))
+    None => Ok(None)
+  }
+}
+
 /// enrollment.ts `RelayEnrollment.revoke`: this issuer's registration revoked, its generation raised once.
 pub fn relay_registration_revoke(db : sql_db::Db, issuer : String, sid : String, node : String) -> Result[RelayRegistration, String] {
   if !is_mesh_key(sid) || !is_mesh_key(node) { return Err("invalid mesh identity or scope") }

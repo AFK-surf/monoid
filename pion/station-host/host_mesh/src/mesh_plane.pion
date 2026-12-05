@@ -37,6 +37,12 @@ pub fn PlaneInbox::ways_relays_to(self : PlaneInbox, ws : String, action : Strin
   false
 }
 
+// Enrollment answer from `MeshDir` back to `Plane` (mesh_enroll.pion).
+pub fn PlaneInbox::enroll_reply_to(self : PlaneInbox, eid : Int64, ok : Bool, line : String) -> Bool {
+  let message = PlaneMessage::EnrollReply(eid, ok, line)
+  self.input.send(move message)
+}
+
 fn strs_json(xs : Array[String]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for x in xs { out.push(base_codec::json_str(x)) }
@@ -61,6 +67,7 @@ fn Plane::mesh_rosters(self : Plane, secs : Int64) -> base_codec::Json {
       ("workspace", base_codec::json_str(m.workspace)), ("scope", base_codec::json_str(workspace_scope(origin, m.workspace))),
       ("nodes", strs_json(nodes)), ("relayUrls", strs_json(ways.workspace_relays(m.workspace))),
       ("off", strs_json(ways.view(m.workspace).off)), ("globals", globals),
+      ("viaHub", base_codec::json_bool(self.hub_carries(m.workspace, secs))),
       ("endpoint", base_codec::json_obj([("id", base_codec::json_str(addr.id)), ("relays", strs_json(addr.relays)), ("disabledRelays", strs_json(addr.disabled_relays))])),
     ]))
   }
@@ -74,9 +81,10 @@ fn Plane::mesh_rosters(self : Plane, secs : Int64) -> base_codec::Json {
 struct MeshOps {
   calls : Map[Int64, Reply]
   held : Array[(String, base_codec::Json, Reply)]
+  enroll : EnrollState
 }
 
-fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [] } }
+fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [], enroll: EnrollState::new() } }
 
 fn Plane::mesh_op(self : Plane, op : String, args : base_codec::Json, to : Reply) -> Unit {
   if op != "iroh.meshConfigure" && op != "iroh.meshRemove" { to.tell(Err("not a mesh operation")); return }

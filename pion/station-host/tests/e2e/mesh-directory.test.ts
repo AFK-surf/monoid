@@ -4,7 +4,7 @@
 // revokes it with the `relays` tool through its issuer (`meshRelays.revoke`), every record checked by Node's own
 // rules (relay-records.ts). Under scripts/native.ts run (mesh runner), as ways-told.test.ts.
 import assert from "node:assert/strict";
-import { createPrivateKey, sign } from "node:crypto";
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as httpServer, request } from "node:http";
 import { createRequire } from "node:module";
@@ -13,9 +13,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
+import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { relayRecordOf, signRelayRecord } from "../../../../station/src/mesh/relay-records.ts";
-import { workspaceScope } from "../../../../station/src/mesh/enrollment-door.ts";
-import { makeGrantKeysAndSigner } from "./member-door.ts";
+import { ENROLLMENT_ALPN, workspaceScope } from "../../../../station/src/mesh/enrollment-door.ts";
+import { LineReader, makeGrantKeysAndSigner, writeLine } from "./member-door.ts";
 import { closers, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
@@ -125,6 +126,49 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
     // An unreachable form refused, as Node's tool refuses it.
     const bad = await tool(sb.door, "relay-token", "relays", { action: "revoke", node: "nope" });
     assert.deepEqual([bad.error, bad.text], [true, "node must be a mesh relay public key from list"]);
+
+    // Real `relays enroll` -> ENROLLMENT_ALPN one-use token redemption, replay rejection, and peer sync to B.
+    const adb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    try {
+      adb.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('enroll-chat','chat','enroll-chat','Enroll chat','lin','claude','cc',?,'enroll-token',1,1,'w1')").run(a.data);
+    } finally { adb.close(); }
+    const enrolledTool = await tool(sa.door, "enroll-token", "relays", { action: "enroll", name: "edge-enroll" });
+    assert.equal(enrolledTool.error, false, enrolledTool.text + "\n" + detail());
+    const issued = JSON.parse(enrolledTool.text);
+    assert.equal(issued.scope, scope);
+    assert.equal(issued.issuer, a.id);
+    assert.equal(typeof issued.token, "string");
+    const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+    const relayEp = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    const dialEnroll = async (payload: object) => {
+      const conn = await relayEp.connect({ id: a.id, ips: [`127.0.0.1:${pa}`] }, ENROLLMENT_ALPN);
+      try {
+        const stream = await conn.openBi();
+        await writeLine(stream, payload);
+        await stream.finish();
+        const reply = await new LineReader(stream).line();
+        return reply;
+      } finally {
+        conn.close(0, "done");
+      }
+    };
+    try {
+      const first = await dialEnroll({ op: "enroll", scope, token: issued.token });
+      assert.ok(first.ok, "first enroll succeeds: " + JSON.stringify(first) + "\n" + detail());
+      const verified = relayRecordOf(first.ok, scope, new Set([a.id]));
+      assert.deepEqual([verified.node, verified.issuer, verified.generation, verified.revoked], [relayEp.id(), a.id, 1, 0]);
+      // Second redemption of the same one-use token MUST be rejected.
+      const second = await dialEnroll({ op: "enroll", scope, token: issued.token });
+      assert.equal(typeof second.error, "string", "second enroll must fail: " + JSON.stringify(second));
+      assert.match(second.error, /already used|invalid/i);
+      // Resume succeeds for the enrolled relay identity.
+      const resumed = await dialEnroll({ op: "resume", scope });
+      assert.ok(resumed.ok, "resume succeeds: " + JSON.stringify(resumed));
+      // Station B receives the newly enrolled relay record through mesh directory sync.
+      await given("B syncs enrolled relay", () => rows(b.data, `SELECT body, signature FROM mesh_relay_records WHERE node='${relayEp.id()}'`)[0], detail, 30_000);
+    } finally {
+      await relayEp.close();
+    }
   } finally {
     await sa.stop();
     await sb.stop();

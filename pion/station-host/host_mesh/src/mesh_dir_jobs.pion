@@ -1,5 +1,6 @@
 import "base_codec"
 import "station_common"
+import "station_mesh"
 
 // Each peer of each scope brought level (scope-sync.ts `#pump`, scope-exchange.ts `exchangeSignedRecords`): relay
 // records first (membership grants and revocations come before addresses), then announcements; at most four at once,
@@ -36,8 +37,8 @@ fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
   let wanted : Array[String] = []
   for sid in self.scopes.keys() {
     let s = self.scopes[sid]
-    for peer in s.members {
-      if peer == self.id { continue }
+    if s.via_hub {
+      let peer = station_mesh::HUB_PEER
       let key = sid + ":" + peer
       wanted.push(key)
       if !self.jobs.contains(key) {
@@ -46,9 +47,33 @@ fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
           phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0,
         })
       }
+    } else {
+      for peer in s.members {
+        if peer == self.id { continue }
+        let key = sid + ":" + peer
+        wanted.push(key)
+        if !self.jobs.contains(key) {
+          self.jobs.set(key, DirJob::{
+            key, sid, workspace: s.workspace, peer, done: "", running: false, wait: 0L, due: 0L, word: "",
+            phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0,
+          })
+        }
+      }
     }
   }
   for key in self.jobs.keys() { if !wanted.contains(key) { let _ = self.jobs.remove(key) } }
+}
+
+/// scope-sync.ts `hubChanged`: the hub's mirror for `ws` changed, so re-exchange with HUB_PEER immediately.
+fn MeshDir::hub_changed(self : MeshDir, ws : String) -> Unit {
+  let sid = match self.by_ws.get(ws) { Some(s) => s; None => return }
+  let key = sid + ":" + station_mesh::HUB_PEER
+  let j = match self.jobs.get(key) { Some(j) => j; None => return }
+  j.done = ""
+  if !j.running {
+    j.wait = 0L
+    j.due = 0L
+  }
 }
 
 fn MeshDir::pump(self : MeshDir, now : Int64) -> Unit {

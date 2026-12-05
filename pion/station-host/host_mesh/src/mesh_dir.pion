@@ -14,6 +14,10 @@ pub enum MeshDirMsg {
   Peer(PeerRequest)
   Heard(PeerReply)
   Changed
+  // Hub state for `ws` (`scope` or `relays`) changed (scope-sync.ts `hubChanged`).
+  HubChanged(String)
+  // Incoming `stillfail/mesh-enrollment/1` request: enroll_id, authenticated remote node, JSON line.
+  Enroll(Int64, String, String)
   // The `relays` tool: action (`list`, `revoke`, `enroll`), workspace, node, name, by; answered as JSON text.
   Tool(String, String, String, String, String, Channel[Result[String, String]])
 }
@@ -36,6 +40,7 @@ struct DirScope {
   globals : base_codec::Json
   endpoint : base_codec::Json
   records : Array[SignedRecord]
+  via_hub : Bool
 }
 
 enum DirAsked {
@@ -135,6 +140,8 @@ fn MeshDir::run(self : MeshDir, w : World, h : MeshDirHandle) -> Unit {
         None => ()
       }
       Ok(Some(Changed)) => self.ask_rosters()
+      Ok(Some(HubChanged(ws))) => self.hub_changed(ws)
+      Ok(Some(Enroll(eid, remote, line))) => self.enroll(eid, remote, line)
       Ok(Some(Tool(action, ws, node, name, by, reply))) => self.tool(action, ws, node, name, by, reply)
     }
     let now = clock_monotonic_us() / 1000L
@@ -177,7 +184,7 @@ fn MeshDir::heard(self : MeshDir, a : DirAsked, r : PeerReply, now : Int64) -> U
         Ok(v) => {
           self.last_rosters = v.json()
           match self.apply_rosters() {
-            Ok(_) => self.roster_wait = 0L
+            Ok(_) => ()
             Err(e) => self.roster_failed(e, now)
           }
         }
@@ -277,6 +284,7 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
     next.set(sid, DirScope::{
       workspace: ws, sid, members, nodes, generations, relay_urls: strs(item, "relayUrls"), globals,
       endpoint: base_codec::json_get(item, "endpoint").unwrap_or(base_codec::json_null()), records: admitted,
+      via_hub: station_common::json_bool_field(item, "viaHub").unwrap_or(false),
     })
   }
   self.scopes.clear()

@@ -65,6 +65,8 @@ fn MeshDir::reconcile(self : MeshDir) -> Unit {
     let _ = self.plane.mesh_op_to("iroh.meshConfigure", config, self.ask(Configure(sid, word)))
     return
   }
+  // All scopes reconciled cleanly against the front: reset roster/front backoff (scope-sync.ts:122).
+  self.roster_wait = 0L
 }
 
 fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Result[PeerAnswer, String], now : Int64) -> Unit {
@@ -123,7 +125,7 @@ fn MeshDir::take_registrations(self : MeshDir, sid : String, records : Array[Sig
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("relay workspace removed") }
   for r in records { let _ = relay_record_of(r, sid, s.members)? }
   for r in records { let _ = relay_take(self.db, r, sid, s.members)? }
-  if records.length() > 0 { self.apply_rosters()? }
+  if records.length() > 0 { self.apply_rosters()?; self.changed(sid) }
   Ok(())
 }
 

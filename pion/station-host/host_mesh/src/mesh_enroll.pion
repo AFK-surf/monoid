@@ -1,0 +1,237 @@
+import "base_codec"
+import "host_shim"
+import "mesh_door"
+import "station_common"
+
+// The relay enrollment door (`stillfail/mesh-enrollment/1`, station/src/mesh/enrollment-door.ts `EnrollmentDoor`):
+// accepts a single bidirectional stream, reads one newline-delimited JSON request (`enroll` or `resume`, up to 64 KiB),
+// hands it to `MeshDir` to redeem the one-use token or read the registration and sign the record, writes the JSON reply
+// line, finishes the stream, waits for the peer to close (bounded), and closes the connection.
+
+let ENROLL_MAX_CONNS : Int = 32
+let ENROLL_MAX_LINE : Int = 65536
+let ENROLL_DEADLINE_MS : Int64 = 10000L
+let ENROLL_ERR_DEADLINE_MS : Int64 = 1000L
+
+enum EnrollStage {
+  AcceptBi
+  ReadLine
+  WaitAnswer
+  WriteReply(Bool)
+  FinishStream(Bool)
+  WaitClosed
+}
+
+struct EnrollConn {
+  id : Int64
+  conn : Int64
+  remote : String
+  mut stream : Int64
+  mut stage : EnrollStage
+  mut deadline : Int64
+  mut call_id : Int64
+  chunks : Array[Bytes]
+  mut bytes_len : Int
+}
+
+struct EnrollState {
+  conns : Map[Int64, EnrollConn]
+  by_call : Map[Int64, Int64]
+  mut next : Int64
+}
+
+fn EnrollState::new() -> EnrollState {
+  EnrollState::{ conns: Map::new(), by_call: Map::new(), next: 0L }
+}
+
+fn Plane::enroll_issue(self : Plane, ec : EnrollConn, stage : EnrollStage, op : mesh_door::ShellEnvelope) -> Unit {
+  ec.stage = stage
+  let serial = self.issue(op)
+  ec.call_id = serial
+  self.mesh_ops.enroll.by_call.set(serial, ec.id)
+}
+
+fn Plane::enroll_drop(self : Plane, ec : EnrollConn) -> Unit {
+  if ec.call_id != 0L {
+    let _ = self.mesh_ops.enroll.by_call.remove(ec.call_id)
+    ec.call_id = 0L
+  }
+  let _ = self.mesh_ops.enroll.conns.remove(ec.id)
+  let _ = self.issue(mesh_door::direct_conn_close(ec.conn, 0, "relay enrollment ended"))
+}
+
+fn enroll_err_json(why : String, code : String) -> String {
+  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(why))]
+  if code != "" { fields.push(("code", base_codec::json_str(code))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn Plane::enroll_send_reply(self : Plane, ec : EnrollConn, is_err : Bool, line : String, now : Int64) -> Unit {
+  if ec.stream < 0L { self.enroll_drop(ec); return }
+  ec.deadline = now + (if is_err { ENROLL_ERR_DEADLINE_MS } else { ENROLL_DEADLINE_MS })
+  self.enroll_issue(ec, WriteReply(is_err), mesh_door::direct_istream_write(ec.stream, (line + "\n").to_bytes()))
+}
+
+fn Plane::enroll_accepted(self : Plane, handle : Int64, remote : String, now : Int64) -> Unit {
+  let st = self.mesh_ops.enroll
+  if st.conns.length() >= ENROLL_MAX_CONNS {
+    let _ = self.issue(mesh_door::direct_conn_close(handle, 1, "relay enrollment busy"))
+    return
+  }
+  st.next += 1L
+  let id = st.next
+  let ec = EnrollConn::{
+    id, conn: handle, remote, stream: -1L, stage: AcceptBi,
+    deadline: now + ENROLL_DEADLINE_MS, call_id: 0L, chunks: [], bytes_len: 0,
+  }
+  st.conns.set(id, ec)
+  self.enroll_issue(ec, AcceptBi, mesh_door::direct_conn_accept_bi(handle))
+}
+
+fn Plane::enroll_completed(self : Plane, d : host_shim::ShellDone, now : Int64) -> Bool {
+  let st = self.mesh_ops.enroll
+  let eid = match st.by_call.get(d.id) { Some(id) => id; None => return false }
+  let _ = st.by_call.remove(d.id)
+  let ec = match st.conns.get(eid) { Some(c) => c; None => return true }
+  ec.call_id = 0L
+  match ec.stage {
+    AcceptBi => {
+      if d.error != "" { self.enroll_drop(ec); return true }
+      let sid = station_common::json_int64_field(decoded(d.json), "id").unwrap_or(-1L)
+      if sid < 0L { self.enroll_drop(ec); return true }
+      ec.stream = sid
+      ec.deadline = now + ENROLL_DEADLINE_MS
+      self.enroll_issue(ec, ReadLine, mesh_door::direct_istream_read(sid))
+    }
+    ReadLine => {
+      if d.error != "" { self.enroll_drop(ec); return true }
+      let chunk = d.bytes.unwrap_or(Bytes::new(0))
+      if chunk.length() == 0 {
+        if ec.bytes_len == 0 { self.enroll_drop(ec) }
+        else { self.enroll_send_reply(ec, true, enroll_err_json("stream ended mid-line", ""), now) }
+        return true
+      }
+      let mut nl = -1
+      for i in 0..<chunk.length() {
+        if chunk[i].to_int() == 10 { nl = i; break }
+      }
+      let line_len = if nl >= 0 { ec.bytes_len + nl } else { ec.bytes_len + chunk.length() }
+      if line_len > ENROLL_MAX_LINE {
+        self.enroll_send_reply(ec, true, enroll_err_json("head too large", ""), now)
+        return true
+      }
+      ec.chunks.push(chunk)
+      ec.bytes_len += chunk.length()
+      if nl < 0 {
+        self.enroll_issue(ec, ReadLine, mesh_door::direct_istream_read(ec.stream))
+        return true
+      }
+      let buf = Bytes::new(line_len)
+      let mut at = 0
+      for c in ec.chunks {
+        let take = if at + c.length() > line_len { line_len - at } else { c.length() }
+        for i in 0..<take { buf[at + i] = c[i] }
+        at += take
+        if at >= line_len { break }
+      }
+      ec.chunks.clear()
+      ec.bytes_len = 0
+      let line = buf.to_string()
+      let dir = match self.inbox.mesh_dir.lock() { Some(ch) => Some(ch); None => None }
+      self.inbox.mesh_dir.unlock()
+      match dir {
+        Some(ch) => {
+          ec.stage = WaitAnswer
+          ec.deadline = now + ENROLL_DEADLINE_MS
+          if !ch.send(MeshDirMsg::Enroll(ec.id, ec.remote, line)) {
+            self.enroll_send_reply(ec, true, enroll_err_json("relay enrollment is not available for this scope", "relay_scope_unavailable"), now)
+          }
+        }
+        None => self.enroll_send_reply(ec, true, enroll_err_json("relay enrollment is not available for this scope", "relay_scope_unavailable"), now)
+      }
+    }
+    WaitAnswer => ()
+    WriteReply(is_err) => {
+      if d.error != "" { self.enroll_drop(ec); return true }
+      self.enroll_issue(ec, FinishStream(is_err), mesh_door::direct_istream_finish(ec.stream))
+    }
+    FinishStream(is_err) => {
+      if d.error != "" { self.enroll_drop(ec); return true }
+      ec.deadline = now + (if is_err { ENROLL_ERR_DEADLINE_MS } else { ENROLL_DEADLINE_MS })
+      self.enroll_issue(ec, WaitClosed, mesh_door::ShellEnvelope::{ op: "conn.closed", args: base_codec::json_obj([("id", base_codec::json_int64(ec.conn))]), bytes: None })
+    }
+    WaitClosed => self.enroll_drop(ec)
+  }
+  true
+}
+
+fn Plane::enroll_reply(self : Plane, eid : Int64, ok : Bool, line : String, now : Int64) -> Unit {
+  let ec = match self.mesh_ops.enroll.conns.get(eid) { Some(c) => c; None => return }
+  match ec.stage {
+    WaitAnswer => self.enroll_send_reply(ec, !ok, line, now)
+    _ => ()
+  }
+}
+
+fn Plane::enroll_tick(self : Plane, now : Int64) -> Unit {
+  let expired : Array[EnrollConn] = []
+  for id in self.mesh_ops.enroll.conns.keys() {
+    let ec = self.mesh_ops.enroll.conns[id]
+    if now >= ec.deadline { expired.push(ec) }
+  }
+  for ec in expired { self.enroll_drop(ec) }
+}
+
+/// Answers an enrollment request on `MeshDir`'s thread (enrollment-door.ts `EnrollmentDoor.answer`).
+fn MeshDir::enroll(self : MeshDir, eid : Int64, remote : String, line : String) -> Unit {
+  let (ok, reply) = self.enroll_answer(remote, line)
+  let _ = self.plane.enroll_reply_to(eid, ok, reply)
+}
+
+fn MeshDir::enroll_answer(self : MeshDir, remote : String, line : String) -> (Bool, String) {
+  let req = match base_codec::json_parse(line) {
+    Ok(v) => v
+    Err(_) => return (false, enroll_err_json("invalid relay enrollment request", ""))
+  }
+  let op = station_common::json_str_field(req, "op").unwrap_or("")
+  let sid = station_common::json_str_field(req, "scope").unwrap_or("")
+  let token = station_common::json_str_field(req, "token")
+  if (op != "enroll" && op != "resume") || sid == "" || (op == "enroll" && token.is_none()) || !self.scopes.contains(sid) {
+    return (false, enroll_err_json("relay enrollment is not available for this scope", "relay_scope_unavailable"))
+  }
+  let reg = if op == "resume" {
+    match relay_registration_read(self.db, self.id, sid, remote) {
+      Ok(Some(r)) => r
+      Ok(None) => return (false, enroll_err_json("relay identity is not registered in this scope", "relay_not_registered"))
+      Err(e) => return (false, enroll_err_json(e, ""))
+    }
+  } else {
+    match relay_token_redeem(self.db, self.id, sid, token.unwrap_or(""), remote, clock_now_ms_wall()) {
+      Ok(r) => r
+      Err(e) => return (false, enroll_err_json(e, ""))
+    }
+  }
+  if reg.revoked != 0 || reg.node != remote || reg.sid != sid || reg.issuer != self.id {
+    return (false, enroll_err_json("relay identity is not registered in this scope", "relay_not_registered"))
+  }
+  if !self.scopes.contains(sid) {
+    return (false, enroll_err_json("relay enrollment is not available for this scope", "relay_scope_unavailable"))
+  }
+  let signed = match sign_relay_record(reg, self.seed) {
+    Ok(s) => s
+    Err(e) => return (false, enroll_err_json(e, ""))
+  }
+  match relay_take(self.db, signed, sid, [self.id]) {
+    Ok(_) => ()
+    Err(e) => return (false, enroll_err_json(e, ""))
+  }
+  match self.take_registrations(sid, [signed]) {
+    Ok(_) => ()
+    Err(e) => return (false, enroll_err_json(e, ""))
+  }
+  let record_json = match base_codec::json_parse(signed.body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let ok_obj = base_codec::json_obj([
+    ("record", record_json), ("body", base_codec::json_str(signed.body)), ("signature", base_codec::json_str(signed.signature)),
+  ])
+  (true, base_codec::json_stringify(base_codec::json_obj([("ok", ok_obj)])))
+}

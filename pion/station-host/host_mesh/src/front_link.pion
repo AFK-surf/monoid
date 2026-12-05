@@ -189,7 +189,7 @@ fn Plane::deliver(self : Plane, serial : Int64, error : String, json : base_code
 }
 
 // The answers the link made, given as the shell's are.
-fn Plane::front_drain(self : Plane, w : World) -> Unit {
+fn Plane::front_drain_with(self : Plane, on_done : (host_shim::ShellDone, Int64, Int64) -> Unit) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
   while f.ready.length()>0 {
     let batch : Array[host_shim::ShellDone]=[]
@@ -198,9 +198,13 @@ fn Plane::front_drain(self : Plane, w : World) -> Unit {
     for d in batch {
       let now=clock_monotonic_us()/1000L
       let secs=host_shim::wall_ms()/1000L
-      if !self.mesh_completed(w,d,now,secs) { self.completed(w,d,now,secs) }
+      on_done(d,now,secs)
     }
   }
+}
+
+fn Plane::front_drain(self : Plane, w : World) -> Unit {
+  self.front_drain_with(fn(d, now, secs) -> Unit { self.dispatch_shell_done(w, d, now, secs) })
 }
 
 fn id_of(args : base_codec::Json) -> Int64 { station_common::json_int64_field(args,"id").unwrap_or(-1L) }
