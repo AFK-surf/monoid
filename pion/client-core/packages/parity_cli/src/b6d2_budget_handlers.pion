@@ -1,5 +1,6 @@
 // Run core.wire and core.refreshTopic against the same SQLite file the host populated.
 import "base_codec"
+import "effect"
 import "sql"
 import "store"
 import "protocol"
@@ -140,6 +141,10 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   }
   if op != "budget.open" { return err_resp("unknown budget operation") }
   sess.core.stop()
+  match j_oi64(args, "startMs") {
+    Some(start) => sess.rt = effect::Runtime::new_at(None, start)
+    None => ()
+  }
   let sh = make_real_sqlite_shell(sess.rt, world)
   sess.db = if j_b(args, "openAccount") {
     match store::open_account_db(sh, "budget", slack_read=Some(sync::slack_read_item)) {

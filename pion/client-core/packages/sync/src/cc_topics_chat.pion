@@ -506,7 +506,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.confirmed_station_briefs(ws_scope)
   match views::project_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, lang=self.lang,
-    show_chat=Some(self.search_chat_output())) {
+    show_chat=Some(self.search_chat_output(id))) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -529,7 +529,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.confirmed_station_briefs(ws_scope)
   match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, lang=self.lang,
-    show_chat=Some(self.search_chat_output())) {
+    show_chat=Some(self.search_chat_output(id))) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

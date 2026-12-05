@@ -363,9 +363,8 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       await pion.open(sql);
       const station = "ws/st";
       sql.run("INSERT INTO workspace(id,json) VALUES ('ws', ?)", [JSON.stringify({ id: "ws", role: "owner", stations: [{ id: "st", name: "Studio" }] })]);
-      await pion.call(sql, "budget.open", { workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true });
       const now = 3 * 86_400_000 - 120_000;
-      await pion.call(sql, "budget.advance", { ms: now });
+      await pion.call(sql, "budget.open", { workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true, startMs: now });
       for (const [id, time] of [["old", 86_400_000 + 60_000], ["recent", now - 120_000]]) {
         putChat(sql, id, { title: id, session: id, lastActiveAt: time, agents: [] });
         sql.run("UPDATE chat SET last_active=? WHERE station=? AND id=?", [time, station, id]);
@@ -373,8 +372,14 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const subscribe = { topic: "search", scope: "ws", query: "" };
       const first = await pion.call(sql, "core.wire", { msg: { id: 10, subscribe, keyed: true } });
       const stamps = value => Object.fromEntries(value.items.map(row => [row.id, row.time.lastActiveAt]));
+      const reads = [];
+      const observed = { ...sql, all(query, params) {
+        reads.push(query);
+        return sql.all(query, params);
+      } };
       const tick = async value => {
-        const frames = await pion.call(sql, "budget.advance", { ms: 60_000 });
+        const frames = await pion.call(observed, "budget.advance", { ms: 60_000 });
+        assert.deepEqual(reads, [], "changing the clock never rereads the stored search results");
         const frame = frames.find(frame => frame.id === 10);
         assert.ok(frame?.delta, "the clock sends an incremental search update");
         return pion.call(sql, "collections.applyKeyed", { value, ops: frame.delta });
