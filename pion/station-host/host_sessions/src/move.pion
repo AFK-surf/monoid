@@ -585,7 +585,13 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     ask_station_file(lang,plane,ws,to,req,file)
   },routes=Some(hub_handover_routes(plane)))
   match handed {
-    Err(e) => { restore_kept_jobs_for_chat(data,box,kept_jobs); Err(e) }
+    Err(e) => {
+      // A Hub route update can fail after the chat has already gone. Keep its jobs for the move.
+      if kept_jobs.length() > 0 && (hub_connects.length() == 0 || handover_left_session_here(data,key)) {
+        restore_kept_jobs_for_chat(data,box,kept_jobs)
+      }
+      Err(e)
+    }
     Ok(_) => Ok(())
   }
 }
