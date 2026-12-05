@@ -206,8 +206,10 @@ fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : Strin
   let (_,home) = here_of(plane)
   let v = self.dir_version()
   let mut whole = true
+  let mut any = false
   for ws in host_upkeep::directory_workspaces(w,data,home) {
     if !full_stations_in(plane,ws).contains(peer) { continue }
+    any = true
     // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
     let mut mine = ""
     let mut theirs = ""
@@ -232,7 +234,8 @@ fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : Strin
       if pages >= 1000 { whole = false; break }
     }
   }
-  if whole && self.dir_version() == v { self.set("told:" + peer,base_codec::json_int64(v)) }
+  // (none shared with it as a full station: nothing told, so one it becomes later is still asked)
+  if any && whole && self.dir_version() == v { self.set("told:" + peer,base_codec::json_int64(v)) }
   whole
 }
 

@@ -1482,9 +1482,11 @@ export class WorkspaceConnects {
   /// Whether every page went both ways with every workspace shared with `peer` (false: one failed, or too many).
   async #exchangeNow(peer: string): Promise<boolean> {
     let whole = true;
+    let any = false;
     const v = this.directory.version;
     for (const ws of this.#workspaces()) {
       if (!this.#full(ws, peer)) continue;
+      any = true;
       // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
       let mine = "";
       let theirs: string | null = null;
@@ -1502,7 +1504,8 @@ export class WorkspaceConnects {
         }
       }
     }
-    if (whole && this.directory.version === v) this.#told.set(peer, v);
+    // (none shared with it as a full station: nothing told, so one it becomes later is still asked)
+    if (any && whole && this.directory.version === v) this.#told.set(peer, v);
     return whole;
   }
 
