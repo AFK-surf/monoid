@@ -419,6 +419,12 @@ fn hydrate_rig_requests_from_sql(store : DevicesStore, state : RigReqHostState, 
     let rig = sget("rig")
     let owner = sget("owner")
     if id == "" || ws == "" || session == "" || rig == "" { continue }
+    let row_station = sget("station")
+    // Local rig requests (hosted on this station or requested by another station) stay on the local rig approval path,
+    // never hydrated into the remote-rig `RigRequests` manager.
+    if store.station_id != "" && ((row_station != "" && row_station != store.station_id) || rig == store.station_id) {
+      continue
+    }
     let chat = { let c = sget("chat"); if c != "" { c } else { "CHAT/" + session } }
     let rig_name = { let rn = sget("rigName"); if rn != "" { rn } else { let rn2 = sget("rig_name"); if rn2 != "" { rn2 } else { rig } } }
     let owner_email = { let oe = sget("ownerEmail"); if oe != "" { oe } else { sget("owner_email") } }

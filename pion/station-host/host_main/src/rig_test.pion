@@ -125,3 +125,54 @@ test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or w
   debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=false).is_err(), "non-object rig field must fail closed")
   let _ = station_sys::unlink(base + "/mesh/cloud.json")
 }
+
+test "RigTell stops immediately on explicit Refused (!unreached) and caps transient unreached retries at 1 hour" {
+  // 1. Explicit peer refusal (`unreached: false`) drops immediately without retry.
+  let t1 = RigTell::new("ws1", "peer1", None, 10000L)
+  let refused = host_mesh::PeerReply::{ token: 0L, result: Err("not a rig of this workspace"), unreached: false }
+  debug_assert(!t1.on_reply(Some(refused), 10100L), "explicit Refused must stop retrying immediately")
+
+  // 2. Transient unreachable (`unreached: true`) backs off 1s -> 2s -> ... -> 60s and stops at 1h (3_600_000 ms).
+  let t2 = RigTell::new("ws1", "peer1", None, 10000L)
+  let unreached = host_mesh::PeerReply::{ token: 0L, result: Err("peer offline"), unreached: true }
+  let expected_delays = [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L]
+  let mut now = 10000L
+  for d in expected_delays {
+    debug_assert(t2.on_reply(Some(unreached), now), "unreached before 1h deadline keeps retrying")
+    debug_assert(t2.due == now + d, "backoff due advances by expected delay")
+    now = t2.due
+  }
+  // At or past 1 hour (`10000L + 3600000L`), retry stops cleanly.
+  debug_assert(!t2.on_reply(Some(unreached), 10000L + 3600000L), "unreached at 1h deadline must stop retrying")
+  debug_assert(!t2.retry(10000L + 3600001L), "direct retry past 1h deadline must stop")
+
+  // 3. Closed reply channel (`None`) drops cleanly without spinning.
+  let t3 = RigTell::new("ws1", "peer1", None, 50000L)
+  debug_assert(!t3.on_reply(None, 50100L), "closed reply queue stops retrying")
+
+  // 4. Dirty flag on in-flight refusal preserves `mark_dirty`'s exact 1h deadline (never stretched by reply latency).
+  let t4 = RigTell::new("ws1", "peer1", None, 10000L)
+  t4.answer = Some(host_mesh::ReplyQueue::new(1))
+  t4.mark_dirty(15000L)
+  debug_assert(t4.on_reply(Some(refused), 20000L), "dirty entry reschedules once for newer change")
+  debug_assert(!t4.dirty && t4.delay == 1000L && t4.due == 20000L && t4.until == 15000L + 3600000L, "dirty reset keeps exact mark_dirty + 1h window")
+
+  // 5. P1-4a: Failure just before 1h deadline (`3_599_999 ms`) whose next `due` would overshoot `until` MUST NOT schedule past 1h.
+  let t5 = RigTell::new("ws1", "peer1", None, 10000L)
+  t5.delay = 60000L
+  debug_assert(!t5.on_reply(Some(unreached), 10000L + 3599999L), "overshooting next_due >= until must stop instead of scheduling at +3659999ms")
+
+  // 6. P1-4b: New event arriving while an old request is in-flight refreshes `until` and survives an old `unreached` reply past the original 1h deadline,
+  //    keeping `until` pinned to `mark_dirty` time + 1h (and stopping if the reply itself arrives at/after that deadline).
+  let t6 = RigTell::new("ws1", "peer1", None, 10000L)
+  t6.answer = Some(host_mesh::ReplyQueue::new(1))
+  let dirty_at = 10000L + 3599500L
+  t6.mark_dirty(dirty_at)
+  debug_assert(t6.dirty && t6.until == dirty_at + 3600000L, "mark_dirty refreshes until while in-flight")
+  debug_assert(t6.on_reply(Some(unreached), 10000L + 3600500L), "old unreached reply must not drop dirty entry")
+  debug_assert(!t6.dirty && t6.delay == 1000L && t6.due == 10000L + 3600500L && t6.until == dirty_at + 3600000L, "dirty entry resends immediately with exact mark_dirty + 1h window")
+  let t7 = RigTell::new("ws1", "peer1", None, 10000L)
+  t7.answer = Some(host_mesh::ReplyQueue::new(1))
+  t7.mark_dirty(20000L)
+  debug_assert(!t7.on_reply(Some(unreached), 20000L + 3600000L), "dirty entry stops if reply arrives at or after mark_dirty + 1h")
+}

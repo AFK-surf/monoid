@@ -45,7 +45,6 @@ fn cut_rig_tunnels_all(
 }
 
 fn handle_reload_rig_grants(
-  w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
@@ -62,7 +61,11 @@ fn handle_reload_rig_grants(
   }
   for k in keys {
     let rig = match rigs.get(k) { Some(r) => r; None => continue }
-    match reload_one_rig(w, cfg, store, rig, rig_tunnels, now_secs) {
+    let is_primary_rig = match find_rig_for_workspace(rigs, rig.workspace) {
+      Some(primary) => primary.rig_id == rig.rig_id
+      None => true
+    }
+    match reload_one_rig(cfg, store, rig, rig_tunnels, now_secs, is_primary_rig=is_primary_rig) {
       Ok(_) => ()
       Err(e) => { let _ = reply.send(Err(e)); return }
     }
@@ -71,19 +74,19 @@ fn handle_reload_rig_grants(
 }
 
 fn reload_one_rig(
-  w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rig : RigState,
   rig_tunnels : Map[Int64, ActiveRigTunnel],
   now_secs : Int64,
+  is_primary_rig : Bool = true,
 ) -> Result[Unit, String] {
   let rig_id = rig.rig_id
   // Pass 1 (UNFILTERED): Import legacy `<db_dir>/rig/grants.json` (if present), load `rig_person_chains`,
   // and scan ALL `rig_requests` rows regardless of workspace, rig_id, status, or exp to determine the
   // final authoritative chain for `rig.person` BEFORE verifying a single grant.
   let legacy_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
-  match store.import_legacy_rig_grants_json(w, legacy_path, rig.person, rig.owner, now_secs) {
+  match store.import_legacy_rig_grants_json(legacy_path, rig.person, rig.owner, now_secs) {
     Err(e) => { rig.held = true; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
     Ok(_) => ()
   }
@@ -129,12 +132,13 @@ fn reload_one_rig(
   for did in rig.runtime_devices.keys() {
     match rig.runtime_devices.get(did) { Some(d) => rebuilt.devices.set(did, d); None => () }
   }
-  match apply_rig_grants_json_for_rig(w, store, legacy_path, rebuilt, auth_keys, now_secs) {
+  match apply_rig_grants_json_for_rig(store, legacy_path, rebuilt, auth_keys, now_secs) {
     Ok(_) => ()
     Err(e) => { rig.held = true; rig.rev = rig.rev + 1L; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
   }
   for r in rows {
     if r.rig != rig.rig_id { continue }
+    if is_primary_rig && r.delivered != Some(true) { continue }
     let s_json = match r.signed {
       Some(v) => v
       None => { if verify_err.length() == 0 { verify_err = "stored granted rig_request missing signed grant: " + r.id }; continue }
@@ -273,26 +277,30 @@ fn handle_ask_station_use(
 }
 
 fn handle_decide_station_use(
+  cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
   rig_reqs : RigReqHostState,
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
   now_ms : Int64,
   now_secs : Int64,
   dec : rig_use_proto::StationUseDecision,
   owner : String,
   reply : Channel[Result[String, String]],
 ) -> Unit {
-  if rig_reqs.reqs.get(dec.request_id).is_some() {
-    handle_decide_via_rig_reqs(store, rig_reqs, dec, owner, reply)
-    return
+  match rig_reqs.reqs.get(dec.request_id) {
+    Some(r) if !rigs.contains(rig_map_key(r.ws, r.rig)) => { handle_decide_via_rig_reqs(store, rig_reqs, dec, owner, reply); return }
+    _ => ()
   }
   let existing = match store.get_rig_request(dec.request_id) {
     Ok(Some(r)) => r
     Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
     Err(e) => { let _ = reply.send(Err(e)); return }
   }
-  match existing.status {
-    rig_use_proto::UseStatus::Pending => ()
+  let is_retry_delivery = match existing.status {
+    rig_use_proto::UseStatus::Pending => false
+    rig_use_proto::UseStatus::Granted if dec.approve && existing.delivered != Some(true) => true
     _ => { let _ = reply.send(Err("station_use request is no longer pending")); return }
   }
   if existing.ws != dec.workspace {
@@ -318,7 +326,13 @@ fn handle_decide_station_use(
             base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
           }
           match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
-            Ok(vc) => auth_keys = vc.keys
+            Ok(vc) => {
+              auth_keys = vc.keys
+              match sync_person_chain_to_rig_grants(cfg, rigs, rig_mod, rig, existing.ws, vc.to_json_array()) {
+                Ok(_) => ()
+                Err(e) => { let _ = reply.send(Err(e)); return }
+              }
+            }
             Err(e) => { let _ = reply.send(Err(e)); return }
           }
         }
@@ -335,6 +349,18 @@ fn handle_decide_station_use(
     }
     None => { if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return } }
   }
+  if is_retry_delivery {
+    let rig = match rigs.get(rig_map_key(existing.ws, existing.rig)) {
+      Some(r) => r
+      None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
+    }
+    match deliver_committed_local_rig_grant(cfg, store, rigs, rig_mod, event_subs, rig, existing, auth_keys, now_ms, now_secs, already_verified=false) {
+      Ok(delivered_rec) => { let _ = reply.send(Ok(own_str(delivered_rec.to_json()))) }
+      Err(e) => { let _ = reply.send(Err(e)) }
+    }
+    return
+  }
+  let mut approved_rig : Option[RigState] = None
   if dec.approve {
     // P0: MUST verify owner's cryptographic signature against the authoritative chain keys before authorizing!
     let sg_json = match dec.signed_grant {
@@ -345,10 +371,7 @@ fn handle_decide_station_use(
       Ok(s) => s
       Err(e) => { let _ = reply.send(Err("invalid signed grant: " + e)); return }
     }
-    if sg.body.request != existing.id {
-      let _ = reply.send(Err("signed grant request id mismatch"))
-      return
-    }
+    if sg.body.request != existing.id { let _ = reply.send(Err("signed grant request id mismatch")); return }
     // (signed for this request and nothing else: its person, workspace, rig, chat and device)
     if sg.body.sub != owner || sg.body.ws != existing.ws || sg.body.rig != existing.rig || sg.body.session != existing.session || sg.body.device != existing.device {
       let _ = reply.send(Err("signed for something else than this request"))
@@ -357,42 +380,28 @@ fn handle_decide_station_use(
     match rigs.get(rig_map_key(existing.ws, existing.rig)) {
       Some(rig) => {
         let peer_station = existing.station.unwrap_or(sg.body.station)
-        match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {
+        match rig.apply_signed_grant_with_keys(peer_station, sg, auth_keys, now_secs, now_secs) {
           Err(e) => { let _ = reply.send(Err(e)); return }
           Ok(_) => ()
         }
         match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
-          Err(e) => {
-            let _ = rig.verified_grants.remove(existing.id)
-            let _ = reply.send(Err(e))
-            return
-          }
-          Ok(_) => ()
+          Err(e) => { let _ = rig.verified_grants.remove(existing.id); let _ = reply.send(Err(e)); return }
+          Ok(_) => approved_rig = Some(rig)
         }
       }
-      None => {
-        if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
-      }
+      None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
     }
   }
   let updated = rig_use_proto::StationUseRecord::{
-    id: existing.id,
-    ws: existing.ws,
-    session: existing.session,
-    chat: existing.chat,
-    station: existing.station,
-    rig: existing.rig,
-    rig_name: existing.rig_name,
-    owner: existing.owner,
-    owner_email: existing.owner_email,
-    reason: existing.reason,
+    id: existing.id, ws: existing.ws, session: existing.session, chat: existing.chat,
+    station: existing.station, rig: existing.rig, rig_name: existing.rig_name,
+    owner: existing.owner, owner_email: existing.owner_email, reason: existing.reason,
     timeout: existing.timeout,
     status: if dec.approve { rig_use_proto::UseStatus::Granted } else { rig_use_proto::UseStatus::Denied },
     at: existing.at,
     exp: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
     until: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
-    delivered: Some(dec.approve),
-    device: existing.device,
+    delivered: Some(false), device: existing.device,
     why: if dec.approve { None } else { Some("denied") },
     signed: if dec.approve { dec.signed_grant } else { None },
     chain: if dec.approve { chain_val } else { None },
@@ -402,16 +411,19 @@ fn handle_decide_station_use(
     _ => None
   }
   match store.decide_rig_request_atomic(updated, card) {
-    Ok(_) => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
+    Ok(_) => ()
     Err(e) => {
-      if dec.approve {
-        match rigs.get(rig_map_key(existing.ws, existing.rig)) {
-          Some(rig) => { let _ = rig.verified_grants.remove(existing.id) }
-          None => ()
-        }
-      }
+      match approved_rig { Some(rig) => { let _ = rig.verified_grants.remove(existing.id) }; None => () }
       let _ = reply.send(Err(e))
+      return
     }
+  }
+  match approved_rig {
+    Some(rig) => match deliver_committed_local_rig_grant(cfg, store, rigs, rig_mod, event_subs, rig, updated, auth_keys, now_ms, now_secs, already_verified=true) {
+      Ok(delivered_rec) => { let _ = reply.send(Ok(own_str(delivered_rec.to_json()))) }
+      Err(e) => { let _ = reply.send(Err(e)) }
+    }
+    None => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
   }
 }
 
@@ -527,7 +539,7 @@ fn handle_prepare_rig_tunnel(
               let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
               return
             }
-            Ok(_) => persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
+            Ok(_) => persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
           }
         }
         None => ()
@@ -721,7 +733,7 @@ fn handle_attach_rig_tunnel(
           let _ = reply.send(Err(RigTunnelError::{ status: 500, message: e }))
           return
         }
-        Ok(_) => persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
+        Ok(_) => persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, rid, now_secs * 1000L)
       }
     }
     None => ()

@@ -5,6 +5,8 @@ import "base_codec"
 import "form"
 import "host_runtime"
 import "rig_proto"
+import "rig_signed_proto"
+import "rig_use_proto"
 import "station_rig"
 
 pub enum RigHostOp {
@@ -24,6 +26,209 @@ fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : Stri
     data_json: "{\"workspace\":\"" + workspace + "\",\"at\":" + now_ms.to_string() + "}",
   }
   for sub in event_subs { sub.push(ev) }
+}
+
+fn parse_chain_form_array(raw : String) -> Option[Array[form::Json]] {
+  match form::parse_json(raw) {
+    Ok(form::Json::Arr(xs)) => Some(xs)
+    _ => None
+  }
+}
+
+fn sync_person_chain_to_rig_grants(
+  cfg : DevicesConfig,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  rig : RigState,
+  workspace : String,
+  merged_chain_json : String,
+) -> Result[Unit, String] {
+  match find_rig_for_workspace(rigs, workspace) {
+    Some(primary) if primary.rig_id != rig.rig_id => return Ok(())
+    _ => ()
+  }
+  if rig_mod.grants.load_failed {
+    let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+    let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
+  }
+  match rig_mod.grants.take_chain(workspace, parse_chain_form_array(merged_chain_json)) {
+    Ok(_) => Ok(())
+    Err(refusal) => Err(refusal.message)
+  }
+}
+
+fn sync_local_decide_to_rig_grants(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  rig : RigState,
+  existing : rig_use_proto::StationUseRecord,
+  peer_station : String,
+  sg_json : base_codec::Json,
+  used_at_ms : Int64,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  match find_rig_for_workspace(rigs, existing.ws) {
+    Some(primary) if primary.rig_id != rig.rig_id => return Ok(())
+    _ => ()
+  }
+  if rig_mod.grants.load_failed {
+    let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+    let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
+  }
+  // Always pass the authoritative merged chain from SQLite rather than raw request payload.
+  let chain_form : Option[Array[form::Json]] = match query_person_chain_raw(store.db, rig.person) {
+    Ok(Some(cj)) => parse_chain_form_array(cj)
+    _ => None
+  }
+  match rig_mod.grants.grant(existing.ws, peer_station, host_base_to_form(sg_json), chain_form, used_at_ms=Some(used_at_ms)) {
+    Ok(_) => Ok(())
+    Err(refusal) => {
+      let is_runtime_dev = match (refusal.code, existing.device) {
+        (station_rig::RefusalCode::NoDevice, Some(did)) => rig.runtime_devices.contains(did)
+        _ => false
+      }
+      if is_runtime_dev {
+        push_rig_device_event(event_subs, existing.ws, "rig.grant", now_ms)
+        Ok(())
+      } else {
+        Err(refusal.message)
+      }
+    }
+  }
+}
+
+fn with_rig_request_delivered(rec : rig_use_proto::StationUseRecord) -> rig_use_proto::StationUseRecord {
+  rig_use_proto::StationUseRecord::{
+    id: rec.id, ws: rec.ws, session: rec.session, chat: rec.chat, station: rec.station,
+    rig: rec.rig, rig_name: rec.rig_name, owner: rec.owner, owner_email: rec.owner_email,
+    reason: rec.reason, timeout: rec.timeout, status: rec.status, at: rec.at, exp: rec.exp,
+    until: rec.until, delivered: Some(true), device: rec.device, why: rec.why, signed: rec.signed, chain: rec.chain,
+  }
+}
+
+fn deliver_committed_local_rig_grant(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  rig : RigState,
+  rec : rig_use_proto::StationUseRecord,
+  auth_keys : Array[String],
+  now_ms : Int64,
+  now_secs : Int64,
+  already_verified : Bool = false,
+) -> Result[rig_use_proto::StationUseRecord, String] {
+  let sg_json = match rec.signed {
+    Some(v) => v
+    None => return Err("undelivered granted rig_request missing signed grant: " + rec.id)
+  }
+  let sg = match rig_signed_proto::SignedRigGrant::from_json_value(sg_json) {
+    Ok(s) => s
+    Err(e) => return Err("undelivered grant decode failed for " + rec.id + ": " + e)
+  }
+  let peer_station = rec.station.unwrap_or(sg.body.station)
+  let last_used_secs = if already_verified {
+    now_secs
+  } else {
+    match store.load_rig_grant_last_used(rig.workspace, rec.id) {
+      Ok(Some(ts)) => ts
+      Ok(None) => rec.at
+      Err(e) => return Err("failed reading rig grant usage for " + rec.id + ": " + e)
+    }
+  }
+  let is_primary_rig = match find_rig_for_workspace(rigs, rec.ws) {
+    Some(primary) => primary.rig_id == rig.rig_id
+    None => true
+  }
+  if is_primary_rig {
+    if rig_mod.grants.load_failed {
+      let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+      let recovered = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
+      if !recovered {
+        if already_verified { let _ = rig.verified_grants.remove(rec.id) }
+        return Err("rig grants file could not be loaded")
+      }
+    }
+    if rig_mod.grants.load_failed || rig_mod.grants.held() {
+      if already_verified { let _ = rig.verified_grants.remove(rec.id) }
+      return Err("rig grants file could not be loaded")
+    }
+  }
+  let verified_candidate = if !already_verified {
+    match rig.verify_signed_grant_with_keys(peer_station, sg, auth_keys, last_used_secs, now_secs) {
+      Ok(c) => Some(c)
+      Err(e) => return Err("undelivered grant verify failed for " + rec.id + ": " + e)
+    }
+  } else {
+    None
+  }
+  if is_primary_rig {
+    let used_at_ms = last_used_secs * 1000L
+    let sg_form = host_base_to_form(sg_json)
+    let is_runtime_dev_grant = match rec.device { Some(did) => rig.runtime_devices.contains(did); None => false }
+    if !rig_mod.grants.has_persisted_grant(rec.ws, rec.id, sg_form, used_at_ms) {
+      match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, rec, peer_station, sg_json, used_at_ms, now_ms) {
+        Ok(_) => ()
+        Err(e) => {
+          if already_verified { let _ = rig.verified_grants.remove(rec.id) }
+          return Err(e)
+        }
+      }
+      if !is_runtime_dev_grant && !rig_mod.grants.has_persisted_grant(rec.ws, rec.id, sg_form, used_at_ms) {
+        if already_verified { let _ = rig.verified_grants.remove(rec.id) }
+        return Err("rig grants file did not persist matching grant")
+      }
+    }
+  }
+  match verified_candidate {
+    Some(c) => {
+      rig.verified_grants.set(sg.body.request, c)
+      rig.rev = rig.rev + 1L
+    }
+    None => ()
+  }
+  let delivered_rec = with_rig_request_delivered(rec)
+  match store.end_rig_request_atomic(delivered_rec) {
+    Ok(_) => Ok(delivered_rec)
+    Err(e) => Err(e)
+  }
+}
+
+fn recover_undelivered_local_rig_grants(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  now_ms : Int64,
+  now_secs : Int64,
+) -> Result[Int, String] {
+  let mut recovered = 0
+  let mut first_err = ""
+  for k in rigs.keys() {
+    let rig = match rigs.get(k) { Some(r) => r; None => continue }
+    let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
+      Ok(rs) => rs
+      Err(e) => { if first_err == "" { first_err = e }; continue }
+    }
+    let auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
+      Ok(Some(vc)) => vc.keys
+      Ok(None) => []
+      Err(e) => { if first_err == "" { first_err = e }; continue }
+    }
+    for r in rows {
+      if r.rig != rig.rig_id || r.delivered == Some(true) { continue }
+      match deliver_committed_local_rig_grant(cfg, store, rigs, rig_mod, event_subs, rig, r, auth_keys, now_ms, now_secs, already_verified=false) {
+        Ok(_) => recovered = recovered + 1
+        Err(e) => if !is_skippable_reload_grant_err(e) && first_err == "" { first_err = e }
+      }
+    }
+  }
+  if first_err != "" { Err(first_err) } else { Ok(recovered) }
 }
 
 fn find_rig_for_workspace(rigs : Map[String, RigState], workspace : String) -> Option[RigState] {
@@ -286,7 +491,7 @@ fn handle_check_rig_session_access(
             vg.last_used_at_secs = now_secs
             rig.verified_grants.set(req_id, vg)
             let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
-            persist_rig_grant_used_at_json(w, parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+            persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
             rig_mod.grants.reload()
           }
           let _ = reply.send(Ok(()))
@@ -350,7 +555,7 @@ fn handle_rig_peer_rpc(
         } else {
           match rig_opt {
             Some(r) => {
-              let _ = reload_one_rig(w, cfg, store, r, rig_tunnels, now_secs)
+              let _ = reload_one_rig(cfg, store, r, rig_tunnels, now_secs)
               recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
             }
             None => ()
