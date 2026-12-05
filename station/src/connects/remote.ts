@@ -601,7 +601,7 @@ export class RemoteConnects {
   async #learnHub(id: string, workspace: string, described: Described, connectId: string): Promise<void> {
     await this.loading;
     const existing = this.known.get(id);
-    if (existing !== undefined && (existing.station !== "hub" || existing.described.workspace !== workspace)) throw new Error("This connector is already named by another workspace or station");
+    if (existing !== undefined && existing.described.workspace !== workspace) throw new Error("This connector is already named by another workspace");
     const next = { station: "hub", described, connectId };
     if (JSON.stringify(existing) === JSON.stringify(next)) return;
     this.known.set(id, next);
