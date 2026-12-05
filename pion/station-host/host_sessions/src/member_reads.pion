@@ -72,6 +72,42 @@ fn viewer_json(v : host_mesh::Viewer) -> base_codec::Json {
 // `GET /status` for a member: this station, the member's workspace as the overview shows it (overview_scope.pion: its
 // name, connects and chats alone), and what each part of this host is doing there (`edge`): only parts this host has,
 // each counted as it is now.
+fn member_waiting_tasks(db : sql_db::Db, viewer : host_mesh::Viewer, now_ms : Int64, busy_keys : Map[String, Bool], tasks : Array[base_codec::Json]) -> Int {
+  let home = if viewer.home { 1 } else { 0 }
+  let mut waiting = 0
+  let waiting_since = now_ms - 7L * 24L * 60L * 60L * 1000L
+  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u WHERE u.session_key=s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.ended_at>=?3 AND t.declared IN ('need_human','block','need_help','need_decision') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.session=s.key AND d.delivered_at IS NULL) ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home), sql_db::int64_to_json(waiting_since)]) {
+    Ok(rows) => {
+      for r in rows {
+        let skey = text_column(r, "key")
+        if busy_keys.contains(skey) { continue }
+        waiting += 1
+        if tasks.length() < 50 {
+          tasks.push(base_codec::json_obj([
+            ("session", base_codec::json_str(skey)),
+            ("title", sql_db::row_val(r, "title")),
+            ("since", sql_db::row_val(r, "ended_at")),
+            ("state", base_codec::json_str("waiting")),
+            ("need", sql_db::row_val(r, "need")),
+          ]))
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  waiting
+}
+
+fn presence_online_at(data : String) -> Bool {
+  match station_sys::read_file_strict(data + "/run/presence.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => prop(j, "online") is Bool(true)
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
+
 fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], sessions_ready : Bool) -> host_http::Reply {
   let cloud = cloud_of(data)
   let sight = scope_of(Some(viewer))
@@ -98,34 +134,12 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
     }
     Err(_) => ()
   }
-  let mut waiting = 0
-  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.declared IN ('need_human','block','need_help','need_decision') ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home)]) {
-    Ok(rows) => {
-      for r in rows {
-        let skey = text_column(r, "key")
-        if busy_keys.contains(skey) { continue }
-        waiting += 1
-        if tasks.length() < 50 {
-          tasks.push(base_codec::json_obj([
-            ("session", base_codec::json_str(skey)),
-            ("title", sql_db::row_val(r, "title")),
-            ("since", sql_db::row_val(r, "ended_at")),
-            ("state", base_codec::json_str("waiting")),
-            ("need", sql_db::row_val(r, "need")),
-          ]))
-        }
-      }
-    }
-    Err(_) => ()
-  }
+  let waiting = member_waiting_tasks(db, viewer, clock_now_ms(w), busy_keys, tasks)
   let mut warm = 0
   for k in owner.warm.keys() {
     if !busy_keys.contains(k) && in_workspace(db, viewer, k) { warm += 1 }
   }
-  let reached = match disk_json(w, data + "/run/presence.json") {
-    Ok(j) => prop(j, "connected") is Bool(true)
-    Err(_) => false
-  }
+  let reached = presence_online_at(data)
   let kicked : Array[(String, base_codec::Json)] = []
   match db.all("SELECT t.session_key AS k, COUNT(*) AS n FROM turns t JOIN sessions s ON s.key=t.session_key WHERE (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) GROUP BY t.session_key", [base_codec::json_str(viewer.workspace), base_codec::json_int(home)]) {
     Ok(rows) => { for r in rows { kicked.push((text_column(r, "k"), sql_db::row_val(r, "n"))) } }

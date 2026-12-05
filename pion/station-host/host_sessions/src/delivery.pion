@@ -63,10 +63,10 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
             ("at", sql_db::int64_to_json(at)),
           ])
           let payload = base_codec::json_obj([
-            ("thread", sql_db::int64_to_json(thread)),
+            ("id", sql_db::int64_to_json(thread)),
             ("entries", base_codec::json_arr([entry])),
           ])
-          ev.tell("said", payload, base_codec::json_obj([("sees", base_codec::json_obj([("thread", sql_db::int64_to_json(thread))]))]), None)
+          ev.tell("thread", payload, base_codec::json_obj([("sees", base_codec::json_obj([("thread", sql_db::int64_to_json(thread))]))]), None)
           ev.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))])])
         }
         None => ()

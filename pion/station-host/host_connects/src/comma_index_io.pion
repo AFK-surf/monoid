@@ -19,8 +19,8 @@ pub let INDEX_NEXT_OR_PROBE : Int = 2
 
 // What is asked of the index keeper. Its answers are a page's JSON, "" when Comma holds all of the index.
 pub enum CommaIndexAsk {
-  // (workspace, method: "stats.index" | "task.index") -> a new reader's token
-  Follow(String, String, Channel[Int64])
+  // (workspace, method: "stats.index" | "task.index", reply channel, cancelled flag) -> a new reader's token
+  Follow(String, String, Channel[Int64], AtomicInt)
   // (workspace, method, token, connect, held epoch, held through, what: INDEX_NEXT, INDEX_PROBE (the page that only asks
   // what Comma holds) or INDEX_NEXT_OR_PROBE)
   Next(String, String, Int64, String, Option[String], Int64, Int, Channel[Result[String, String]])
@@ -52,7 +52,8 @@ enum IndexStep {
 struct IndexFollow {
   method : String
   mut token : Int64
-  mut pending_follow : Option[Channel[Int64]]
+  mut pending_follow : Option[(Channel[Int64], AtomicInt)]
+  mut pending_next : Option[(Int, Channel[Result[String, String]])]
   mut page : String
   mut held_epoch : Option[String]
   mut held_through : Int64
@@ -71,14 +72,16 @@ fn index_retry_delay(tries : Int) -> Int64 {
 }
 
 fn index_release_follow(bridge : CommaBridge, ws : String, f : IndexFollow) -> Unit {
+  f.pending_next = None
   if f.token != 0L {
     let t = f.token
     f.token = 0L
     let _ = bridge.index_in.send(CommaIndexAsk::Gone(ws, f.method, t))
   }
   match f.pending_follow {
-    Some(ch) => {
+    Some((ch, cancelled)) => {
       f.pending_follow = None
+      cancelled.store(1)
       match ch.try_recv() {
         Ok(Some(late_token)) if late_token != 0L => {
           let _ = bridge.index_in.send(CommaIndexAsk::Gone(ws, f.method, late_token))
@@ -91,11 +94,28 @@ fn index_release_follow(bridge : CommaBridge, ws : String, f : IndexFollow) -> U
 }
 
 fn index_ask(bridge : CommaBridge, ws : String, f : IndexFollow, connect : String, what : Int, wait_ms : Int64 = INDEX_ASK_WAIT_MS) -> Result[String, String] {
-  let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !bridge.index_in.send(CommaIndexAsk::Next(ws, f.method, f.token, connect, f.held_epoch, f.held_through, what, reply)) {
-    return Err("the index keeper stopped")
+  let reply = match f.pending_next {
+    Some((pw, ch)) if pw == what => {
+      f.pending_next = None
+      ch
+    }
+    _ => {
+      f.pending_next = None
+      let ch : Channel[Result[String, String]] = Channel::new(1)
+      if !bridge.index_in.send(CommaIndexAsk::Next(ws, f.method, f.token, connect, f.held_epoch, f.held_through, what, ch)) {
+        return Err("the index keeper stopped")
+      }
+      ch
+    }
   }
-  match reply.recv_timeout(wait_ms) { Ok(Some(r)) => r; Ok(None) => Err("the index keeper stopped"); Err(_) => Err(INDEX_KEEPER_TIMEOUT) }
+  match reply.recv_timeout(wait_ms) {
+    Ok(Some(r)) => r
+    Ok(None) => Err("the index keeper stopped")
+    Err(_) => {
+      f.pending_next = Some((what, reply))
+      Err(INDEX_KEEPER_TIMEOUT)
+    }
+  }
 }
 
 // Both indexes followed by a new connection: what Comma holds asked at once.
@@ -106,11 +126,12 @@ fn index_follow_all(bridge : CommaBridge, ws : String, connect : String, now : I
   if bridge.index_kept.load() == 0 { return out }
   for method in ["stats.index", "task.index"] {
     let got : Channel[Int64] = Channel::new(1)
-    if !bridge.index_in.send(CommaIndexAsk::Follow(ws, method, got)) { continue }
+    let cancelled = AtomicInt::new(0)
+    if !bridge.index_in.send(CommaIndexAsk::Follow(ws, method, got, cancelled)) { continue }
     let ver = bridge.index_ver.load()
     match got.recv_timeout(wait_ms) {
       Ok(Some(token)) => {
-        let f = IndexFollow::{ method: method, token: token, pending_follow: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Ended, seen: ver }
+        let f = IndexFollow::{ method: method, token: token, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Ended, seen: ver }
         match index_ask(bridge, ws, f, connect, INDEX_PROBE, wait_ms=wait_ms) {
           Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
           Ok(_) => f.step = IndexStep::Idle
@@ -121,7 +142,7 @@ fn index_follow_all(bridge : CommaBridge, ws : String, connect : String, now : I
       }
       Ok(None) => continue
       Err(_) => {
-        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: Some(got), page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE), seen: ver })
+        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: Some((got, cancelled)), pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE), seen: ver })
       }
     }
   }
@@ -142,7 +163,7 @@ fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String
       RetryAt(at, tries, what) if now >= at => {
         if f.token == 0L {
           match f.pending_follow {
-            Some(ch) => match ch.recv_timeout(wait_ms) {
+            Some((ch, _)) => match ch.recv_timeout(wait_ms) {
               Ok(Some(t)) => {
                 f.token = t
                 f.pending_follow = None

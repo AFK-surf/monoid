@@ -26,12 +26,15 @@ fn is_launcher_pid(pid : Int) -> Bool {
   ok
 }
 
-// Requests a clean launcher handover (SIGUSR2, matching Node `ops/restart.ts` `becomeOther`) when a
-// launcher with `handoff: 1` is running; returns true if the signal was delivered so this process
-// waits for the launcher's `handover` control command instead of triggering `ended unexpectedly`.
-fn request_launcher_handover(w : World, data : String) -> Bool {
-  let raw = match fs_read(w, data + "/run/station.json") {
-    Ok(s) => s
+// Requests a clean launcher handover (Unix SIGUSR2, matching Node `ops/restart.ts` `becomeOther`)
+// when a launcher with `handoff: 1` is running; returns true if the signal was delivered so this
+// process waits for the launcher's `handover` control command instead of triggering `ended unexpectedly`.
+// On Windows (`win32`), `station_sys::proc_kill` falls through to `TerminateProcess`, so never signal
+// the launcher PID there — return false to fall back to graceful self-shutdown.
+fn request_launcher_handover_for_os(data : String, os_name : String) -> Bool {
+  if os_name == "win32" { return false }
+  let raw = match station_sys::read_file_strict(data + "/run/station.json") {
+    Ok(b) => b.to_string()
     Err(_) => return false
   }
   let doc = match base_codec::json_parse(raw) {
@@ -51,9 +54,13 @@ fn request_launcher_handover(w : World, data : String) -> Bool {
   station_sys::proc_kill(pid, station_sys::SIG_USR2, false) == 0
 }
 
+fn request_launcher_handover(data : String) -> Bool {
+  request_launcher_handover_for_os(data, station_sys::os_name())
+}
+
 fn trigger_became_rig_stop(w : World, data : String, stop : host_runtime::CancelToken) -> Bool {
   io_eprintln(w, "station became rig-only: triggering handover to rig process")
-  if request_launcher_handover(w, data) {
+  if request_launcher_handover(data) {
     // Launcher takes one handover at a time; keep retrying every 5 s until this process stops.
     return false
   }

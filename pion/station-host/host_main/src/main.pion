@@ -290,13 +290,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let duplex_connects = connects.clone()
       let duplex_devices = devices.clone()
       let rig_sync_devices = devices.clone()
-      let started_as_rig = match fs_read(w, data + "/mesh/cloud.json") {
-        Ok(raw) => is_rig_raw_cloud_json(raw)
-        Err(_) => false
-      }
       let _ = plane.own_ports(own_ports(w,mcp,api,control))
       spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue, plane) })
-      spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=!started_as_rig) })
+      spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=true) })
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {

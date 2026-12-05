@@ -419,14 +419,33 @@ fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects
 fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Unit {
   let now = clock_now_ms(self.w)
   match m {
-    Follow(ws, method, got) => match self.open(ws) {
-      Ok(x) => {
-        if !x.started { x.started = true; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
-        else if x.has_unread { x.attempts = 0; x.retry_at = 0L; self.build(ws, x, x.unread_needs_usage) }
-        if method == "stats.index" { let sync = IndexSync::new(x.stats); x.stats_syncs.set(sync.token, sync); let _ = got.send(sync.token) }
-        else { let sync = IndexSync::new(x.tasks); x.task_syncs.set(sync.token, sync); let _ = got.send(sync.token) }
+    Follow(ws, method, got, cancelled) => {
+      if cancelled.load() != 0 { return }
+      match self.open(ws) {
+        Ok(x) => {
+          if !x.started { x.started = true; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
+          else if x.has_unread { x.attempts = 0; x.retry_at = 0L; self.build(ws, x, x.unread_needs_usage) }
+          if cancelled.load() != 0 { return }
+          if method == "stats.index" {
+            let sync = IndexSync::new(x.stats)
+            x.stats_syncs.set(sync.token, sync)
+            let _ = got.send(sync.token)
+            if cancelled.load() != 0 {
+              let _ = x.stats_syncs.remove(sync.token)
+              x.stats.gone(sync.token)
+            }
+          } else {
+            let sync = IndexSync::new(x.tasks)
+            x.task_syncs.set(sync.token, sync)
+            let _ = got.send(sync.token)
+            if cancelled.load() != 0 {
+              let _ = x.task_syncs.remove(sync.token)
+              x.tasks.gone(sync.token)
+            }
+          }
+        }
+        Err(e) => io_eprintln(self.w, "comma: an index was not opened: " + e)
       }
-      Err(e) => io_eprintln(self.w, "comma: an index was not opened: " + e)
     }
     Next(ws, method, token, connect, epoch, through, what, reply) => {
       let x = match self.all.get(ws) { Some(x) => x; None => { let _ = reply.send(Err("no such index")); return } }

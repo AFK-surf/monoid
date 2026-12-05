@@ -180,3 +180,29 @@ test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declare
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting window, and excludes pending deliveries" {
+  let dir = "/tmp/sf-member-status-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir + "/run")
+  let _ = station_sys::write_file_atomic(dir + "/run/presence.json", "{\"online\":true,\"at\":1000}".to_bytes())
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let now = host_shim::wall_ms()
+  let recent = now - 60000L
+  let stale = now - 8L * 24L * 60L * 60L * 1000L
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(20,'web','CHAT','20',?1)", [sql_db::int64_to_json(now)]).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-wait-ok','chat','CHAT/20','claude','cc','m','/tmp','t1',0,?1,?1,'ws1'),('s-wait-old','chat','CHAT/20','claude','cc','m','/tmp','t2',0,?1,?1,'ws1'),('s-wait-pend','chat','CHAT/20','claude','cc','m','/tmp','t3',0,?1,?1,'ws1')", [sql_db::int64_to_json(now)]).is_ok(), "sessions")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,declared,need) VALUES('t-ok','s-wait-ok',20,'message',?1,?1,'need_human','approve'),('t-old','s-wait-old',20,'message',?2,?2,'need_human','old'),('t-pend','s-wait-pend',20,'message',?1,?1,'need_human','pending')", [sql_db::int64_to_json(recent), sql_db::int64_to_json(stale)]).is_ok(), "turns")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(20,1,'s-wait-pend',NULL)", []).is_ok(), "pending delivery")
+
+  let viewer = host_mesh::Viewer::{ sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  debug_assert(presence_online_at(dir), "P2-4: presence.json online:true -> reached:true")
+  let tasks : Array[base_codec::Json] = []
+  let waiting = member_waiting_tasks(db, viewer, now, Map::new(), tasks)
+  debug_assert(waiting == 1, "P2-5: only recent session without pending delivery counted as waiting")
+  let tasks_json = base_codec::json_stringify(base_codec::json_arr(tasks))
+  debug_assert(tasks_json.contains("s-wait-ok") && !tasks_json.contains("s-wait-old") && !tasks_json.contains("s-wait-pend"), "P2-5: tasks includes only s-wait-ok")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

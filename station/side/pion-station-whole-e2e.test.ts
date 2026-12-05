@@ -6411,6 +6411,7 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   await readUntil("event: ");
   const post = await adminCall(conn, "POST", `/threads/${threadId}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "live-zstd-ping" })));
   assert.equal(post.status, 200, post.body.toString("utf8"));
+  await readUntil("event: thread");
   await readUntil("live-zstd-ping");
   try { await sse.finish(); } catch {}
   z.destroy();
