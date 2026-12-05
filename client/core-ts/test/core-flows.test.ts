@@ -1728,7 +1728,6 @@ test("a connect's automatic run: its page says its decision models and runs, eac
     "GET /overview": {
       ...overview,
       connectRuntimeChange: true,
-      connectAutoTiers: true,
       connects: [
         connect("on", "slack", { bind: { runtime: "claude", model: "claude-opus-5-5", effort: "medium", auto: { decisionModel: "jev-latest", tiers } }, autoModels }),
         connect("off", "slack", { autoModels }),
@@ -1761,11 +1760,11 @@ test("a connect's automatic run: its page says its decision models and runs, eac
   await ask(host, core, ui, 13, "pick.set", { station: "ws/st", of: "connect-tier:on:high", effort: "max" });
   await ask(host, core, ui, 14, "pick.save", { station: "ws/st", of: "connect-tier:on:high" });
   const put = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/on")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
-  assert.deepEqual(put, [{ bind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, high: { model: "claude-opus-5-5", effort: "max", profile: null, runtime: "claude" } } } } }]);
+  assert.deepEqual(put, [{ bind: { auto: { decisionModel: "jev-latest", tiers: { high: { model: "claude-opus-5-5", effort: "max", profile: null, runtime: "claude" } } } } }]);
   await ask(host, core, ui, 15, "pick.set", { station: "ws/st", of: "connect-worker-tier:cm:low", effort: "medium" });
   await ask(host, core, ui, 16, "pick.save", { station: "ws/st", of: "connect-worker-tier:cm:low" });
   const worker = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/cm")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
-  assert.deepEqual(worker, [{ workerBind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, low: { model: "gpt-6-astra", effort: "medium", profile: null, runtime: "codex" } } } } }]);
+  assert.deepEqual(worker, [{ workerBind: { auto: { decisionModel: "jev-latest", tiers: { low: { model: "gpt-6-astra", effort: "medium", profile: null, runtime: "codex" } } } } }]);
   core.close();
 });
 

@@ -440,18 +440,28 @@ fn bind_with_auto(cfg : base_codec::Json, words : host_upkeep::Words, bind : bas
   match base_codec::json_get(bind,"auto") {
     Some(Null) => bind_of(cfg,words,bind,old,was0)
     Some(given) => {
-      let auto = if is_obj(given) && base_codec::json_get(given,"tiers").is_none() {
+      // (tiers not named kept as they were, else the run it had: one tier changed by naming it alone, connects.ts `autoOf`)
+      let auto = if is_obj(given) && (base_codec::json_get(given,"tiers").is_none() || is_obj(prop(given,"tiers"))) {
         let was : Array[(String,base_codec::Json)] = []
         for f in json_fields(if old is Null { seed } else { old }) { if f.0 != "auto" { was.push(f) } }
         if was.length() == 0 { was.push(("runtime",base_codec::json_str("claude"))) }
         let w = base_codec::json_obj(was)
-        let fs = json_fields(given)
-        fs.push(("tiers",if is_obj(prop(old_auto,"tiers")) { prop(old_auto,"tiers") } else { base_codec::json_obj([("low",w),("medium",w),("high",w)]) }))
+        let tiers : Array[(String,base_codec::Json)] = []
+        for t in TIERS {
+          tiers.push((t,match base_codec::json_get(prop(given,"tiers"),t) {
+            Some(b) if !(b is Null) => b
+            _ => if is_obj(prop(prop(old_auto,"tiers"),t)) { prop(prop(old_auto,"tiers"),t) } else { w }
+          }))
+        }
+        let fs : Array[(String,base_codec::Json)] = []
+        for f in json_fields(given) { if f.0 != "tiers" { fs.push(f) } }
+        fs.push(("tiers",base_codec::json_obj(tiers)))
         base_codec::json_obj(fs)
       } else { given }
       if !is_obj(auto) || !is_obj(prop(auto,"tiers")) { return Err(refusal(400,"auto must be {decisionModel, tiers: {low, medium, high}} or null")) }
-      let model = field(auto,"decisionModel").trim()
-      if model == "" || !models.contains(model) { return Err(refusal(400,words.tr("station.decisions.pickVerified",[]))) }
+      // (none named: the one it has; the one it has stands whatever is verified now, another must be verified now)
+      let model = (if base_codec::json_get(auto,"decisionModel").is_none() { field(old_auto,"decisionModel") } else { field(auto,"decisionModel") }).trim()
+      if model == "" || (field(old_auto,"decisionModel") != model && !models.contains(model)) { return Err(refusal(400,words.tr("station.decisions.pickVerified",[]))) }
       let tiers : Array[(String,base_codec::Json)] = []
       let mut medium = (base_codec::json_null(),"claude")
       for t in TIERS {

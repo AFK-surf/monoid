@@ -299,7 +299,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
   match mcp { Some(specs) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L); None => () }
-  match auto { Some(a) if !existed => hold_for_tier(w, db, owner, "cmft", key, prompt_text, a.decision_model, targets); _ => () }
+  match auto { Some(a) if !existed => hold_for_tier(w, db, owner, "cmft", key, prompt_text, a.decision_model, targets, optional(target_ws)); _ => () }
   told_session(owner, key)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
   Ok(ok)

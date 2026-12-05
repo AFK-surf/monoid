@@ -165,12 +165,19 @@ fn build_overview_fields(
   let connects_arr : Array[base_codec::Json] = []
   match connects {
     Some(h) => {
-      // (with each, the decision models its automatic run may ask, model_tiers.pion: api/overview.ts `autoModels`)
-      let auto_models : Array[base_codec::Json] = []
-      for m in dec_models_list(w, db, data) { auto_models.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))])) }
+      // (with each, the decision models its automatic run may ask in its workspace, model_tiers.pion: api/overview.ts
+      // `autoModels`, read once a workspace)
+      let auto_models : Map[String, Array[base_codec::Json]] = Map::new()
       for c in host_connects::build_connects_overview(w, data, h, counts_map) {
         if !seen_connects.contains(field(c, "id")) { continue }
-        match c { Obj(fs) => { base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models)); connects_arr.push(base_codec::json_obj(fs)) }; _ => connects_arr.push(c) }
+        let mut at = ""
+        for e in connects_of(cfg) { if field(e, "id") == field(c, "id") { at = field(e, "workspace"); break } }
+        if !auto_models.contains(at) {
+          let ms : Array[base_codec::Json] = []
+          for m in dec_models_list(w, db, data, ws=Some(optional(at))) { ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))])) }
+          auto_models.set(at, ms)
+        }
+        match c { Obj(fs) => { base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([]))); connects_arr.push(base_codec::json_obj(fs)) }; _ => connects_arr.push(c) }
       }
     }
     None => ()
@@ -238,7 +245,6 @@ fn build_overview_fields(
     ("rigs", base_codec::json_arr([])),
     ("sessionRuntimeChange", base_codec::json_bool(true)),
     ("connectRuntimeChange", base_codec::json_bool(true)),
-    ("connectAutoTiers", base_codec::json_bool(true)),
     ("accountSubsets", base_codec::json_bool(true)),
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),

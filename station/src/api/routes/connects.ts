@@ -64,7 +64,7 @@ export type ConnectEditDeps = {
   hub: () => Hub | undefined;
   /// The decision models the station has verified now (accounts' `decisionModels`): what a connect's automatic run may
   /// ask. Absent: none, and no automatic run is taken.
-  decisionModels?: () => readonly { id: string }[];
+  decisionModels?: (workspace: string | null) => readonly { id: string }[];
   /// The overview as the viewer sees it, in their language: what the edits answer with.
   overview: (viewer: Viewer, lang: Lang) => unknown;
   /// Where the station is in still.fail cloud, when it is in a workspace (its home workspace's connects say none).
@@ -121,12 +121,12 @@ export function connectEdits(deps: ConnectEditDeps) {
   /// `was0` is the runtime it is taken to have run on): a runtime, model, effort or profile(s) not given kept as they were
   /// (but what went with a runtime left), each checked against the station's profiles. Never a `cwd`: none is taken over
   /// the pages.
-  const bindOf = (raw: Json, lang: Lang, bind: unknown, oldBind: Json, was0: RuntimeKind | null, tier = false, seed: Json = null): Made => {
+  const bindOf = (raw: Json, lang: Lang, bind: unknown, oldBind: Json, was0: RuntimeKind | null, tier = false, seed: Json = null, ws: string | null = null): Made => {
     const named = get(bind, "runtime");
     const was = oldBind === null ? was0 : (runtimeKind(oldBind.runtime) ?? "claude");
     const givenAuto = tier ? undefined : get(bind, "auto");
     if (givenAuto !== undefined && givenAuto !== null) {
-      const auto = autoOf(raw, lang, givenAuto, isObject(oldBind?.auto) ? oldBind.auto : null, oldBind ?? seed);
+      const auto = autoOf(raw, lang, givenAuto, isObject(oldBind?.auto) ? oldBind.auto : null, oldBind ?? seed, ws);
       const medium = auto.made.medium;
       const oldProfiles = listed(oldBind?.profiles) ?? (typeof oldBind?.profile === "string" && oldBind.profile !== "" ? [oldBind.profile] : null);
       return { ...medium, moved: was !== null && medium.runtime !== was, bind: { ...medium.bind, auto: auto.auto }, oldProfiles, oldBind };
@@ -205,16 +205,25 @@ export function connectEdits(deps: ConnectEditDeps) {
   /// A bind's automatic run as given (`{decisionModel, tiers: {low, medium, high}}`): its decision model one the station
   /// has verified now (accounts' `decisionModels`), each tier a whole bind checked as `bind` is, from what it was.
   /// Tiers not given are kept as they were, else each the run it had (`seed`: what the bind ran on, its own or, for
-  /// Workers with none, the connect's), so a page turns it on by naming its decision model alone.
-  const autoOf = (raw: Json, lang: Lang, given: unknown, old: Json, seed: Json): { auto: Json; made: Record<"low" | "medium" | "high", Made> } => {
-    if (isObject(given) && given.tiers === undefined) {
+  /// Workers with none, the connect's), so a page turns it on by naming its decision model alone and changes one tier
+  /// by naming it alone: two pages changing two tiers at once both stand, each put on the config as it is then.
+  const autoOf = (raw: Json, lang: Lang, given: unknown, old: Json, seed: Json, ws: string | null): { auto: Json; made: Record<"low" | "medium" | "high", Made> } => {
+    if (isObject(given) && (given.tiers === undefined || isObject(given.tiers))) {
       const was: Json = isObject(seed) ? { ...seed } : { runtime: "claude" };
       delete was.auto;
-      given = { ...given, tiers: isObject(old?.tiers) ? old.tiers : { low: was, medium: was, high: was } };
+      const tiers: Json = {};
+      for (const tier of ["low", "medium", "high"] as const) {
+        tiers[tier] = given.tiers?.[tier] ?? (isObject(old?.tiers?.[tier]) ? old.tiers[tier] : was);
+      }
+      given = { ...given, tiers };
     }
     if (!isObject(given) || !isObject(given.tiers)) throw new Refused(400, "auto must be {decisionModel, tiers: {low, medium, high}} or null");
-    const decisionModel = typeof given.decisionModel === "string" ? given.decisionModel.trim() : "";
-    const models = deps.decisionModels?.() ?? [];
+    // (none named: the one it has)
+    const named = given.decisionModel === undefined ? old?.decisionModel : given.decisionModel;
+    const decisionModel = typeof named === "string" ? named.trim() : "";
+    // (one it ran on already stands, whatever is verified now: a tier's edit never fails for it; another must be one the
+    // station verified now on a profile the connect's workspace may use)
+    const models = old?.decisionModel === decisionModel ? [{ id: decisionModel }] : (deps.decisionModels?.(ws) ?? []);
     if (decisionModel === "" || !models.some((m) => m.id === decisionModel)) throw new Refused(400, tr(lang, "station.decisions.pickVerified"));
     const made = {} as Record<"low" | "medium" | "high", Made>;
     const tiers: Json = {};
@@ -256,7 +265,9 @@ export function connectEdits(deps: ConnectEditDeps) {
       const existing = connects.find((c) => c?.id === id);
       if (existing !== undefined && !ofViewer(r, existing)) throw new Refused(404, `unknown connect ${id}`);
       if (existing?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
-      const made = bindOf(raw, lang, i.bind, existing && isObject(existing.bind) ? existing.bind : null, null);
+      // (the workspace whose profiles its automatic run may ask: its own, else the one it is added in)
+      const autoWs: string | null = typeof existing?.workspace === "string" && existing.workspace !== "" ? existing.workspace : existing === undefined && home() !== null && r.viewer.workspace !== home() ? r.viewer.workspace : null;
+      const made = bindOf(raw, lang, i.bind, existing && isObject(existing.bind) ? existing.bind : null, null, false, null, autoWs);
       const { runtime, moved, model, effort, profiles, oldProfiles, oldBind } = made;
       const next: Json = { id };
       const owner = ownerOf(existing?.createdBy ?? null, i.owner, r.viewer, lang);
@@ -349,7 +360,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       } else if (i.workerBind !== undefined) {
         if (!isObject(i.workerBind)) throw new Refused(400, "workerBind must be an object or null");
         if (next.kind !== "comma") throw new Refused(400, "workerBind is for a Comma connect");
-        next.workerBind = bindOf(raw, lang, i.workerBind, oldWorker, oldWorker === null ? runtime : null, false, b).bind;
+        next.workerBind = bindOf(raw, lang, i.workerBind, oldWorker, oldWorker === null ? runtime : null, false, b, autoWs).bind;
       } else if (oldWorker !== null && next.kind === "comma") next.workerBind = oldWorker;
       // (checked before it is saved: a model its session cannot run is refused for both)
       const bound = hub !== undefined && oldBind !== null && next.mode === "single-session" ? hub.store.binding(id) : null;

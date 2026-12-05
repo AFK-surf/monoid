@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { decideMany, type DecisionConfig } from "../src/sessions/decision.ts";
+import { decideMany, type DecisionConfig, fingerprint, profileFilesRead } from "../src/sessions/decision.ts";
 import { chooseTier, TIER_DECISION_MS, TIER_EVIDENCE_UNITS, TIER_QUESTION, tierEvidence, tierQuestion } from "../src/sessions/model-tiers.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -252,7 +252,6 @@ test("PUT /connects/:id takes an automatic run of a verified decision model, its
   const saved = () => rig.raw.connects.find((c: any) => c.id === "cl");
   await assert.rejects(() => e.putConnect(req, "cl", { bind: { auto: { decisionModel: "other", tiers } } }), (x: any) => x?.status === 400, "a decision model the station has not verified");
   await assert.rejects(() => edits(rig, []).putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers } } }), (x: any) => x?.status === 400, "none verified now");
-  await assert.rejects(() => e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers: { low: tiers.low, medium: tiers.medium } } } }), (x: any) => x?.status === 400, "every tier");
   await assert.rejects(() => e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, low: { model: "x" } } } } }), "a tier names its runtime");
   await assert.rejects(() => e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, high: { runtime: "nope" } } } } }));
   await assert.rejects(() => e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, high: { runtime: "claude", profile: "cx" } } } } }), "each tier checked as a bind is");
@@ -260,7 +259,7 @@ test("PUT /connects/:id takes an automatic run of a verified decision model, its
 
   const ov: any = await e.putConnect(req, "cl", { bind: { runtime: "codex", model: "ignored", auto: { decisionModel: "jev-latest", tiers } } });
   assert.deepEqual(saved().bind, { runtime: "claude", model: "sonnet", auto: { decisionModel: "jev-latest", tiers } });
-  assert.equal(ov.connectAutoTiers, true);
+  assert.equal(ov.connectAutoTiers, undefined, "no flag: each connect says its autoModels");
   const shown = ov.connects.find((c: any) => c.id === "cl").bind;
   assert.equal(shown.model, "sonnet");
   assert.equal(shown.auto.decisionModel, "jev-latest");
@@ -289,6 +288,27 @@ test("PUT /connects/:id takes an automatic run of a verified decision model, its
   await e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest" } } });
   const was = { runtime: "claude", model: "haiku" };
   assert.deepEqual(saved().bind, { ...was, auto: { decisionModel: "jev-latest", tiers: { low: was, medium: was, high: was } } });
+});
+
+test("a tier changed alone is put on the run as it is then: two pages changing two tiers at once both stand", async () => {
+  const rig = new Rig();
+  const e = edits(rig, ["jev-latest"]);
+  const saved = () => rig.raw.connects.find((c: any) => c.id === "cl");
+  await e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers } } });
+  const high = { runtime: "claude", model: "opus", effort: "medium" };
+  const low = { runtime: "codex", model: "gpt-mini", effort: "low" };
+  await Promise.all([
+    e.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers: { high } } } }),
+    e.putConnect(req, "cl", { bind: { auto: { tiers: { low } } } }),
+  ]);
+  assert.deepEqual(saved().bind, { ...tiers.medium, auto: { decisionModel: "jev-latest", tiers: { low, medium: tiers.medium, high } } });
+
+  // The decision model it runs on stands whatever is verified now: a tier's edit never fails for it; another must be verified.
+  const none = edits(rig, []);
+  await none.putConnect(req, "cl", { bind: { auto: { decisionModel: "jev-latest", tiers: { low: { runtime: "codex", model: "gpt-max" } } } } });
+  assert.equal(saved().bind.auto.tiers.low.model, "gpt-max");
+  await assert.rejects(() => none.putConnect(req, "cl", { bind: { auto: { decisionModel: "other", tiers: { low } } } }), (x: any) => x?.status === 400);
+  assert.equal(saved().bind.auto.decisionModel, "jev-latest");
 });
 
 test("a Comma connect's Workers take an automatic run of their own; another kind takes no workerBind", async () => {
@@ -368,6 +388,7 @@ test("a CMFT session's tier is asked once of its first message, kept after, a Cu
   try {
     const hard = cmftConnectSessionKey("comma-t", "t-hard");
     await cmft.dispatch("comma-t", server, "ws-1", { id: "m1", thread_key: "t-hard", text: "design the billing system" });
+    await cmft.tiersSettled();
     assert.deepEqual(run(hard), ["claude", "claude-opus-5-5", "high"]);
     assert.equal(p.asked.length, 1);
     await cmft.dispatch("comma-t", server, "ws-1", { id: "m2", thread_key: "t-hard", text: "hi again" });
@@ -376,6 +397,7 @@ test("a CMFT session's tier is asked once of its first message, kept after, a Cu
 
     const easy = cmftConnectSessionKey("comma-t", "t-easy");
     await cmft.dispatch("comma-t", server, "ws-1", { id: "m3", thread_key: "t-easy", text: "hi" });
+    await cmft.tiersSettled();
     assert.deepEqual(run(easy), ["codex", "gpt-6.2-sol", null]);
 
     // A model Cue names wins, the decision not asked.
@@ -388,6 +410,7 @@ test("a CMFT session's tier is asked once of its first message, kept after, a Cu
     failing = true;
     const failed = cmftConnectSessionKey("comma-t", "t-failed");
     await cmft.dispatch("comma-t", server, "ws-1", { id: "m5", thread_key: "t-failed", text: "design it" });
+    await cmft.tiersSettled();
     assert.deepEqual(run(failed), ["claude", "claude-sonnet-5-5", null]);
 
     // The run of the tier a session took changed: it goes there on its next dispatch, nothing asked again.
@@ -403,5 +426,143 @@ test("a CMFT session's tier is asked once of its first message, kept after, a Cu
     store.close();
     await p.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── R2: CMFT answered at once, its session held for its tier; frames of one chat in order ──
+
+function cmftRig(p: { jev: () => DecisionConfig }) {
+  const dir = mkdtempSync(join(tmpdir(), "sf-cmft-held-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const delivered: string[] = [];
+  const tiers = {
+    low: { runtime: "codex", model: "gpt-6.2-sol", profiles: ["prof-codex"] },
+    medium: { runtime: "claude", model: "claude-sonnet-5-5", profiles: ["prof-claude"] },
+    high: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profiles: ["prof-claude"] },
+  };
+  const auto = { decisionModel: "jev-latest", tiers };
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      connects: [{ id: "comma-h", kind: "comma", enabled: true, bind: { ...tiers.medium, auto } }],
+      profiles: [
+        { id: "prof-claude", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"], named: [] },
+        { id: "prof-codex", enabled: true, runtimes: ["codex"], models: ["gpt-6.2-sol"], named: [] },
+      ],
+    }),
+    clock: liveClock,
+    decisionTransport: () => p.jev(),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (_thread: number, _n: number, keys: string[]) => delivered.push(...keys),
+    notifySessionChanged: async () => {},
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const server = "https://salix-staging.comma.surf";
+  const cmft = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => server });
+  cmft.start();
+  const run = (key: string) => {
+    const s = store.getSession(key)!;
+    return [s.runtime, s.model];
+  };
+  const inbound = (key: string) => (store.db.prepare("SELECT COUNT(*) AS n FROM cloud_channel_inbound WHERE chat_key = ?1").get(key) as { n: number }).n;
+  const close = async () => {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { cmft, server, run, delivered, inbound, close };
+}
+
+test("a CMFT dispatch of a new automatic session is answered at once on medium, its turn held until its tier is put", async () => {
+  let answer = false;
+  const p = await provider(() => (answer ? { status: 200, body: jevAnswer("high") } : null));
+  const r = cmftRig(p);
+  try {
+    const key = cmftConnectSessionKey("comma-h", "t-1");
+    // answered while the decision model has not answered: on medium, nothing delivered yet
+    const ack = await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "h1", thread_key: "t-1", text: "design it" });
+    assert.deepEqual(ack, { ok: true, chat_key: key });
+    assert.deepEqual(r.run(key), ["claude", "claude-sonnet-5-5"]);
+    assert.deepEqual(r.delivered, []);
+    // a second frame of the same chat meanwhile: taken in, its turn held too
+    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "h2", thread_key: "t-1", text: "and more" });
+    assert.equal(r.inbound(key), 2);
+    assert.deepEqual(r.delivered, []);
+    // another chat named its model: not held by this one's
+    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "o1", thread_key: "t-other", text: "x", runtime: "claude", model: "claude-fable-5-2" });
+    assert.deepEqual(r.delivered, [cmftConnectSessionKey("comma-h", "t-other")]);
+    // the decision model gone without an answer: let go on medium, delivered once
+    await p.close();
+    await r.cmft.tiersSettled();
+    assert.deepEqual(r.run(key), ["claude", "claude-sonnet-5-5"]);
+    assert.deepEqual(r.delivered.filter((k) => k === key), [key]);
+  } finally {
+    answer = true;
+    await r.close();
+  }
+});
+
+test("frames of one CMFT chat sent together are taken in their order, each once, its tier asked once", async () => {
+  const p = await provider(() => ({ status: 200, body: jevAnswer("low") }));
+  const r = cmftRig(p);
+  try {
+    const key = cmftConnectSessionKey("comma-h", "t-2");
+    const [a, b, c] = await Promise.all([
+      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c1", thread_key: "t-2", text: "hi" }),
+      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c2", thread_key: "t-2", text: "again" }),
+      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c3", thread_key: "t-2", text: "and again" }),
+    ]);
+    assert.deepEqual([a.chat_key, b.chat_key, c.chat_key], [key, key, key]);
+    await r.cmft.tiersSettled();
+    assert.equal(r.inbound(key), 3);
+    assert.equal(p.asked.length, 1, "its tier asked once");
+    assert.deepEqual(r.run(key), ["codex", "gpt-6.2-sol"]);
+    assert.deepEqual(r.delivered, [key]);
+  } finally {
+    await p.close();
+    await r.close();
+  }
+});
+
+// ── R2: a decision model only of the profiles the connect's workspace may use, usable now ──
+
+test("a connect's tier is asked only of a decision model its workspace may use; none such starts it on medium", async () => {
+  const a = await provider(() => ({ status: 200, body: logprobsAnswer("high") }));
+  const b = await provider(() => ({ status: 200, body: logprobsAnswer("high") }));
+  const rig = new Rig({ workspaces: ["ws-a", "ws-b"] });
+  try {
+    const base = (p: { chat: () => DecisionConfig }) => p.chat().endpoint.replace(/\/chat\/completions$/, "");
+    rig.edit((raw) => {
+      raw.profiles.push(
+        { id: "dec-a", runtime: "codex", home: "homes/dec-a", access: { kind: "env" }, env: { OPENAI_API_KEY: "ka", OPENAI_BASE_URL: base(a) }, models: ["qwen-flash"], withheld: ["ws-b"] },
+        { id: "dec-b", runtime: "codex", home: "homes/dec-b", access: { kind: "env" }, env: { OPENAI_API_KEY: "kb", OPENAI_BASE_URL: base(b) }, models: ["qwen-flash"], withheld: ["ws-a"] },
+      );
+      raw.connects[0].workspace = "ws-b";
+      raw.connects[0].bind = { runtime: "claude", model: "sonnet", auto: { decisionModel: "qwen-flash", tiers } };
+    });
+    const profiles = rig.config.profiles;
+    rig.hub.accounts.setHealth((id: string) => {
+      const p = profiles.find((x) => x.id === id);
+      const decision = p && id.startsWith("dec-") ? { state: "ready", provider: "chat_logprobs", model: "qwen-flash", models: ["qwen-flash"], fingerprint: fingerprint(p) } : undefined;
+      return { check: { state: "ok", ...(decision ? { decision } : {}) }, quota: { state: "unsupported", windows: [], checkedAt: 0 } } as any;
+    });
+    for (const p of profiles) await profileFilesRead(p);
+    await rig.accept(say("<@UBOT> design it"));
+    await settle();
+    assert.equal(a.asked.length, 0, "never the decision model of another workspace's profile");
+    assert.equal(b.asked.length, 1);
+    assert.equal(rig.session(rig.claude.last().options.route).model, "opus");
+    // the profile of its workspace not usable now: nothing asked, medium
+    rig.hub.accounts.setHealth((id: string) => ({ check: { state: id === "dec-b" ? "failed" : "ok" }, quota: { state: "unsupported", windows: [], checkedAt: 0 } }) as any);
+    await rig.accept(say("<@UBOT> design it again"));
+    await settle();
+    assert.equal(b.asked.length, 1);
+    assert.equal(rig.session(rig.claude.last().options.route).model, "sonnet");
+  } finally {
+    await a.close();
+    await b.close();
   }
 });

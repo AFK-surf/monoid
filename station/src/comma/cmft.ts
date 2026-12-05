@@ -1616,7 +1616,69 @@ export class CmftConnectRuntime {
 
   /// Handles `cmft.dispatch` JSON-RPC requests arriving over a Comma `/v1/connect` socket.
   /// Never requires `STILLFAIL_MANAGED_PROFILES=1`; reuses the workspace's own accounts/models.
+  /// A session's dispatches one at a time, in the order Comma sent them (by chat key: another session's never waits);
+  /// one that failed lets the next go.
+  private readonly dispatching = new Map<string, Promise<void>>();
+  /// New sessions of an automatic run held, their turns waiting, while their tier is asked (model-tiers.ts).
+  private readonly tierHeld = new Map<string, Promise<void>>();
+
+  /// Once every tier asked now is put and its session let go (tests).
+  async tiersSettled(): Promise<void> {
+    await Promise.all([...this.tierHeld.values()]);
+  }
+
   async dispatch(
+    connectId: string,
+    serverUrl: string,
+    workspace: string | null,
+    params: unknown,
+  ): Promise<{ ok: true; chat_key: string }> {
+    let key = "";
+    try {
+      key = cmftConnectSessionKey(connectId.trim(), parseCmftInbound(params, "mcp_only").threadKey);
+    } catch {}
+    if (key === "") return this.dispatchNow(connectId, serverUrl, workspace, params);
+    const before = this.dispatching.get(key) ?? Promise.resolve();
+    const run = before.then(() => this.dispatchNow(connectId, serverUrl, workspace, params));
+    const settled = run.then(() => {}, () => {});
+    this.dispatching.set(key, settled);
+    void settled.then(() => {
+      if (this.dispatching.get(key) === settled) this.dispatching.delete(key);
+    });
+    return run;
+  }
+
+  /// A new session of an automatic run, made on `medium` and answered at once (Comma waits 3.5 s for the answer): its
+  /// tier asked of its first message, within TIER_DECISION_MS, its turns held meanwhile; it goes on that tier where it
+  /// is still as it was made (no turn, not changed by a person, not archived), then its pending input is delivered.
+  private async tierThenWake(chatKey: string, auto: AutoBind, targets: Record<Tier, CmftSessionTarget>, text: string, targetWs: string, made: SessionRow, wake: () => void): Promise<void> {
+    // (held before anything is awaited: a dispatch after it delivers nothing of its own until this lets it go)
+    this.tierHeld.set(chatKey, Promise.resolve());
+    try {
+      const choice = await chooseTier(text, askOf(this.deps.hub.decisionTransport(auto.decisionModel, targetWs || null)), this.deps.hub.clock);
+      log.info("cmft", "automatic run's tier chosen", { chat: chatKey, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
+      if (choice.tier !== "medium") this.putOnTier(chatKey, choice.tier, targets[choice.tier], targetWs, made);
+    } catch (error) {
+      log.warn("cmft", "automatic run's tier not put", { chat: chatKey, error: (error as Error).message });
+    } finally {
+      this.tierHeld.delete(chatKey);
+      wake();
+    }
+  }
+
+  private putOnTier(chatKey: string, tier: Tier, target: CmftSessionTarget, targetWs: string, made: SessionRow): void {
+    const now = this.deps.store.getSession(chatKey);
+    if (now === null || now.archivedAt !== null || now.runtime !== made.runtime || now.model !== made.model || now.effort !== made.effort || now.profile !== made.profile) return;
+    if (this.deps.store.db.prepare("SELECT 1 FROM turns WHERE session_key = ?1 LIMIT 1").get(chatKey) !== undefined) return;
+    const picked = this.pickRuntimeAndProfile(targetWs || null, target.runtime, target.model, target.profileIds);
+    const effort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort, picked.profileId);
+    this.deps.store.setSessionRuntime(chatKey, picked.runtime, picked.profileId, picked.profilePinned, picked.model, effort, now.fast, now.context, picked.profiles);
+    this.deps.store.db
+      .prepare("UPDATE cloud_channel_sessions SET meta_json = json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, '$._auto_tier', ?1) WHERE chat_key = ?2")
+      .run(tier, chatKey);
+  }
+
+  private async dispatchNow(
     connectId: string,
     serverUrl: string,
     workspace: string | null,
@@ -1675,15 +1737,14 @@ export class CmftConnectRuntime {
     // (model-tiers.ts, `medium` failing open), an existing one's the tier it started on (`medium` for one from before).
     const auto = msg.runtime.trim() === "" && msg.model.trim() === "" ? this.connectAutoFor(cid, worker) : undefined;
     let autoTier: Tier | undefined;
+    let tiering: { auto: AutoBind; targets: Record<Tier, CmftSessionTarget> } | null = null;
     let target: CmftSessionTarget;
     let nextTargetSig: string;
     if (auto !== undefined) {
-      if (existingSrow === null) {
-        const choice = await chooseTier(promptText, askOf(this.deps.hub.decisionTransport(auto.decisionModel)), this.deps.hub.clock);
-        log.info("cmft", "automatic run's tier chosen", { chat: chatKey, connect: cid, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
-        autoTier = choice.tier;
-      } else autoTier = readAutoTier(existingCcRow?.metaJson) ?? "medium";
+      // (a new one made on `medium` and held for its tier after the answer: tierThenWake)
+      autoTier = existingSrow === null ? "medium" : (readAutoTier(existingCcRow?.metaJson) ?? "medium");
       const targets = Object.fromEntries(TIERS.map((t) => [t, resolveCmftConnectTarget(msg, cmftBindOf(auto.tiers[t]), infer)])) as Record<Tier, CmftSessionTarget>;
+      if (existingSrow === null) tiering = { auto, targets };
       target = targets[autoTier];
       nextTargetSig = cmftAutoSignature(targets);
     } else {
@@ -2005,11 +2066,18 @@ export class CmftConnectRuntime {
       await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
     }
 
-    // Wake the actor for the atomically persisted pending delivery (`retryPending: true`).
-    this.deps.hub.deliver(threadId, entryN, [chatKey], displayText, {
-      retryPending: true,
-      workspace: targetWs || null,
-    });
+    // Wake the actor for the atomically persisted pending delivery (`retryPending: true`): a session held for its tier
+    // once its tier is put (its input meanwhile kept pending, delivered then).
+    const wake = () =>
+      this.deps.hub.deliver(threadId, entryN, [chatKey], displayText, {
+        retryPending: true,
+        workspace: targetWs || null,
+      });
+    const made = tiering !== null && !existedBefore ? this.deps.store.getSession(chatKey) : null;
+    if (tiering !== null && made !== null) {
+      const asked = this.tierThenWake(chatKey, tiering.auto, tiering.targets, promptText, targetWs, made, wake);
+      if (this.tierHeld.has(chatKey)) this.tierHeld.set(chatKey, asked);
+    } else if (!this.tierHeld.has(chatKey)) wake();
     return { ok: true, chat_key: chatKey };
   }
 

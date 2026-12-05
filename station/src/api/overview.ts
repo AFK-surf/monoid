@@ -157,7 +157,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     const states = [...d.hub.processes()].filter(([key]) => sees(viewer, d.store.sessionWs(key) ?? null)).map(([, state]) => state);
     // The decision models a connect's automatic run may ask (sessions/model-tiers.ts), said with each connect so a
     // connect's page has them beside it: none here, none offered.
-    const autoModels = (d.accounts?.decisionModels() ?? []).map((m) => ({ id: m.id, name: m.name }));
+    const autoModelsOf = (ws: string | null) => (d.accounts?.decisionModels(ws) ?? []).map((m) => ({ id: m.id, name: m.name }));
     const connects = visibleConnects.map((c: any) => {
       const mode = c.mode ?? "multi-session";
       const nonEmpty = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
@@ -200,7 +200,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
         mode,
         requireMention: mode === "multi-session" ? true : (c.requireMention ?? true),
         bind: shownBind(c.bind),
-        autoModels,
+        autoModels: autoModelsOf(typeof c.workspace === "string" && c.workspace !== "" ? c.workspace : null),
         // A Comma connect's Workers' own run, null while they run as `bind` says: said of every Comma connect, so a
         // station from before (none said) is told apart by the key alone.
         ...(kind === "comma" ? { workerBind: c.workerBind !== null && typeof c.workerBind === "object" ? shownBind(c.workerBind) : null } : {}),
@@ -263,7 +263,6 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     sessionRuntimeChange: true,
     connectRuntimeChange: true,
     // (a connect's run may be chosen by how demanding a new conversation is, `bind.auto`: sessions/model-tiers.ts)
-    connectAutoTiers: true,
     accountSubsets: true,
     modelSpeeds: true,
     claudeTui: true,

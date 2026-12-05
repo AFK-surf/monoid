@@ -194,14 +194,27 @@ fn dec_recommends(r : ChoiceResult, p : DecisionPolicy, threshold : Double) -> B
 
 // ---- Decision models aggregation & overview view ----
 
-fn dec_models_list(w : World, db : sql_db::Db, data : String) -> Array[base_codec::Json] {
+/// Whether profile `p` may decide for chats of workspace `ws` (`Some(None)`: the home one's): allowed there
+/// (config.ts `allowedIn`) and usable now (pool.ts `usable`: not asking for a sign-in, failed or over its allowance;
+/// an endpoint with no allowance told is usable). `None` asks for none of it (every profile, as before).
+fn dec_profile_usable(w : World, db : sql_db::Db, data : String, p : base_codec::Json, ws : Option[Option[String]]) -> Bool {
+  let at = match ws { Some(a) => a; None => return true }
+  let id = field(p, "id")
+  let prof = match profile_config(w, data, id, field(p, "runtime")) { Ok(x) => x; Err(_) => return false }
+  if !station_drivers::allowed_in(prof, at, home_workspace(w, data)) { return false }
+  let health = candidate_health(db, id)
+  match health.check { Some(c) if c.state == "login" || c.state == "failed" => return false; _ => () }
+  !station_drivers::quota_unavailable(health) && station_drivers::quota_used_max(health.quota, clock_now_ms(w)) < 100
+}
+
+fn dec_models_list(w : World, db : sql_db::Db, data : String, ws : Option[Option[String]] = None) -> Array[base_codec::Json] {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let profiles = match prop(cfg, "profiles") { Arr(xs) => xs; _ => return [] }
   let statuses = statuses_kept(db)
   let by_model : Map[String, Array[String]] = Map::new()
   for p in profiles {
     let id = field(p, "id")
-    if id == "" || prop(p, "enabled") is Bool(false) { continue }
+    if id == "" || prop(p, "enabled") is Bool(false) || !dec_profile_usable(w, db, data, p, ws) { continue }
     let (check, _) = statuses.get(id).unwrap_or((base_codec::json_null(), base_codec::json_null()))
     let cap = prop(check, "decision")
     if field(cap, "state") != "ready" { continue }
@@ -230,14 +243,14 @@ fn dec_models_list(w : World, db : sql_db::Db, data : String) -> Array[base_code
   out
 }
 
-fn dec_candidates(w : World, db : sql_db::Db, data : String, chosen_model : String) -> Array[(String, DecisionConfig)] {
+fn dec_candidates(w : World, db : sql_db::Db, data : String, chosen_model : String, ws : Option[Option[String]] = None) -> Array[(String, DecisionConfig)] {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let profiles = match prop(cfg, "profiles") { Arr(xs) => xs; _ => return [] }
   let statuses = statuses_kept(db)
   let out : Array[(String, DecisionConfig)] = []
   for p in profiles {
     let id = field(p, "id")
-    if id == "" || prop(p, "enabled") is Bool(false) { continue }
+    if id == "" || prop(p, "enabled") is Bool(false) || !dec_profile_usable(w, db, data, p, ws) { continue }
     let (check, _) = statuses.get(id).unwrap_or((base_codec::json_null(), base_codec::json_null()))
     match resolved_decision_model(w, data, p, check, chosen_model) {
       Some(dc) => out.push((id, dc))

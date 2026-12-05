@@ -394,6 +394,9 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           model_triple_node(e, src, station, "connect-worker:" + id, saved=sf::t("web-pages.connect.workerBindSaved"), instead=fn() {
             if own() {
               ""
+            } else if auto_on(false) {
+              // (the Router's automatic run with none of their own: each Worker's own first message decides its tier)
+              sf::t("web-pages.connect.workerBindRouterAuto")
             } else {
               sf::t("web-pages.connect.workerBindRouter")
             }
@@ -458,6 +461,13 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
     sf::page_note_node(sec, fn() {
       // (what a change does to a single session's current one only where it runs one: a multi-session connect's, a
       // Comma one's among them, say none of it)
+      // (chosen by complexity: each new one's runtime and model its tier's, a single session's current one kept)
+      if settings::field(settings::field(item(), "auto"), "run") is Some(mbt_compat::MbtJson::Object(_)) {
+        let said = sf::t(if settings::text(cv(), "mode") == "single-session" && settings::field(item(), "bound") is Some(mbt_compat::MbtJson::Object(_)) { "web-pages.connect.autoRunNote" } else { "web-pages.connect.autoRunNote.multi" })
+        // (a Comma connect's Workers with no run of their own follow it, each by its own first message)
+        let follow = settings::text(cv(), "kind") == "comma" && settings::field(cv(), "workerBindOn") is Some(mbt_compat::MbtJson::False)
+        return if follow { said + (if said.ends_with("。") { "" } else { " " }) + sf::t("web-pages.connect.autoRunNote.workers") } else { said }
+      }
       let key = if changes() { "web-pages.connect.runtimeChanges" } else { "web-pages.connect.runtimeNote" }
       sf::t(if settings::text(cv(), "mode") == "single-session" { key } else { key + ".multi" }, args=[("runtime", settings::text(cv(), "runtimeText"))])
     }, loc="src/sfpages/connect.mbt:551:5-556:7@stillfail")
@@ -481,7 +491,7 @@ fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, 
       (false, _) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", mbt_compat::MbtJson::Null)]))]), done=sf::t("web-pages.connect.autoOff"))
       _ => ()
     }
-  }, note=fn() { sf::t("web-pages.connect.autoNote") }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion:cd_auto_switch_node")
+  }, note=fn() { if worker { "" } else { sf::t("web-pages.connect.autoNote") } }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion:cd_auto_switch_node")
 }
 
 ///|
@@ -491,7 +501,12 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
   let auto = fn() { settings::field(item(), "auto") }
   let run = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) }
   let key = if worker { "workerBind" } else { "bind" }
-  sf::link_row_opens_node(b, fn() { sf::t("web-pages.connect.autoDecision") }, fn(k) {
+  // (none verified now: the one it runs on said, nothing to open)
+  let none = fn() { settings::items(auto(), "models").length() == 0 }
+  b.show(none, fn(n) {
+    sf::link_row_node(n, fn() { sf::t("web-pages.connect.autoDecision") }, fn() { }, value=fn() { settings::text(run(), "decisionName") }, goes=false, chevron=false, loc="src/sfpages/connect.pion:cd_auto_tiers_node:decisionNone")
+  }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:none")
+  b.show(fn() { !none() }, fn(b) { sf::link_row_opens_node(b, fn() { sf::t("web-pages.connect.autoDecision") }, fn(k) {
     let now = settings::text(signals::untracked(run), "decisionModel")
     let items : Array[Option[sf::MenuItem]] = []
     for m in settings::items(signals::untracked(auto), "models") {
@@ -501,7 +516,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
       })))
     }
     sf::menu(items, from=.Node(k), along=.End)
-  }, value=fn() { settings::text(run(), "decisionName") }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:decision")
+  }, value=fn() { settings::text(run(), "decisionName") }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:decision") }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:some")
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {

@@ -91,7 +91,7 @@ import { BoardDrafts } from "./board-drafts.ts";
 import { Clones } from "./clones.ts";
 import { type Roots, roots as machineRoots } from "../read/machine.ts";
 import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, toldResumeLost } from "./afresh.ts";
-import { serves } from "./pool.ts";
+import { serves, usable } from "./pool.ts";
 import { archive, archiveBy } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
 import { type PeerDeliveryRequest, type PeerSender, sendDelivery } from "./others.ts";
@@ -3061,16 +3061,18 @@ export class Hub {
     }
   }
 
-  /// How to ask decision model `model` now: on the first profile that has it verified (none: no profile has).
-  decisionTransport(model: string) {
-    return decisionTransport(this.config().profiles, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
+  /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
+  /// usable now and with that model verified (none: no such profile).
+  decisionTransport(model: string, ws: string | null) {
+    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
+    return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
   }
 
   /// The connect as a new session of it runs: its automatic run's tier for the first message `text` (model-tiers.ts),
   /// `medium` where no decision model answers in time.
   async tiered(key: string, connect: Connect, text: string): Promise<Connect> {
     const auto = connect.bind.auto!;
-    const choice = await chooseTier(text, askOf(this.decisionTransport(auto.decisionModel)), this.clock);
+    const choice = await chooseTier(text, askOf(this.decisionTransport(auto.decisionModel, connect.workspace ?? null)), this.clock);
     log.info("hub", "automatic run's tier chosen", { session: key, connect: connect.id, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
     return { ...connect, bind: auto.tiers[choice.tier] };
   }

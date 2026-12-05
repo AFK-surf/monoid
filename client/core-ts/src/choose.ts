@@ -2539,13 +2539,14 @@ export class Choose implements Owner {
         // follow it again)
         if (o.worker || next.runtime !== v.value.runtime) bind.runtime = next.runtime;
         if (o.tier !== undefined) {
-          // (a tier of its automatic run: every tier as it is, this one as picked; the station puts `medium`'s above)
+          // (a tier of its automatic run: this one alone, the station putting it on the run as it is then, so two pages
+          // changing two tiers both stand; `medium`'s put above by the station)
           bind.runtime = next.runtime;
           const connect = arr(get(overview, "connects")).find((c) => get(c, "id") === o.id);
           const own = (o.worker ? get(connect, "workerBind") : null) ?? get(connect, "bind");
           const auto = get(own, "auto");
           if (!isObject(auto)) throw CoreError.invalid("connect.put");
-          const run = { decisionModel: get(auto, "decisionModel"), tiers: { ...(get(auto, "tiers") as J), [o.tier]: bind } };
+          const run = { decisionModel: get(auto, "decisionModel"), tiers: { [o.tier]: bind } };
           const op = ops.request("connect.put", { station, id: o.id, input: o.worker ? { workerBind: { auto: run } } : { bind: { auto: run } } });
           if (op === null) throw CoreError.invalid("connect.put");
           saved = { op };
