@@ -23,6 +23,7 @@ let CHAT_TS_LOOK : Int = 500
 struct ChatPage {
   mut first : Option[Int]
   mut last : Option[Int]
+  mut has_gap : Bool
   mut at : Option[Int]
   mut at_offset : Option[Double]
   weighted : Bool
@@ -32,7 +33,7 @@ struct ChatPage {
 fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, at: None, at_offset: None, weighted, entries: None }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, entries: None }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool) -> ChatPage {
@@ -58,7 +59,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.md_store_for(station).note_opened("entry", thread.to_string(), self.rt.now())
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, at, at_offset, weighted, entries: None }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, entries: None }
         }
       }
     }
@@ -76,7 +77,8 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
         let shown_last = first - 1 + raw.length()
-        if gap || shown_last < p.last.unwrap_or(shown_last) { p.last = Some(shown_last) }
+        p.has_gap = gap
+        if shown_last < p.last.unwrap_or(shown_last) { p.last = Some(shown_last) }
         sql::SqlResult::Ok(raw)
       }
     }
@@ -330,10 +332,9 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   let _ = self.page_entries(p, st, th, size, self.rt.now())
   let latest = self.chat_latest(st, th)
   let after = p.shown_last()
-  if p.last.is_none() {
-    if after >= latest { return Some(page_more(id, false)) }
-    p.last = Some(after)
-  }
+  let first = p.first
+  let last = p.last
+  if last.is_none() && after >= latest { return Some(page_more(id, false)) }
   if after >= latest {
     p.last = None
     self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
@@ -341,19 +342,22 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   }
   let to = if latest - after > CHAT_PAGE { after + CHAT_PAGE } else { latest }
   let finish = fn() -> protocol::CoreEvent {
-    if p.last != Some(after) { return page_more(id, p.last.is_some()) }
+    if p.first != first || p.last != last { return page_more(id, p.last.is_some() || p.has_gap) }
     match (self.page_entries(p, st, th, size, self.rt.now()), store::chat_entry_range(self.md_store_for(st), th, after + 1, to)) {
       (sql::SqlResult::Ok(current), sql::SqlResult::Ok((next, _))) if next.length() > 0 => {
-        let joined = current.copy()
+        // Filling the gap can grow a following window before this call resumes.
+        let joined : Array[(Int, base_codec::Json)] = []
+        for row in current { if row.0 > after { break }; joined.push(row) }
         for row in next { joined.push(row) }
         let end = next[next.length() - 1].0
         p.last = if end < self.chat_latest(st, th) { Some(end) } else { None }
+        p.has_gap = false
         cap_chat_window(p, joined, false)
         self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
         page_more(id, p.last.is_some())
       }
       (sql::SqlResult::Err(e), _) | (_, sql::SqlResult::Err(e)) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-      _ => page_more(id, p.last.is_some())
+      _ => page_more(id, p.last.is_some() || p.has_gap)
     }
   }
   if self.entry_window_numbers(st, th, after + 1, to, to >= latest).length() >= to - after { return Some(finish()) }
@@ -380,6 +384,10 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
   let from = if latest - CHAT_PAGE + 1 < 1 { 1 } else { latest - CHAT_PAGE + 1 }
+  if self.entry_window_numbers(st, th, from, latest, true).length() >= latest - from + 1 {
+    self.chat_page_moved(st, th, from, None)
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+  }
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=" + from.to_string() + "&to=" + latest.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))

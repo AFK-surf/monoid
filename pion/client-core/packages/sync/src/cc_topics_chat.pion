@@ -262,7 +262,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     host.now_ms,
     rows=window.rows,
     page_entries=entries,
-    newer=page.last.is_some(),
+    newer=page.last.is_some() || page.has_gap,
     at=page.at,
     at_offset=page.at_offset,
     utc_offset_min=host.utc_offset_min,

@@ -1120,3 +1120,37 @@ test("a native wake flushes Markdown before older grows from the shown boundary 
     drive.close();
   }
 });
+
+function sequences(first, last) {
+  return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+}
+
+function assertChatWindow(value, first, last, newer) {
+  assert.deepEqual(value.messages.map(m => m.seq), sequences(first, last));
+  assert.equal(value.newer, newer);
+}
+
+test("an offline native chat jumps to its locally complete latest page", async () => {
+  const target = { station, thread: 483 };
+  const drive = nodeSql(path.join(dir, "offline-latest-drive.sqlite"));
+  try {
+    await rpc("budget.open", { workspace, station, email, sub: "s1" });
+    const ns = [...sequences(260, 319), ...sequences(351, 400)];
+    const entries = ns.map(n => ({ ...target, n, kind: "message", text: "Line " + n }));
+    assert.equal(await rpc("budget.entries", { ...target, last: 400, entries }), ns.length);
+    const sub = id => ({ id, subscribe: { topic: "chat", ...target } });
+    const files = new Map([["drive-kept", drive], ["account-s1", db]]);
+    const { frames } = await coldRuntime(dir, windowAccounts(), files, [
+      { id: 1, call: "chat.place", params: { ...target, seq: 310, offset: 2 } }, sub(2),
+      { id: 3, call: "chat.latest", params: target }, sub(4),
+    ], undefined, fs.mkdtempSync(path.join(dir, "offline-latest-")));
+    const opening = frames.find(f => f.id === 2 && f.value).value;
+    assert.equal(opening.at, 310);
+    assertChatWindow(opening, 260, 319, true);
+    const reply = frames.find(f => f.id === 3);
+    assert.equal(reply?.ok, null, JSON.stringify(reply));
+    assertChatWindow(frames.find(f => f.id === 4 && f.value).value, 351, 400, false);
+  } finally {
+    drive.close();
+  }
+});

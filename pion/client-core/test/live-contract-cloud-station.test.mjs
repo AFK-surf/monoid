@@ -22,6 +22,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -621,6 +622,9 @@ class Loopback {
       }
     }
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
+    if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
+      return this.#json(res, 200, this.threadPage, headers);
+    }
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -1476,3 +1480,41 @@ test("confirmed 401 eviction deletes the former credentials in the running proce
 });
 
 formerAccountCases(Core, Loopback, signedIn, untilFile, WS);
+
+test("live contract: a subscribed tail follows entries after a temporary gap closes", { timeout: 60_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-tail-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "connect" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(9, "client.device", { app: "desktop", build: BUILD });
+    assert.equal((await core.call(1, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+    await station.heard(e => e.path === "/events");
+    const seqs = last => Array.from({ length: last }, (_, i) => i + 1);
+    core.send({ id: 10, subscribe: { topic: "chat", station: STATION_ID, thread: 1 } });
+    const initial = await core.waitFor(m => m.id === 10 && m.value, "open chat");
+    let value = initial.value;
+    let cursor = core.messages.indexOf(initial) + 1;
+    for (const [ns, last, newer] of [[seqs(50), 50, false], [[52], 50, true], [[51, 53], 53, false]]) {
+      const newest = ns.at(-1);
+      state.step = "commit through " + newest;
+      station.threadPage = { last: newest, entries: ns.map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) };
+      station.pushSse("chat-changed", { thread: 1 }, "abc." + newest);
+      while (value.lastEntry !== last || value.newer !== newer) {
+        const frame = await core.waitFor(m => m.id === 10 && core.messages.indexOf(m) >= cursor, state.step);
+        cursor = core.messages.indexOf(frame) + 1;
+        value = frame.value ?? applyKeyed(value, frame.delta);
+      }
+      assert.deepEqual(value.messages.map(m => m.seq), seqs(last));
+    }
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
