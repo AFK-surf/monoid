@@ -33,6 +33,14 @@ fn comma_marker(acct : AccountInfo, db_deleted : Bool) -> base_codec::Json {
   ])
 }
 
+// The database and account have already been removed. A retained marker can be retried at the next load.
+fn comma_clear_completed_signout_k(sess : RuntimeSession, k : (Result[Unit, String]) -> Unit) -> Unit {
+  storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, None, fn(result : Result[Unit, String]) -> Unit {
+    comma_log(result)
+    k(Ok(()))
+  })
+}
+
 fn comma_drop_kept_k(sess : RuntimeSession, sub : String, sid : String, k : (Result[Unit, String]) -> Unit) -> Unit {
   if sess.stopped { return }
   comma_read_account_k(sess, fn(result : Result[Option[AccountInfo], String]) -> Unit {
@@ -48,12 +56,12 @@ fn comma_drop_kept_k(sess : RuntimeSession, sub : String, sid : String, k : (Res
             if sess.stopped { return }
             match cleared {
               Err(e) => k(Err(e))
-              Ok(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, None, k)
+              Ok(_) => comma_clear_completed_signout_k(sess, k)
             }
           })
         }
       })
-      Ok(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, None, k)
+      Ok(_) => comma_clear_completed_signout_k(sess, k)
     }
   })
 }
@@ -170,7 +178,10 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
         if sess.stopped { return }
         match mounted {
           Err(e) => comma_log(Err(e))
-          Ok(_) => comma_counted_account(sess, comma, me)
+          Ok(_) => {
+            comma_account_loaded(sess, comma)
+            comma_counted_account(sess, comma, me)
+          }
         }
         done()
       })
@@ -179,7 +190,8 @@ fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : A
 }
 
 fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudMe, done : () -> Unit) -> Unit {
-  match comma_account_now(sess) {
+  let mounted = comma_account_now(sess)
+  match mounted {
     Some(acct) if acct.sub == me.sub && acct.name == me.name && acct.email == me.email => {
       comma_counted_account(sess, comma, me)
       done()
@@ -199,7 +211,8 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
       _ => sync::generate_ulid(sess.sh.rt.now(), sess.sh.random(10))
     }
     let acct = AccountInfo::{ sub: me.sub, email: me.email, name: me.name, picture: "", session: sid, access: "", refresh: "", access_expires: 0L }
-    match before {
+    let former = if before.is_some() { before } else { mounted }
+    match former {
       Some(old) if old.sub != me.sub => comma_purge_k(sess, old, fn(purged : Result[Unit, String]) -> Unit {
         if sess.stopped { return }
         match purged {

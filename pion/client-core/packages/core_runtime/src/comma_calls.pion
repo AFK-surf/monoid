@@ -127,17 +127,30 @@ fn comma_credential_doc(device : String, session : String, c : sync::MemberCrede
   base_codec::json_obj(fields)
 }
 
+fn comma_finish_credential(comma : CommaProvider, flight : String, result : effect::Exit[sync::MemberCredential]) -> Unit {
+  match comma.credentials.get(flight) {
+    None => ()
+    Some(answer) => {
+      comma.credentials.remove(flight)
+      let _ = answer.succeed(result)
+    }
+  }
+}
+
 fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws : String, device : String, fresh : Bool, k : (effect::Exit[sync::MemberCredential]) -> Unit) -> Unit {
   let sub = sess.core.membership.effective_sub()
   let sid = session_now(sess, sub).unwrap_or("")
   let gen = comma.generation
   let epoch = sess.core.membership.cred_epoch_of(ws)
-  let now = sess.sh.rt.now() / 1000L
   let key = "credential/" + sub + "/" + ws
-  let still = fn() -> Bool { comma_workspace_stands(sess, comma, ws, gen, epoch) }
-  let fail = fn(e : String) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom(e))) }
+  let still = fn() -> Bool {
+    comma_workspace_stands(sess, comma, ws, gen, epoch) &&
+    sess.core.membership.effective_sub() == sub && session_now(sess, sub).unwrap_or("") == sid
+  }
+  let changed : effect::Exit[sync::MemberCredential] = effect::Exit::Failed(effect::EffectError::Custom("account_context_changed"))
   storage_get_json_k(sess.sh, key, fn(read : Result[Option[base_codec::Json], String]) -> Unit {
-    if !still() { fail("account_context_changed"); return }
+    if !still() { k(changed); return }
+    let now = sess.sh.rt.now() / 1000L
     let kept = match read {
       Ok(Some(doc)) if !fresh && !sess.core.queued_credential_keys().contains(key) => comma_kept_credential(doc, device, sid, now)
       _ => None
@@ -146,24 +159,53 @@ fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws :
       Some(c) if now - c.issued_at < sync::CREDENTIAL_FOR_S => { k(effect::Exit::Succeeded(c)); return }
       _ => ()
     }
-    let send = fn() -> Bool { still() && !comma.identifying }
-    let body = base_codec::json_obj([("device", base_codec::json_str(device))])
-    comma_fetch_k(sess, comma, "POST", comma_workspace_path(ws) + "/station-credential", Some(body), send, fn(result : Result[base_codec::Json, (Int, protocol::CoreError)]) -> Unit {
-      if !still() { fail("account_context_changed"); return }
-      let parsed = match result {
-        Ok(doc) => sync::comma_member_credential(doc)
-        Err((_, e)) => Err(e.code)
+    let flight = base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_str(sub), base_codec::json_str(sid), base_codec::json_str(ws), base_codec::json_str(device),
+      base_codec::json_int64(gen), base_codec::json_int64(epoch),
+    ]))
+    let pending = comma.credentials.get(flight)
+    let answer = match pending {
+      Some(shared) => shared
+      None => {
+        let shared : effect::Deferred[effect::Exit[sync::MemberCredential]] = effect::Deferred::new()
+        comma.credentials.set(flight, shared)
+        shared
       }
-      match parsed {
-        Err(e) => match kept {
-          Some(c) => k(effect::Exit::Succeeded(c))
-          None => fail(e)
+    }
+    if pending.is_none() {
+      comma_request_credential(sess, comma, ws, device, sid, key, flight, still)
+    }
+    match kept {
+      Some(c) => k(effect::Exit::Succeeded(c))
+      None => answer.wait_k(fn(ex : effect::Exit[effect::Exit[sync::MemberCredential]]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(reply) if still() => k(reply)
+          effect::Exit::Succeeded(_) => k(changed)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         }
-        Ok(c) if sess.core.queued_credential_keys().contains(key) => k(effect::Exit::Succeeded(c))
-        Ok(c) => storage_put_json_k(sess.sh, key, Some(comma_credential_doc(device, sid, c)), fn(_ : Result[Unit, String]) -> Unit {
-          if !still() { fail("account_context_changed") } else { k(effect::Exit::Succeeded(c)) }
-        })
-      }
-    })
+      })
+    }
+  })
+}
+
+fn comma_request_credential(sess : RuntimeSession, comma : CommaProvider, ws : String, device : String, sid : String, key : String, flight : String, still : () -> Bool) -> Unit {
+  let body = base_codec::json_obj([("device", base_codec::json_str(device))])
+  let send = fn() -> Bool { still() && !comma.identifying }
+  let changed : effect::Exit[sync::MemberCredential] = effect::Exit::Failed(effect::EffectError::Custom("account_context_changed"))
+  comma_fetch_k(sess, comma, "POST", comma_workspace_path(ws) + "/station-credential", Some(body), send, fn(result : Result[base_codec::Json, (Int, protocol::CoreError)]) -> Unit {
+    if !still() { comma_finish_credential(comma, flight, changed); return }
+    let parsed = match result {
+      Ok(doc) => sync::comma_member_credential(doc)
+      Err((_, e)) => Err(e.code)
+    }
+    match parsed {
+      Err(e) => comma_finish_credential(comma, flight, effect::Exit::Failed(effect::EffectError::Custom(e)))
+      Ok(c) if sess.core.queued_credential_keys().contains(key) => comma_finish_credential(comma, flight, effect::Exit::Succeeded(c))
+      Ok(c) => storage_put_json_k(sess.sh, key, Some(comma_credential_doc(device, sid, c)), fn(_ : Result[Unit, String]) -> Unit {
+        let reply = if still() { effect::Exit::Succeeded(c) } else { changed }
+        comma_finish_credential(comma, flight, reply)
+      })
+    }
   })
 }

@@ -41,14 +41,14 @@ pub fn comma_member_credential(answer : base_codec::Json) -> Result[MemberCreden
   }
 }
 
-pub fn comma_station_online(ws : String, raw : base_codec::Json, id : String, online : Bool) -> Option[CloudWorkspace] {
+pub fn comma_station_online(ws : String, raw : base_codec::Json, id : String, online : Bool, now_sec : Int64) -> Option[CloudWorkspace] {
   let stations = present::cj_arr(raw, "stations")
   let next : Array[base_codec::Json] = []
   let mut changed = false
   for s in stations {
     if j_str(s, "id") == id {
-      match base_codec::json_get(s, "online") { Some(base_codec::Json::Bool(before)) if before == online => return None; _ => () }
-      next.push(present::cj_with(s, "online", base_codec::json_bool(online)))
+      let updated = present::cj_with(s, "online", base_codec::json_bool(online))
+      next.push(present::cj_with(updated, "last_seen", base_codec::json_int64(now_sec)))
       changed = true
     } else {
       next.push(s)

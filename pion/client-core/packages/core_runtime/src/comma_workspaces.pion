@@ -85,7 +85,7 @@ fn comma_workspace_event(sess : RuntimeSession, comma : CommaProvider, ws : Stri
   }
   match store::get_workspace(sess.db, ws) {
     sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(doc) => match sync::comma_station_online(ws, doc, id, online) {
+      base_codec::JsonParseResult::Ok(doc) => match sync::comma_station_online(ws, doc, id, online, sess.sh.rt.now() / 1000L) {
         Some(view) => comma_workspace_commit(sess, view, 0L, 0L, false)
         None => ()
       }
@@ -98,8 +98,54 @@ fn comma_workspace_event(sess : RuntimeSession, comma : CommaProvider, ws : Stri
   }
 }
 
-fn comma_watch_next_k(sess : RuntimeSession, comma : CommaProvider, ws : String, gen : Int64, stream : CommaStream, parser : wire::Sse, done : (effect::Exit[Unit]) -> Unit) -> Unit {
-  (stream.next_k)(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+struct CommaWatchedStream {
+  stream : CommaStream
+  mut pull : Option[effect::Deferred[Option[Bytes]]]
+}
+
+fn CommaWatchedStream::close(self : CommaWatchedStream) -> Unit {
+  match self.pull {
+    Some(pull) => {
+      self.pull = None
+      let _ = pull.succeed(None)
+    }
+    None => ()
+  }
+  (self.stream.close)()
+}
+
+fn comma_stream_chunk_k(comma : CommaProvider, watch : CommaWatchedStream, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+  let pull : effect::Deferred[Option[Bytes]] = effect::Deferred::new()
+  watch.pull = Some(pull)
+  // The host's callback owns only this read's signal. A late answer cannot reach a replacement stream.
+  (watch.stream.next_k)(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(bytes) => { let _ = pull.succeed(bytes) }
+      effect::Exit::Failed(e) => { let _ = pull.fail(e) }
+      effect::Exit::Interrupted => { let _ = pull.succeed(None) }
+    }
+  })
+  match comma.options.session {
+    CommaSession::Transport(_) =>
+    // timer: close an idle host event stream after sixty seconds without a chunk.
+    effect::timeout_k(60000, fn(done : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+      pull.wait_k(done)
+    }, fn(ex : effect::Exit[Option[Option[Bytes]]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(Some(chunk)) => k(effect::Exit::Succeeded(chunk))
+        _ => {
+          let _ = pull.succeed(None)
+          k(effect::Exit::Succeeded(None))
+        }
+      }
+    })
+    CommaSession::Bearer(_) => pull.wait_k(k)
+  }
+}
+
+fn comma_watch_next_k(sess : RuntimeSession, comma : CommaProvider, ws : String, gen : Int64, watch : CommaWatchedStream, parser : wire::Sse, done : (effect::Exit[Unit]) -> Unit) -> Unit {
+  comma_stream_chunk_k(comma, watch, fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+    watch.pull = None
     if sess.stopped || comma.generation != gen || !comma.streams.contains(ws) {
       done(effect::Exit::Succeeded(()))
       return
@@ -112,7 +158,7 @@ fn comma_watch_next_k(sess : RuntimeSession, comma : CommaProvider, ws : String,
           // Each pull runs in a fresh task turn, including an embedding host that replies immediately.
           let _ = sess.sh.rt.fork_quiet_named("comma:events:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
             if sess.stopped || comma.generation != gen || !comma.streams.contains(ws) { fk(effect::Exit::Succeeded(())) } else {
-              comma_watch_next_k(sess, comma, ws, gen, stream, parser, fk)
+              comma_watch_next_k(sess, comma, ws, gen, watch, parser, fk)
             }
           })
           done(effect::Exit::Succeeded(()))
@@ -123,7 +169,7 @@ fn comma_watch_next_k(sess : RuntimeSession, comma : CommaProvider, ws : String,
       _ => ()
     }
     comma.streams.remove(ws)
-    (stream.close)()
+    watch.close()
     comma_retry(sess, comma)
     done(effect::Exit::Succeeded(()))
   })
@@ -152,8 +198,9 @@ fn comma_watch_workspace(sess : RuntimeSession, comma : CommaProvider, ws : Stri
             if comma.generation == gen { comma.opening.remove(ws) }
             match result {
               effect::Exit::Succeeded(stream) if current() && stream.status == 200 => {
-                comma.streams.set(ws, stream)
-                comma_watch_next_k(sess, comma, ws, gen, stream, wire::Sse::new(), fk)
+                let watch = CommaWatchedStream::{ stream: stream, pull: None }
+                comma.streams.set(ws, watch)
+                comma_watch_next_k(sess, comma, ws, gen, watch, wire::Sse::new(), fk)
                 return
               }
               effect::Exit::Succeeded(stream) => {
