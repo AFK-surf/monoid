@@ -155,7 +155,7 @@ fn ClientCore::hand_over_stations_waited(self : ClientCore, ws : String, entries
   if entries.length() == 0 {
     return []
   }
-  let st = match lock::fold(entries, None, native_lock_crypto()) {
+  let st = match lock::fold(entries, None, self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return []
   }
@@ -180,7 +180,7 @@ fn ClientCore::hand_over_held_back(self : ClientCore, entries : Array[form::Json
   if entries.length() == 0 {
     return []
   }
-  let st = match lock::fold(entries, Some(now), native_lock_crypto()) {
+  let st = match lock::fold(entries, Some(now), self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return ["chain"]
   }
@@ -209,7 +209,7 @@ fn ClientCore::hand_over_who(self : ClientCore) -> Option[HandOverWho] {
 /// The handover's plan (`handOverPlan`): Ok where `moved` alone hands it over; else why not and whether only because
 /// the state as if moved is not the chain's list now (`differs`).
 fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[form::Json], who : HandOverWho, now : Double, view_span : Option[Array[(Double, Double)]] = None) -> Result[Unit, (String, Bool)] {
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   if entries.length() == 0 {
     return Err(("the workspace has no lock", false))
   }
@@ -238,8 +238,11 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
   if checked.persons.get(who.sub) != Some(who.genesis) {
     return Err(("the chain does not bind this person to the log pinned here", false))
   }
-  let log = self.personal_pinned()
-  match personal_check(log, who.sub) {
+  let pin = self.personal_pin_view()
+  if pin.sub != who.sub {
+    return Err(("this device is not on its person's own log", false))
+  }
+  match pin.devices {
     Some(devs) => if !devs.contains(who.key) {
       return Err(("this device is not on its person's own log", false))
     }
@@ -256,7 +259,7 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
       chains.push(logs[i].1)
     }
   }
-  chains.push(log)
+  chains.push(pin.entries)
   let bodies = match self.moved_bodies_held(ws) {
     Ok(b) => b
     Err(e) => return Err((e, true))
@@ -287,7 +290,7 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
   }
   let signer = who.signer
   // (the state as if moved is the rules' of the person crypto, as `lock-handover.ts` `asIfOf` makes it)
-  let pc = native_person_crypto()
+  let pc = self.verified_person_crypto()
   let base_valid = pc.sig_valid
   let c2 = lock::Crypto::{
     sha256_hex: pc.sha256_hex,

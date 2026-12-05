@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "form"
 
 fn b6b1_me(core : ClientCore) -> base_codec::Json {
   let args = "{\"workspace\":\"" + LW_WS + "\"}"
@@ -95,4 +96,54 @@ test "b6b1 lock-left-out: a lock read lasting across a newer refusal cannot clea
   finish(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: admitted_body.to_bytes() }))
   pt_settle(rt)
   lw_must(proto_str(b6b1_me(core), "needsAppText").is_none(), "an admission read begun after the refusal clears it")
+}
+
+test "b6b1 lock-left-out: verified off clears an offline station's refusal, and renewed left locks the vault again" {
+  let rt = effect::Runtime::new()
+  let station = MhStation::new(rt)
+  let (core, fixture, _) = mh_said(rt, "b6b1-refusal-reopened", [mv_st()], station)
+  core.device_kind = "web"
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(636)), None)
+  let offline = mv_st2()
+  let log = fixture.root_log.copy()
+  let sign = lw_keys().a1_sign
+  let read = "GET /lock?after=1"
+  let mut prev = mv_body_hash(fixture.open)
+  let salt = "6262626262626262626262626262626"
+  for round in 0..<2 {
+    station.routes.set(read, (200, rd_level(fixture)))
+    b6b1_refusal(core, mv_st(), b6b1_left(Some(false)))
+    b6b1_refusal(core, offline, b6b1_left(None))
+    let off = form::Json::Obj([
+      ("ws", lw_s(LW_WS)), ("kind", lw_s("off")), ("prev", lw_s(prev)), ("salt", lw_s(salt + round.to_string())),
+    ])
+    let _ = b6b1_append_statement(log, sign, "u-alice", off)
+    b6b1_station_given(station, log, off)
+    let _ = b6b1_me(core)
+    pt_settle(rt)
+    let held_off = b6b1_work_sub(core, 641, "lock")
+    lw_must(held_off.contains("\"locked\":false"), "a new signed off clears refusals from all earlier stations")
+    match core.commit_cloud_workspace(mt_make_ws(LW_WS, "Core", "owner", [mv_st()]), req_seq=core.membership.next_cloud_seq()) {
+      Ok(_) => ()
+      Err(e) => panic("workspace confirmation: " + e)
+    }
+    let off_vault = b6b1_work_sub(core, 645 + 2 * round, "vaults")
+    lw_must(off_vault.contains("\"locked\":false"), "the vault also sees safe mode off: " + off_vault)
+    b6b1_refusal(core, mv_st(), b6b1_left(Some(false)))
+    let reopened = b6b1_work_sub(core, 641, "lock")
+    lw_must(reopened.contains("\"locked\":true") && reopened.contains("\"needsAppText\""), "a fresh left supersedes the cached off view")
+    let vault = b6b1_work_sub(core, 646 + 2 * round, "vaults")
+    lw_must(vault.contains("\"locked\":true") && vault.contains("\"canSign\":false"), "the vault cannot fall back to personal signing while reopened")
+    let opened = codec_to_form(with_field(
+      with_field(form_to_codec(fixture.open), "prev", Some(base_codec::json_str(mv_body_hash(off)))),
+      "salt", Some(base_codec::json_str("6363636363636363636363636363636" + round.to_string())),
+    ))
+    prev = mv_body_hash(opened)
+    let _ = b6b1_append_statement(log, sign, "u-alice", opened)
+    b6b1_station_given(station, log, opened)
+    let _ = b6b1_me(core)
+    pt_settle(rt)
+    lw_must(mv_on(core) == "on", "the new signed open is installed")
+    lw_must(!b6b1_work_sub(core, 641, "lock").contains("\"needsAppText\""), "admission clears the previous apps:false")
+  }
 }

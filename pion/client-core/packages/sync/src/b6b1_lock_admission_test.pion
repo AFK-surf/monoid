@@ -145,3 +145,43 @@ test "b6b1 lock-left-out: legacy approver code cannot continue checked first-dev
   lw_must(sent.length() == 1 && sent[0].sent.length() == 1, "the old code never receives a follow-up message")
   lw_must(pt_pair_state(fresh, LW_WS) == "failed", "legacy code is rejected")
 }
+
+test "b6b1 lock-left-out: a moved workspace's outside device asks only its own trusted devices" {
+  let seed = lw_seed(590)
+  let w = pr_world("b6b1-personal-approval", seed, true)
+  let own = lw_person_genesis(lw_seed(591), "u-alice")
+  let fixture = mv_fixture(lw_keys(), [mv_st()])
+  match w.core.apply_lock_chain(fixture.chain, lw_hash(fixture.chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  pl_pin(w.core, [own])
+  let _ = w.core.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  w.core.set_pair_random(pt_random(600))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+    station.routes.set("GET /lock?after=1", (409, base_codec::json_stringify(b6b1_left(Some(true)))))
+  }
+  let dials : Array[String] = []
+  let said : Array[base_codec::Json] = []
+  w.core.set_pair_host(PairHost::new(
+    fn(_, _) -> Unit { panic("a personal hello must ask for no workspace credential") },
+    fn(id, _, k) -> Unit {
+      dials.push(id)
+      let (_, _, peer, trusted) = pt_link(w.rt, 1)
+      trusted.listen(fn(msg) -> Unit {
+        match msg {
+          Some(j) => said.push(j)
+          None => ()
+        }
+      })
+      k(Ok(peer))
+    },
+  ))
+  b6b1_refusal(w.core, mv_st(), b6b1_first_device([base_codec::json_str(mv_st2())], false))
+  lw_must((base_codec::json_get(b6b1_me(w.core), "ownLock") is Some(base_codec::Json::Bool(true))), "the page explains whose approval is needed")
+  let _ = lw_call(w.core, 654, "lock.pair", b6b1_pair_args())
+  pt_settle(w.rt)
+  lw_must(dials.length() == 1 && dials[0] == lw_pub_hex(lw_seed(3)), "only the device named in the personal lock is dialed: " + dials.join(", "))
+  lw_must(said.length() == 1 && pt_js(said[0], "workspaces") == "[]" && base_codec::json_get(said[0], "personal").is_some(), "the hello asks only for the person's own lock")
+}

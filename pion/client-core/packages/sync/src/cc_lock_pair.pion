@@ -16,9 +16,8 @@
 // `cc_lock_pair_trusted.pion`, the new device's `cc_lock_pair_new.pion`.
 //
 // A person's own lock (`personal` in a hello, `adb.personalJoin`) rides the same exchange (`cc_personal_pair.pion`,
-// `cc_personal_join.pion`). Not here yet, refused rather than answered weaker: a moved workspace (its people's own logs
-// let a device in), a workspace binding its person's own lock as a place, and someone's first device where the chain
-// moved (`fallbackWorkspaces`, `admitCheck`).
+// `cc_personal_join.pion`). Moved workspaces use their people's logs. Checked first-device admission starts with a
+// minimal `fallbackWorkspaces` hello and takes its credentials and personal log only after PAKE (`admitCheck`).
 
 import "base_codec"
 import "crypto"
@@ -759,6 +758,23 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
   let me = match base_codec::json_get(v, "me") {
     Some(base_codec::Json::Obj(fs)) => fs
     _ => return v
+  }
+  if self.lock_outside_own(ws) && !self.lock_station_waiting(ws) {
+    let fields = me.copy()
+    base_codec::json_obj_set(fields, "ownLock", base_codec::json_bool(true))
+    base_codec::json_obj_set(fields, "confirmed", base_codec::json_bool(false))
+    base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
+    match self.personal_pair_state() {
+      Some(p) => {
+        base_codec::json_obj_set(fields, "pair", p)
+        if proto_str(p, "state") == Some("none") {
+          base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
+          base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
+        }
+      }
+      None => ()
+    }
+    return with_field(v, "me", Some(base_codec::json_obj(fields)))
   }
   let waits = match base_codec::json_get(base_codec::json_obj(me), "waiting") {
     Some(base_codec::Json::Bool(b)) => b

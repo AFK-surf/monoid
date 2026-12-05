@@ -2,6 +2,13 @@
 
 pub let web_skew_secs : Double = 600.0
 
+let state4_calls : Array[Int] = [0]
+
+/// Number of effective moved states computed by the rules in this process.
+pub fn state4_count() -> Int {
+  state4_calls[0]
+}
+
 pub struct State4 {
   on : String
   lock : LockState
@@ -259,6 +266,7 @@ fn state4_of(
   carried : Option[Carried],
   c : Crypto,
 ) -> State4 {
+  state4_calls[0] += 1
   let (r, logs, offs, bodies_by) = roster_of(ws, root, chains, bodies, [], carried, c)
   let base = LockState::{
     ws: ws,

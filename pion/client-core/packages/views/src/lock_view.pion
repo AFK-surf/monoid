@@ -564,8 +564,9 @@ pub fn moved_effective_state(
   person_chains : Array[Array[form::Json]],
   bodies : Array[form::Json],
   now_secs : Double,
+  c : lock::Crypto = views_person_crypto(),
 ) -> EffectiveLockState {
-  let s4 = lock::state4_carried(ws, moved, person_chains, bodies, now_secs, views_person_crypto())
+  let s4 = lock::state4_carried(ws, moved, person_chains, bodies, now_secs, c)
   let mut root_sub : Option[String] = None
   for person in s4.lock.persons.entries() {
     if person.1 == root {
@@ -1096,7 +1097,7 @@ pub fn project_safe_mode(
         Some(d) => d.sub == inp.viewer_sub && (inp.personal_unbound || inp.personal_standing != "replaced")
         None => false
       }
-      let confirmed = if locked { !waiting_for_settings && !reopened && admitted } else { !waiting_for_settings }
+      let confirmed = if locked { !waiting_for_settings && !reopened && admitted && inp.personal_standing != "rebound" } else { !waiting_for_settings }
 
       // views/lock.ts `signs`: the lock names this device with the very key it keeps (none held: none signs)
       let names_key = match (dev_opt, inp.device_sign_key) { (Some(d), Some(sk)) => d.sign_key == Some(sk); _ => false }

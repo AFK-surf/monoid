@@ -64,6 +64,7 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
   }
   let p = self.lock_read_part(ws)
   let before = p.refusals.get(id)
+  let reopened_before = self.lock_reopened(ws)
   let next = match (proto_str(raw, "code"), lock_refusal_of(raw), before) {
     (Some("lock_station"), waiting, Some(old)) if old.approvers.is_some() =>
     Some(LockStationRefusal::{ waiting: waiting.is_some(), approvers: old.approvers, apps: old.apps, first: old.first })
@@ -85,6 +86,9 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
   if changed {
     self.pair_lock_moved(ws)
     self.pair_changed()
+    if reopened_before != self.lock_reopened(ws) {
+      self.vault_touched(ws)
+    }
   }
   changed
 }
@@ -92,6 +96,7 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
 /// A read can clear only an observation that predates it, even when another station has already reopened the lock.
 fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : Option[String], at : Int64) -> Unit {
   let p = self.lock_read_part(ws)
+  let reopened_before = self.lock_reopened(ws)
   let stations = match id {
     Some(s) => [s]
     None => p.refusals.keys()
@@ -106,6 +111,9 @@ fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : 
   if changed {
     self.pair_lock_moved(ws)
     self.pair_changed()
+    if reopened_before != self.lock_reopened(ws) {
+      self.vault_touched(ws)
+    }
   }
 }
 
@@ -214,6 +222,49 @@ fn ClientCore::lock_off_head(self : ClientCore, ws : String) -> Option[String] {
   match self.held_effective_lock(ws) {
     Some(e) => if e.moved && e.on == "off" { Some(e.state.head) } else { None }
     None => None
+  }
+}
+
+/// A station refusing this device after the last verified off statement can signal a reopened workspace.
+fn ClientCore::lock_reopened(self : ClientCore, ws : String) -> Bool {
+  self.lock_off_head(ws).is_some() && self.lock_left_approvers(ws).is_some()
+}
+
+fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
+  if self.device_kind != "app" || self.personal_standing() != "outside" {
+    return false
+  }
+  let left = self.lock_left_approvers(ws).is_some()
+  match self.held_effective_lock(ws) {
+    Some(e) => (e.moved && e.safe_mode) || left
+    None => left
+  }
+}
+
+/// The new personal lock cannot approve a device into a workspace bound to the person's former lock.
+fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Bool {
+  if self.device_kind != "app" || self.personal_standing() != "member" {
+    return false
+  }
+  let own = self.personal_root()
+  let eff = match effective {
+    Some(e) if own.is_some() && e.safe_mode => e
+    _ => return false
+  }
+  if eff.moved && eff.on == "waiting" {
+    return self.lock_left_has_app(ws)
+  }
+  let sub = self.membership.effective_sub()
+  let named = eff.state.persons.get(sub)
+  if named.is_none() || named == own {
+    return false
+  }
+  if !eff.moved {
+    return true
+  }
+  match moved_device_for(eff.state, sub, self.device_id) {
+    Some(d) => !pair_live(d, self.pair_now_secs())
+    None => true
   }
 }
 

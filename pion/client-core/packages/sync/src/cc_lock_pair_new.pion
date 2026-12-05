@@ -196,8 +196,31 @@ fn pair_drop(y : PairTry) -> Unit {
 
 /// `lock.pair` as this device's key `base`.
 fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if self.lock_rebound(requested, self.held_effective_lock(requested)) {
+    let word = if self.membership.role_of(requested) == Some("owner") {
+      i18n::tr_branded(self.lang, "core-misc.lock.reboundOwner", self.cloud_origin)
+    } else {
+      i18n::tr(self.lang, "core-misc.lock.reboundMember")
+    }
+    k(Err(lock_err("lock_rebound", word)))
+    return
+  }
   let (workspaces, approvers) = self.pair_waiting_in(base)
   let checked = self.device_kind == "app" && self.lock_left_first(requested)
+  if (checked || workspaces.length() == 0) && self.lock_outside_own(requested) {
+    let fence = self.personal_fence()
+    self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      match self.personal_fence_broken(fence) {
+        Some(e) => k(Err(e))
+        None => if self.personal_standing() == "member" {
+          k(Ok(base_codec::json_null()))
+        } else {
+          self.personal_begin_k(None, k)
+        }
+      }
+    })
+    return
+  }
   if !workspaces.contains(requested) && self.lock_left_needs_app(requested) {
     k(Err(lock_err("lock_needs_app", i18n::tr(self.lang, "core-misc.lock.needsApp"))))
     return

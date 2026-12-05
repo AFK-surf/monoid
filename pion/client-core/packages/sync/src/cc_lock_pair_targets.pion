@@ -17,6 +17,9 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
       continue
     }
     let eff = self.held_effective_lock(ws)
+    if self.lock_rebound(ws, eff) {
+      continue
+    }
     let left = self.lock_left_approvers(ws)
     if left.is_none() && self.lock_station_waiting(ws) {
       continue

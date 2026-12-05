@@ -244,7 +244,7 @@ fn ClientCore::moved_logs_next(self : ClientCore, ws : String, chains : Array[ba
   if chains.length() == 0 {
     return Ok(None)
   }
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let own = self.personal_root()
   let logs = match self.moved_logs_held(ws) {
     Ok(h) => h
@@ -656,7 +656,8 @@ fn ClientCore::moved_make(
   kept : Option[MovedKept],
   cached : Option[MovedCarried],
 ) -> MovedMade {
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
+  let pc = self.verified_person_crypto()
   if !mv_has_moved(entries) {
     return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None }
   }
@@ -672,11 +673,11 @@ fn ClientCore::moved_make(
         Some(r) => r
         None => return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None }
       }
-      MovedCarried::{ head: st.head, root, value: lock::moved_of(entries, native_person_crypto()) }
+      MovedCarried::{ head: st.head, root, value: lock::moved_of(entries, pc) }
     }
   }
   let make = fn(chains : Array[Array[form::Json]], bodies : Array[form::Json]) -> views::EffectiveLockState {
-    views::moved_effective_state(ws, carried.root, carried.value, chains, bodies, now_secs)
+    views::moved_effective_state(ws, carried.root, carried.value, chains, bodies, now_secs, c=pc)
   }
   let unread = fn() -> MovedMade {
     MovedMade::{ eff: Some(make([], [])), span: None, unread: true, carried: Some(carried) }
