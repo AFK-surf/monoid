@@ -169,7 +169,23 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
     }
     "connect.hubUpsert" if present::cj_is_obj(hub_field(params, "config")) && (cid == "" || hub_connect_id(cid) && revision > 0L) => {
       let connect_id = if cid != "" { cid } else { generate_ulid(self.rt.now(), self.vault_random(16)) }
-      let fields = [("connectId", base_codec::json_str(connect_id)), ("expectedRev", base_codec::json_int64(revision)), ("config", hub_field(params, "config"))]
+      let mut config = hub_field(params, "config")
+      if cid != "" && present::cj_is_obj(hub_field(config, "settings")) {
+        let snapshot = match self.hub_connector_snapshot(ws) {
+          Some(value) => value
+          None => return Some(protocol::CoreEvent::Err(id, hub_connect_fault(lang, "hub_connector_changed").error))
+        }
+        let mut matched = false
+        for row in snapshot.rows {
+          if j_str(row, "connectId") == cid && j_int64(row, "revision") == revision {
+            config = hub_connect_settings_patch(config, row)
+            matched = true
+            break
+          }
+        }
+        if !matched { return Some(protocol::CoreEvent::Err(id, hub_connect_fault(lang, "hub_connector_changed").error)) }
+      }
+      let fields = [("connectId", base_codec::json_str(connect_id)), ("expectedRev", base_codec::json_int64(revision)), ("config", config)]
       (io.hub)("connect.upsert", fields, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit { report(hub_result_map(r, fn(_) { base_codec::json_obj([("id", base_codec::json_str(connect_id))]) })) })
     }
     "connect.hubDelete" if hub_connect_id(cid) && revision > 0L =>
@@ -191,6 +207,17 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
     _ => return Some(protocol::CoreEvent::Err(id, invalid))
   }
   None
+}
+
+// Hub applies a shallow patch at the config level.
+fn hub_connect_settings_patch(config : base_codec::Json, previous : base_codec::Json) -> base_codec::Json {
+  guard hub_field(config, "settings") is base_codec::Json::Obj(updates) else { return config }
+  let mut settings = match hub_field(previous, "settings") {
+    object if present::cj_is_obj(object) => object
+    _ => base_codec::json_obj([])
+  }
+  for field in updates { settings = j_set_field(settings, field.0, field.1) }
+  j_set_field(config, "settings", settings)
 }
 
 fn hub_field(j : base_codec::Json, key : String) -> base_codec::Json {

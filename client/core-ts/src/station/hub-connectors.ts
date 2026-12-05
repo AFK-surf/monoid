@@ -139,7 +139,15 @@ export class HubConnectors {
       }
       if (op.action === "upsert") {
         const connectId = op.id || ulid(this.#core.host);
-        return hub("connect.upsert", { connectId, config: op.config, expectedRev: op.revision }).pipe(
+        let config = op.config;
+        if (op.id !== "" && isObject(config.settings)) {
+          const previous = this.shown(workspace).rows.find((row) => row.connectId === op.id && row.revision === op.revision);
+          if (previous === undefined) {
+            return Effect.fail(new CoreError("hub_connector_changed", t("core-logic.hubConnect.changed")));
+          }
+          config = mergeHubConnectSettings(config, previous);
+        }
+        return hub("connect.upsert", { connectId, config, expectedRev: op.revision }).pipe(
           Effect.map(() => ({ id: connectId })), Effect.ensuring(refresh),
         );
       }
@@ -172,6 +180,13 @@ export class HubConnectors {
       })));
     });
   }
+}
+
+// Hub applies a shallow patch at the config level.
+export function mergeHubConnectSettings(config: Summary, previous: Summary): Summary {
+  if (!isObject(config.settings)) return config;
+  const settings = isObject(previous.settings) ? previous.settings : {};
+  return { ...config, settings: { ...settings, ...config.settings } };
 }
 
 /// Keep the public Hub row in the existing Connect shape without copying anything from credentials.

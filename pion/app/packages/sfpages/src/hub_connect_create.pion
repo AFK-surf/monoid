@@ -231,7 +231,11 @@ fn hub_slack_setup_node(
     admin("createApp", settings::obj([
       ("teamId", settings::str(team.get())), ("name", settings::str(name.text())), ("socketMode", hub_bool(true)),
       ("redirectUri", settings::str(sfbase::cloud_origin() + "/slack/installed")),
-    ]), fn(result) { app_id.set(settings::text(Some(result), "appId")); refresh() })
+    ]), fn(result) {
+      let nested = settings::text(settings::field(Some(result), "app"), "appId")
+      app_id.set(if nested != "" { nested } else { settings::text(Some(result), "appId") })
+      refresh()
+    })
   }, disabled=fn() { team.get() == "" || busy.get() }) |> ignore
   sf::field_node(v, fn() { sf::t("web-pages.connect.hub.slackApp") }, fn(f) {
     sf::select_node(f, fn() { app_id.get() }, fn() { mbt_compat::arr_map(apps(), fn(a) {

@@ -101,3 +101,19 @@ test "Hub transfer waits for lease release before exporting and deleting" {
   hub_must(steps == ["connect.list", "connect.upsert", "connect.list", "connect.list", "connect.admin", "import", "connect.delete"], "lease cleared before import")
   hub_must(completed == ["local"], "local connector is returned")
 }
+
+test "Hub edits preserve settings omitted by the caller" {
+  let config = hub_test_json("{\"settings\":{\"botName\":\"Renamed\"},\"mode\":\"single-session\"}")
+  let cases = [
+    ("{\"settings\":{\"domain\":\"lark\",\"threads\":true,\"directThreads\":false,\"botName\":\"Original\"}}",
+      "{\"settings\":{\"domain\":\"lark\",\"threads\":true,\"directThreads\":false,\"botName\":\"Renamed\"},\"mode\":\"single-session\"}"),
+    ("{\"settings\":{\"team\":{\"id\":\"T123\",\"name\":\"Example\"},\"botImage\":\"https://example.com/bot.png\",\"botName\":\"Original\"}}",
+      "{\"settings\":{\"team\":{\"id\":\"T123\",\"name\":\"Example\"},\"botImage\":\"https://example.com/bot.png\",\"botName\":\"Renamed\"},\"mode\":\"single-session\"}"),
+  ]
+  for item in cases {
+    let previous = hub_test_json(item.0)
+    let patch = hub_connect_settings_patch(config, previous)
+    hub_must(base_codec::json_eq(patch, hub_test_json(item.1)), "other setting fields survive the name change")
+    hub_must(j_str(hub_field(previous, "settings"), "botName") == "Original", "cached settings stay unchanged")
+  }
+}

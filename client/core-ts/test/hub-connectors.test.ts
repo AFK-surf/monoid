@@ -7,6 +7,7 @@ import type { DuplexSocket, Host, WsFrame } from "../src/host.ts";
 import { hubOperation } from "../src/ops.ts";
 import { Runner } from "../src/runtime.ts";
 import { moveToHub, moveToStation } from "../src/station/hub-connect-move.ts";
+import { mergeHubConnectSettings } from "../src/station/hub-connectors.ts";
 import { HubConnectorRefused, HubStationWire, makeClientHubPqKey } from "../src/station/hub-wire.ts";
 
 test("Hub capability gates connector calls and status events on the existing socket", async (t) => {
@@ -152,4 +153,19 @@ test("move to Station waits for explicit lease release before exporting and dele
   await time.adjust(250);
   assert.deepEqual(await result, { id: "local" });
   assert.deepEqual(steps, ["connect.list", "connect.upsert", "connect.list", "connect.list", "connect.admin", "import", "connect.delete"]);
+});
+
+test("Hub edits preserve settings omitted by the caller", () => {
+  const patches = [
+    { domain: "lark", threads: true, directThreads: false },
+    { team: { id: "T123", name: "Example" }, botImage: "https://example.com/bot.png" },
+  ];
+  for (const settings of patches) {
+    const previous = { settings: { ...settings, botName: "Original" } };
+    const patch = { settings: { botName: "Renamed" }, mode: "single-session" };
+    assert.deepEqual(mergeHubConnectSettings(patch, previous), {
+      ...patch, settings: { ...settings, botName: "Renamed" },
+    });
+    assert.equal(previous.settings.botName, "Original");
+  }
 });
