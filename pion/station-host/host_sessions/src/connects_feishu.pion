@@ -135,7 +135,7 @@ fn feishu_secret(w : World, data : String, asker : Asker, id : String, input : b
   let (_,errors) = verify_feishu_app(w,asker.words,jtext(prop(f,"appId")),secret,domain_of(prop(f,"domain")))
   if errors.length() > 0 { return Err(refusal(400,errors.join(asker.tr("station.list.semicolon",[])))) }
   set_connect_part(w,data,id,"feishu",fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"appSecret",base_codec::json_str(secret)) })?
-  Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:id})
+  Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:id,clear_binding:""})
 }
 
 // ── the registrar ───────────────────────────────────────────────────────────────────────────────────────────────

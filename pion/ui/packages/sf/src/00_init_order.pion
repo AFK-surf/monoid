@@ -3481,43 +3481,43 @@ let mono_makers : Array[String] = ["anthropic", "openai", "kimi", "xai", "mistra
 // origin: picture.mbt:80:1:33:33
 let ink_tools : Array[String] = ["github", "cursor", "vercel", "openai", "devin"]
 
-// origin: picture.mbt:130:5:53:65
+// origin: picture.mbt:131:5:53:65
 pub let picture_of : mbt_compat::Ref[(String, Int) -> String] = mbt_compat::ref_new(fn(url, _) { url })
 
-// origin: picture.mbt:151:1:37:37
+// origin: picture.mbt:152:1:37:37
 let data_images_made : MadeImages = MadeImages::new(128)
 
-// origin: picture.mbt:154:1:9:39
+// origin: picture.mbt:155:1:9:39
 let __mbt_init_picture_mbt_1 : Unit = {
   ui::on_reset(fn() { data_images_made.clear() })
 }
 
-// origin: picture.mbt:170:1:34:34
-// origin-probes: mbt_div_probe=170:42,170:58
+// origin: picture.mbt:171:1:34:34
+// origin-probes: mbt_div_probe=171:42,171:58
 let mark_em : (Double, Double) = (1984.0 / 2048.0, 494.0 / 2048.0)
 
-// origin: picture.mbt:175:1:40:40
+// origin: picture.mbt:176:1:40:40
 let workspace_badge_tile : ui::Style = ui::css("align=ACenter justify=JCenter")
 
-// origin: picture.mbt:180:1:46:46
+// origin: picture.mbt:181:1:46:46
 let workspace_badge_letter : ui::TextStyle = ui::text_style(size=.Meta, leading=.Font, weight=.Semibold, color=.Muted, wrap=false)
 
-// origin: picture.mbt:213:1:65:84
+// origin: picture.mbt:214:1:65:84
 let glyphs_read : mbt_compat::OrderedMap[String, (Array[String], Array[String])] = mbt_compat::ordered_map_new()
 
-// origin: picture.mbt:217:1:27:27
+// origin: picture.mbt:218:1:27:27
 let opencode_w : Double = 0.5
 
-// origin: picture.mbt:220:1:27:27
+// origin: picture.mbt:221:1:27:27
 let opencode_h : Double = 0.6667
 
-// origin: picture.mbt:224:1:34:34
+// origin: picture.mbt:225:1:34:34
 let opencode_frame : ui::Style = ui::css("border=B1_5 border_color=Fg")
 
-// origin: picture.mbt:295:1:26:26
+// origin: picture.mbt:296:1:26:26
 let ring_hole : Double = 1.0
 
-// origin: picture.mbt:299:1:27:27
+// origin: picture.mbt:300:1:27:27
 let ring_apart : Double = 0.2
 
 // origin: picture_out.mbt:27:5:60:79

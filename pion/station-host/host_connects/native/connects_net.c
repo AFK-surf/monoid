@@ -32,12 +32,14 @@ static char *answer(hn_response *rs, int ok, int32_t *out_status, int32_t *out_l
 }
 
 // A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
-char *hc_http_request_most(const char *method, const char *url, const char *headers_nl, const char *body,
-                           int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
-                           int32_t *out_status, int32_t *out_len, char *out_etag, int32_t out_etag_cap) {
+// `want_hdr` (if non-empty) names a response header (case-insensitive, without ':') copied into `out_hdr`.
+char *hc_http_request_hdr(const char *method, const char *url, const char *headers_nl, const char *body,
+                          int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                          const char *want_hdr, int32_t *out_status, int32_t *out_len, char *out_hdr,
+                          int32_t out_hdr_cap) {
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
-  if (out_etag && out_etag_cap > 0) out_etag[0] = '\0';
+  if (out_hdr && out_hdr_cap > 0) out_hdr[0] = '\0';
   if (!url || !url[0]) return NULL;
   hn_request rq = {
     .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
@@ -46,23 +48,32 @@ char *hc_http_request_most(const char *method, const char *url, const char *head
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
-  if (ok && out_etag && out_etag_cap > 1) {
+  size_t wlen = (want_hdr && want_hdr[0]) ? strlen(want_hdr) : 0;
+  if (ok && wlen > 0 && out_hdr && out_hdr_cap > 1) {
     for (const char *p = rs.head; p && *p;) {
       const char *e = strchr(p, '\n');
       size_t l = e ? (size_t)(e - p) : strlen(p);
-      if (l > 5 && strncasecmp(p, "etag:", 5) == 0) {
-        const char *v = p + 5, *end = p + l;
+      if (l > wlen + 1 && strncasecmp(p, want_hdr, wlen) == 0 && p[wlen] == ':') {
+        const char *v = p + wlen + 1, *end = p + l;
         while (v < end && (*v == ' ' || *v == '\t')) ++v;
         while (end > v && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) --end;
-        size_t n = (size_t)(end - v) < (size_t)out_etag_cap - 1 ? (size_t)(end - v) : (size_t)out_etag_cap - 1;
-        memcpy(out_etag, v, n);
-        out_etag[n] = '\0';
+        size_t n = (size_t)(end - v) < (size_t)out_hdr_cap - 1 ? (size_t)(end - v) : (size_t)out_hdr_cap - 1;
+        memcpy(out_hdr, v, n);
+        out_hdr[n] = '\0';
       }
       if (!e) break;
       p = e + 1;
     }
   }
   return answer(&rs, ok, out_status, out_len);
+}
+
+// A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
+char *hc_http_request_most(const char *method, const char *url, const char *headers_nl, const char *body,
+                           int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                           int32_t *out_status, int32_t *out_len, char *out_etag, int32_t out_etag_cap) {
+  return hc_http_request_hdr(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd, max_bytes,
+                             "etag", out_status, out_len, out_etag, out_etag_cap);
 }
 
 // A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over 16 MiB.

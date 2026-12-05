@@ -1412,37 +1412,37 @@ let sent_discarded : mbt_compat::OrderedMap[String, Array[(Int, String)]] = mbt_
 // origin: composer_send.mbt:74:1:35:47
 let sent_discard_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
-// origin: connect.mbt:275:1:40:59
+// origin: connect.mbt:283:1:40:59
 let cd_switching : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connect.mbt:1347:1:31:31
+// origin: connect.mbt:1398:1:31:31
 let cd_sessions_shown : Int = 5
 
-// origin: connect.mbt:1352:1:43:62
+// origin: connect.mbt:1403:1:43:62
 let cd_all_sessions : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
-// origin: connect.mbt:1477:1:24:24
+// origin: connect.mbt:1528:1:24:24
 let cd_icon : Double = 14.0
 
-// origin: connect.mbt:1482:1:28:28
+// origin: connect.mbt:1533:1:28:28
 let cd_amber : ui::Style = ui::css("w=Full px=S3_5 py=S3 radius=Xl1_5")
 
-// origin: connect.mbt:1486:1:38:38
+// origin: connect.mbt:1537:1:38:38
 let cd_amber_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.WarnInk, w=ui::Len::Full)
 
-// origin: connect.mbt:1490:1:30:30
+// origin: connect.mbt:1541:1:30:30
 let cd_effects : ui::Style = ui::css("w=Full pt=S1_5 gap=S1")
 
-// origin: connect.mbt:1494:1:29:29
+// origin: connect.mbt:1545:1:29:29
 let cd_effect : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
-// origin: connect.mbt:1498:1:35:35
+// origin: connect.mbt:1549:1:35:35
 let cd_effect_words : ui::Style = ui::style(w=sf::grow)
 
-// origin: connect.mbt:1502:1:33:33
+// origin: connect.mbt:1553:1:33:33
 let cd_bullet : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false)
 
-// origin: connect.mbt:1507:1:32:32
+// origin: connect.mbt:1558:1:32:32
 let cd_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full)
 
 // origin: connects.mbt:1002:1:44:63
@@ -4762,76 +4762,76 @@ let new_notice_box : ui::Style = ui::css("px=S3 py=S2 mb=S2 radius=Xl bg=A(Warn,
 // origin: new_chat.mbt:479:1:40:40
 let new_notice_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, w=ui::Len::Full)
 
-// origin: new_connect.mbt:38:1:26:38
+// origin: new_connect.mbt:42:1:26:38
 let nc_made : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
-// origin: new_connect.mbt:48:1:34:34
+// origin: new_connect.mbt:52:1:34:34
 let nc_actions : Array[String] = ["connect.flow.config", "connect.flow.make", "connect.flow.verify", "connect.flow.register", "connect.flow.create"]
 
-// origin: new_connect.mbt:1018:1:33:33
+// origin: new_connect.mbt:1215:1:33:33
 let nc_platform_size : Double = 22.0
 
-// origin: new_connect.mbt:1021:1:34:34
+// origin: new_connect.mbt:1218:1:34:34
 let nc_team_icon_size : Double = 28.0
 
-// origin: new_connect.mbt:1024:1:30:30
+// origin: new_connect.mbt:1221:1:30:30
 let nc_slack_size : Double = 18.0
 
-// origin: new_connect.mbt:1027:1:30:30
+// origin: new_connect.mbt:1224:1:30:30
 let nc_owner_size : Double = 16.0
 
-// origin: new_connect.mbt:1030:1:27:27
+// origin: new_connect.mbt:1227:1:27:27
 let nc_qr_size : Double = 196.0
 
-// origin: new_connect.mbt:1033:1:31:31
+// origin: new_connect.mbt:1230:1:31:31
 let nc_feishu_size : Double = 40.0
 
-// origin: new_connect.mbt:1036:1:27:27
+// origin: new_connect.mbt:1233:1:27:27
 let nc_inner_w : Double = 592.0
 
-// origin: new_connect.mbt:1040:1:31:31
+// origin: new_connect.mbt:1237:1:31:31
 let nc_body_box : ui::Style = ui::css("w=Full gap=S4")
 
-// origin: new_connect.mbt:1045:1:33:33
+// origin: new_connect.mbt:1242:1:33:33
 let nc_scan_waits : ui::Style = ui::css("w=Full gap=S2_5 align=AStart")
 
-// origin: new_connect.mbt:1049:1:36:36
+// origin: new_connect.mbt:1246:1:36:36
 let nc_platform_mark : ui::Style = ui::css("w=S7 h=S7 align=ACenter justify=JCenter")
 
-// origin: new_connect.mbt:1054:1:34:34
+// origin: new_connect.mbt:1251:1:34:34
 let nc_token_start : ui::Style = ui::css("w=Full gap=S2")
 
-// origin: new_connect.mbt:1058:1:34:34
+// origin: new_connect.mbt:1255:1:34:34
 let nc_manual_line : ui::Style = ui::css("row w=Full pt=S2 gap=S1 align=ACenter")
 
-// origin: new_connect.mbt:1062:1:31:31
+// origin: new_connect.mbt:1259:1:31:31
 let nc_meta : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
 
-// origin: new_connect.mbt:1066:1:35:35
+// origin: new_connect.mbt:1263:1:35:35
 let nc_meta_ink : ui::TextStyle = nc_meta.then(ui::text_style(color=.Fg))
 
-// origin: new_connect.mbt:1071:1:32:32
+// origin: new_connect.mbt:1268:1:32:32
 let nc_team_more : ui::Style = ui::css("row w=Full pt=S2 align=ACenter justify=JBetween")
 
-// origin: new_connect.mbt:1075:1:35:35
+// origin: new_connect.mbt:1272:1:35:35
 let nc_team_more_lines : Double = 4.0
 
-// origin: new_connect.mbt:1079:1:36:36
+// origin: new_connect.mbt:1276:1:36:36
 let nc_team_icon_box : ui::Style = ui::css("row w=S7 h=S7 align=ACenter justify=JCenter")
 
-// origin: new_connect.mbt:1084:1:31:31
+// origin: new_connect.mbt:1281:1:31:31
 let nc_foot_row : ui::Style = ui::css("row w=Full gap=S2 align=ACenter justify=JEnd")
 
-// origin: new_connect.mbt:1088:1:33:33
+// origin: new_connect.mbt:1285:1:33:33
 let nc_owner_line : ui::Style = ui::css("row w=Full gap=S1_5 align=ACenter")
 
-// origin: new_connect.mbt:1094:1:31:31
+// origin: new_connect.mbt:1291:1:31:31
 let nc_qr_place : ui::Style = ui::style(w=.Fixed(nc_qr_size), h=.Fixed(nc_qr_size)).then(ui::css("radius=Xl bg=Neutral align=ACenter justify=JCenter"))
 
-// origin: new_connect.mbt:1099:1:35:35
+// origin: new_connect.mbt:1296:1:35:35
 let nc_scan_bad : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Danger, w=ui::Len::Full)
 
-// origin: new_connect.mbt:1103:1:32:32
+// origin: new_connect.mbt:1300:1:32:32
 let nc_hint_line : ui::Style = ui::css("row w=Full gap=S1 align=ACenter")
 
 // origin: new_profile.mbt:13:5:66:100
@@ -5744,76 +5744,76 @@ let recent_ask_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, 
 // origin: relay.mbt:22:1:33:45
 let relay_focus : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 
-// origin: relay.mbt:625:1:32:32
+// origin: relay.mbt:626:1:32:32
 let relay_list_most : Double = 300.0
 
-// origin: relay.mbt:628:1:32:32
+// origin: relay.mbt:629:1:32:32
 let relay_mark_size : Double = 16.0
 
-// origin: relay.mbt:631:1:32:32
+// origin: relay.mbt:632:1:32:32
 let relay_kind_size : Double = 10.0
 
-// origin: relay.mbt:635:1:34:34
+// origin: relay.mbt:636:1:34:34
 let relay_person_size : Double = 16.0
 
-// origin: relay.mbt:640:1:32:32
+// origin: relay.mbt:641:1:32:32
 let relay_column : ui::Style = ui::css("w=Full gap=S3")
 
-// origin: relay.mbt:645:1:34:34
+// origin: relay.mbt:646:1:34:34
 let relay_list_box : ui::Style = ui::css("w=Full gap=SPx")
 
-// origin: relay.mbt:650:1:40:40
+// origin: relay.mbt:651:1:40:40
 let relay_group_head_box : ui::Style = ui::css("px=S2 py=S0_5")
 
-// origin: relay.mbt:654:1:40:40
+// origin: relay.mbt:655:1:40:40
 let relay_group_head : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full)
 
-// origin: relay.mbt:658:1:30:30
+// origin: relay.mbt:659:1:30:30
 let relay_grow : ui::Style = ui::style(w=sf::grow)
 
-// origin: relay.mbt:663:1:30:30
+// origin: relay.mbt:664:1:30:30
 let relay_more : ui::Style = ui::css("px=S2 py=S1")
 
-// origin: relay.mbt:667:1:40:40
+// origin: relay.mbt:668:1:40:40
 let relay_more_words : ui::TextStyle = ui::text_style(size=.Meta, color=.AccentText, wrap=false)
 
-// origin: relay.mbt:673:1:34:34
+// origin: relay.mbt:674:1:34:34
 let relay_note_box : ui::Style = ui::css("w=Full px=S2 py=S1")
 
-// origin: relay.mbt:677:1:35:35
+// origin: relay.mbt:678:1:35:35
 let relay_empty : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full)
 
-// origin: relay.mbt:681:1:36:36
+// origin: relay.mbt:682:1:36:36
 let relay_unread : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
 
-// origin: relay.mbt:685:1:36:36
+// origin: relay.mbt:686:1:36:36
 let relay_failed : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
 
-// origin: relay.mbt:690:1:36:36
+// origin: relay.mbt:691:1:36:36
 let relay_note_field : ui::Style = ui::css("w=Full gap=S1_5")
 
-// origin: relay.mbt:694:1:40:40
+// origin: relay.mbt:695:1:40:40
 let relay_note_label : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: relay.mbt:700:1:33:33
+// origin: relay.mbt:701:1:33:33
 let relay_via_box : ui::Style = ui::css("row w=Full pt=S0_5 px=S2_5 align=ACenter")
 
-// origin: relay.mbt:704:1:39:39
+// origin: relay.mbt:705:1:39:39
 let relay_via_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: relay.mbt:709:1:36:36
+// origin: relay.mbt:710:1:36:36
 let relay_via_change : ui::Style = ui::css("pl=S1")
 
-// origin: relay.mbt:714:1:34:34
+// origin: relay.mbt:715:1:34:34
 let relay_bots_box : ui::Style = ui::css("w=Full pt=S1_5 gap=SPx")
 
-// origin: relay.mbt:718:1:33:33
+// origin: relay.mbt:719:1:33:33
 let relay_via_bot : ui::Style = ui::css("row gap=S1 align=ACenter")
 
-// origin: relay.mbt:722:1:38:38
+// origin: relay.mbt:723:1:38:38
 let relay_via_name : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
-// origin: relay.mbt:727:1:36:36
+// origin: relay.mbt:728:1:36:36
 let relay_avatar_box : ui::Style = ui::css("w=S4 h=S4 align=ACenter justify=JCenter")
 
 // origin: remote_node.mbt:13:1:53:53

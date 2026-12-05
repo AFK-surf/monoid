@@ -1,4 +1,4 @@
-// Slack, Feishu, Group, and Comma connects, tokens, flows, and candidates.
+// Slack, Feishu, WeChat, Group, and Comma connects, tokens, flows, and candidates.
 import { map, opt, struct, vec, type Shape } from "./dsl.ts";
 
 export const CONNECT_SHAPES: Record<string, Shape> = {
@@ -46,6 +46,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["workerBindOn", opt("bool"), { doc: "A Comma connect's Workers on a run of their own (`workerBind`, picked as `connect-worker:<id>`), or as\n`bind` says (false, as its Routers always are); absent where its station takes none (core)." }],
     ["slack", "SlackTokens", { doc: "A Slack connect's tokens, masked (empty for another kind: a station sends them for clients from before)." }],
     ["feishu", opt("FeishuApp"), { doc: "A Feishu (Lark) connect's app; absent for another kind." }],
+    ["weixin", opt("WeixinConnect"), { doc: "A personal WeChat (ClawBot / iLink) connect; absent for another kind." }],
     ["group", opt("GroupConnect"), { doc: "A group connect's server and who it is there; absent for another kind." }],
     ["connection", "ConnectState"],
     ["createdBy", opt("Owner")],
@@ -107,6 +108,23 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["directThreads", opt("bool"), { doc: "A direct chat in threads: each message there begins one, its own conversation, answered in it." }],
     ["console", opt("String"), { doc: "The app's page in the developer console (core)." }],
   ], { doc: "A Feishu (or Lark) connect's app." }),
+  WeixinConnect: struct([
+    ["botId", opt("String"), { doc: "The iLink bot account id returned by QR login." }],
+    ["baseUrl", opt("String"), { doc: "The iLink API base URL for this bot." }],
+    ["botName", opt("String"), { said: true, doc: "Display name for the WeChat bot." }],
+    ["userId", opt("String"), { doc: "The bound WeChat user id returned by QR login." }],
+    ["hasToken", "bool", { default: true, doc: "Whether a bot token is saved (never exposed to clients)." }],
+  ], { doc: "A personal WeChat (ClawBot / iLink) connect." }),
+  WeixinRegistration: struct([
+    ["id", "String"],
+    ["url", "String", { doc: "The iLink QR code URL to scan with WeChat." }],
+    ["expiresAt", "i64", { client: "I54" }],
+    ["state", "String", { doc: "waiting | scanned | verify | done | expired | failed" }],
+    ["error", opt("String"), { said: true }],
+    ["botId", opt("String")],
+    ["connectId", opt("String")],
+    ["rebindConnectId", opt("String")],
+  ], { doc: "A WeChat (ClawBot / iLink) bot being bound by scanning, as its station follows it: only its starter sees it." }),
   GroupConnect: struct([
     ["server", "String", { doc: "The IM server's endpoint id (64 hex)." }],
     ["relays", vec("String"), { doc: "The relays the server is on." }],
@@ -155,6 +173,19 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["error", opt("String"), { said: true, doc: "Why adding it failed: tried again with `create`." }],
     ["connect", opt("String"), { doc: "The connect added: its page is opened." }],
   ], { doc: "The Feishu path of the connect wizard." }),
+  ConnectWeixinFlow: struct([
+    ["rebind", opt("String"), { doc: "An existing WeChat connect id being re-bound; absent when adding a new connect." }],
+    ["code", "String", { doc: "Verification code typed when WeChat requires verification." }],
+    ["needsVerify", "bool", { doc: "True while the registration waits for a verification code." }],
+    ["canVerify", "bool", { doc: "True when a non-empty verification code can be submitted." }],
+    ["registration", opt("WeixinRegistration"), { doc: "The WeChat binding under way (as the overview has it, else as it was started)." }],
+    ["qr", opt("QrCode"), { doc: "Its link as a QR code, while waiting or scanned." }],
+    ["stateText", opt("String"), { doc: "Where the scanning stands, in words." }],
+    ["failed", "bool", { doc: "It ended without binding (expired, failed): started again with `register`." }],
+    ["creating", "bool", { doc: "The connect is being added (on its own once bound)." }],
+    ["error", opt("String"), { said: true, doc: "Why binding or adding it failed." }],
+    ["connect", opt("String"), { doc: "The connect added or rebound: its page is opened." }],
+  ], { doc: "The WeChat path of the connect wizard." }),
   ConnectGroupFlow: struct([
     ["server", "String", { doc: "The server's endpoint id, as typed." }],
     ["relays", "String", { doc: "Its relays as typed, one a line." }],
@@ -288,9 +319,10 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["chosen", opt("SlackTeam")],
     ["made", opt("MadeSlackApp")],
     ["pick", opt("PickView")],
-    ["platform", opt("String"), { doc: "slack | feishu | comma | group, once chosen." }],
-    ["platforms", vec("String"), { doc: "What the station connects to (feishu, comma, group only where it has their connect)." }],
+    ["platform", opt("String"), { doc: "slack | feishu | weixin | comma | group, once chosen." }],
+    ["platforms", vec("String"), { doc: "What the station connects to (feishu, weixin, comma, group only where it has their connect)." }],
     ["feishu", opt("ConnectFeishuFlow")],
+    ["weixin", opt("ConnectWeixinFlow")],
     ["comma", opt("ConnectCommaFlow")],
     ["group", opt("ConnectGroupFlow")],
     ["modeWords", "ModeWords", { doc: "How the ways its conversations become sessions are said, as its platform says them." }],

@@ -543,6 +543,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   match admin_delete_connect_begin(w, db, data, cid, connects, owner, profiles.pending_overviews) {
                     Err(err_reply) => err_reply
                     Ok(grp_ended) => {
+                      let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(cid)])
                       let gb = owner.group_bridge.clone()
                       let cb = owner.comma_bridge.clone()
                       let cr = connects_reload
