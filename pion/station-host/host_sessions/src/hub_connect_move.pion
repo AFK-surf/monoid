@@ -167,7 +167,7 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
   let (first,second) = if kind == "slack" { ("appToken","botToken") } else { ("appId","appSecret") }
   if field(raw_cred,first) == "" || field(raw_cred,second) == "" { return Err(refusal(400,"The Hub connector export is missing its credentials")) }
   let own = if kind == "slack" { with_key(with_key(raw_cred,"botName",prop(settings,"botName")),"botImage",prop(settings,"botImage")) }
-    else { with_key(with_key(with_key(raw_cred,"domain",base_codec::json_str(platform)),"threads",prop(settings,"threads")),"directThreads",prop(settings,"directThreads")) }
+  else { with_key(with_key(with_key(raw_cred,"domain",base_codec::json_str(platform)),"threads",prop(settings,"threads")),"directThreads",prop(settings,"directThreads")) }
   let fp = connect_print(kind,own)
   if online && fp != field(record,"fingerprint") { return Err(refusal(409,"Export the stopped Hub connector again before importing it")) }
   for entry in entries {

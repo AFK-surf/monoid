@@ -444,7 +444,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   } else { packet }
   let method = hub_text(request, "method")
   let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
-    (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
+  (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
   if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_iroh_only(from, request, false)) {
     self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
     return
@@ -505,7 +505,7 @@ fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerA
   }
   if !self.hub.machine.welcomed { return }
   let admitted = if work.from == station_mesh::HUB_PEER { self.hub_connectors_in(work.ws, secs) }
-    else { eligible(self.client.store, work.ws, work.from, secs).is_some() }
+  else { eligible(self.client.store, work.ws, work.from, secs).is_some() }
   let r = if self.hub_locked(work.ws, secs) || !admitted {
     Err(("peer membership changed", true))
   } else {
