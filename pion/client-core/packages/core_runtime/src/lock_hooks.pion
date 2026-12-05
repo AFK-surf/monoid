@@ -38,6 +38,8 @@ fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
   sess.core.feedback_cloud_opened()
   // (the account's sign-ins: what changed while it was closed, `#account`'s `#loginSessions`)
   login_sessions_account_read(sess)
+  // (re-confirm any workspace whose PendingAuthConfirm fetch failed while the cloud was unreachable)
+  requeue_pending_cloud_confirmations(sess)
   runtime_release_out(sess)
   let _ = drain_and_emit(sess)
 }
@@ -126,6 +128,12 @@ fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sy
     },
     unseal: fn(reason : String, k : (Result[Int, String]) -> Unit) -> Unit {
       identity.unseal_personal_k(reason, fn(r : Result[Int, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    unseal_with: fn(reason : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      identity.unseal_personal_with_k(reason, extra, fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
         k(r)
         let _ = drain_and_emit(sess)
       })

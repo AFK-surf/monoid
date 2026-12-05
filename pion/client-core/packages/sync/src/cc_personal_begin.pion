@@ -525,6 +525,36 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
   }
   let base = self.device_id
   if base.length() == 0 {
+    match self.pair.host {
+      Some(ph) =>
+      match ph.key_k {
+        Some(key_k) => {
+          key_k(fn(r : Result[String, String]) -> Unit {
+            match self.personal_fence_broken(fence) {
+              Some(e) => {
+                k(Err(e))
+                return
+              }
+              None => ()
+            }
+            match r {
+              Ok(id) => if id.length() > 0 {
+                if self.device_id.length() == 0 {
+                  self.device_id = id
+                }
+                self.personal_restart_k(fence, reason, k)
+              } else {
+                k(Err(self.personal_no_key_err()))
+              }
+              Err(_) => k(Err(self.personal_no_key_err()))
+            }
+          })
+          return
+        }
+        None => ()
+      }
+      None => ()
+    }
     k(Err(self.personal_no_key_err()))
     return
   }

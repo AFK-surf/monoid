@@ -388,6 +388,7 @@ pub struct Client {
   priv mut aggregate_auth_gen : Int
   priv workspace_auth_gen : collections::OrderedMap[String, Int]
   priv vault_gen : collections::OrderedMap[String, Int]
+  priv vaults_all_gen : collections::OrderedMap[String, Int]
   priv mut vault_global_gen : Int
   priv mut awaiting_auth_sync : Bool
   priv mut masked_global_gen : Int
@@ -457,6 +458,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     aggregate_auth_gen: 1,
     workspace_auth_gen: mbt_compat::ordered_map_new(),
     vault_gen: mbt_compat::ordered_map_new(),
+    vaults_all_gen: mbt_compat::ordered_map_new(),
     vault_global_gen: 0,
     awaiting_auth_sync: false,
     masked_global_gen: 0,
@@ -589,7 +591,9 @@ fn Client::current_vault_gen(self : Client, topic : mbt_compat::MbtJson) -> Int 
     match (topic_workspace(topic), topic_vault(topic)) {
       (Some(ws), Some(v)) => {
         let g = mbt_compat::ordered_map_get_mapkey(self.vault_gen, ws + "/" + v).unwrap_or(0)
-        if g > self.vault_global_gen { g } else { self.vault_global_gen }
+        let wa = mbt_compat::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
+        let m1 = if g > wa { g } else { wa }
+        if m1 > self.vault_global_gen { m1 } else { self.vault_global_gen }
       }
       _ => self.vault_global_gen
     }
@@ -597,7 +601,9 @@ fn Client::current_vault_gen(self : Client, topic : mbt_compat::MbtJson) -> Int 
     match topic_workspace(topic) {
       Some(ws) => {
         let g = mbt_compat::ordered_map_get_mapkey(self.vault_gen, ws).unwrap_or(0)
-        if g > self.vault_global_gen { g } else { self.vault_global_gen }
+        let wa = mbt_compat::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
+        let m1 = if g > wa { g } else { wa }
+        if m1 > self.vault_global_gen { m1 } else { self.vault_global_gen }
       }
       Option::None => self.vault_global_gen
     }
@@ -638,7 +644,9 @@ pub fn Client::vault_gen_of(self : Client, workspace : String, vault? : String) 
 
   let key = if vault == "" { workspace } else { workspace + "/" + vault }
   let g = mbt_compat::ordered_map_get_mapkey(self.vault_gen, key).unwrap_or(0)
-  if g > self.vault_global_gen { g } else { self.vault_global_gen }
+  let wa = if workspace == "" { 0 } else { mbt_compat::ordered_map_get_mapkey(self.vaults_all_gen, workspace).unwrap_or(0) }
+  let m1 = if g > wa { g } else { wa }
+  if m1 > self.vault_global_gen { m1 } else { self.vault_global_gen }
 }
 
 ///|
@@ -2270,6 +2278,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     self.vault_global_gen = vault_global
     self.workspace_auth_gen.clear()
     self.vault_gen.clear()
+    self.vaults_all_gen.clear()
     self.mask_entries.clear()
     self.recompute_mask_watermarks()
     match mbt_compat::ordered_map_get_mapkey(auth, "scopes") {
@@ -2287,6 +2296,16 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
       { { let __mbt_mit_2268 = mbt_compat::ordered_map_iter_lazy(vaults); while true { match (__mbt_mit_2268.next)() { Some((k, val_)) => {
         match val_ {
           mbt_compat::MbtJson::Number(d, _) => self.vault_gen.set(k, d.to_int())
+          _ => ()
+        }
+      }, None => break } } } }
+      _ => ()
+    }
+    match mbt_compat::ordered_map_get_mapkey(auth, "vaultsAll") {
+      Some(mbt_compat::MbtJson::Object(vaults_all)) =>
+      { { let __mbt_mit_2269 = mbt_compat::ordered_map_iter_lazy(vaults_all); while true { match (__mbt_mit_2269.next)() { Some((ws, val_)) => {
+        match val_ {
+          mbt_compat::MbtJson::Number(d, _) => self.vaults_all_gen.set(ws, d.to_int())
           _ => ()
         }
       }, None => break } } } }
@@ -2488,6 +2507,28 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
             }
             if !first_handshake && !global_bumped && !(first_full && prev == 0) {
               self.invalidate_scope(AuthScope::Workspace(ws))
+            }
+          }
+        }
+        _ => ()
+      }
+    }, None => break } } } }
+    _ => ()
+  }
+  match mbt_compat::ordered_map_get_mapkey(auth, "vaultsAll") {
+    Some(mbt_compat::MbtJson::Object(vaults_all)) =>
+    { { let __mbt_mit_2483 = mbt_compat::ordered_map_iter_lazy(vaults_all); while true { match (__mbt_mit_2483.next)() { Some((ws, val_)) => {
+      match val_ {
+        mbt_compat::MbtJson::Number(d, _) => {
+          let vg = d.to_int()
+          let prev = mbt_compat::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
+          if vg > prev {
+            self.vaults_all_gen.set(ws, vg)
+            if vg > mbt_compat::ordered_map_get_mapkey(self.masked_vault_gen, ws).unwrap_or(0) {
+              self.masked_vault_gen.remove(ws)
+            }
+            if !first_handshake && !(first_full && prev == 0) {
+              self.invalidate_scope(AuthScope::VaultWorkspace(ws))
             }
           }
         }
@@ -3233,6 +3274,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.aggregate_auth_gen = 1
   self.workspace_auth_gen.clear()
   self.vault_gen.clear()
+  self.vaults_all_gen.clear()
   self.vault_global_gen = 0
   self.awaiting_auth_sync = false
   self.mask_entries.clear()

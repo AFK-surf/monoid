@@ -4,6 +4,7 @@
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
 import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
+import { contextDefaultOf } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
@@ -46,6 +47,8 @@ export type Profile = RuntimeProfile & {
   newAccountProtection?: boolean;
   /// User-configured priority rank for API key profiles (non-negative integer, smaller = higher priority).
   priority?: number;
+  /// The most context a chat on it that chose none runs with, in tokens (context-cap.ts); absent: the model's whole window.
+  contextDefault?: number;
 };
 
 export type ConnectMode = "multi-session" | "single-session";
@@ -54,7 +57,23 @@ export type ConnectMode = "multi-session" | "single-session";
 /// AFK-surf/group (src/group: a member of it), or personal WeChat via ClawBot/iLink (src/weixin).
 export type ConnectKind = "slack" | "feishu" | "comma" | "group" | "weixin";
 
-export type ConnectBind = { runtime: Runtime; profile?: string; profiles?: string[]; model?: string; effort?: string };
+export type ConnectBind = {
+  runtime: Runtime;
+  profile?: string;
+  profiles?: string[];
+  model?: string;
+  effort?: string;
+  /// Its new conversations' run chosen by how demanding their first message is (model-tiers.ts): its runtime, model,
+  /// effort and profile(s) above are `medium`'s, as a station or core from before reads them.
+  auto?: AutoBind;
+};
+
+/// How demanding a new conversation's work is (model-tiers.ts).
+export type Tier = "low" | "medium" | "high";
+export const TIERS: readonly Tier[] = ["low", "medium", "high"];
+
+/// A connect's automatic run as config.json keeps it: the decision model asked and each tier's run.
+export type AutoBind = { decisionModel: string; tiers: Record<Tier, ConnectBind> };
 
 export type Connect = {
   id: string;
@@ -130,7 +149,7 @@ const machineName = (name: string | undefined) => name?.replace(/（本机）$| 
 /// config.json name (`found` and opt-in ones such as Devin Fusion combinations, accounts/index.ts `allowedModels`).
 /// A connect's `bind` (or a Comma connect's `workerBind`) as config.json has it: its runtime (Claude if none), model,
 /// effort and the profile(s) its sessions keep to.
-function connectBindOf(bind: any): ConnectBind {
+function connectBindOf(bind: any, withAuto = true): ConnectBind {
   const bindProfiles: string[] = Array.isArray(bind.profiles)
     ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
     : [];
@@ -141,7 +160,23 @@ function connectBindOf(bind: any): ConnectBind {
     ...(bindProfiles.length > 0 ? { profiles: bindProfiles } : singleProfile !== undefined ? { profiles: [singleProfile] } : {}),
     model: nonEmpty(bind.model),
     effort: nonEmpty(bind.effort),
+    ...(withAuto ? autoBindOf(bind.auto) : {}),
   };
+}
+
+/// `bind.auto` as config.json has it: none unless it names its decision model and every tier's run.
+function autoBindOf(auto: any): { auto?: AutoBind } {
+  if (auto === null || typeof auto !== "object" || Array.isArray(auto)) return {};
+  const decisionModel = nonEmpty(auto.decisionModel);
+  const tiers = auto.tiers;
+  if (decisionModel === undefined || tiers === null || typeof tiers !== "object") return {};
+  const out = {} as Record<Tier, ConnectBind>;
+  for (const tier of TIERS) {
+    const t = tiers[tier];
+    if (t === null || typeof t !== "object" || Array.isArray(t) || runtimeKind(t.runtime) === undefined) return {};
+    out[tier] = connectBindOf(t, false);
+  }
+  return { auto: { decisionModel, tiers: out } };
 }
 
 export function hubConfig(
@@ -163,6 +198,8 @@ export function hubConfig(
     delete (base as any).maxConcurrentSessions;
     delete (base as any).priority;
     delete (base as any).disabledModels;
+    delete (base as any).contextDefault;
+    const contextDefault = contextDefaultOf(p.contextDefault);
     const maxConcurrentSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
@@ -285,6 +322,7 @@ export function hubConfig(
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
       ...(p.newAccountProtection === true && maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
       ...(priority !== undefined ? { priority } : {}),
+      ...(contextDefault !== null ? { contextDefault } : {}),
     };
   });
   const connects: Connect[] = (Array.isArray(raw?.connects) ? raw.connects : []).map((c: any): Connect => {

@@ -210,6 +210,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   self.device_app = app
   self.device_build = build
   self.build_said.build = build
+  self.moved_by_self_soon("")
   match base_codec::json_get(params, "builtAt") {
     Some(base_codec::Json::Num(bt, _)) =>
     if bt == bt && bt > 0.0 && bt < 9007199254740992.0 {

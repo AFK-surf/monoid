@@ -386,6 +386,18 @@ fn cold_worth(context : Double, cost : Option[Double], threshold : Option[Double
   }
 }
 
+/// `cache-policy.ts` `AGY_CACHE_MS`.
+let AGY_CACHE_MS : Double = 3600000.0
+
+/// `cache-policy.ts` `thresholdFor`: an Antigravity CLI context past its hour goes afresh whatever reading it again
+/// would cost, where a threshold applies.
+fn threshold_for(runtime : Option[String], cache_ms : Double, threshold : Option[Double]) -> Option[Double] {
+  match threshold {
+    Some(_) if runtime == Some("agy") && cache_ms == AGY_CACHE_MS => Some(0.0)
+    _ => threshold
+  }
+}
+
 /// `cache-policy.ts` `coldAfresh`.
 fn cold_afresh(chosen : base_codec::Json, enabled : Bool, threshold : Option[Double], cost : Option[Double]) -> Bool {
   match chosen {
@@ -427,7 +439,8 @@ pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, thres
       (Some(x), Some(y)) => (x, y)
       _ => continue
     }
-    if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, threshold, chosen, station) {
+    let above = threshold_for(br_str(session, "runtime"), ms, threshold)
+    if !cold_worth(match count { Some(c) => c; None => 0.0 }, cost, above, chosen, station) {
       continue
     }
     if at + ms > now {
@@ -437,7 +450,7 @@ pub fn cache_cold(agents : base_codec::Json, now : Double, station : Bool, thres
       }
       continue
     }
-    let afresh = cold_afresh(chosen, station, threshold, cost)
+    let afresh = cold_afresh(chosen, station, above, cost)
     let bigger = match cold {
       None => true
       Some((_, c, _, _)) => (match count { Some(x) => x; None => 0.0 }) > (match c { Some(x) => x; None => 0.0 })

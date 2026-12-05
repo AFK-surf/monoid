@@ -453,6 +453,10 @@ pub fn Db::autocommit(self : Db) -> Bool {
 
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   self.changed = self.changed + 1
+  match self.observer {
+    Some(cb) => cb(sql, [], 0, 0)
+    None => ()
+  }
   match self.raw.exec(sql) {
     Ok(_) => Ok(())
     Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })

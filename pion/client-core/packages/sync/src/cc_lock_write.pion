@@ -39,7 +39,7 @@ struct LockWrites {
   // the last authGen move holding a lock made of each workspace (`apply_lock_chain_for_workspace`): from, to, whether
   // it entered safe mode, and the hashes of the entries it put on the chain (only the last can ever match a write's
   // fence: any later move takes the authorization past it)
-  last_gen_move : Map[String, (Int, Int, Bool, Array[String])]
+  last_gen_move : Map[String, (Int, Int, Bool, Array[String], Bool)]
   // what turning each workspace's lock on would sign (`part(ws)`'s draft: `probes`, `devices`, `excluded`), the
   // account's alone
   drafts : Map[String, LockDraft]
@@ -64,6 +64,11 @@ struct LockWrites {
   mut said_seq : Int
   // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
   moving : Map[String, Bool]
+  // in-flight `bindPerson` / `keepToPerson` dedup sets (`views/lock.ts` `binding`, `keeping`)
+  // and per-person `withBound` active refcounts (`bound_by`)
+  binding : Map[String, Bool]
+  keeping : Map[String, Bool]
+  bound_by : Map[String, Int]
   // the stations that did not answer a read of the locks in time, by `ws/id`, until they answer one (`answersOf`'s
   // `silentOf`): not waited on again meanwhile; the core's, as the TypeScript core keeps it, never the account's
   silent : Map[String, Bool]
@@ -106,6 +111,9 @@ fn LockWrites::new() -> LockWrites {
     said_again: Map::new(),
     said_seq: 0,
     moving: Map::new(),
+    binding: Map::new(),
+    keeping: Map::new(),
+    bound_by: Map::new(),
     silent: Map::new(),
     seen_reads: Map::new(),
     seen_of: Map::new(),
@@ -142,12 +150,31 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.said_read.clear()
   self.said_again.clear()
   self.moving.clear()
+  self.binding.clear()
+  self.keeping.clear()
+  self.bound_by.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting
 /// `newly` on its chain; `entered_safe`: it took this device out of trust or the workspace into safe mode.
-fn ClientCore::note_lock_gen_move(self : ClientCore, ws : String, from : Int, to : Int, entered_safe : Bool, newly : Array[String]) -> Unit {
-  self.lock_writes.last_gen_move.set(ws, (from, to, entered_safe, newly))
+fn ClientCore::note_lock_gen_move(
+  self : ClientCore,
+  ws : String,
+  from : Int,
+  to : Int,
+  entered_safe : Bool,
+  newly : Array[String],
+  person_only : Bool = false,
+) -> Unit {
+  let eff_from = if person_only && !entered_safe {
+    match self.lock_writes.last_gen_move.get(ws) {
+      Some((prev_from, prev_to, false, _, true)) => if prev_to == from { prev_from } else { from }
+      _ => from
+    }
+  } else {
+    from
+  }
+  self.lock_writes.last_gen_move.set(ws, (eff_from, to, entered_safe, newly, person_only))
 }
 
 /// One person's own lock written to the host: the latest pinned to write, whether one is being written and whether
@@ -225,18 +252,25 @@ fn ClientCore::fence_broken(self : ClientCore, f : LockFence) -> Option[protocol
   }
   let cur = self.auth.workspace_auth_gen(f.ws)
   if cur != f.gen {
-    // (moved only by holding the write's own entry, and nothing else between: from what the write stood on to what
-    // it is now, that holding not entering safe mode; it stands on that, once)
-    match f.mine {
-      Some(e) =>
-      match self.lock_writes.last_gen_move.get(f.ws) {
-        Some((from, to, entered_safe, newly)) =>
-        if !entered_safe && from == f.gen && to == cur && newly.contains(lock_entry_hash(e, native_lock_crypto())) {
+    // (moved only by holding the write's own entry, or background person-binding entries that change neither safe mode
+    // nor trust, and nothing else between: from what the write stood on to what it is now, that holding not entering
+    // safe mode; it stands on that)
+    match self.lock_writes.last_gen_move.get(f.ws) {
+      Some((from, to, entered_safe, newly, person_only)) =>
+      if !entered_safe && to == cur {
+        if person_only && f.gen >= from && f.gen < to {
           f.gen = cur
-          f.mine = None
           return None
         }
-        None => ()
+        match f.mine {
+          Some(e) =>
+          if from == f.gen && newly.contains(lock_entry_hash(e, native_lock_crypto())) {
+            f.gen = cur
+            f.mine = None
+            return None
+          }
+          None => ()
+        }
       }
       None => ()
     }
@@ -255,7 +289,7 @@ fn ClientCore::hold_cloud_chain_for(self : ClientCore, f : LockFence, entries : 
     return
   }
   match self.lock_writes.last_gen_move.get(f.ws) {
-    Some((from, to, entered_safe, _)) => if !entered_safe && from == f.gen && from == before && to == after {
+    Some((from, to, entered_safe, _, _)) => if !entered_safe && from == f.gen && from == before && to == after {
       f.gen = to
     }
     None => ()
@@ -570,6 +604,7 @@ fn ClientCore::lock_append_k(
   body_of : (lock::LockState) -> Result[form::Json, protocol::CoreError],
   wait_for : Array[String],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  extra_may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   match self.held_lock_state(fence.ws) {
     Some(st) => if st.moved.is_some() {
@@ -586,7 +621,7 @@ fn ClientCore::lock_append_k(
     self.lock_signed_k(fence, kind, body_of, wait_for, 0, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       done()
       k(r)
-    })
+    }, extra_may_send=extra_may_send)
   })
 }
 
@@ -600,6 +635,7 @@ fn ClientCore::lock_signed_k(
   wait_for : Array[String],
   tries : Int,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  extra_may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let ws = fence.ws
   let sub = fence.sub
@@ -706,7 +742,7 @@ fn ClientCore::lock_signed_k(
           }
           views::AgainDecision::Otherwise => k(Err(self.lock_changed_err(ws, entry)))
           views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(err))
-          views::AgainDecision::ReSign => self.lock_signed_k(fence, kind, body_of, wait_for, tries + 1, k)
+          views::AgainDecision::ReSign => self.lock_signed_k(fence, kind, body_of, wait_for, tries + 1, k, extra_may_send=extra_may_send)
         }
       }
       LockCommit::Committed => {
@@ -731,7 +767,7 @@ fn ClientCore::lock_signed_k(
         self.lock_bring_and_confirm_k(fence, stations_before, entry, wait_for, k)
       }
     }
-  })
+  }, extra_may_send=extra_may_send)
 }
 
 /// The entry of `chain` that says what `e` says (its kind and body), the latest: the one `again_of`'s `Done` stands on.

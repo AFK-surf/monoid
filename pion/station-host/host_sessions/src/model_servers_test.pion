@@ -1,0 +1,120 @@
+import "base_codec"
+import "host_connects"
+import "host_native"
+import "station_common"
+import "station_sys"
+
+fn make_mock_probe(
+  files : Map[String, Bool],
+  texts : Map[String, String],
+  http : Map[String, (Int, String)],
+  os : String,
+  arch : String,
+) -> ModelServerProbe {
+  ModelServerProbe::{
+    probe: fn(url : String, _timeout_ms : Int) -> Option[(Int, String)] { http.get(url) },
+    exists: fn(path : String) -> Bool { files.get(path).unwrap_or(false) },
+    read_text: fn(path : String) -> Option[String] { texts.get(path) },
+    home: "/mock-home",
+    dirs: ["/mock-bin", "/usr/local/bin"],
+    os,
+    arch,
+    ollama_base: "http://127.0.0.1:11434",
+    lmstudio_host: "http://127.0.0.1",
+  }
+}
+
+fn find_server_status(xs : Array[ModelServerStatus], id : String) -> ModelServerStatus {
+  for x in xs {
+    if x.id == id { return x }
+  }
+  panic("missing server status: " + id)
+}
+
+test "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with platform and greeting checks" {
+  let files : Map[String, Bool] = Map::new()
+  let texts : Map[String, String] = Map::new()
+  let http : Map[String, (Int, String)] = Map::new()
+
+  // Empty machine -> none offered
+  let empty = discover_local_model_servers(make_mock_probe(files, texts, http, "linux", "x64"))
+  debug_assert(!find_server_status(empty, "ollama-local").offered, "ollama not offered")
+  debug_assert(!find_server_status(empty, "llama-cpp").offered, "llama-cpp not offered")
+  debug_assert(!find_server_status(empty, "lmstudio").offered, "lmstudio not offered")
+  debug_assert(!find_server_status(empty, "portato").offered, "portato not offered on linux")
+
+  // Ollama external only (no binary on PATH), llama-server binary, LM Studio config + greeting, Portato on macOS arm64
+  http.set("http://127.0.0.1:11434/", (200, "Ollama is running"))
+  http.set("http://127.0.0.1:11434/api/version", (200, "{\"version\":\"0.6.1\"}"))
+  files.set("/mock-bin/llama-server", true)
+  texts.set("/mock-home/.cache/lm-studio/.internal/http-server-config.json", "{\"port\":4321}")
+  http.set("http://127.0.0.1:4321/lmstudio-greeting", (200, "{\"lmstudio\":true}"))
+  files.set("/Applications/Portato.app/Contents/MacOS/Portato", true)
+
+  let found = discover_local_model_servers(make_mock_probe(files, texts, http, "darwin", "arm64"))
+  let ol = find_server_status(found, "ollama-local")
+  debug_assert(ol.offered && ol.external_port == Some(11434), "ollama external discovered")
+  debug_assert(find_server_status(found, "llama-cpp").offered, "llama-cpp discovered via binary")
+  let lms = find_server_status(found, "lmstudio")
+  debug_assert(lms.offered && lms.external_port == Some(4321), "lmstudio discovered with custom port")
+  debug_assert(find_server_status(found, "portato").offered, "portato discovered on macOS arm64")
+
+  // Portato binary on non-arm64 macOS is NOT offered
+  let intel_mac = discover_local_model_servers(make_mock_probe(files, texts, http, "darwin", "x64"))
+  debug_assert(!find_server_status(intel_mac, "portato").offered, "portato mac arm64 only")
+
+  // Non-Ollama responder on 11434 is NOT misidentified as Ollama
+  let bad_http : Map[String, (Int, String)] = Map::new()
+  bad_http.set("http://127.0.0.1:11434/", (200, "Some other server"))
+  let wrong_ol = probe_ollama_local(make_mock_probe(Map::new(), Map::new(), bad_http, "linux", "x64"))
+  debug_assert(!wrong_ol.offered && wrong_ol.external_port is None, "non-Ollama service ignored")
+
+  // Cache + apiProviders overview projection + change detection for 30s watcher
+  let (_, changed_first) = refresh_model_servers_cache_with(make_mock_probe(files, texts, http, "darwin", "arm64"), 5000L)
+  let (_, changed_same) = refresh_model_servers_cache_with(make_mock_probe(files, texts, http, "darwin", "arm64"), 40000L)
+  debug_assert(changed_first && !changed_same, "cache reports change only when offered set transitions")
+  debug_assert(model_server_offered("ollama-local") && model_server_offered("lmstudio"), "cache updated")
+  let providers = api_providers_overview_json()
+  let mut has_ollama_local = false
+  let mut has_legacy = false
+  let mut has_openai = false
+  for item in providers {
+    let id = station_common::json_str_field(item, "id").unwrap_or("")
+    let grp = station_common::json_str_field(item, "group").unwrap_or("")
+    if id == "ollama-local" {
+      has_ollama_local = true
+      debug_assert(grp == "local", "ollama-local grouped under local")
+    }
+    if id == "anthropic" || id == "opencode-go" { has_legacy = true }
+    if id == "openai" {
+      has_openai = true
+      debug_assert(grp == "labs", "openai grouped under labs")
+    }
+  }
+  debug_assert(has_ollama_local && has_openai && !has_legacy, "apiProviders excludes legacy and includes offered served providers")
+}
+
+test "model_servers: strict timeout bounds probe against stalled loopback socket" {
+  let (slow_lid, slow_port) = match host_native::sock_listen_local() {
+    Ok(p) => p
+    Err(e) => panic("listen failed: " + e)
+  }
+  let t0 = clock_monotonic_us() / 1000L
+  // Kernel accepts TCP handshake into listen backlog; server never writes a response -> must time out cleanly.
+  let stalled = host_connects::http_request_fd("GET", "http://127.0.0.1:" + slow_port.to_string() + "/", [], "", 250, -1)
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  host_native::sock_listen_close(slow_lid)
+  debug_assert(stalled.is_err(), "stalled loopback port times out cleanly")
+  debug_assert(elapsed < 2500L, "timeout bounded without hanging")
+}
+
+test "model_catalog: read_saved_catalog_etag restores persisted ETag from model-catalog.json" {
+  let dir = "/tmp/pion-model-catalog-test-" + (clock_monotonic_us() & 0xFFFFFFL).to_string()
+  let _ = station_sys::mkdir_mode(dir, 448)
+  debug_assert(read_saved_catalog_etag(dir) == "", "missing catalog returns empty ETag")
+  let cat = "{\"etag\":\"\\\"m-42\\\"\",\"models\":{\"m-1\":{}}}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cat.to_bytes()), "write model-catalog.json")
+  debug_assert(read_saved_catalog_etag(dir) == "\"m-42\"", "persisted ETag restored on startup")
+  let _ = station_sys::unlink(dir + "/model-catalog.json")
+  let _ = station_sys::unlink(dir)
+}

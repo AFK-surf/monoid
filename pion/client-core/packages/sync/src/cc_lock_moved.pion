@@ -796,7 +796,7 @@ fn lock_trusts_in(st : Option[lock::LockState], eff : Option[views::EffectiveLoc
 /// The state in force of `ws` made again of what is kept now (the logs or bodies kept changed, `inForceOf` made anew):
 /// put on its slot, the authorization moved as the lock's holding moves it where what it gives changed, and the `lock`
 /// topic told. Nothing for a workspace whose lock is not held here.
-fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
+fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refusal : Bool = false) -> Unit {
   let primary = ws == self.workspace
   let slot_opt = if primary { None } else { self.extra_locks.get(ws) }
   let (st, entries, prev) = if primary {
@@ -890,7 +890,9 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
     None => state.members.length()
   }))
   if full_changed {
-    self.wake_paused_stations_on_lock_change(ws)
+    if !from_refusal {
+      self.wake_paused_stations_on_lock_change(ws)
+    }
     // (the vaults go by the state in force: what of it took each version kept, one waiting keyed anew, `vaultCome`)
     self.vault_come(ws)
   }

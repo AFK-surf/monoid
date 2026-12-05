@@ -37,6 +37,8 @@ struct ConnectsCall {
   local : Bool
   // Original connect JSON when the pool must check the Hub before enabling it.
   hub_enable : String
+  // The decision models a connect's automatic run may name, one a line (`decision_model_ids`, read on the actor).
+  decision_models : String
 }
 
 // What a pool's route came to (`Request::ConnectsDone`): its answer (a JSON object's text), where the overview goes in
@@ -123,7 +125,17 @@ fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
 }
 
 fn asker_of(w : World, data : String, call : ConnectsCall) -> Asker {
-  Asker::{viewer:call.viewer,words:words_in(w,data,call.lang),home:home_workspace(w,data).unwrap_or("")}
+  let models : Array[String] = []
+  for m in call.decision_models.split("\n") { if m != "" { models.push(m) } }
+  Asker::{viewer:call.viewer,words:words_in(w,data,call.lang),home:home_workspace(w,data).unwrap_or(""),decision_models:models}
+}
+
+// The decision models a connect of workspace `ws` (none: the home one) may ask for its automatic run: verified now on a
+// profile that workspace may use and usable (decisions_member.pion `dec_models_list`, connects.ts `autoOf`).
+fn decision_model_ids(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> Array[String] {
+  let ids : Array[String] = []
+  for m in dec_models_list(w,db,data,ws=Some(ws)) { ids.push(field(m,"id")) }
+  ids
 }
 
 // A member's request of the connects (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
@@ -131,14 +143,14 @@ fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : 
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(ask.method,path) { return None }
-  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:""}
+  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:"",decision_models:""}
   Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask),pending))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
 fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews) -> Unit {
   if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
-  let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:""}
+  let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:"",decision_models:""}
   match self.take(w,db,owner,viewer,call,ByStation(done),pending) { Some(r) => { let _ = done.send(r) }; None => () }
 }
 
@@ -197,6 +209,9 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let mut existing = base_codec::json_null()
     for c in connects_of(cfg) { if field(c,"id") == cid { existing = c; break } }
+    // (a connect added goes in the asker's workspace, one edited stays in its own)
+    let at = if existing is Null { optional(viewer.workspace) } else { optional(field(existing,"workspace")) }
+    let call = ConnectsCall::{..call,decision_models:decision_model_ids(w,db,self.data,at).join("\n")}
     if existing is Null { return self.on_pool(db,pending,call,asker,true) }
     if self.hub_enable_entry(existing,input) {
       return self.on_pool(db,pending,ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker,true)
@@ -367,7 +382,9 @@ fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, db : sql_db::Db, 
   apply_connect_edit(w,db,owner,self.data,asker_of(w,self.data,call),cid,input,existing,expected=call.hub_enable,local=call.local)
 }
 
-fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, asker : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, given : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+  // (an automatic run's decision model one the station verified now for the connect's workspace: model_tiers.pion)
+  let asker = Asker::{..given,decision_models:decision_model_ids(w,db,data,optional(field(existing,"workspace")))}
   update_connect(w,data,asker,cid,input,expected=expected,local=local)?
   match sync_single_session_bind(w,db,owner,data,cid,prop(existing,"bind")) {
     Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }
@@ -569,5 +586,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
 }

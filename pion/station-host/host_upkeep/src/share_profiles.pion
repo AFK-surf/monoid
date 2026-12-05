@@ -48,7 +48,7 @@ fn portable_moving(p : base_codec::Json) -> base_codec::Json { portable_of(p,tru
 
 fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = []
-  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","priority"] {
+  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","priority","contextDefault"] {
     match base_codec::json_get(p,k) {
       None => ()
       Some(v) => {

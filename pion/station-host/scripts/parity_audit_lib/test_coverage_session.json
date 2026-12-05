@@ -34,53 +34,84 @@
     },
     {
       "ts_file": "station/test/session-bindings-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Readers / SessionBindingsBuilder handover sharing, abandoned-read non-preparation, incompatible version error, and worker respawn"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-bindings-reader): handover sharing, abandoned non-prep, incompatible version, and worker respawn"
+        }
       ],
-      "notes": "Requires multi-reader async handover and worker process restart harness."
+      "bugs_fixed": [
+        "Wired ReadIndexBuilder handover gate, waiter coalescing with per-waiter cancellation, abandoned-read non-preparation, non-retry version error propagation, and in-process SQLITE_BUSY retry backoff in host_sessions/src/read_index_builder.pion and member_reads.pion (answer_read_at_with_cancel)."
+      ],
+      "missing_assertions": [],
+      "notes": "Handover sharing, abandoned non-prep, incompatible version error propagation, and in-process builder retry verified through production ReadIndexBuilder and answer_read_at_with_cancel."
     },
     {
       "ts_file": "station/test/session-bindings-use-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "autoArchive and deleteSession bounded binding scans, pre-preparation delete cleanup, and startAutoArchiveTimer retry/cancel"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded plans, wide rowids, pre-prep, and timer retry/cancel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently-shown, or home own chats"
+        }
       ],
-      "notes": "Requires host_sessions auto-archive timer and deleteSession SQL proxy instrumentation."
+      "bugs_fixed": [
+        "Added bounded session_bindings_ready, session_has_binding, and delete_session_bindings_in_tx (64-bit rowids + pre-prep fallback) in station_store/src/session_read_paths.pion, wired into Store::delete_session (store.pion), autoarchive_pass_with_hooks, AutoArchiveTimer (policy_awake.pion), and host_sessions/src/actor.pion."
+      ],
+      "missing_assertions": [
+        "Own-chat auto-archive branch (home IS NULL, lastMessageAt/shownAt, kept/unread/recommended, AUTO_ARCHIVE_PER_PASS=8) is not yet ported in host_sessions"
+      ],
+      "notes": "Bounded EXPLAIN QUERY PLAN on production SQL constants, wide 64-bit rowids, pre-prep behavior, and AutoArchiveTimer retry/cancel are verified; own-chat auto-archive branch remains unported."
     },
     {
       "ts_file": "station/test/session-chat-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.sessionChat single-chat zero-prep fast path and bounded visit count across 40 vs 400 older threads"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
+        }
       ],
-      "notes": "overview_admin.pion:590 already calls builders_requested/src/cc_index.pion:545 (Cc::names_step); single-chat zero-prep fast path and bounded visit-count parity assertions are still missing."
+      "bugs_fixed": [
+        "Added install_session_chat_index, indexed_session_chat, store_session_chat, and production SQL constants (SESSION_CHAT_SMALL_SQL, SESSION_CHAT_MANY_SQL, SESSION_CHAT_INDEXED_SQL) in station_store/src/session_read_paths.pion and wired install_session_chat_index into member_reads.pion::read_indexes."
+      ],
+      "missing_assertions": [],
+      "notes": "Single-chat zero-prep fast path and bounded SESSION_CHAT_INDEXED_SQL EXPLAIN QUERY PLAN verified."
     },
     {
       "ts_file": "station/test/session-chat-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "SessionChatPreparation / indexedSessionChat multi-surface ordering, missing thread_state fallback, 64-bit ids, and recursive-trigger replacements"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
+        }
       ],
-      "notes": "Cc::names_step exists in builders_requested/src/cc_index.pion:545 and is called by overview_admin.pion:590; dedicated unit parity tests for multi-surface ordering, 64-bit ids, and recursive-trigger replacements are still missing."
+      "bugs_fixed": [
+        "Fixed cc_session_is_ready in station_store/src/session_read_paths.pion to match builders_requested::cc_ready (scoped cc_order_dispatch check <=64 & affects!=1) and installed session_chat_* schema/triggers in read_indexes."
+      ],
+      "missing_assertions": [],
+      "notes": "Multi-surface ordering, missing thread_state fallback, 64-bit thread IDs, recursive trigger OFF/ON PRNG fuzz, delete_session scope cleanup, and version-2 refusal verified."
     },
     {
       "ts_file": "station/test/session-chat-overview.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "overview automaticDecisions single-chat zero-prep, batched prepareSessionChatNames, and concurrent move/delete handling"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-chat-overview): single-chat zero-prep, batched prepare, concurrent move exclusion, and deleted home session"
+        }
       ],
-      "notes": "overview_admin.pion:590 calls Cc::names_step; dedicated overview parity tests for zero-prep single-chat fast path and concurrent move/delete handling are still missing."
+      "bugs_fixed": [
+        "Wired dec_prepare_and_resolve_titles and prepare_session_chat_names_on_db into host_sessions/src/decisions_member.pion (dec_query_recent_and_summary) with zero-prep single-chat fast path, deduplicated batched preparation, and post-prep visibility re-check."
+      ],
+      "missing_assertions": [],
+      "notes": "Single-chat zero-prep, batched preparation, concurrent workspace-move exclusion, and deleted home-workspace fallback verified."
     },
     {
       "ts_file": "station/test/session-counts.test.ts",
@@ -100,33 +131,50 @@
     },
     {
       "ts_file": "station/test/session-directory-arguments.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "sessionDirectoryArguments longest-workspace substring matching, journal overlay, 32-live-session fast path, and SessionDirectoryBuilder handover"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_directory_test.pion",
+          "test": "parity(session-directory-arguments): longest workspace, unicode, triggers, 64-bit/VACUUM, 100-step fuzz, 32-live fast path, and handover"
+        }
       ],
-      "notes": "session_dir_* table creation, stepping, and dispatch exist in builders_legacy/src/activity.pion:236,305 and dispatch.pion:172-176; dedicated unit parity tests for longest-workspace matching, journal overlay, 32-live-session fast path, and handover are still missing."
+      "bugs_fixed": [
+        "Added 1:1 station_store::session_directory_arguments in station_store/src/session_directory.pion and wired it into host_upkeep/src/process_watch_run.pion (seen_now) and process_watch.pion (whose_of) plus ReadIndexBuilder::prepare_session_directory."
+      ],
+      "missing_assertions": [],
+      "notes": "Longest-workspace matching, unicode, recursive triggers OFF/ON, 64-bit rowid + VACUUM, 100-step PRNG fuzz, <=32-live fast path, and handover preparation verified."
     },
     {
       "ts_file": "station/test/session-directory-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "sessionDirectory longest-root live/archived lookup, 150-step interleaved changes, >64 journal fallback, and worker restart"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_directory_test.pion",
+          "test": "parity(session-directory-index): longest-root live/archived, 150-step fuzz, >64 journal fallback, rollback, and worker respawn"
+        }
       ],
-      "notes": "session_dir_* table creation, stepping, and dispatch exist in builders_legacy/src/activity.pion:236,305 and dispatch.pion:172-176; dedicated unit parity tests for longest-root lookup, interleaved mutations, >64 journal fallback, and worker restart are still missing."
+      "bugs_fixed": [
+        "Added 1:1 station_store::session_directory_lookup and session_directories_ready in station_store/src/session_directory.pion backed by builders_legacy::directory_install/directory_step and ReadIndexBuilder."
+      ],
+      "missing_assertions": [
+        "sessionDirectory(dir) production caller (Node hub.ts sessionDirectory) is not yet wired in Pion Host"
+      ],
+      "notes": "Longest-root live-before-archived lookup, 150-step PRNG interleaved mutations, >64 dirty journal fallback, and failed batch rollback verified; production sessionDirectory(dir) caller remains unwired."
     },
     {
       "ts_file": "station/test/session-home-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "SESSION_HOME_THREAD EXPLAIN QUERY PLAN on threads_home, bounded visit count across 40 vs 400 memberships, and unjoined owned chat exclusion"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-home-bounded): SESSION_HOME_THREAD_SQL index plan, bounded seek across 40 vs 400 memberships, and unjoined exclusion"
+        }
       ],
-      "notes": "Node sessions/others.ts sessionThreadOf and SESSION_HOME_THREAD constant have no standalone Pion equivalent yet."
+      "bugs_fixed": [
+        "Added SESSION_HOME_THREAD_SQL, session_home_thread, latest_thread, and session_thread_of in station_store/src/session_read_paths.pion and wired configure.pion to use station_store::session_thread_of."
+      ],
+      "missing_assertions": [],
+      "notes": "SESSION_HOME_THREAD_SQL EXPLAIN QUERY PLAN (threads_home + thread_sessions PK seek), 40 vs 400 unrelated memberships, rowid tie-break, unjoined owned chat exclusion, and no-conversation error verified."
     },
     {
       "ts_file": "station/test/session-jobs-now-bounded.test.ts",
@@ -162,13 +210,18 @@
     },
     {
       "ts_file": "station/test/session-list-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Readers session_list handover sharing, abandoned-read non-indexing, and incompatible version non-retry"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-list-reader & session-list-worker): handover sharing, abandoned non-index, version error, and worker respawn"
+        }
       ],
-      "notes": "Requires multi-reader async handover harness."
+      "bugs_fixed": [
+        "Wired session-list pending handling in member_reads.pion::answer_read_at_with_cancel and ReadIndexBuilder with handover gating, abandoned-read non-indexing, and non-retry version errors."
+      ],
+      "missing_assertions": [],
+      "notes": "Handover sharing, global immediate answer, abandoned-read non-indexing, and incompatible version error verified."
     },
     {
       "ts_file": "station/test/session-list-rows.test.ts",
@@ -233,13 +286,18 @@
     },
     {
       "ts_file": "station/test/session-list-worker.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "SessionListBuilder child worker exit respawn and index completion"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-list-reader & session-list-worker): handover sharing, abandoned non-index, version error, and worker respawn"
+        }
       ],
-      "notes": "Requires child worker process respawn harness."
+      "bugs_fixed": [
+        "Added in-process ReadIndexBuilder SQLITE_BUSY backoff retry and DB handle reopen resume in host_sessions/src/read_index_builder.pion (Pion Host runs ReadIndexBuilder in-process without a separate worker process)."
+      ],
+      "missing_assertions": [],
+      "notes": "In-process ReadIndexBuilder SQLITE_BUSY backoff retry and cursor resume to complete=1 verified (no separate worker-process respawn in Pion Host)."
     },
     {
       "ts_file": "station/test/session-page.test.ts",
@@ -274,13 +332,18 @@
     },
     {
       "ts_file": "station/test/session-up-jobs-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "SessionUpJobsBuilder short-before-long handover, cancellation, worker respawn, and Readers session-detail background preparation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-up-jobs-reader): short-before-long handover, cancel, respawn, and session-detail background prep"
+        }
       ],
-      "notes": "Requires async builder and multi-reader handover harness."
+      "bugs_fixed": [
+        "Added FIFO round-robin short-before-long scheduling, per-waiter cancellation, abandoned-key pruning, in-process SQLITE_BUSY retry backoff, and session-detail background preparation coalescing in ReadIndexBuilder and member_reads.pion."
+      ],
+      "missing_assertions": [],
+      "notes": "Short-before-long handover fairness, waiter cancellation, abandoned non-start, in-process builder retry, and session-detail background preparation verified."
     },
     {
       "ts_file": "station/test/session-usage-tool.test.ts",

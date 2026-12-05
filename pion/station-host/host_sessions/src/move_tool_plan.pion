@@ -272,6 +272,108 @@ fn move_tool_outcome(last : base_codec::Json) -> base_codec::Json {
   ])
 }
 
+let OUTCOME_WORDS_MOST : Int = 20
+
+fn outcome_named(v : base_codec::Json) -> String {
+  let obj = outcome_need_obj(v)
+  let m = field(obj, "module")
+  let id = field(obj, "id")
+  if m != "" && id != "" { m + " " + id } else if id != "" { id } else { "" }
+}
+
+fn outcome_some(xs : Array[String], sep : String) -> String {
+  if xs.length() <= OUTCOME_WORDS_MOST { return xs.join(sep) }
+  let head : Array[String] = []
+  for i in 0..<OUTCOME_WORDS_MOST { head.push(xs[i]) }
+  head.join(sep) + " and " + (xs.length() - OUTCOME_WORDS_MOST).to_string() + " more"
+}
+
+fn outcome_cap_first(s : String) -> String {
+  if s.length() == 0 { return s }
+  let b = s.to_bytes()[0].to_int()
+  if b >= 97 && b <= 122 {
+    let out = Bytes::new(1)
+    out[0] = (b - 32).to_byte()
+    out.to_string() + s.slice(1, s.length())
+  } else {
+    s
+  }
+}
+
+// Human-readable bounded turn summary aligned with Node `tools/move.ts:396` (`outcomeWords`).
+fn move_tool_outcome_words(last : base_codec::Json, how : String, station : String) -> String {
+  let parts : Array[String] = []
+  let done = json_arr_or_empty(prop(last, "done"))
+  if done.length() == 0 {
+    parts.push("Nothing " + how + " " + station + ".")
+  } else {
+    let names : Array[String] = []
+    for x in done { names.push(outcome_named(x)) }
+    parts.push(outcome_cap_first(how) + " " + station + " (" + done.length().to_string() + "): " + outcome_some(names, ", ") + ".")
+  }
+  let refused = json_arr_or_empty(prop(last, "refused"))
+  if refused.length() > 0 {
+    let counts : Map[String, Int] = Map::new()
+    let exs : Map[String, Array[String]] = Map::new()
+    let order : Array[String] = []
+    for r in refused {
+      // Group by full untruncated reason string; truncate only on display (matches Node `tools/move.ts` `grouped`).
+      let raw_why = field(r, "why")
+      if !counts.contains(raw_why) { order.push(raw_why) }
+      counts.set(raw_why, counts.get(raw_why).unwrap_or(0) + 1)
+      let arr = exs.get(raw_why).unwrap_or([])
+      if arr.length() < 3 { arr.push(outcome_short(outcome_named(prop(r, "item")))); exs.set(raw_why, arr) }
+    }
+    // Stable descending sort by group count, top OUTCOME_WORDS_MOST (20).
+    for i in 1..<order.length() {
+      let cur = order[i]
+      let cur_c = counts.get(cur).unwrap_or(0)
+      let mut j = i
+      while j > 0 && counts.get(order[j - 1]).unwrap_or(0) < cur_c {
+        order[j] = order[j - 1]
+        j -= 1
+      }
+      order[j] = cur
+    }
+    let gs : Array[String] = []
+    for k in order {
+      if gs.length() >= OUTCOME_WORDS_MOST { break }
+      gs.push(counts.get(k).unwrap_or(0).to_string() + " (e.g. " + exs.get(k).unwrap_or([]).join(", ") + "): " + outcome_short(k))
+    }
+    parts.push("Not moved (" + refused.length().to_string() + "): " + gs.join("; ") + ".")
+  }
+  let stopped = json_arr_or_empty(prop(last, "stopped"))
+  if stopped.length() > 0 {
+    let names : Array[String] = []
+    for s in stopped { names.push(outcome_named(prop(s, "item")) + " (waits for " + outcome_named(prop(s, "waitsFor")) + ")") }
+    parts.push("Stopped here, waiting for what they need (" + stopped.length().to_string() + "): " + outcome_some(names, ", ") + ".")
+  }
+  let resumed = json_arr_or_empty(prop(last, "resumed"))
+  if resumed.length() > 0 {
+    let names : Array[String] = []
+    for x in resumed { names.push(outcome_named(x)) }
+    parts.push("Going on here again (" + resumed.length().to_string() + "): " + outcome_some(names, ", ") + ".")
+  }
+  let returned = json_arr_or_empty(prop(last, "returned"))
+  if returned.length() > 0 {
+    let names : Array[String] = []
+    for x in returned { names.push(outcome_named(x)) }
+    parts.push("Brought back, as what they moved for did not go: " + outcome_some(names, ", ") + ".")
+  }
+  let failures = json_arr_or_empty(prop(last, "failures"))
+  let eff_failures = if failures.length() > 0 {
+    failures
+  } else {
+    match prop(last, "failed") { Obj(_) => [prop(last, "failed")]; _ => [] }
+  }
+  if eff_failures.length() > 0 {
+    let names : Array[String] = []
+    for f in eff_failures { names.push(outcome_named(prop(f, "item")) + ": " + outcome_short(field(f, "error"))) }
+    parts.push("Failed (" + eff_failures.length().to_string() + "): " + outcome_some(names, "; ") + ". Everything else of the turn went on; what needs a failed item was not started (said above). Ask again for those once the cause is fixed.")
+  }
+  parts.join(" ")
+}
+
 // Resolves a pre-move `own:<pid>@<here>` account item ID to its current hosted identity on `from`:
 // 1. Shareable account: local `pid` has `share.borrowed == true && share.host == from` -> `share:<share_id>`.
 // 2. Non-shareable account (e.g. Kimi, gone from local config.json after move): persisted `accounts-mapped.json`

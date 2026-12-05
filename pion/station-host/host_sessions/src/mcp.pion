@@ -282,9 +282,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               text_result("the station is busy; ask again shortly",true)
             }
             "station_rescue" => {
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
-              if waits.submit(Tool(call)) { return None }
-              text_result("the station is busy; ask again shortly",true)
+              match parse_rescue_params(coerced) {
+                Err(e) => text_result(e,true)
+                Ok(_) => {
+                  let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+                  if waits.submit(Tool(call)) { return None }
+                  text_result("the station is busy; ask again shortly",true)
+                }
+              }
             }
             "station_list" => {
               let rid=base_codec::json_stringify(id)

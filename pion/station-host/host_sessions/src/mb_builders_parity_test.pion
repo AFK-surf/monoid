@@ -296,22 +296,15 @@ test "mb-cc-index: Cc::step, Cc::names_step, and cc_latest_step prepare 300 memb
     debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'short','slack',?2)", [base_codec::json_int(tid), base_codec::json_int(500 + n)]).is_ok(), "ts short")
   }
 
-  // Install session_chat and latest_thread lookup tables (matching station/src/store/{session-chat-index,latest-thread-index}.ts)
+  // Ensure session_chat (installed by read_indexes) and latest_thread lookup tables exist
+  debug_assert(station_store::install_session_chat_index(db).is_ok(), "install_session_chat_index")
   debug_assert(db.exec(
-    "CREATE TABLE IF NOT EXISTS session_chat_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL) WITHOUT ROWID;" +
-    "INSERT OR REPLACE INTO session_chat_meta VALUES(1,1);" +
-    "CREATE TABLE IF NOT EXISTS session_chat_scopes(session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
-    "ALTER TABLE cc_session_rows ADD COLUMN name_present INTEGER NOT NULL DEFAULT 0;" +
-    "ALTER TABLE cc_session_rows ADD COLUMN name_has_last INTEGER;" +
-    "ALTER TABLE cc_session_rows ADD COLUMN name_last_at;" +
-    "ALTER TABLE cc_session_rows ADD COLUMN name_created_at INTEGER;" +
-    "CREATE TABLE IF NOT EXISTS session_chat_rows(session TEXT NOT NULL, has_last INTEGER NOT NULL, last_at NOT NULL, created_at INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,has_last DESC,last_at DESC,created_at DESC,thread DESC)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS latest_thread_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL) WITHOUT ROWID;" +
     "INSERT OR REPLACE INTO latest_thread_meta VALUES(1,1);" +
     "CREATE TABLE IF NOT EXISTS latest_thread_scopes(session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS latest_thread_rows(session TEXT NOT NULL, has_last INTEGER NOT NULL, last_delivery INTEGER NOT NULL, joined_at NOT NULL, member_rowid INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,has_last DESC,last_delivery DESC,joined_at DESC,member_rowid DESC)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS latest_thread_members(thread INTEGER NOT NULL, session TEXT NOT NULL, PRIMARY KEY(thread,session)) WITHOUT ROWID;"
-  ).is_ok(), "install session_chat + latest_thread")
+  ).is_ok(), "install latest_thread")
 
   let cc = builders_requested::Cc::new()
   let mut steps = 0

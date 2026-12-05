@@ -59,6 +59,19 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
   if ws_scope.length() > 0 && !self.can_read_confirmed_key(ws_scope, "stations:" + ws_scope) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  let sub = self.membership.effective_sub()
+  let ws_doc : Option[base_codec::Json] = if ws_scope.length() > 0 && sub.length() > 0 {
+    match store::get_workspace(self.db, ws_scope) {
+      sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+        base_codec::JsonParseResult::Ok(j) => Some(j)
+        base_codec::JsonParseResult::Err(_) => None
+      }
+      _ => None
+    }
+  } else {
+    None
+  }
+  let role = if ws_scope.length() > 0 { self.choose_role(ws_scope) } else { "" }
   self.keep_missing_overview_fits(ws_scope)
   match views::project_stations(
     self.db,
@@ -69,6 +82,36 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
     }),
     lang=host.lang,
     online=host.is_online,
+    is_mine=Some(fn(st_id : String) -> Option[Bool] {
+      // 1:1 with `views.ts` `#mayChangeMode`: owners and admins may change mode of any station;
+      // members may change mode of stations they enrolled (`enrolled_by === sub`).
+      if role == "owner" || role == "admin" {
+        return Some(true)
+      }
+      match ws_doc {
+        Some(wd) => {
+          let sts = match base_codec::json_get(wd, "stations") {
+            Some(base_codec::Json::Arr(xs)) => xs
+            _ => []
+          }
+          for i in 0..<sts.length() {
+            let sid = match base_codec::json_get(sts[i], "id") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            if sid == st_id {
+              let by = match base_codec::json_get(sts[i], "enrolled_by") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              return Some(by == sub)
+            }
+          }
+          Some(false)
+        }
+        None => None
+      }
+    }),
   ) {
     sql::SqlResult::Ok(j) => {
       let rows : Array[base_codec::Json] = []

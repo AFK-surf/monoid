@@ -77,6 +77,8 @@ pub enum PlaneMessage {
   MeshRosters(Reply)
   MeshOp(String,String,Reply)
   MeshWatch(Reply)
+  LeafScopeUpdate(String,Option[String])
+  LeafAvailable(Bool)
   // The `relays` tool's change of a workspace's ways: workspace, action, url, by.
   WaysRelays(String,String,String,String,Reply)
   // Enrollment answer from `MeshDir` back to `Plane` (mesh_enroll.pion).
@@ -520,7 +522,7 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
 }
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
-  self.mesh_op_completed(d) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
+  self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
   self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
@@ -663,7 +665,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(ConnectorStream(ws,id,request,body,stop,reply))) => p.hub_connector_open(ws,id,decoded(request),body,stop,reply,now,secs)
       Ok(Some(MeshRosters(reply))) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))
       Ok(Some(MeshOp(op,args,reply))) => p.mesh_op(op,decoded(args),reply)
-      Ok(Some(MeshWatch(reply))) => p.mesh_watch = Some(reply)
+      Ok(Some(MeshWatch(reply))) => { p.mesh_watch = Some(reply); p.leaf_set_available(true) }
+      Ok(Some(LeafScopeUpdate(ws,raw))) => p.leaf_scope_update(ws,raw,secs)
+      Ok(Some(LeafAvailable(avail))) => p.leaf_set_available(avail)
       Ok(Some(RescueTarget(ws,station,reply))) => reply.tell(match p.rescue_target(ws,station,secs) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
       Ok(Some(RescueDial(addr,frame,ms,reply))) => p.rescue_dial(decoded(addr),frame.to_bytes(),ms,reply,now)
       Ok(Some(WaysRelays(ws,action,url,by,reply))) => reply.tell(match p.ways_relays(ws,action,url,by,now,secs,clock_now_ms(w)) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })

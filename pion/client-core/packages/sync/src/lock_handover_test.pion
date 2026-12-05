@@ -35,13 +35,19 @@ fn ho_world(name : String, at : Double) -> (effect::Runtime, ClientCore, LwStati
   h.id = Some(ed25519_key_id(pseed))
   core.set_personal_host(h.host())
   let pg = ho_person(k, pseed)
+  let p_phone = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(402)))),
+    ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+    ("label", lw_s("Alice Phone")),
+    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+  ]))
   let g = lw_genesis(k, LW_WS)
   let bind = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(pg)))]))
   match core.apply_lock_chain([g, bind], lw_hash(g)) {
     Ok(_) => ()
     Err(e) => panic("chain: " + e)
   }
-  ho_must(core.load_person_lock_json(lw_codec([pg]), "u-alice"), "her lock pinned")
+  ho_must(core.load_person_lock_json(lw_codec([pg, p_phone]), "u-alice"), "her lock pinned")
   let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
   let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
   core.set_on_person_lock_pinned(fn(_s : String, _e : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
