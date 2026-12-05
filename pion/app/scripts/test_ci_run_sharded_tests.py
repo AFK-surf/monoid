@@ -106,6 +106,51 @@ def main() -> int:
             return 1
         print("PASS 2b: mixed matched + unmatched --include-file-substr exits 2")
 
+        # 2c) --include-file exact basename matching with real pionc:
+        # extra_alpha_test.pion panics if selected, proving --include-file alpha_test.pion
+        # never matches its superstring neighbor, rejects unmatched/excluded selectors before build,
+        # and unions cleanly with --include-file-substr.
+        exact_pkg = os.path.join(tmp, "pkg_exact")
+        os.makedirs(os.path.join(exact_pkg, "src"))
+        with open(os.path.join(exact_pkg, "pion.toml"), "w") as f:
+            f.write("[package]\nname = \"pkg_exact\"\nversion = \"0.1.0\"\n")
+        with open(os.path.join(exact_pkg, "src", "alpha_test.pion"), "w") as f:
+            f.write("test \"exact_alpha\" { () }\n")
+        with open(os.path.join(exact_pkg, "src", "beta_test.pion"), "w") as f:
+            f.write("test \"exact_beta\" { () }\n")
+        with open(os.path.join(exact_pkg, "src", "extra_alpha_test.pion"), "w") as f:
+            f.write("test \"extra_alpha_must_not_run\" { panic(\"extra_alpha_must_not_run\") }\n")
+        r2c_bad = run_runner(
+            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-file", "missing_test.pion"],
+            env,
+        )
+        if r2c_bad.returncode != 2 or "missing_test.pion" not in r2c_bad.stderr:
+            sys.stderr.write(f"CASE 2c-bad FAILED (rc={r2c_bad.returncode}):\n{r2c_bad.stdout}\n{r2c_bad.stderr}\n")
+            return 1
+        r2c_excl = run_runner(
+            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--exclude-file-substr", "alpha"],
+            env,
+        )
+        if r2c_excl.returncode != 2 or "alpha_test.pion" not in r2c_excl.stderr:
+            sys.stderr.write(f"CASE 2c-excl FAILED (rc={r2c_excl.returncode}):\n{r2c_excl.stdout}\n{r2c_excl.stderr}\n")
+            return 1
+        r2c_ok = run_runner([exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion"], env)
+        if r2c_ok.returncode != 0 or "1/1 tests (total pkg tests=3" not in r2c_ok.stdout:
+            sys.stderr.write(f"CASE 2c-exact FAILED (rc={r2c_ok.returncode}):\n{r2c_ok.stdout}\n{r2c_ok.stderr}\n")
+            return 1
+        r2c_union = run_runner(
+            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-file-substr", "beta_test"],
+            env,
+        )
+        if r2c_union.returncode != 0 or "2/2 tests (total pkg tests=3" not in r2c_union.stdout:
+            sys.stderr.write(f"CASE 2c-union FAILED (rc={r2c_union.returncode}):\n{r2c_union.stdout}\n{r2c_union.stderr}\n")
+            return 1
+        r2c_sub = run_runner([exact_pkg, "--shard", "1/1", "--include-file-substr", "alpha_test"], env)
+        if r2c_sub.returncode != 1 or "extra_alpha_must_not_run" not in r2c_sub.stdout:
+            sys.stderr.write(f"CASE 2c-substr-neg FAILED (rc={r2c_sub.returncode}):\n{r2c_sub.stdout}\n{r2c_sub.stderr}\n")
+            return 1
+        print("PASS 2c: --include-file exact basename matching, validation, and union with --include-file-substr")
+
         # 3) Missing package -> exit 2
         r3 = run_runner([os.path.join(tmp, "missing_pkg"), "--shard", "1/1"], env)
         if r3.returncode != 2:
