@@ -278,7 +278,7 @@ jobs:
           while [ ! -s "$B/status" ]; do
             if [ "$(date +%s)" -ge "$((JOB_END - 20))" ]; then
               echo "::error::the build did not say how it ended before the job's end"
-              tail -80 "$B/log" "$B/worker.log" 2>/dev/null || true
+              tail -n 80 "$B/log" "$B/worker.log" 2>/dev/null || true
               exit 124
             fi
             if ! kill -0 "$(cat "$B/pid")" 2>/dev/null; then
