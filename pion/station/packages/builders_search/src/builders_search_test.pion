@@ -220,6 +220,8 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
   let driver = HistDriver::{
     now_ms: fn() -> Int64 { clock[0] },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-empty")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
     load_profiles: fn() -> Array[(String, String)] { [] },
     check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
     recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
@@ -227,6 +229,8 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
       // One source whose `find_sources` returns [] and advances clock past 15s deadline
       Ok([Some(("r1", "claude", None))])
     },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
     find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
       // Simulate final finder.sources crossing the 15,000 ms deadline and returning empty paths
       clock[0] = clock[0] + 16000.to_int64()
@@ -300,12 +304,16 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
     HistDriver::{
       now_ms: fn() -> Int64 { clock[0] },
       init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row(sess_key)]) },
+      next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+      close_snapshot: fn() -> Unit { () },
       load_profiles: fn() -> Array[(String, String)] { [] },
       check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
       recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
       history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
         Ok([Some(("r1", "claude", None))])
       },
+      next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+      close_sources: fn() -> Unit { () },
       find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
         [(path, "claude")]
       },
