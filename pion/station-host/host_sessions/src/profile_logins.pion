@@ -328,7 +328,15 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
   let now = host_shim::wall_ms()
-  if self.pending.contains(id) { let _ = self.drop_login(id) }
+  match self.pending.get(id) {
+    Some(existing) => {
+      if workspace != "" && !profile_login_same_workspace(existing, workspace) {
+        return reply(403, "{\"error\":\"cannot replace a login started by another workspace\"}")
+      }
+      let _ = self.drop_login(id)
+    }
+    None => ()
+  }
   if !station_sys::mkdir_p(home) { return said(500,"cannot prepare the profile's home") }
   let run_dir = self.data + "/run"
   let shims = run_dir + "/login-shims"
@@ -423,10 +431,16 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
 }
 
-fn ProfileLogins::drop_login(self : ProfileLogins, id : String) -> host_http::Reply {
+fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Option[String] = None) -> host_http::Reply {
   let p = match self.pending.get(id) {
     Some(x) => x
     None => return reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no route DELETE /logins/" + id))])))
+  }
+  match workspace {
+    Some(ws) if !profile_login_same_workspace(p, ws) => {
+      return reply(403, "{\"error\":\"cannot cancel a login started by another workspace\"}")
+    }
+    _ => ()
   }
   let _ = self.pending.remove(id)
   let _ = self.events.remove(p.event_id)

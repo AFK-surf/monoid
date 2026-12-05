@@ -260,7 +260,9 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
 // P1-1: Listener ownership verification runs here off the sessions actor; on 409 the relay gate is released so retry remains possible.
 struct LoginCallbackJob {
   stop : host_runtime::CancelToken
+  box : host_runtime::Mailbox[Request]
   login_id : String
+  by : station_devices::LoginPerson
   root_pid : Int
   relayed_gate : Mutex[Map[String,Bool]]
   port : Int
@@ -272,7 +274,7 @@ struct LoginCallbackJob {
 }
 
 fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
-  let addrs = match login_listener_addresses(w,self.root_pid,self.port) {
+  let addrs = match login_listener_addresses(w,self.stop,self.root_pid,self.port) {
     Ok(a) => a
     Err((st,msg)) => {
       let g = self.relayed_gate.lock()
@@ -294,6 +296,7 @@ fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
   for kv in self.headers.to_array() { req_headers.push(kv) }
   match login_callback_send(w,self.stop,order,self.port,self.method,self.path,req_headers,self.body) {
     Ok(resp) => {
+      if self.box.send(Request::LoginRelayed(self.login_id,Some(self.by))) { wake() }
       let hdr_fs : Array[(String,base_codec::Json)] = []
       for kv in resp.headers { hdr_fs.push((kv.0,base_codec::json_str(kv.1))) }
       let out = base_codec::json_obj([
@@ -309,7 +312,7 @@ fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
 
 // A member's request of the machine's logins (api/routes/logins.ts): those of their workspace; a read-only member
 // sees how they stand only. Returns None if not a `/machine-logins` route; Some(None) if answered on the wait pool.
-fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::CancelToken, connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
+fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
   if path != "/machine-logins" && !path.starts_with("/machine-logins/") { return None }
   let viewer = ask.viewer
   let inws = station_devices::InWorkspace::{workspace:viewer.workspace,home:viewer.home}
@@ -344,13 +347,6 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
       Ok(v) => { self.logins_said(); out(200,shown(v)) }
       Err((st,msg)) => no(st,msg)
     }
-  }
-  if ask.method == "POST" && parts.length() == 3 && parts[2] == "browser" {
-    if viewer.read_only() { return no(403,"read-only") }
-    let url = match self.logins.browser_url(id,inws) { Ok(u) => u; Err((st,msg)) => return no(st,msg) }
-    let svc = match connects { Some(c) => c; None => return no(409,"station browser is not available") }
-    let job = LoginBrowserJob::{connects:svc,session_key:"login:" + viewer.workspace + ":" + id,url:url,ask:ask}
-    return if pool.submit(Job::LoginBrowser(job)) { Some(None) } else { no(503,"the station's browser is busy") }
   }
   if ask.method == "POST" && parts.length() == 3 && parts[2] == "callback" {
     if viewer.read_only() { return no(403,"read-only") }
@@ -389,7 +385,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
     if already { return no(409,"this login's callback was relayed already") }
     let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid; None => 0 }
     let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
-    let job = LoginCallbackJob::{stop:stop,login_id:id,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
+    let job = LoginCallbackJob::{stop:stop,box:box,login_id:id,by:by,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
     if !pool.submit(Job::LoginCallback(job)) {
       let g2 = self.logins.relayed_gate.lock()
       let _ = g2.remove(id)

@@ -62,11 +62,23 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   debug_assert(pl.overview_json(viewer=Some(ws2_v)).length() == 0, "ws2 sees zero ws1 logins")
   debug_assert(pl.overview_json(viewer=Some(ro_v)).length() == 0, "read-only viewer sees zero fresh logins")
   debug_assert(pl.overview_json(viewer=None).length() == 2, "local admin sees all fresh logins")
-  let r409_no_url = pl.open_browser("l1")
-  debug_assert(r409_no_url.status == 409 && r409_no_url.body.contains("no sign-in page"), "no url must 409")
-  pl.pending["l1"].url = Some("https://claude.ai/login")
-  let r409_no_browser = pl.open_browser("l1")
-  debug_assert(r409_no_browser.status == 409 && r409_no_browser.body.contains("not available"), "no browser must 409")
+  // P1-2 R4: existing profile re-login visibility isolated by workspace & read-only role.
+  let existing_p = ProfileLogin::{ ..p, id: "prof1", fresh: false, workspace: "ws1", url: Some("https://claude.ai/oauth") }
+  pl.pending.set("prof1", existing_p)
+  let base_profiles = [base_codec::json_obj([("id", base_codec::json_str("prof1"))])]
+  let seen_ws1 = visible_profile_logins(base_profiles, Some(pl), Some(ws1_v))
+  let seen_ws2 = visible_profile_logins(base_profiles, Some(pl), Some(ws2_v))
+  let seen_ro = visible_profile_logins(base_profiles, Some(pl), Some(ro_v))
+  debug_assert(base_codec::json_get(seen_ws1[0], "login").is_some(), "same workspace sees existing profile login")
+  debug_assert(base_codec::json_get(seen_ws2[0], "login").is_none(), "other workspace must NOT see existing profile login")
+  debug_assert(base_codec::json_get(seen_ro[0], "login").is_none(), "read-only viewer must NOT see existing profile login")
+  // P1-3 R4: cross-workspace drop_login returns 403 and leaves pending login intact.
+  let r403_drop = pl.drop_login("l1", workspace=Some("ws2"))
+  debug_assert(r403_drop.status == 403 && pl.pending.contains("l1"), "cross-workspace drop_login must 403 and preserve login")
+  let r200_drop = pl.drop_login("l1", workspace=Some("ws1"))
+  debug_assert(r200_drop.status == 200 && !pl.pending.contains("l1"), "same-workspace drop_login succeeds")
+  let r409_no_url = pl.open_browser("prof1")
+  debug_assert(r409_no_url.status == 409, "local open_browser without browser returns 409")
 }
 
 test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejection" {
@@ -74,12 +86,16 @@ test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejecti
   debug_assert(proc_tcp_addr_label("0100007f", false) == Some("127.0.0.1"), "v4 loopback")
   debug_assert(proc_tcp_addr_label("0100000a", false).is_none(), "non-loopback v4 rejected")
   debug_assert(proc_tcp_addr_label("00000000000000000000000001000000", true) == Some("::1"), "v6 loopback")
+  debug_assert(proc_tcp_addr_label("00000000000000000000000000000000", true) == Some("::"), "v6 wildcard stays v6")
   debug_assert(proc_tcp_addr_label("20010db8000000000000000000000001", true).is_none(), "non-loopback v6 rejected")
-  // P1-1: callback order ONLY includes verified endpoints (never dials unverified IP family).
-  let ord_v6 = login_callback_order(["::1"])
-  debug_assert(ord_v6.length() == 1 && ord_v6[0] == "::1", "v6-only dials ONLY ::1")
-  let ord_v4 = login_callback_order(["127.0.0.1"])
-  debug_assert(ord_v4.length() == 1 && ord_v4[0] == "127.0.0.1", "v4-only dials ONLY 127.0.0.1")
+  debug_assert(lsof_addr_label("*:8080", 8080, "IPv4") == Some("0.0.0.0"), "lsof IPv4 wildcard")
+  debug_assert(lsof_addr_label("*:8080", 8080, "IPv6") == Some("::"), "lsof IPv6 wildcard")
+  debug_assert(lsof_addr_label("*:8080", 8080, "").is_none(), "lsof unknown family rejected")
+  // P1-1: callback order ONLY includes verified address-family endpoints (never dials unverified IP family).
+  let ord_v6 = login_callback_order(["::"])
+  debug_assert(ord_v6.length() == 1 && ord_v6[0] == "::1", "v6 wildcard dials ONLY ::1")
+  let ord_v4 = login_callback_order(["0.0.0.0"])
+  debug_assert(ord_v4.length() == 1 && ord_v4[0] == "127.0.0.1", "v4 wildcard dials ONLY 127.0.0.1")
   let ord_dual = login_callback_order(["127.0.0.1", "::1"])
   debug_assert(ord_dual.length() == 2 && ord_dual[0] == "127.0.0.1" && ord_dual[1] == "::1", "dual-stack order")
   // P1-2: CRLF / smuggling rejected in path, header name, and header value.

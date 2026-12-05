@@ -662,6 +662,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
             Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
+            Some(LoginRelayed(id,by)) => { remoting.logins.manager.mark_relayed(id,by); remoting.logins_said() }
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
             Some(StationNotice(key,text)) => remoting.notify(key,text)

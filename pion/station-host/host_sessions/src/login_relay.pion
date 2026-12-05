@@ -1,6 +1,4 @@
 import "base_codec"
-import "host_connects"
-import "host_mesh"
 import "host_native"
 import "host_runtime"
 import "proc"
@@ -10,8 +8,7 @@ import "station_sys"
 
 // Loopback callback listener ownership verification (P1-1, matching Node station/src/logins/relay.ts + platform/unix.ts),
 // strict HTTP/1.1 request validation against CRLF smuggling (P1-2),
-// raw HTTP/1.1 loopback relay preserving response headers (P2-2) and retrying ONLY verified addresses on pre-connect failure (P1-4),
-// plus isolated station browser tab opening for login URLs (P1-4 R3).
+// raw HTTP/1.1 loopback relay preserving response headers (P2-2) and retrying ONLY verified address-family endpoints.
 
 let CALLBACK_BODY_MOST : Int = 1000000
 
@@ -140,7 +137,7 @@ fn proc_descendants(root_pid : Int) -> Array[Int] {
   out
 }
 
-// P1-1: Only accept exact loopback or wildcard bind addresses; NEVER map arbitrary non-loopback IPs to 127.0.0.1 / ::1.
+// P1-1: Only accept exact loopback or wildcard bind addresses; NEVER map IPv6 wildcard to IPv4 or map non-loopback IPs.
 fn proc_tcp_addr_label(hex_addr : String, is_v6 : Bool) -> Option[String] {
   let lo = station_common::ascii_lower(hex_addr)
   if !is_v6 {
@@ -148,7 +145,7 @@ fn proc_tcp_addr_label(hex_addr : String, is_v6 : Bool) -> Option[String] {
     if lo == "0100007f" { return Some("127.0.0.1") }
     return None
   }
-  if lo == "00000000000000000000000000000000" { return Some("*") }
+  if lo == "00000000000000000000000000000000" { return Some("::") }
   if lo == "00000000000000000000000001000000" { return Some("::1") }
   if lo == "0000000000000000ffff00000100007f" { return Some("127.0.0.1") }
   None
@@ -188,30 +185,40 @@ fn collect_proc_net_listen_inodes(proc_path : String, is_v6 : Bool, port : Int, 
   }
 }
 
-fn run_short_stdout(w : World, argv : Array[String]) -> Option[String] {
+// P2-1: Bounded stdout reader that checks `stop` and kills child tree before waiting on timeout/cancel.
+fn run_short_stdout(w : World, stop : host_runtime::CancelToken, argv : Array[String]) -> Option[String] {
+  if host_runtime::cancelled(stop) { return None }
   let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
     Ok(c) => c
     Err(_) => return None
   }
   let out = StringBuilder()
   let mut steps = 0
-  while steps < 200 {
+  let mut eof = false
+  while steps < 100 {
+    if host_runtime::cancelled(stop) { break }
     steps = steps + 1
     match proc::child_read_stdout_timeout(w, child, 16384, 50) {
       Ok(Data(b)) => out.write_string(b.to_string())
-      Ok(Eof) => break
+      Ok(Eof) => { eof = true; break }
       Ok(Timeout) => ()
       Err(_) => break
     }
+  }
+  if !eof || host_runtime::cancelled(stop) {
+    let _ = proc::child_kill_tree(w, child)
+    let _ = proc::child_wait(w, child)
+    proc::child_close(w, child)
+    return None
   }
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)
   Some(out.to_string())
 }
 
-// P1-1: macOS / non-/proc fallback using `ps` + `lsof -nP -a -iTCP:<port> -sTCP:LISTEN -F pn`.
-fn darwin_descendants(w : World, root_pid : Int) -> Option[Array[Int]] {
-  let out = match run_short_stdout(w, ["ps", "-axo", "pid=,ppid="]) {
+// P1-1: macOS / non-/proc fallback using `ps` + `lsof -nP -a -iTCP:<port> -sTCP:LISTEN -F ptn` (preserving exact address family).
+fn darwin_descendants(w : World, stop : host_runtime::CancelToken, root_pid : Int) -> Option[Array[Int]] {
+  let out = match run_short_stdout(w, stop, ["ps", "-axo", "pid=,ppid="]) {
     Some(s) => s
     None => return None
   }
@@ -244,34 +251,43 @@ fn darwin_descendants(w : World, root_pid : Int) -> Option[Array[Int]] {
   Some(res)
 }
 
-fn lsof_addr_label(name_line : String, port : Int) -> Option[String] {
+fn lsof_addr_label(name_line : String, port : Int, sock_type : String) -> Option[String] {
   let suffix = ":" + port.to_string()
   if !name_line.ends_with(suffix) { return None }
   let host = name_line.slice(0, name_line.length() - suffix.length())
   if host == "127.0.0.1" { return Some("127.0.0.1") }
   if host == "[::1]" || host == "::1" { return Some("::1") }
-  if host == "*" { return Some("*") }
   if host == "0.0.0.0" { return Some("0.0.0.0") }
+  if host == "[::]" || host == "::" { return Some("::") }
+  if host == "*" {
+    if sock_type == "IPv4" { return Some("0.0.0.0") }
+    if sock_type == "IPv6" { return Some("::") }
+    return None
+  }
   None
 }
 
-fn darwin_listener_addresses(w : World, root_pid : Int, port : Int) -> Result[Array[String], (Int, String)] {
-  let pids = match darwin_descendants(w, root_pid) {
+fn darwin_listener_addresses(w : World, stop : host_runtime::CancelToken, root_pid : Int, port : Int) -> Result[Array[String], (Int, String)] {
+  let pids = match darwin_descendants(w, stop, root_pid) {
     Some(xs) if xs.length() > 0 => xs
     Some(_) => return Err((409, "the login command does not listen on port " + port.to_string() + " (it has ended)"))
     None => return Err((409, "this machine cannot tell which program listens on the port: the callback is not relayed"))
   }
-  let out = match run_short_stdout(w, ["lsof", "-nP", "-a", "-iTCP:" + port.to_string(), "-sTCP:LISTEN", "-F", "pn"]) {
+  let out = match run_short_stdout(w, stop, ["lsof", "-nP", "-a", "-iTCP:" + port.to_string(), "-sTCP:LISTEN", "-F", "ptn"]) {
     Some(s) => s
     None => return Err((409, "this machine cannot tell which program listens on the port: the callback is not relayed"))
   }
   let addrs : Array[String] = []
   let mut cur_pid = -1
+  let mut cur_type = ""
   for line in out.split("\n") {
     if line.starts_with("p") {
       cur_pid = parse_ascii_int(line.slice(1, line.length()).trim()).unwrap_or(-1)
+      cur_type = ""
+    } else if line.starts_with("t") {
+      cur_type = line.slice(1, line.length()).trim()
     } else if line.starts_with("n") && pids.contains(cur_pid) {
-      match lsof_addr_label(line.slice(1, line.length()).trim(), port) {
+      match lsof_addr_label(line.slice(1, line.length()).trim(), port, cur_type) {
         Some(lbl) => if !addrs.contains(lbl) { addrs.push(lbl) }
         None => ()
       }
@@ -285,13 +301,13 @@ fn darwin_listener_addresses(w : World, root_pid : Int, port : Int) -> Result[Ar
 
 // Verifies that `root_pid` or one of its descendant processes owns a loopback listening TCP socket on `port`.
 // Runs on the WaitPool worker thread (never on the sessions actor). Fails closed (409) when unverifiable.
-fn login_listener_addresses(w : World, root_pid : Int, port : Int) -> Result[Array[String], (Int, String)] {
+fn login_listener_addresses(w : World, stop : host_runtime::CancelToken, root_pid : Int, port : Int) -> Result[Array[String], (Int, String)] {
   if root_pid <= 0 {
     return Err((409, "the login command does not listen on port " + port.to_string() + " (it has ended)"))
   }
   if station_sys::read_dir("/proc/self/fd").is_none() {
     if station_sys::os_name() == "darwin" {
-      return darwin_listener_addresses(w, root_pid, port)
+      return darwin_listener_addresses(w, stop, root_pid, port)
     }
     return Err((409, "this machine cannot tell which program listens on the port: the callback is not relayed"))
   }
@@ -329,10 +345,10 @@ fn login_listener_addresses(w : World, root_pid : Int, port : Int) -> Result[Arr
   Ok(addrs)
 }
 
-// P1-1: Only dial exact verified loopback endpoints (NEVER fall back to an unverified IP family).
+// P1-1: Only dial exact verified loopback endpoints (NEVER cross IPv4/IPv6 families).
 fn login_callback_order(addrs : Array[String]) -> Array[String] {
-  let can_v4 = addrs.contains("127.0.0.1") || addrs.contains("0.0.0.0") || addrs.contains("*")
-  let can_v6 = addrs.contains("::1") || addrs.contains("*")
+  let can_v4 = addrs.contains("127.0.0.1") || addrs.contains("0.0.0.0")
+  let can_v6 = addrs.contains("::1") || addrs.contains("::")
   let out : Array[String] = []
   if can_v4 { out.push("127.0.0.1") }
   if can_v6 { out.push("::1") }
@@ -493,35 +509,5 @@ fn login_callback_send(
   match read_err {
     Some(e) => Err(e)
     None => parse_raw_http_response(acc.to_string().to_bytes())
-  }
-}
-
-// P1-4 R3: Open login page in an isolated browser session/context (scoped to `session_key`, never global user_tabs!).
-struct LoginBrowserJob {
-  connects : host_connects::ConnectsHandle
-  session_key : String
-  url : String
-  ask : host_mesh::MemberAsk
-}
-
-fn LoginBrowserJob::run(self : LoginBrowserJob) -> Unit {
-  let req = base_codec::json_stringify(base_codec::json_obj([
-    ("session", base_codec::json_str(self.session_key)),
-    ("action", base_codec::json_str("open")),
-    ("url", base_codec::json_str(self.url)),
-  ]))
-  match self.connects.handle_browser_json(req) {
-    Ok(raw) => {
-      let screen = match base_codec::json_parse(raw) {
-        Ok(v) => {
-          let tid = field(v, "targetId")
-          let sid = field(v, "screen")
-          if sid != "" { sid } else if tid != "" { "browser:" + tid } else { "browser:" + self.session_key }
-        }
-        Err(_) => "browser:" + self.session_key
-      }
-      self.ask.answer(200, "application/json", base_codec::json_stringify(base_codec::json_obj([("screen", base_codec::json_str(screen))])))
-    }
-    Err(e) => self.ask.answer(409, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
 }

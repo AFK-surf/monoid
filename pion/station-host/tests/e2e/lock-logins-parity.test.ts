@@ -131,18 +131,15 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     assert.equal((await call(viewer, "POST", "/logins", { runtime: "claude" })).status, 403, "viewer POST /logins 403");
     assert.equal((await call(viewer, "DELETE", "/logins/x")).status, 403, "viewer DELETE /logins/:p 403");
     assert.equal((await call(viewer, "POST", "/logins/x/code", { code: "abc" })).status, 403, "viewer POST /logins/:p/code 403");
-    assert.equal((await call(viewer, "POST", "/logins/x/browser")).status, 403, "viewer POST /logins/:p/browser 403");
 
     assert.equal((await call(owner, "DELETE", "/logins/no-such")).status, 404);
     assert.equal((await call(owner, "POST", "/logins/no-such/code", { code: "abc" })).status, 404);
-    assert.equal((await call(owner, "POST", "/logins/no-such/browser")).status, 404);
 
-    for (const sub of ["again", "code", "browser", "callback"]) {
+    for (const sub of ["again", "code", "callback"]) {
       assert.equal((await call(viewer, "POST", `/machine-logins/x/${sub}`, {})).status, 403, `viewer /machine-logins/:p/${sub} 403`);
     }
     assert.equal((await call(owner, "POST", "/machine-logins/no-such/again")).status, 404);
     assert.equal((await call(owner, "POST", "/machine-logins/no-such/code")).status, 404);
-    assert.equal((await call(owner, "POST", "/machine-logins/no-such/browser")).status, 404);
     assert.equal((await call(owner, "POST", "/machine-logins/no-such/callback", {})).status, 400);
     assert.equal((await call(owner, "POST", "/machine-logins/no-such/callback", { method: "GET", path: "/cb" })).status, 404);
 

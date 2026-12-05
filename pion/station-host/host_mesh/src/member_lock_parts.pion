@@ -251,8 +251,8 @@ fn SeenDevices::saw(
     self.remove_row(oldest)
   }
   self.dirty = true
-  // P2-1: Bounded persistence — sync_persist flushes immediately; handshake path flushes at most once per 60s.
-  if sync_persist || (self.last_flush_at > 0L && at - self.last_flush_at >= 60L) {
+  // P2-2: Bounded persistence — sync_persist flushes immediately; handshake path flushes on first seen and at most once per 60s thereafter.
+  if sync_persist || self.last_flush_at == 0L || at - self.last_flush_at >= 60L {
     let _ = self.flush(data, at=at)
   }
 }
