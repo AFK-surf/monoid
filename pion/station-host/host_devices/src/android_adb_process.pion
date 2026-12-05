@@ -6,6 +6,7 @@ import "station_sys"
 struct AndroidAdb {
   binary : String
   socket : String
+  port : Int
   keys : String
 }
 
@@ -15,13 +16,24 @@ fn android_error(code : String, message : String) -> station_devices::AndroidTvE
 
 fn AndroidAdb::options(self : AndroidAdb) -> proc::SpawnOptions {
   let env : Map[String,String] = Map::new()
-  env.set("ADB_SERVER_SOCKET","localfilesystem:"+self.socket)
+  env.set("ADB_SERVER_SOCKET",if self.port > 0 { "tcp:127.0.0.1:"+self.port.to_string() } else { "localfilesystem:"+self.socket })
   env.set("ADB_VENDOR_KEYS",self.keys)
   env.set("ANDROID_USER_HOME",self.keys)
   env.set("ANDROID_SDK_HOME",self.keys)
   env.set("HOME",self.keys)
   env.set("ADB_MDNS_AUTO_CONNECT","0")
   proc::SpawnOptions::{ ..proc::spawn_options(), env_set:env, env_unset:["ANDROID_ADB_SERVER_ADDRESS","ANDROID_ADB_SERVER_PORT","ADB_SERVER_PORT"] }
+}
+
+fn AndroidAdb::socket_connect(self : AndroidAdb, w : World) -> Int {
+  if self.port > 0 { tcp_connect(w,"127.0.0.1",self.port) } else { unix_connect_path(self.socket) }
+}
+
+fn AndroidAdb::command(self : AndroidAdb, args : Array[String]) -> Array[String] {
+  let argv = [self.binary]
+  if self.port > 0 { argv.push("-P"); argv.push(self.port.to_string()) }
+  for arg in args { argv.push(arg) }
+  argv
 }
 
 // The ADB server owns a private socket and reads its default key from the
@@ -35,16 +47,27 @@ fn[T] with_android_adb(w : World, stop : host_runtime::CancelToken, data : Strin
   if station_sys::ensure_dir_mode_under_nofollow(data,"devices/adb-keys").is_err() { return Err(failed) }
   if station_sys::ensure_dir_mode_under_nofollow(data,"devices/adb-keys/.android").is_err() { return Err(failed) }
   let lock = lock_android_adb_keys(w,stop,data+"/devices/adb-keys/host.lock")?
-  let dir = match make_private_adb_dir("tv") { Some(d) => d; None => { let _ = lock.unlock(); return Err(failed) } }
-  let adb = AndroidAdb::{binary,socket:dir+"/s",keys:data+"/devices/adb-keys"}
+  let windows = station_sys::os_name() == "windows"
+  let dir = if windows { "" } else {
+    match make_private_adb_dir("tv") { Some(d) => d; None => { let _ = lock.unlock(); return Err(failed) } }
+  }
+  let port = if windows {
+    let listener = tcp_listen(w,"127.0.0.1",0)
+    if listener < 0 { let _ = lock.unlock(); return Err(failed) }
+    let port = tcp_local_port(w,listener)
+    tcp_close(w,listener)
+    if port <= 0 { let _ = lock.unlock(); return Err(failed) }
+    port
+  } else { 0 }
+  let adb = AndroidAdb::{binary,socket:if windows { "" } else { dir+"/s" },port,keys:data+"/devices/adb-keys"}
   let mut out : Result[T,station_devices::AndroidTvError] = Err(failed)
   let mut locked = true
-  let run = host_runtime::with_child(w,[binary,"server","nodaemon"],adb.options(),fn(child : proc::Child) -> Result[Unit,String] {
+  let run = host_runtime::with_child(w,adb.command(["server","nodaemon"]),adb.options(),fn(child : proc::Child) -> Result[Unit,String] {
     proc::child_close_stdin(w,child)
     let until = clock_monotonic_us()+5000000L
     while !host_runtime::cancelled(stop) && clock_monotonic_us() < until {
       match proc::child_try_wait(w,child)? { Some(_) => break; None => () }
-      let fd = unix_connect_path(adb.socket)
+      let fd = adb.socket_connect(w)
       if fd >= 0 {
         tcp_close(w,fd)
         let _ = lock.unlock()
@@ -58,7 +81,7 @@ fn[T] with_android_adb(w : World, stop : host_runtime::CancelToken, data : Strin
     Ok(())
   })
   if locked { let _ = lock.unlock() }
-  cleanup_private_adb_dir(dir,adb.socket)
+  if dir != "" { cleanup_private_adb_dir(dir,adb.socket) }
   match run { Ok(_) => out; Err(e) => Err(android_error("adb_failed",e)) }
 }
 
@@ -88,8 +111,7 @@ fn AndroidAdbOutput::details(self : AndroidAdbOutput) -> String {
 
 fn AndroidAdb::exec(self : AndroidAdb, w : World, stop : host_runtime::CancelToken, args : Array[String], max : Int, timeout : Int, stdin : String = "") -> Result[AndroidAdbOutput,station_devices::AndroidTvError] {
   let mut output : Option[AndroidAdbOutput] = None
-  let argv = [self.binary]
-  for arg in args { argv.push(arg) }
+  let argv = self.command(args)
   let run = host_runtime::with_child(w,argv,self.options(),fn(child : proc::Child) -> Result[Unit,String] {
     if stdin != "" { let _ = proc::child_write_stdin_str(w,child,stdin)? }
     proc::child_close_stdin(w,child)

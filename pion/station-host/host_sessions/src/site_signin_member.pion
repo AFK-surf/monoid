@@ -85,9 +85,30 @@ fn signin_set(w : World, db : sql_db::Db, owner : TurnOwner, row : base_codec::J
   }
 }
 
+fn end_archived_site_signins(w : World, db : sql_db::Db, owner : TurnOwner, session : String) -> Unit {
+  let rows = match db.all("SELECT id,body FROM signin_asks WHERE session=?1 AND status IN ('pending','filling','code','person','left') ORDER BY rowid",[base_codec::json_str(session)]) {
+    Ok(rows) => rows
+    Err(e) => { io_eprintln(w,"could not read an archived chat's sign-in requests: "+e.message); return }
+  }
+  let now = clock_now_ms(w)
+  for row in rows {
+    let id = text_column(row,"id")
+    drop_signin_values(owner,id)
+    let body = signin_parse_json_or(text_column(row,"body"),base_codec::json_obj([("id",base_codec::json_str(id))]))
+    if let Err(e) = signin_record_state(db,now,body,"ended",close=true,box=Some(owner.box)) {
+      io_eprintln(w,"could not close an archived chat's sign-in request: "+e)
+    }
+  }
+}
+
+fn signin_live_session(db : sql_db::Db, session : String) -> Bool {
+  db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(session)]) is Ok(Some(_))
+}
+
 fn site_signin_filled(w : World, db : sql_db::Db, owner : TurnOwner, result : SiteSigninFilled) -> Unit {
+  if !signin_live_session(db,result.session) { return }
   let row = match signin_by_id(db,result.id) { Some(row) if field(row,"status") == "filling" && field(row,"session") == result.session => row; _ => return }
-  let held = match owner.signin_values.get(result.id) { Some(held) if held.attempt == result.attempt => held; _ => return }
+  let held = match owner.signin_values.get(result.id) { Some(held) if held.attempt == result.attempt && !host_runtime::cancelled(held.stop) => held; _ => return }
   owner.signin_values.set(result.id,SigninHeld::{ ..held, used:result.typed.used })
   let rep = signin_set(w,db,owner,row,result.typed.state,why=result.typed.why)
   if rep.status == 200 && result.typed.state == "left" {

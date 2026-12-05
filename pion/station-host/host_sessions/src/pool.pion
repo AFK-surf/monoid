@@ -289,6 +289,7 @@ struct ConnectPostJob {
   identity : String
   is_progress : Bool
   args_str : String
+  signin : Option[(String,String)]
   rid : String
   done : host_http::Pending
 }

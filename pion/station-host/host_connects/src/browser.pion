@@ -25,6 +25,7 @@ pub struct SignInCardSink {
 pub struct FarviewTabProc {
   pub id : String
   pub number : Int
+  profile_id : String
   pub tab_dir : String
   pub url : String
   pub agent_port : Int
@@ -39,19 +40,22 @@ pub struct BrowserManager {
   pub farview_bin : String
   pub card_sink : Option[SignInCardSink]
   stop : host_runtime::CancelToken
+  notices : Option[host_runtime::Mailbox[BrowserCmd]]
+  views : ScreenViews
   chrome : ChromeHost
   tabs : Map[String, Array[FarviewTabProc]]
   sign_ins : Map[String, signin_proto::SignInCardState]
   mut next_card_seq : Int
 }
 
-pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> BrowserManager {
+pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new()) -> BrowserManager {
   let book = match users { Some(book) => book; None => UserBrowserScreens::load(data_dir,false) }
   BrowserManager::{
     data_dir: data_dir,
     farview_bin: farview_bin,
     card_sink: card_sink,
     stop,
+    notices,views,
     chrome: ChromeHost::new(data_dir,book,stop),
     tabs: Map::new(),
     sign_ins: Map::new(),

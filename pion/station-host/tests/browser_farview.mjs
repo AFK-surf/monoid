@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -21,9 +21,20 @@ await writeFile(join(data, "BUILD"), "1\n");
 await writeFile(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: join(data, "account") }] }));
 
 const requested = [];
+const popupEvents = new EventEmitter();
 const server = createServer((req, res) => {
+  if (req.url === "/popup") {
+    res.writeHead(200, { "content-type": "text/html" }).end(
+      '<!doctype html><title>Popup</title><script>if (window.opener) window.opener.postMessage("popup-ready", location.origin);</script>');
+    return;
+  }
+  if (req.url === "/popup-message") {
+    res.writeHead(204).end();
+    popupEvents.emit("message");
+    return;
+  }
   if (req.url === "/fixture") {
-    res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Farview fixture</title><h1>Farview actually loaded this page</h1>");
+    res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Farview fixture</title><h1>Farview actually loaded this page</h1><button onclick=\"window.open('/popup')\">Open popup</button><script>addEventListener('message', e => { if (e.data === 'popup-ready') fetch('/popup-message'); });</script>");
     return;
   }
   requested.push(req.url);
@@ -97,10 +108,21 @@ async function call(origin, token, args) {
   return JSON.parse(text).result;
 }
 
+async function gone(path) {
+  const parent = path.slice(0, path.lastIndexOf("/"));
+  const events = watch(parent, { signal: AbortSignal.timeout(12000) });
+  try {
+    for (;;) {
+      if (!await access(path).then(() => true, error => error.code !== "ENOENT")) return;
+      await events.next();
+    }
+  } finally { await events.return(); }
+}
+
 try {
   let origin = await start();
   const { key, token: a } = await session(origin, "Farview A");
-  const { token: b } = await session(origin, "Farview B");
+  const { key: otherKey, token: b } = await session(origin, "Farview B");
   const good = async args => {
     const r = await call(origin, a, args);
     assert.equal(r.isError ?? false, false, JSON.stringify(r));
@@ -121,6 +143,15 @@ try {
   assert.ok(agent && port, pageText);
   const { stdout } = await runFile(agent, ["127.0.0.1", port, "go:" + fixture + "/fixture", "look"], { timeout: 20000 });
   assert.match(stdout, /Farview actually loaded this page/);
+  const popupMessage = once(popupEvents, "message", { signal: AbortSignal.timeout(12000) });
+  await Promise.all([popupMessage, runFile(agent, ["127.0.0.1", port, "click:button"], { timeout: 15000 })]);
+  const popupTabs = await good({ action: "tabs" });
+  const [, popup, popupPort] = new RegExp(String.raw`- (${first}_\d+) ${fixture}/popup \(agent port (\d+)\)`).exec(popupTabs) ?? [];
+  assert.ok(popup && popupPort, popupTabs);
+  await askTab(Number(popupPort), { kind: "eval", script: "window.close()" }).catch(() => {});
+  const popupDir = join(data,"browser","farview",first.slice(3),"tabs",popup.split("_").at(-1));
+  await gone(popupDir);
+  assert.doesNotMatch(await good({ action: "tabs" }), new RegExp(popup));
   assert.match(await good({ action: "tabs" }), new RegExp(secondary));
   assert.doesNotMatch((await call(origin, b, { action: "tabs" })).content[0].text, new RegExp(first));
   assert.match((await call(origin, a, { action: "close", tab: first })).content[0].text, /first tab stays/);
@@ -165,6 +196,22 @@ try {
   assert.deepEqual(JSON.parse(await readFile(ledger, "utf8")).signedIn[key], [other]);
   assert.match(await good({ action: "status", engine: "chrome" }), /^Not running/);
   assert.match(await good({ action: "tabs" }), /No tabs open/);
+  const otherBrowser = await call(origin, b, { engine: "farview" });
+  assert.equal(otherBrowser.isError ?? false, false, otherBrowser.content[0].text);
+  const otherId = /- fv_([a-f0-9]{24})/.exec(otherBrowser.content[0].text)?.[1];
+  assert.ok(otherId);
+  await good({ engine: "farview" });
+  const folder = join(data, "browser", "farview", first.slice(3));
+  const pid = JSON.parse(await readFile(join(folder, "tabs", "0", "host.json"), "utf8")).pid;
+  const archive = await fetch(origin + "/admin-api/sessions/" + encodeURIComponent(key) + "/archive", { method: "POST" });
+  assert.equal(archive.status, 200, await archive.text());
+  await gone(folder);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  const otherFolder = join(data, "browser", "farview", otherId);
+  assert.equal(await readFile(join(otherFolder, "session"), "utf8"), otherKey);
+  const otherPid = JSON.parse(await readFile(join(otherFolder, "tabs", "0", "host.json"), "utf8")).pid;
+  process.kill(otherPid, 0);
+  assert.match((await call(origin, b, { action: "status" })).content[0].text, /^Running/);
 } finally {
   server.close();
   await stop();

@@ -20,7 +20,7 @@ fn chrome_cdp_call_on(w : World, url : String, stop : host_runtime::CancelToken,
   result
 }
 
-fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id : Int = 1, session : String = "") -> Result[base_codec::Json,String] {
+fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id : Int = 1, session : String = "", heard : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () }) -> Result[base_codec::Json,String] {
   let fields = [("id",base_codec::json_int(call_id)),("method",base_codec::json_str(method)),("params",params)]
   if session != "" { fields.push(("sessionId",base_codec::json_str(session))) }
   let msg = base_codec::json_obj(fields)
@@ -39,6 +39,7 @@ fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_
         }
         return Ok(base_codec::json_get(doc,"result").unwrap_or(base_codec::json_obj([])))
       }
+      if tab_string(doc,"method") != "" { heard(doc) }
     }
   }
   Err("the browser's DevTools did not answer "+method)

@@ -30,6 +30,22 @@ export async function sitePasskeyFixture(data, events, chrome) {
   return { server, wrapper, origin: "https://" + host + ":" + server.address().port };
 }
 
+export const signInSlack = {
+  id: "fixture-slack", kind: "slack", workspace: "team", enabled: true, slack: { botToken: "xoxb-fixture", teamId: "T_FIXTURE" },
+};
+
+export function signInSlackPage(events, req, res) {
+  if (req.url !== "/slack-api/chat.postMessage") return false;
+  assert.equal(req.headers.authorization, "Bearer xoxb-fixture");
+  const chunks = [];
+  req.on("data", part => chunks.push(part));
+  req.once("end", () => {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, ts: "1700000001.000001" }));
+    events.emit("external-signin", new URLSearchParams(Buffer.concat(chunks).toString()));
+  });
+  return true;
+}
+
 export function siteSigninPage(events, req, res) {
   if (req.url === "/site-signin") {
     events.emit("site-page");
@@ -68,6 +84,45 @@ export function siteSigninPage(events, req, res) {
     res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Signed in</title>" + passkey);
     return true;
   }
+  if (req.url === "/site-passkey-assert") {
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Passkey assertion fixture</title><script>
+window.fixtureAssert = async () => {
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: { rpId: location.hostname, challenge: new Uint8Array(32).fill(6), userVerification: "required" },
+      signal: AbortSignal.timeout(2500),
+    });
+    await fetch("/site-passkey-asserted", { method: "POST", body: credential.id });
+  } catch (e) {
+    await fetch("/site-passkey-asserted", { method: "POST", body: e.name });
+  }
+};
+</script>`);
+    return true;
+  }
+  if (req.url === "/site-passkey-asserted") {
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => {
+      res.writeHead(204).end();
+      events.emit("site-passkey-asserted", Buffer.concat(chunks).toString());
+    });
+    return true;
+  }
+  if (req.url === "/site-signin-held") {
+    res.writeHead(200, { "content-type": "text/html" }).end(
+      '<!doctype html><title>Held login fixture</title><form action="/site-signin-held-submit" method="post">' +
+      '<input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password">' +
+      '<button type="submit">Sign in</button></form>');
+    return true;
+  }
+  if (req.url === "/site-signin-held-submit") {
+    req.resume();
+    req.once("end", () => events.emit("site-login-held", () => {
+      if (!res.destroyed) res.writeHead(303, { location: "/site-signin-done" }).end();
+    }));
+    return true;
+  }
   if (req.url === "/site-passkey") {
     const chunks = [];
     req.on("data", chunk => chunks.push(chunk));
@@ -80,7 +135,7 @@ export function siteSigninPage(events, req, res) {
   return false;
 }
 
-async function chromeTab(call, page) {
+async function chromeTab(call, page, evaluate) {
   const browser = await call("browser", { engine: "chrome" });
   const link = /DevTools for this chat: (ws:\/\/[^\s]+)/.exec(browser.content[0].text)?.[1];
   assert.ok(link, browser.content[0].text);
@@ -108,10 +163,84 @@ async function chromeTab(call, page) {
       for await (const [raw] of replies) {
         const reply = JSON.parse(raw);
         if (reply.id === 4) assert.ok(reply.result && !reply.result.errorText, JSON.stringify(reply));
-        if (reply.method === "Page.loadEventFired" && reply.sessionId === sessionId) return targetId;
+        if (reply.method === "Page.loadEventFired" && reply.sessionId === sessionId) {
+          if (evaluate) {
+            await command(5, "Page.bringToFront", {}, sessionId);
+            await command(6, "Runtime.evaluate", { expression: evaluate, awaitPromise: true }, sessionId);
+          }
+          return targetId;
+        }
       }
     } finally { await replies.return(); }
   } finally { conn.close(); }
+}
+
+function mcp(origin, token) {
+  return async (name, args) => {
+    const raw = await fetch(origin + "/mcp", { method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+    assert.equal(raw.status, 200);
+    return (await raw.json()).result;
+  };
+}
+
+async function verifySharedPasskey(member, db, origin, page, call, events, credential) {
+  async function assertion(inChat) {
+    const heard = once(events, "site-passkey-asserted", { signal: AbortSignal.timeout(9000) });
+    const [[id]] = await Promise.all([heard, chromeTab(inChat, page + "/site-passkey-assert", "fixtureAssert()")]);
+    return id;
+  }
+  assert.equal(await assertion(call), credential, "a new tab in the same Chrome context can sign with the passkey");
+  const response = await adminCall(member, "POST", "/sessions", {}, Buffer.from(JSON.stringify({ runtime: "claude", profile: "local", title: "Isolated passkey context" })));
+  assert.equal(response.status, 200, response.body);
+  const { key } = JSON.parse(response.body);
+  const { token } = db.prepare("SELECT token FROM sessions WHERE key=?").get(key);
+  assert.match(await assertion(mcp(origin, token)), /^(AbortError|NotAllowedError|TimeoutError)$/, "a different context cannot sign with that passkey");
+}
+
+async function verifyArchivedSignin(member, db, data, origin, session, call, page, events) {
+  const archive = async () => {
+    const response = await fetch(origin + "/admin-api/sessions/" + encodeURIComponent(session) + "/archive", { method: "POST" });
+    assert.equal(response.status, 200, await response.text());
+  };
+  const restore = async () => {
+    const response = await adminCall(member, "DELETE", "/sessions/" + encodeURIComponent(session) + "/archive");
+    assert.equal(response.status, 200, response.body);
+  };
+  const ask = async route => {
+    const tab = await chromeTab(call, page + route);
+    const result = await call("sign_in", { site: new URL(page).hostname, tab, reason: "Archive fixture" });
+    assert.equal(result.isError ?? false, false, result.content[0].text);
+    return signinState(db, data, session, "pending");
+  };
+  const ended = async expected => {
+    const row = await signinState(db, data, session, "ended");
+    assert.equal(row.id, expected.id);
+    const card = JSON.parse(row.body);
+    assert.ok(db.prepare("SELECT 1 FROM closed_cards c JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE e.thread=? AND e.ts=?").get(card.thread, card.cardTs));
+  };
+  const pending = await ask("/site-signin");
+  await archive();
+  await ended(pending);
+  await restore();
+  const held = await ask("/site-signin-held");
+  assert.notEqual(held.id, pending.id, "restoring the chat does not revive its old request");
+  const submitted = once(events, "site-login-held", { signal: AbortSignal.timeout(15000) });
+  void submitted.catch(() => {});
+  const request = adminCall(member, "POST", "/browser/sign-ins/" + held.id + "/fill", {},
+    Buffer.from(JSON.stringify({ username: "fixture", password: "local-only" })));
+  const [filled, [release]] = await Promise.all([request, submitted]);
+  assert.equal(filled.status, 200, filled.body);
+  try {
+    await signinState(db, data, session, "filling");
+    await archive();
+    await ended(held);
+  } finally { release(); }
+  await restore();
+  const newAsk = await ask("/site-signin");
+  assert.notEqual(newAsk.id, held.id);
+  assert.equal(db.prepare("SELECT status FROM signin_asks WHERE id=?").get(held.id).status, "ended");
 }
 
 async function signinState(db, data, session, wanted) {
@@ -123,6 +252,37 @@ async function signinState(db, data, session, wanted) {
       await watcher.next().catch(err => { throw new Error(`Waiting for ${wanted}, last state ${row?.status}`, { cause: err }); });
     }
   } finally { await watcher.return(); }
+}
+
+export async function verifyExternalSignin({ member, other, origin, page, data, events }) {
+  const opened = await adminCall(member, "POST", "/sessions", {}, Buffer.from(JSON.stringify({
+    runtime: "claude", profile: "local", title: "Slack sign-in fixture",
+  })));
+  assert.equal(opened.status, 200, opened.body);
+  const { key } = JSON.parse(opened.body);
+  const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  try {
+    const { token } = db.prepare("SELECT token FROM sessions WHERE key=?").get(key);
+    const via = "slack:" + signInSlack.id + ":U_FIXTURE";
+    db.prepare("UPDATE sessions SET created_by=?,connect=? WHERE key=?").run(via, signInSlack.id, key);
+    db.prepare("INSERT INTO session_creators(session_key,email_lower,sub) VALUES (?,?,?) ON CONFLICT(session_key) DO UPDATE SET email_lower=excluded.email_lower").run(key, "lin@example.com", "user-lin");
+    const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at,home) VALUES ('slack:T_FIXTURE','C_FIXTURE','1700000000.000001',?,?,?) RETURNING id").get(via, Date.now(), key).id;
+    db.prepare("INSERT INTO thread_sessions (thread,session,connect,joined_at) VALUES (?,?,?,?)").run(thread, key, signInSlack.id, Date.now());
+    const call = mcp(origin, token);
+    const tab = await chromeTab(call, page + "/site-signin");
+    const posted = once(events, "external-signin", { signal: AbortSignal.timeout(12000) });
+    const [answer, [message]] = await Promise.all([call("sign_in", { site: new URL(page).hostname, tab, reason: "Slack fixture" }), posted]);
+    assert.equal(answer.isError ?? false, false, answer.content[0].text);
+    assert.match(answer.content[0].text, /Asked lin@example.com/);
+    assert.equal(message.get("channel"), "C_FIXTURE");
+    assert.equal(message.get("thread_ts"), "1700000000.000001");
+    assert.match(message.get("text"), /Sign in in the still\.fail app/);
+    assert.equal(message.has("blocks"), false);
+    const row = await signinState(db, data, key, "pending");
+    assert.equal(JSON.parse(row.body).external, true);
+    assert.equal((await adminCall(other, "POST", "/browser/sign-ins/" + row.id + "/deny")).status, 409);
+    assert.equal((await adminCall(member, "POST", "/browser/sign-ins/" + row.id + "/deny")).status, 200);
+  } finally { db.close(); }
 }
 
 export async function verifySiteSignin({ member, other, origin, page: httpPage, passkeyOrigin, data, events, farview }) {
@@ -138,13 +298,7 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
     assert.ok(thread.status >= 200 && thread.status < 300, thread.body);
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     const { token } = db.prepare("SELECT token FROM sessions WHERE key=?").get(session);
-    const call = async (name, args) => {
-      const raw = await fetch(origin + "/mcp", { method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer " + token },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
-      assert.equal(raw.status, 200);
-      return (await raw.json()).result;
-    };
+    const call = mcp(origin, token);
     try {
       const sawPage = once(events, "site-page", { signal: AbortSignal.timeout(8000) });
       void sawPage.catch(() => {});
@@ -189,7 +343,10 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
       });
       assert.deepEqual(payload, ["fixture", "local-only"]);
       const credential = registered ? (await registered)[0] : "";
-      if (passkeyExpected) assert.match(credential, /^[a-zA-Z0-9_-]{20,}$/);
+      if (passkeyExpected) {
+        assert.match(credential, /^[a-zA-Z0-9_-]{20,}$/);
+        await verifySharedPasskey(member, db, origin, page, call, events, credential);
+      }
       const finished = await signinState(db, data, session, "left");
       assert.doesNotMatch(finished.body, /local-only/);
       const done = await call("sign_in", { site: request.site, done: true });
@@ -236,6 +393,7 @@ export async function verifySiteSignin({ member, other, origin, page: httpPage, 
       const kept = db.prepare("SELECT json_extract(body,'$.fields.cookies') AS value FROM vault_plain WHERE ws='team' AND owner=? AND json_extract(body,'$.name')=? ORDER BY rowid DESC LIMIT 1").get("lin@example.com", direct.name);
       const snapshot = JSON.parse(kept.value);
       assert.ok((snapshot.cookies ?? snapshot).some(cookie => cookie.name === "fixture_session" && cookie.value === "private-cookie"));
+      if (engine === "chrome") await verifyArchivedSignin(member, db, data, origin, session, call, page, events);
     } finally { db.close(); }
   }
 }

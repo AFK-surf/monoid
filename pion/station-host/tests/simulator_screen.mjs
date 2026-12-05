@@ -36,11 +36,12 @@ int main(int argc, char **argv) {
 }
 `);
   const plist = join(data, "fixture.json");
-  await writeFile(plist, JSON.stringify({
+  const info = {
     CFBundleIdentifier: app, CFBundlePackageType: "APPL", CFBundleExecutable: "ScreenFixture",
     CFBundleName: "ScreenFixture", CFBundleVersion: "1", CFBundleShortVersionString: "1.0",
     CFBundleSupportedPlatforms: ["iPhoneSimulator"], MinimumOSVersion: "17.0", UIDeviceFamily: [1],
-  }));
+  };
+  await writeFile(plist, JSON.stringify(info));
   await exec("/usr/bin/plutil", ["-convert", "xml1", "-o", join(fixture, "Info.plist"), plist]);
   const cpu = arch() === "arm64" ? "arm64" : "x86_64";
   await exec("/usr/bin/xcrun", ["--sdk", "iphonesimulator", "clang", "-target", `${cpu}-apple-ios17.0-simulator`,
@@ -60,6 +61,18 @@ int main(int argc, char **argv) {
     assert.deepEqual((await request(address + "/apps")).apps, []);
   } finally {
     await rm(upload, { force: true });
+  }
+
+  await writeFile(plist, JSON.stringify({ ...info, CFBundleExecutable: "MissingExecutable" }));
+  await exec("/usr/bin/plutil", ["-convert", "xml1", "-o", join(fixture, "Info.plist"), plist]);
+  const failedUpload = join(folder, `parity4-${randomBytes(12).toString("hex")}.zip`);
+  try {
+    await exec("/usr/bin/ditto", ["-c", "-k", "--keepParent", join(data, "Payload"), failedUpload]);
+    await request(address + "/install", "POST", { path: failedUpload }, 502);
+    await assert.rejects(access(failedUpload), { code: "ENOENT" });
+    assert.deepEqual((await request(address + "/apps")).apps, []);
+  } finally {
+    await rm(failedUpload, { force: true });
   }
 }
 

@@ -332,17 +332,28 @@ export async function verifyAgentBrowser({ member, foreignMember, origin, page, 
   const nextOwn = await followScreens(member);
   const nextForeign = await followScreens(foreignMember);
   try {
-    const { result: { targetId } } = await cdp(primary, "Target.createTarget", { url: page });
+    const address = new URL(page);
+    address.searchParams.set("fixture_private", "browser-screen-secret");
+    const { result: { targetId } } = await cdp(primary, "Target.createTarget", { url: address.href });
+    const attached = await cdp(primary, "Target.attachToTarget", { targetId, flatten: true });
+    const sessionId = attached.result.sessionId;
+    const navigation = await cdp(primary, "Page.navigate", { url: address.href }, sessionId);
+    assert.equal(navigation.result.errorText, undefined);
     const { result: { targetId: otherId } } = await cdp(foreign, "Target.createTarget", { url: "about:blank" });
     const target = "browser:" + targetId;
     const other = "browser:" + otherId;
     const own = await nextOwn(screens => screens.some(screen => screen.id === target));
     assert.ok(own.every(screen => screen.id !== other));
+    assert.equal(own.find(screen => screen.id === target).address, undefined);
+    assert.doesNotMatch(JSON.stringify(own), /browser-screen-secret/);
     const theirs = await nextForeign(screens => screens.some(screen => screen.id === other));
     assert.ok(theirs.every(screen => screen.id !== target));
     const listing = await adminCall(member, "GET", "/screens");
     assert.equal(listing.status, 200, listing.body);
-    assert.ok(JSON.parse(listing.body).screens.some(s => s.id === target && !s.userTab));
+    const shared = JSON.parse(listing.body).screens.find(s => s.id === target && !s.userTab);
+    assert.ok(shared);
+    assert.equal(shared.address, undefined);
+    assert.doesNotMatch(listing.body, /browser-screen-secret/);
     assert.ok(JSON.parse(listing.body).screens.every(s => s.id !== other));
     assert.equal((await adminCall(member, "POST", "/screens/" + encodeURIComponent(other) + "/views/end")).status, 404);
     const hidden = await view(other);
@@ -352,12 +363,12 @@ export async function verifyAgentBrowser({ member, foreignMember, origin, page, 
     assert.equal(described.isError ?? false, false, JSON.stringify(described));
     assert.match(described.content[0].text, new RegExp(target));
     assert.equal((await tool(foreignToken, "screen", { id: target })).isError, true);
-    const { result: { sessionId } } = await cdp(primary, "Target.attachToTarget", { targetId, flatten: true });
     const active = await view(target);
     try {
       assert.equal(active.head.status, 200, JSON.stringify(active.head));
       const info = JSON.parse(await active.reader.until(3));
       assert.equal(info.userTab, undefined);
+      assert.equal(info.address, address.href);
       assert.ok(info.openedBy);
       assert.equal(info.control, true);
       const picture = await active.reader.until(2);
@@ -402,11 +413,11 @@ export async function verifyAgentFarview({ member, readonly, origin, page, token
   assert.equal(list.status, 200, list.body);
   assert.ok(JSON.parse(list.body).screens.some(row => row.id === screen && row.farview === true), list.body);
 
-  const view = async conn => {
+  const view = async (conn, peek = false) => {
     const stream = await conn.openBi();
     const reader = new FrameReader(stream);
     await stream.write(Buffer.from(JSON.stringify({ method: "POST", path: "/admin/api" + path + "/view",
-      screen: { codecs: ["jpeg"], control: true, taken: true, maxWidth: 640, maxHeight: 480 } }) + "\n"));
+      screen: { codecs: ["jpeg"], control: !peek, taken: !peek, peek, maxWidth: 640, maxHeight: 480 } }) + "\n"));
     const head = await reader.head();
     if (head.status !== 200) {
       const chunks = [reader.buffer];
@@ -421,11 +432,21 @@ export async function verifyAgentFarview({ member, readonly, origin, page, token
     return { stream, reader };
   };
   try {
+    assert.match(await call({ action: "status" }), /, 0 view\(s\) by people\./);
+    const preview = await view(readonly, true);
+    try {
+      const state = JSON.parse(await preview.reader.until(3));
+      assert.equal(state.control, false);
+      assert.match(await call({ action: "status" }), /, 0 view\(s\) by people\./);
+    } finally {
+      await preview.stream.finish().catch(() => {});
+    }
     const human = await view(member);
     try {
       const state = JSON.parse(await human.reader.until(3));
       assert.equal(state.farview, true);
       assert.equal(state.control, true);
+      assert.match(await call({ action: "status" }), /, 1 view\(s\) by people\./);
       const format = JSON.parse(await human.reader.until(1));
       assert.deepEqual(format, { codec: "jpeg", width: 640, height: 480 });
       assert.deepEqual([...(await human.reader.until(2)).subarray(9, 11)], [255, 216]);
@@ -434,6 +455,7 @@ export async function verifyAgentFarview({ member, readonly, origin, page, token
       try {
         const passive = JSON.parse(await guest.reader.until(3));
         assert.equal(passive.control, false);
+        assert.match(await call({ action: "status" }), /, 2 view\(s\) by people\./);
         assert.deepEqual([...(await guest.reader.until(2)).subarray(9, 11)], [255, 216]);
       } finally {
         await guest.stream.finish().catch(() => {});
@@ -445,6 +467,7 @@ export async function verifyAgentFarview({ member, readonly, origin, page, token
       })()]);
       assert.equal((await adminCall(member, "POST", path + "/views/end")).status, 200);
       await human.reader.until(3, body => Boolean(JSON.parse(body).ended));
+      assert.match(await call({ action: "status" }), /, 0 view\(s\) by people\./);
     } finally {
       await human.stream.finish().catch(() => {});
     }

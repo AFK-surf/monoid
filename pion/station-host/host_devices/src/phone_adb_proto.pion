@@ -2,6 +2,7 @@ import "host_runtime"
 import "net"
 import "proc"
 import "sqlite_ffi"
+import "station_sys"
 
 // Real ADB wire protocol constants (little-endian 4-byte ASCII magic).
 pub let ADB_CMD_CNXN : Int = 0x4e584e43 // "CNXN"
@@ -297,16 +298,19 @@ fn path_is_file(p : String) -> Bool {
 // Finds the station's `adb` binary (`STILLFAIL_ADB` override -> PATH -> Android SDK paths -> system paths),
 // matching Node `station/src/adb/link.ts:859`.
 pub fn find_adb_bin(w : World) -> Option[String] {
+  let windows = station_sys::os_name() == "windows"
+  let name = if windows { "adb.exe" } else { "adb" }
   match env_get(w, "STILLFAIL_ADB") {
     Some(p) if p.trim() != "" && path_is_file(p.trim()) => return Some(p.trim())
     _ => ()
   }
   match env_get(w, "PATH") {
     Some(path_env) => {
-      for dir in path_env.split(":") {
-        let d = dir.trim()
+      for dir in path_env.split(if windows { ";" } else { ":" }) {
+        let raw = dir.trim()
+        let d = if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") { raw.slice(1,raw.length()-1) } else { raw }
         if d != "" {
-          let cand = d + "/adb"
+          let cand = d + "/" + name
           if path_is_file(cand) { return Some(cand) }
         }
       }
@@ -316,11 +320,18 @@ pub fn find_adb_bin(w : World) -> Option[String] {
   for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
     match env_get(w, env_key) {
       Some(root) if root.trim() != "" => {
-        let cand = root.trim() + "/platform-tools/adb"
+        let cand = root.trim() + "/platform-tools/" + name
         if path_is_file(cand) { return Some(cand) }
       }
       _ => ()
     }
+  }
+  if windows {
+    if let Some(local) = env_get(w,"LOCALAPPDATA") {
+      let candidate = local + "/Android/Sdk/platform-tools/" + name
+      if path_is_file(candidate) { return Some(candidate) }
+    }
+    return None
   }
   match env_get(w, "HOME") {
     Some(home) if home.trim() != "" => {

@@ -13,15 +13,17 @@ fn chrome_login_authenticator(request : (String,Array[(String,base_codec::Json)]
   if id == "" { return Err("Chrome did not start the sign-in authenticator") }
   let records = held.lock()
   let items : Array[String] = []
-  for id in records.keys() { items.push(records[id]) }
+  for key in records.keys() { items.push(records[key]) }
   held.unlock()
-  for raw in items {
-    if base_codec::json_parse(raw) is Ok(Obj(fields)) {
-      base_codec::json_obj_set(fields,"isResidentCredential",base_codec::json_bool(true))
-      let _ = request("WebAuthn.addCredential",[input_word("authenticatorId",id),("credential",base_codec::json_obj(fields))])
-    }
-  }
+  for raw in items { chrome_install_passkey(request,id,raw) }
   Ok(id)
+}
+
+fn chrome_install_passkey(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], id : String, raw : String) -> Unit {
+  if base_codec::json_parse(raw) is Ok(Obj(fields)) {
+    base_codec::json_obj_set(fields,"isResidentCredential",base_codec::json_bool(true))
+    let _ = request("WebAuthn.addCredential",[input_word("authenticatorId",id),("credential",base_codec::json_obj(fields))])
+  }
 }
 
 fn run_login_passkeys(w : World, ws : String, stop : host_runtime::CancelToken, target : String, url : String, held : Mutex[Map[String,String]], ready : Channel[Result[Unit,String]], shown : Mutex[String]) -> Unit {

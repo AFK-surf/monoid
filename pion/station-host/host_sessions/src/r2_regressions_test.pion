@@ -244,7 +244,7 @@ test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeo
   debug_assert((capped.code_unit_at(0) & 0xC0) != 0x80, "does not split leading UTF-8 char")
   // P2-2: 15-minute expiry timer
   let pl = open_profile_logins("/tmp/sf-r2-p2-2-unused")
-  let p = ProfileLogin::{workspace:None,
+  let p = ProfileLogin::{
     id: "login-exp",
     runtime: "claude",
     home: "/tmp/sf-r2-p2-2-unused/homes/login-exp",

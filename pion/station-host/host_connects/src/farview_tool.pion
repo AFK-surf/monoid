@@ -1,7 +1,6 @@
 import "base_codec"
 import "browser_proto"
 import "host_runtime"
-import "host_upkeep"
 import "station_sys"
 
 fn FarviewTabProc::active(self : FarviewTabProc) -> Bool {
@@ -25,7 +24,7 @@ fn FarviewTabProc::address(self : FarviewTabProc) -> String {
   }
 }
 
-fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, install : FarviewInstall, session : String, number : Int, address : String) -> Result[FarviewTabProc,String] {
+fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, install : FarviewInstall, session : String, number : Int, address : String, window : Option[FarviewWindow] = None) -> Result[FarviewTabProc,String] {
   let relative = "browser/farview/"+browser_chat_dir_name(session)
   let chat_dir = self.data_dir+"/"+relative
   let tab_dir = chat_dir+"/tabs/"+number.to_string()
@@ -45,13 +44,15 @@ fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, in
   for previous in self.tabs.get(session).unwrap_or([]) {
     if previous.number == number { previous.wait_ended()? }
   }
-  let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,id,url,token,exited,done,self.stop,20000)?
-  let tab = FarviewTabProc::{id,number,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done}
+  let profile_id = match window { Some(window) => window.id; None => id }
+  let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window)?
+  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done}
   let live : Array[FarviewTabProc] = []
   if number == 0 { live.push(tab) }
   for old in self.tabs.get(session).unwrap_or([]) { if old.active() && old.number != number { live.push(old) } }
   if number != 0 { live.push(tab) }
   self.tabs.set(session,live)
+  if let Some(box) = self.notices { spawn(s,fn() -> Unit { watch_farview_tab(w,box,session,tab) }) }
   Ok(tab)
 }
 
@@ -112,16 +113,16 @@ fn BrowserManager::farview_tool(self : BrowserManager, w : World, s : Scope, ins
       if tabs.length() == 0 { "Not running: `browser` (action endpoint) starts it." }
       else {
         let port = match self.farview_tab(session,id) { Some(tab) => ", agent port "+tab.agent_port.to_string(); None => "" }
-        "Running: Farview, "+tabs.length().to_string()+" tab(s)"+port+", 0 view(s) by people."
+        let screens : Array[String] = []
+        for tab in tabs { screens.push("browser:"+tab.id) }
+        "Running: Farview, "+tabs.length().to_string()+" tab(s)"+port+", "+self.views.people_count(screens).to_string()+" view(s) by people."
       }
     }
     "close" => {
       if id == "" { return Err("close: say which tab (`tab`, an id from tabs)") }
       let tab = match self.farview_tab(session,id) { Some(tab) => tab; None => return Err("no such tab in this chat's browser: "+id) }
       if tab.number == 0 { return Err("the chat's first tab stays: `stop` closes the browser") }
-      host_runtime::cancel(tab.token)
-      tab.wait_ended()?
-      let _ = host_upkeep::command(w,self.stop,["rm","-rf","--",tab.tab_dir],5000)?
+      self.close_farview_tab(w,tab)?
       "Closed "+id+"."
     }
     "stop" => { self.stop_session(session)?; "This chat's browser is closed (its cookies and storage stay)." }

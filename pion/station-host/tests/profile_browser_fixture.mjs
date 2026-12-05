@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { adminCall, LineReader, writeLine } from "./e2e/member-door.ts";
 
 export function profileBrowserPage(events, req, res) {
-  if (req.url === "/profile-browser") {
+  if (req.url === "/profile-browser" || req.url.startsWith("/profile-browser?")) {
     const cookie = req.headers.cookie ?? "";
     res.writeHead(200, { "content-type": "text/html", "set-cookie": "login_fixture=profile-only; Path=/; HttpOnly" });
     res.end(`<!doctype html><title>Profile fixture</title><script>
@@ -41,10 +41,12 @@ export function profileBrowserPage(events, req, res) {
 
 export async function openProfileBrowser({ member, foreign, readonly, path, events }) {
   const registered = once(events, "profile", { signal: AbortSignal.timeout(14000) });
-  const [opened, [credential]] = await Promise.all([
-    adminCall(member, "POST", path), registered,
-  ]);
+  void registered.catch(() => {});
+  const opened = await adminCall(member, "POST", path);
   assert.equal(opened.status, 200, opened.body);
+  const [credential] = await registered.catch(error => {
+    throw new Error(`Profile browser ${path} did not complete its WebAuthn request after opening ${opened.body}`, { cause: error });
+  });
   assert.match(credential, /^[a-zA-Z0-9_-]+$/);
   const { screen } = JSON.parse(opened.body);
   assert.match(screen, /^browser:[A-Fa-f0-9]{32}$/);
@@ -72,8 +74,10 @@ export async function openProfileBrowser({ member, foreign, readonly, path, even
 }
 
 export async function profileState(path, credential, signCount = 0) {
-  const options = { signal: AbortSignal.timeout(10000) };
-  const events = watch(dirname(path), options);
+  const stop = new AbortController();
+  const events = watch(dirname(path), { signal: AbortSignal.any([stop.signal, AbortSignal.timeout(10000)]) });
+  const nextChange = () => events.next().then(() => null, error => error);
+  let changed = nextChange();
   const read = () => readFile(path, "utf8").then(JSON.parse, error => {
     if (error.code !== "ENOENT") throw error;
   });
@@ -84,9 +88,14 @@ export async function profileState(path, credential, signCount = 0) {
         assert.ok(state.cookies.some(cookie => cookie.name === "login_fixture" && cookie.value === "profile-only"));
         return state;
       }
-      await events.next();
+      const error = await changed;
+      if (error) {
+        throw new Error(`No persisted profile passkey reached signCount ${signCount}; counts: ${state?.passkeys?.map(item => item.signCount) ?? "missing"}`, { cause: error });
+      }
+      changed = nextChange();
     }
   } finally {
+    stop.abort();
     await events.return();
   }
 }

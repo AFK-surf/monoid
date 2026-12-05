@@ -26,6 +26,7 @@ fn spawn_farview_worker(
   stopping : host_runtime::CancelToken,
   startup_timeout_ms : Int,
   new_tabs : Bool = true,
+  window : Option[FarviewWindow] = None,
 ) -> Result[browser_proto::FarviewHostFile, String] {
   let profile_dir = chat_dir + "/profile"
   if !fs_mkdir_p(w, profile_dir) || !fs_mkdir_p(w, tab_dir) {
@@ -39,11 +40,15 @@ fn spawn_farview_worker(
     env.set("FV_STATE_DIR", tab_dir)
     env.set("FV_PROFILE_DIR", profile_dir)
     env.set("FV_TAB_ID", tab_id)
+    if let Some(window) = window {
+      env.set("FV_OPENER_ID",window.opener)
+      env.set("FV_OPENER_ORIGIN",window.origin)
+    }
     env.set("FV_NEW_TABS", if new_tabs { "1" } else { "0" })
     env.set("FV_AGENT_PORT", "0")
     env.set("FV_FRAME_PORT", "0")
     env.set("FV_BIND", "127.0.0.1")
-    let opts = proc::SpawnOptions::{ cwd: tab_dir, env_set: env, env_unset: [], clear_env: false }
+    let opts = proc::SpawnOptions::{ cwd: tab_dir, env_set: env, env_unset: if window.is_none() { ["FV_OPENER_ID","FV_OPENER_ORIGIN"] } else { [] }, clear_env: false }
     let argv = [bin, "--tab", "0", url]
     let _ = host_runtime::with_child(w, argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
       actual_pid.store(proc::child_pid(child))

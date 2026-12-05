@@ -1,3 +1,4 @@
+import "js_json"
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
@@ -34,7 +35,11 @@ fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[Scre
   let fields = views.people(capture.screen)
   fields.push(("title",base_codec::json_str(capture.title)))
   if capture.address != "" {
-    fields.push(("address",base_codec::json_str(capture.address)))
+    if let Some(site) = site_of_browser_url(capture.address) { fields.push(input_word("site",site)) }
+    // The address belongs to the open view. A longer URL still has a site.
+    if js_json::utf16_len(capture.address) <= 2048 {
+      fields.push(("address",base_codec::json_str(capture.address)))
+    }
     if capture.owner == "" {
       fields.push(("userTab",base_codec::json_bool(true)))
       fields.push(("openUrl",base_codec::json_bool(true)))

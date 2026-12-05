@@ -32,7 +32,11 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host
   gets `FV_STATE_DIR`, `FV_PROFILE_DIR`, `FV_TAB_ID` and a loopback bind; `host.json` must match the child before the
-  tool reports its agent port. Closing or switching engines waits for the tab's own child to end.
+  tool reports its agent port. The browser actor listens on each live tab's frame port for page-open and close events.
+  Its popup gets the same profile and the opener's window identity. Archiving or deleting the chat stops its children
+  before the profile is removed.
+- Shared screen lists and events carry a browser's site. Only a view that opened the tab gets its address, up to 2048
+  UTF-16 units. A Chrome sign-in's virtual passkeys are shared among the pages of its browser context.
 - Screen views share one control registry with the desktop MCP tools. Read-only views never inject input. A view releases its held pointer buttons and keys before leaving or changing to watch only.
 - Windows screen-service setup runs the bundled installer on a dedicated worker. It binds installation to the station's Windows user and asks through UAC when the user is a limited administrator. Agents' computer control never uses the LocalSystem service.
 - Interactive member PTY sessions are served via `serve_terminal_duplex` (taking

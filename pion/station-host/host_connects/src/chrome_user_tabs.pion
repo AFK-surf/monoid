@@ -86,8 +86,8 @@ pub fn UserBrowserScreens::listed(self : UserBrowserScreens, views : ScreenViews
   for id in records.keys() {
     let tab = records[id]
     let screen = "browser:"+id
-    let title = if tab.title != "" || tab.url == BLANK_PAGE { tab.title } else { site_of_browser_url(tab.url).unwrap_or(tab.url) }
-    let fields = [input_word("id",screen),input_word("kind","browser"),input_word("title",title),input_word("address",tab.url),
+    let title = if tab.title != "" || tab.url == BLANK_PAGE { tab.title } else { site_of_browser_url(tab.url).unwrap_or("") }
+    let fields = [input_word("id",screen),input_word("kind","browser"),input_word("title",title),
       ("userTab",base_codec::json_bool(true)),("sleeping",base_codec::json_bool(tab.target == "")),("openUrl",base_codec::json_bool(true))]
     if let Some(site) = site_of_browser_url(tab.url) { fields.push(input_word("site",site)) }
     for pair in views.people(screen) { fields.push(pair) }

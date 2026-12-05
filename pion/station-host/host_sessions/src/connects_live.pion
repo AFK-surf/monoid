@@ -598,10 +598,19 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
     }
   }
+  let result = match job.signin {
+    Some((id,success)) => {
+      if prop(body,"isError") is Bool(true) {
+        if job.box.send(Request::SiteSigninPostFailed(id)) { wake() }
+        body
+      } else { text_result(success,false) }
+    }
+    None => body
+  }
   let rpc = RpcResult::{
     jsonrpc: "2.0",
     id: match base_codec::json_parse(job.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
-    result: body,
+    result,
   }
   let _ = job.done.send(reply(200, rpc.to_json()))
 }
@@ -623,6 +632,7 @@ fn try_post_connect_async(
   args : base_codec::Json,
   done : host_http::Pending,
   plane : Option[host_mesh::PlaneInbox] = None,
+  signin : Option[(String,String)] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -732,6 +742,7 @@ fn try_post_connect_async(
     identity: identity,
     is_progress: kind == "",
     args_str: base_codec::json_stringify(args),
+    signin,
     rid: rid,
     done: done,
   }

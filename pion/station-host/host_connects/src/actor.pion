@@ -34,6 +34,7 @@ enum ConnectsCmd {
 pub struct ConnectsHandle {
   box : host_runtime::Mailbox[ConnectsCmd]
   browser : host_runtime::Mailbox[BrowserCmd]
+  browser_archives : Mutex[Map[String,Bool]]
   running_browsers : Mutex[ImmArray[(String,Int)]]
   pub data_dir : String
   next_term_id : AtomicInt
@@ -637,6 +638,7 @@ pub fn with_connects_with_sink(
   let box = opened?
   let browser_open : Result[host_runtime::Mailbox[BrowserCmd],String] = host_runtime::Mailbox::new(64)
   let browser = match browser_open { Ok(b) => b; Err(e) => { box.release(w); return Err(e) } }
+  let browser_archives : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
   let running_browsers : Mutex[ImmArray[(String,Int)]] = Mutex::new([])
   let browser_ready : Channel[Bool] = Channel::new(1)
   let ready : Channel[Bool] = Channel::new(1)
@@ -656,7 +658,7 @@ pub fn with_connects_with_sink(
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
-      run_browser_actor(w,data_dir,farview_bin,sink,browser,stop,browser_ready,users,running_browsers,views)
+      run_browser_actor(w,data_dir,farview_bin,sink,browser,browser_archives,stop,browser_ready,users,running_browsers,views)
     })
     spawn(s, fn() -> Unit { connects_actor_loop(w,box,stop,ready) })
     if let Some(service) = screen_service { spawn(s,fn() -> Unit { service.run(w,stop,app) }) }
@@ -664,7 +666,7 @@ pub fn with_connects_with_sink(
       let _ = hub_ready.recv()
       started.store(1)
       let watches = match DriveWatches::start(w, s, stop) { Ok(x) => Some(x); Err(e) => { io_eprintln(w, "drive: folders not watched: " + e); None } }
-      run(ConnectsHandle::{ box: box, browser, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, user_screens:users, open_terminals, screen_service, watches })
+      run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, user_screens:users, open_terminals, screen_service, watches })
     }
     host_runtime::cancel(stop)
     if let Some(service) = screen_service { service.commands.close() }

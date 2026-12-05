@@ -201,13 +201,3 @@ pub fn ConnectsHandle::close_login_screen(self : ConnectsHandle, id : String, wo
   }
   Err("the station's browser did not answer")
 }
-
-pub fn login_loopback_url(raw : String) -> Bool {
-  match valid_http_url(raw) {
-    Some(url) => {
-      let h = url.hostname()
-      h == "localhost" || h == "[::1]" || h.starts_with("127.") && is_ipv4_host(h)
-    }
-    None => false
-  }
-}

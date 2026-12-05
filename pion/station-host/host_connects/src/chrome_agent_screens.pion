@@ -54,7 +54,7 @@ pub fn ConnectsHandle::agent_browser_screens(self : ConnectsHandle) -> Result[Im
 
 pub fn BrowserScreenInfo::shape(self : BrowserScreenInfo, views : ScreenViews) -> base_codec::Json {
   let title = if self.title != "" { self.title } else { site_of_browser_url(self.url).unwrap_or("") }
-  let fields = [input_word("id",self.id),input_word("kind","browser"),input_word("title",title),input_word("address",self.url)]
+  let fields = [input_word("id",self.id),input_word("kind","browser"),input_word("title",title)]
   if self.owner != "" { fields.push(input_word("openedBy",self.owner)) }
   if self.closable { fields.push(("closable",base_codec::json_bool(true))) }
   if self.farview { fields.push(("farview",base_codec::json_bool(true))) }

@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isolatedScreen, verifyMemberScreen, verifyMemberBrowser, verifyAgentBrowser, verifyAgentFarview } from "./member_screen.mjs";
 import { verifyAndroidRemote } from "./android_remote_fixture.mjs";
-import { sitePasskeyFixture, siteSigninPage, verifySiteSignin } from "./site_signin_fixture.mjs";
+import { signInSlack, signInSlackPage, sitePasskeyFixture, siteSigninPage, verifyExternalSignin, verifySiteSignin } from "./site_signin_fixture.mjs";
 import { openProfileBrowser, profileBrowserPage, profileState, verifyMachineLoginBrowser } from "./profile_browser_fixture.mjs";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./e2e/member-door.ts";
 
@@ -57,9 +57,9 @@ const siteEvents = new EventEmitter();
 const siteSignin = process.env.STILLFAIL_TEST_SITE_SIGNIN === "1";
 const profileBrowser = process.env.STILLFAIL_TEST_PROFILE_BROWSER === "1";
 const browserPages = createServer((req, res) => {
-  if (siteSignin && siteSigninPage(siteEvents, req, res)) return;
+  if (siteSignin && (siteSigninPage(siteEvents, req, res) || signInSlackPage(siteEvents, req, res))) return;
   if (profileBrowser && profileBrowserPage(profileEvents, req, res)) return;
-  const page = /^\/(browser|farview)-screen-fixture$/.exec(req.url);
+  const page = /^\/(browser|farview)-screen-fixture$/.exec(req.url.split("?")[0]);
   const click = /^\/(browser|farview)-screen-clicked$/.exec(req.url);
   if (page) {
     res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Screen fixture</title><button style="position:fixed;inset:0" onclick="fetch('/${page[1]}-screen-clicked')">Click</button>`);
@@ -109,6 +109,7 @@ try {
   }
   await writeFile(join(data, "config.json"), JSON.stringify({
     language: "en",
+    ...(siteSignin ? { connects: [signInSlack] } : {}),
     ...(sitePasskey ? { browser: { binary: sitePasskey.wrapper } } : {}),
     profiles: [{ id: "local", runtime: "claude", access: { kind: "subscription" }, home: profileHome }],
   }));
@@ -177,7 +178,10 @@ esac
   await writeFile(join(bin, "claude"), `#!/bin/sh
 set -eu
 test "$1" = auth && test "$2" = login
-if test -n "\${STILLFAIL_TEST_LOGIN_PAGE:-}"; then "$BROWSER" "$STILLFAIL_TEST_LOGIN_PAGE"; fi
+if test -n "$STILLFAIL_TEST_LOGIN_PAGE"; then
+  "$BROWSER" "https://example.test/previous?redirect_uri=http%3A%2F%2Flocalhost%3A7331%2Fcallback"
+  "$BROWSER" "$STILLFAIL_TEST_LOGIN_PAGE?redirect_uri=http%3A%2F%2F127.0.0.1%3A7332%2Fcallback"
+fi
 printf '%s\n' 'Go to https://example.test/oauth/authorize?state=local-fixture and paste code'
 IFS= read -r code
 test "$code" = 'fake-code#local-fixture'
@@ -214,9 +218,22 @@ if args == ["server", "nodaemon"]:
             with conn, conn.makefile("rb") as packet:
                 prefix = packet.read(4)
                 if not prefix: continue
-                assert prefix == b"000c", prefix
-                assert packet.read(12) == b"host:version"
-                conn.sendall(b"OKAY00040029")
+                command = packet.read(int(prefix, 16)).decode()
+                devices = {"192.0.2.21:5555", "192.0.2.22:5555"}
+                if command == "host:version":
+                    conn.sendall(b"OKAY00040029")
+                elif any(command == "host-serial:" + device + ":get-state" for device in devices):
+                    conn.sendall(b"OKAY0006device")
+                elif command.removeprefix("host:transport:") in devices:
+                    conn.sendall(b"OKAY")
+                    prefix = packet.read(4)
+                    if not prefix: continue
+                    if packet.read(int(prefix,16)) == b"shell:echo fixture":
+                        conn.sendall(b"OKAYfixture")
+                    else:
+                        conn.sendall(b"OKAYunexpected-service")
+                else:
+                    conn.sendall(b"OKAYunexpected-host-request")
 assert Path(socket_path).is_socket()
 serial = "192.0.2.21:5555"
 if args == ["connect", serial]:
@@ -242,7 +259,7 @@ else:
 `, { mode: 0o700 });
   if (screenHelper) display = await isolatedScreen(screenHelper);
   station = spawn(binary, ["run", "--data", data, "--app", data], {
-    env: { ...(display?.env ?? process.env), PATH: bin + ":" + process.env.PATH, PYTHONPATH: modules, STILLFAIL_ADB: adbBin, STILLFAIL_FARVIEW_BIN: farview ?? "", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_TEST_LOGIN_PAGE: profileBrowser ? pageOrigin.replace("127.0.0.1", "localhost") + "/profile-browser" : "" },
+    env: { ...(display?.env ?? process.env), PATH: bin + ":" + process.env.PATH, PYTHONPATH: modules, STILLFAIL_ADB: adbBin, STILLFAIL_SLACK_API: pageOrigin + "/slack-api", STILLFAIL_FARVIEW_BIN: farview ?? "", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_TEST_LOGIN_PAGE: profileBrowser ? pageOrigin.replace("127.0.0.1", "localhost") + "/profile-browser" : "" },
     stdio: ["ignore", "ignore", "pipe"],
   });
   stationExit = once(station, "exit");
@@ -524,6 +541,7 @@ else:
     const other = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id(), "member", { sub: "user-chen", email: "chen@example.com" }));
     try {
       await verifySiteSignin({ member: owner.conn, other: other.conn, origin: mcpBase, page: pageOrigin, passkeyOrigin: sitePasskey?.origin, data, events: siteEvents, farview });
+      await verifyExternalSignin({ member: owner.conn, other: other.conn, origin: mcpBase, page: pageOrigin, data, events: siteEvents });
     } finally {
       owner.conn.close(0, "done");
       other.conn.close(0, "done");
@@ -649,6 +667,32 @@ else:
     }
     assert.equal(Buffer.concat(adbChunks).toString(), "OKAY00040029");
 
+    const adbFrame = command => Buffer.from(command.length.toString(16).padStart(4, "0") + command);
+    const adbRequest = async (command, service) => {
+      const stream = await device.openBi();
+      await stream.write(Buffer.from(adbHead + "\n"));
+      assert.equal((await head(stream)).status, 200);
+      await stream.write(adbFrame(command));
+      const body = [];
+      if (service) {
+        const bound = await stream.read();
+        assert.equal(String(bound), "OKAY");
+        await stream.write(adbFrame(service));
+      }
+      await stream.finish();
+      for (;;) {
+        const chunk = await stream.read();
+        if (!chunk) break;
+        body.push(chunk);
+      }
+      return Buffer.concat(body).toString();
+    };
+    assert.equal(await adbRequest("host-serial:192.0.2.21:5555:get-state"), "OKAY0006device");
+    assert.equal(await adbRequest("host:transport:192.0.2.21:5555", "shell:echo fixture"), "OKAYfixture");
+    for (const command of ["host:devices", "host:transport-any", "host:transport:192.0.2.22:5555", "host-serial:192.0.2.22:5555:get-state"]) {
+      assert.match(await adbRequest(command), /^FAIL[0-9A-F]{4}ADB request is outside this device grant$/);
+    }
+    assert.match(await adbRequest("host:transport:192.0.2.21:5555", "host:transport:192.0.2.22:5555"), /^FAIL/);
     const deviceHttp = async (method, path, body, headers = {}, selected = existingAirplay) => {
       const stream = await device.openBi();
       await stream.write(Buffer.from(JSON.stringify({ workspace: "team", device: selected.id, session: "test", tcp: true }) + "\n"));

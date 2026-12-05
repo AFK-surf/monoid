@@ -14,21 +14,22 @@ fn SimulatorScreen::install(self : SimulatorScreen, w : World, stop : host_runti
   let name = drive_base_name(path)
   let lower = station_common::ascii_lower(name)
   if name.starts_with("-") || !(lower.ends_with(".ipa") || lower.ends_with(".zip")) { return Ok(None) }
-  let original = self.install_folder+"/"+name
+  with_simulator_upload(self.install_folder,name,fn(archive : station_sys::ReadOnlyFile) -> Result[Option[String],String] {
+    let dir = simulator_temp(w)?
+    let result = unpack_simulator_app(w,stop,self,archive,dir)
+    let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["/bin/rm","-rf","--",dir],5000)
+    result
+  })
+}
+
+fn with_simulator_upload(folder : String, name : String, consume : (station_sys::ReadOnlyFile)->Result[Option[String],String]) -> Result[Option[String],String] {
+  let original = folder+"/"+name
   let identity = station_sys::lstat_raw(original)
-  let archive = match station_sys::file_open_ro_under_nofollow(self.install_folder,name) { Ok(file) => file; Err(_) => return Ok(None) }
-  let scratch = simulator_temp(w)
-  let result = match scratch {
-    Ok(dir) => {
-      let result = unpack_simulator_app(w,stop,self,archive,dir)
-      let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["/bin/rm","-rf","--",dir],5000)
-      result
-    }
-    Err(e) => Err(e)
-  }
+  let archive = match station_sys::file_open_ro_under_nofollow(folder,name) { Ok(file) => file; Err(_) => return Ok(None) }
+  let result = consume(archive)
   let _ = archive.close()
-  if result.is_ok() && identity.is_some() && station_sys::lstat_raw(original) == identity {
-    let _ = station_sys::unlink_under_nofollow(self.install_folder,name)
+  if identity.is_some() && station_sys::lstat_raw(original) == identity {
+    let _ = station_sys::unlink_under_nofollow(folder,name)
   }
   result
 }
@@ -48,8 +49,14 @@ fn unpack_simulator_app(w : World, stop : host_runtime::CancelToken, device : Si
   let info = match base_codec::json_parse(plist) { Ok(info) => info; Err(_) => return Ok(None) }
   let app_id = tab_string(info,"CFBundleIdentifier")
   if !simulator_bundle_id(app_id) { return Ok(None) }
-  let _ = host_upkeep::command(w,stop,[SIMCTL,"install",device.udid,app],60000)?
-  let _ = host_upkeep::command(w,stop,[SIMCTL,"launch","--terminate-running-process",device.udid,app_id],15000)?
+  install_simulator_bundle(device.udid,app,app_id,fn(args : Array[String], timeout : Int) -> Result[String,String] {
+    host_upkeep::command(w,stop,args,timeout)
+  })
+}
+
+fn install_simulator_bundle(udid : String, app : String, app_id : String, run : (Array[String],Int)->Result[String,String]) -> Result[Option[String],String] {
+  let _ = run([SIMCTL,"install",udid,app],60000)?
+  let _ = run([SIMCTL,"launch","--terminate-running-process",udid,app_id],15000)?
   Ok(Some(app_id))
 }
 

@@ -140,6 +140,17 @@ pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String
   match error { Some(e) => Err(e); None => Ok(changed) }
 }
 
+fn ScreenViews::people_count(self : ScreenViews, screens : Array[String]) -> Int {
+  let views = self.views.lock()
+  let mut count = 0
+  for key in views.keys() {
+    let active = views[key]
+    if !active.agent && active.view.ended.load() == 0 && screens.contains(active.screen) { count += 1 }
+  }
+  self.views.unlock()
+  count
+}
+
 pub fn ScreenViews::people(self : ScreenViews, screen : String) -> Array[(String,base_codec::Json)] {
   let views = self.views.lock()
   let viewers : Array[base_codec::Json] = []
