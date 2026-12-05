@@ -306,11 +306,10 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       // (to Bitwarden: kept as well where the core keeps it with no vault named, as it would with no choice, so the agent
       // has it as it asked)
       if can_pick_save_vault() && !to_bitwarden {
-        // (the vault shown: one chosen, on this card or last in this workspace, its shared note shown with it; else the
-        // person's own first one, never a shared one not chosen; the default one of none here: no vault named, the
-        // core's own choice)
-        let (t, _) = vault_save_target_of(core, ws(), request(), save_targets())
-        if t.0 != "" {
+        // (a vault named only where one was chosen, on this card or last in this workspace, its shared note shown with
+        // it; else none: the core keeps it where it would with no choice, the person's own vault)
+        let (t, chosen) = vault_save_target_of(core, ws(), request(), save_targets())
+        if chosen && t.0 != "" {
           params.push(("vault", str(t.0)))
         }
       }
