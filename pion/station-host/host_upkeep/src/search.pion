@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_core"
 import "builders_search"
 import "host_runtime"
+import "host_shim"
 import "locate"
 import "sql_db"
 import "upkeep_routes_wire"
@@ -16,13 +17,19 @@ pub struct SearchCatalog {
   pub chat_link : (UpkeepViewer,String) -> Option[String]
 }
 
-pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,v : UpkeepViewer,ask : upkeep_routes_wire::SearchQuery,source : SearchCatalog,archived : Option[Bool] = None,offset : Int = 0) -> Result[upkeep_routes_wire::SearchResult,String] {
+let HOST_SEARCH_MS : Int64 = 16000L
+let FILE_SEARCH_MS : Int64 = 3000L
+
+pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,v : UpkeepViewer,ask : upkeep_routes_wire::SearchQuery,source : SearchCatalog,archived : Option[Bool] = None,offset : Int = 0,until_ms : Option[Int64] = None) -> Result[upkeep_routes_wire::SearchResult,String] {
   let groups : Array[base_codec::Json] = []
   let words = builders_search::terms(ask.query)
   let limit = builders_search::clamp_limit(Some(base_codec::json_int(ask.limit.unwrap_or(5))))
   if words.length() == 0 { return Ok(upkeep_routes_wire::SearchResult::{groups:groups,building:false}) }
   let asked = ask.kinds.unwrap_or([])
   let kinds = if asked.length() == 0 { ["chat","message","history","job","skill","memory","profile","file"] } else { asked }
+  let wants_files = offset == 0 && kinds.contains("file") && source.files.is_some()
+  let deadline = until_ms.unwrap_or(host_shim::now_ms()+HOST_SEARCH_MS)
+  let index_deadline = if wants_files { deadline-FILE_SEARCH_MS } else { deadline }
   let rest : Array[String] = []
   for k in kinds { if k != "file" { rest.push(k) } }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
@@ -38,11 +45,11 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
       }
       _ => ()
     }
-    let result = scan_index_val(db,t,data,words,ask_val,source)
+    let result = scan_index_val(db,t,data,words,ask_val,source,index_deadline)
     upkeep_search_close()
     for group in result? { groups.push(group) }
   }
-  if kinds.contains("file") {
+  if wants_files && host_shim::now_ms() < deadline {
     match source.files {
       Some(read) => match read(v,words,limit,t) { Ok(Some(g)) => groups.push(g); _ => () }
       None => ()
@@ -65,10 +72,10 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
   Ok(upkeep_routes_wire::SearchResult::{groups:groups,building:false})
 }
 
-fn scan_index_val(db : sql_db::Db,t : host_runtime::CancelToken,data : String,words : Array[String],ask_val : base_codec::Json,source : SearchCatalog) -> Result[Array[base_codec::Json],String] {
+fn scan_index_val(db : sql_db::Db,t : host_runtime::CancelToken,data : String,words : Array[String],ask_val : base_codec::Json,source : SearchCatalog,deadline : Int64) -> Result[Array[base_codec::Json],String] {
   let client = builders_core::ShellClient::new()
   let finder = locate::Finder::new(client,"/")
-  let query = builders_search::ActiveQuery::new(base_codec::json_int(1),data,"/",ask_val,words)
+  let query = builders_search::ActiveQuery::new(base_codec::json_int(1),data,"/",ask_val,words,until_ms=Some(deadline))
   let cancelled : Map[String,Bool] = Map::new()
   let mut result : Result[Array[base_codec::Json],String] = Err("search cancelled")
   while !host_runtime::cancelled(t) {

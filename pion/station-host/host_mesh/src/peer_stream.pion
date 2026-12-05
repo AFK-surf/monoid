@@ -751,7 +751,7 @@ fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
       if q.stage is Connect && q.connection < 0L {
         let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
         q.let_go()
-        match q.answer { Some(reply) => { q.answer = None; deliver(reply, Err(why)) }; None => () }
+        match q.answer { Some(reply) => { self.front_give_up_dial(q.call_id); q.answer = None; deliver(reply, Err(why)) }; None => () }
         continue
       }
       self.remove_active(q)
@@ -769,7 +769,7 @@ fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
     // A late connect resolves to a new native handle. Retain its slot until
     // completion so the handle is always closed and retries remain bounded.
     if q.stage is Connect && q.connection < 0L {
-      match q.answer { Some(reply) => { q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
+      match q.answer { Some(reply) => { self.front_give_up_dial(q.call_id); q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
       continue
     }
     self.remove_active(q)

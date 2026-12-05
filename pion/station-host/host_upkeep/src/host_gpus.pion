@@ -3,6 +3,13 @@ import "host_runtime"
 import "station_common"
 import "station_sys"
 
+pub fn host_os_label(w : World, stop : host_runtime::CancelToken) -> String {
+  let os = station_sys::os_name()
+  if os != "darwin" { return os }
+  let version = command(w,stop,["/usr/bin/sw_vers","-productVersion"],1500).unwrap_or("").trim()
+  if version == "" { "macOS" } else { "macOS "+version }
+}
+
 fn gpu_int(s : String) -> Option[Int64] {
   match base_codec::parse_int64_str(s.trim()) { Some(n) if n >= 0L => Some(n); _ => None }
 }

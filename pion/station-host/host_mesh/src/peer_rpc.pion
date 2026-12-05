@@ -19,6 +19,11 @@ let HANDLE_MS : Int64 = 120000L
 let LIST_MS : Int64 = 5000L
 let IDLE_MS : Int64 = 60000L
 let MAX_EXCHANGES : Int = 64
+let MAX_INCOMING_EXCHANGES : Int = 24
+let MAX_OUTGOING_EXCHANGES : Int = MAX_EXCHANGES - MAX_INCOMING_EXCHANGES
+let MAX_NORMAL_OUTGOING : Int = MAX_OUTGOING_EXCHANGES - 8
+let MAX_NORMAL_PER_PEER : Int = 4
+let MAX_EXCHANGES_PER_PEER : Int = 8
 // A request's packed pieces at most (dirsync.ts `PACKED`) and its head.
 let MAX_BODY : Int = 17825792
 let MAX_HEAD : Int = 1048576
@@ -332,6 +337,8 @@ fn Frame::wants_body(self : Frame) -> Bool {
 }
 
 struct Exchange {
+  // None for inbound. Preserve direction even after an outbound caller has timed out.
+  mut priority : Option[Bool]
   mut deadline : Int64
   peer : String
   mut workspace : String
@@ -398,21 +405,58 @@ fn PeerTransport::new() -> PeerTransport {
   PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new()}
 }
 
-fn PeerTransport::busy(self : PeerTransport) -> Int {
-  let mut active_exchanges = 0
+fn priority_peer_method(method : String) -> Bool {
+  method == "task.changed" || method == "task.done" || method == "session.notice"
+}
+
+struct PeerLoad {
+  count : Int
+  normal : Int
+  same_peer : Int
+  normal_peer : Int
+}
+
+fn PeerTransport::load_for(self : PeerTransport, peer : String, outbound : Bool) -> PeerLoad {
+  let mut count = 0
+  let mut normal = 0
+  let mut same_peer = 0
+  let mut normal_peer = 0
   for id in self.active.keys() {
     match self.active.get(id) {
       // A full-duplex exchange registers both `read_call_id` and `write_call_id`; count it once.
       Some(q) if q.write_call_id == id && q.read_call_id != 0L => ()
-      Some(_) => active_exchanges = active_exchanges + 1
+      Some(q) if q.priority.is_some() == outbound => {
+        count += 1
+        if q.priority == Some(false) { normal += 1 }
+        if q.peer == peer {
+          same_peer += 1
+          if q.priority == Some(false) { normal_peer += 1 }
+        }
+      }
+      Some(_) => ()
       None => ()
     }
   }
-  active_exchanges + self.waiting.length()
+  if !outbound {
+    for token in self.waiting.keys() {
+      let q = self.waiting[token]
+      count += 1
+      if q.peer == peer { same_peer += 1 }
+    }
+  }
+  PeerLoad::{count:count,normal:normal,same_peer:same_peer,normal_peer:normal_peer}
+}
+
+fn PeerTransport::below_capacity(self : PeerTransport, peer : String, priority : Option[Bool]) -> Bool {
+  let load = self.load_for(peer,priority.is_some())
+  if priority.is_none() { return load.count < MAX_INCOMING_EXCHANGES && load.same_peer < MAX_EXCHANGES_PER_PEER }
+  load.count < MAX_OUTGOING_EXCHANGES && load.same_peer < MAX_EXCHANGES_PER_PEER &&
+  (priority == Some(true) || (load.normal < MAX_NORMAL_OUTGOING && load.normal_peer < MAX_NORMAL_PER_PEER))
 }
 
 fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], listed : Option[String], answer : Option[Reply], connection : Int64, stage : Step, deadline : Int64) -> Exchange {
   Exchange::{
+    priority:if answer.is_some() { Some(false) } else { None },
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
     cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,req_cancelled:None,
@@ -477,7 +521,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     net.binding=0L
     self.bind_failed("not answered in "+(BIND_ANSWER_MS/1000L).to_string()+" s",now)
   }
-  if net.endpoint>=0L && net.accepting==0L && net.busy()<MAX_EXCHANGES {
+  if net.endpoint>=0L && net.accepting==0L {
     net.accepting=self.issue(mesh_door::direct_iroh_accept(net.endpoint))
   }
   self.relay_sample_tick(now)
@@ -582,7 +626,8 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   let method=station_common::json_str_field(request,"method").unwrap_or("")
   let (ws,peer,used_rig)=match resolve_ask_target(store,self.client.key.id,wanted,id,method,secs,allow_lock_off,allow_rig) { Ok(v) => v; Err(e) => return Err((e,false)) }
   if self.net.endpoint<0L { return Err(("peer transport unavailable: the station is not on the mesh yet",true)) }
-  if self.net.busy()>=MAX_EXCHANGES { return Err(("peer transport busy",true)) }
+  let priority = Some(priority_peer_method(method))
+  if !self.net.below_capacity(id,priority) { return Err(("peer transport busy",true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:body.is_some() || source.is_some()}
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
   let ips : Array[String]=[]
@@ -590,6 +635,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => { for s in xs { ips.push(s) } }; None => () } }
   let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
+  q.priority=priority
   q.source=source; q.allow_lock_off=allow_lock_off; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof")
   self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
   Ok(())
@@ -714,8 +760,8 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     }
     if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
   }
-  let outsider=!allowed && !is_peer_http && n.busy()<MAX_EXCHANGES && n.outsiders()<MAX_OUTSIDERS
-  if (!allowed && !outsider) || n.busy()>=MAX_EXCHANGES {
+  let outsider=!allowed && !is_peer_http && n.outsiders()<MAX_OUTSIDERS
+  if (!allowed && !outsider) || (!is_peer_http && !n.below_capacity(id,None)) {
     let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
     return
   }

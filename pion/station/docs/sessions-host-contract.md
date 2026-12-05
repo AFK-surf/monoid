@@ -151,6 +151,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 ### 4.2 `call` Methods (80 total)
 - **Session Actor (38)**: `about`, `adopt`, `allowanceReset`, `cancelRetry`, `changed`, `cleanArchive`, `clear`, `close`, `compact`, `compactToCap`, `cutOffByRestart`, `declare`, `dispose`, `evict`, `flushed`, `goOn`, `goesOn`, `kick`, `need`, `notify`, `postedForTurn`, `postedNow`, `putAway`, `reassign`, `recover`, `release`, `retryFailed`, `runChanged`, `snapshot`, `stateForTurn`, `stop`, `stopFromSlack`, `suspend`, `takeRefill`, `takeWait`, `toolsAt`, `waitFor`, `warm`
 - **`#jobs` (12)**: `claims`, `exited`, `memorySeen`, `noticeChanged`, `notified`, `queueOf`, `relaunch`, `screenAsked`, `screenHolder`, `shutdown`, `startId`, `stop`
+  - `relaunch` with `[{ "processesAdopted": true }]` resumes the admission queue after the in-process host adopts recorded processes. Calls with no arguments still recover the processes and resume the queue.
 - **`#live` (13)**: `carried`, `event`, `forget`, `moved`, `now`, `running`, `soon`, `subscribe`, `takePlans`, `takeTails`, `turnEnded`, `unsubscribe`, `usage`
 - **`#remote` (17)**: `attached`, `budget`, `changed`, `close`, `closeSession`, `expire`, `handle`, `listLocal`, `movePrepared`, `pushOut`, `recordUse`, `relieve`, `revoke`, `start`, `sweep`, `tool`, `writeSession`
 

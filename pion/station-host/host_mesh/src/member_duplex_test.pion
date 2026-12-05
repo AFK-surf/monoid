@@ -319,7 +319,7 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
     tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
   }
   // Simulate front responding to `accept` with conn=42.
-  fl.asks.set(1L, Asked::{ serial: -1L, op: "accept" })
+  fl.asks.set(1L, Asked::{ conn:-1L, serial: -1L, op: "accept" })
   fl.next = 1L
   plane.front_line("{\"id\":1,\"ok\":{\"conn\":42,\"remote\":\"peer-x\",\"alpn\":\"7374696c6c6661696c2f687474702f31\"}}")
   debug_assert(fl.watched_conns.contains(42L), "accept must subscribe conn.closed once")

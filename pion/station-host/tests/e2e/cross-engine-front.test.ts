@@ -8,7 +8,7 @@
 // bound the station anew, every device's connection cut, and the station was off the mesh while the host ran.)
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Twins, addon, alive, closers, commandOf, controlPlane, fresh, mcp, readJson, script, skip, turn, until, type Made, type Station } from "./cross-engine-harness.ts";
@@ -20,6 +20,22 @@ const frontPid = (data: string) => {
     return 0;
   }
 };
+
+function unixFdCount(pid: number): number {
+  const unix = new Set(readFileSync("/proc/net/unix", "utf8").trim().split("\n").slice(1)
+    .map((line) => line.trim().split(/\s+/)[6]));
+  const dir = `/proc/${pid}/fd`;
+  let count = 0;
+  for (const fd of readdirSync(dir)) {
+    try {
+      const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(join(dir, fd)));
+      if (match && unix.has(match[1])) count++;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+  return count;
+}
 
 /// A chat of `s`'s whose turn lists the other station (`station_list`): a `describe` asked of it over the mesh, which
 /// it answers with what it is (`version`, `tasks`, ...): without its answer, `unanswered`.
@@ -93,6 +109,15 @@ test("a handover by the launcher with its mesh front: Node → Pion → Node, th
       await twins.connect(s);
       const sessions = await s.ask("GET", "/sessions");
       assert.equal(sessions.status, 200, `${hop.name}: ${sessions.text}`);
+      if (hop.to === "pion" && process.platform === "linux") {
+        const before = unixFdCount(next);
+        for (let batch = 0; batch < 10; batch++) {
+          const responses = await Promise.all(Array.from({ length: 10 }, () => s.ask("GET", "/sessions")));
+          for (const response of responses) assert.equal(response.status, 200, response.text);
+        }
+        await until("100 member streams leave no Unix descriptors behind", () => unixFdCount(next) <= before,
+          () => `before: ${before}, after: ${unixFdCount(next)}\n${s.tail()}`, 3000, s.exited);
+      }
       // its peer asks it over the mesh, and it asks its peer
       at = `${hop.name}: peer`;
       const asked = await listed(twins, peer, s, `asked-${i}`);

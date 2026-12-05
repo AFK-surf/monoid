@@ -89,6 +89,9 @@ fn format_search_mcp(query : String, raw : String) -> String {
               }
               _ => ()
             }
+            if prop(g,"more") is Bool(true) {
+              sb.write_string("- More matches may be available. Search this kind on its own to continue.\n")
+            }
           }
         }
       }

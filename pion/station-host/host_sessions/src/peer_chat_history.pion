@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_common"
 
 fn read_peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let thread = peer_thread(db,cloud,ws,reference)?
@@ -28,7 +29,7 @@ fn read_peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, refe
   let lines = ["Conversation "+address+(if link == "" { "" } else { " ("+link+")" })+"; its agents: "+(if keys.length() == 0 { "none" } else { keys.join(", ") })+"."]
   for row in rows {
     let text = text_column(row,"text")
-    lines.push(text_column(row,"ts")+" "+text_column(row,"author")+" "+(if text.length() <= max_chars { text } else { text.slice(0,max_chars)+"…" }))
+    lines.push(text_column(row,"ts")+" "+text_column(row,"author")+" "+(peer_list_line(text,max_chars)))
     match base_codec::json_parse(text_column(row,"attachments")) {
       Ok(Arr(items)) => {
         for item in items {
@@ -56,7 +57,7 @@ fn peer_turn_history(db : sql_db::Db, key : String, args : base_codec::Json) -> 
   while i >= 0 {
     let row = rows[i]
     let detail = text_column(row,"detail")
-    lines.push(text_column(row,"kind")+" "+text_column(row,"outcome")+" "+(if detail.length() > max_chars { detail.slice(0,max_chars)+"…" } else { detail }))
+    lines.push(text_column(row,"kind")+" "+text_column(row,"outcome")+" "+(station_common::truncate_utf16(detail,max_chars)))
     i -= 1
   }
   Ok(peer_text(lines.join("\n")))

@@ -91,6 +91,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   let mut counts = station_jobs::RunningCounts::{remote_tasks:0,jobs:0,services:0,turns:0}
   let mut db : Option[sql_db::Db] = None
   let memory = host_upkeep::MemoryWatch::new()
+  let os_label = host_upkeep::host_os_label(w,stop)
   let mut gpus = base_codec::json_null()
   while !host_runtime::cancelled(stop) {
     if db.is_none() { db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=100) { Ok(d) => Some(d); Err(_) => None } }
@@ -113,7 +114,8 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
       _ => ()
     }
-    let load = if sample.os == "win32" { station_jobs::Load::{..sample,load_avg:None} } else { sample }
+    let average = if sample.os == "win32" { None } else { rounded_load_average(sample.load_avg) }
+    let load = station_jobs::Load::{..sample,os:os_label,load_avg:average}
     let info = load.to_json()
     match info {
       Obj(fields) => {
@@ -146,6 +148,17 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   }
   match db { Some(d) => d.close(); None => () }
   poll.close(w)
+}
+
+fn rounded_load_average(average : Option[Array[Double]]) -> Option[Array[Double]] {
+  match average {
+    Some(values) => {
+      let rounded : Array[Double] = []
+      for n in values { rounded.push((n*100.0+0.5).to_int64().to_double()/100.0) }
+      Some(rounded)
+    }
+    None => None
+  }
 }
 
 fn Remoting::host_load(self : Remoting) -> base_codec::Json {

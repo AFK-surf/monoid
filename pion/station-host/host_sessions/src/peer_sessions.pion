@@ -176,7 +176,8 @@ fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args :
 
 fn peer_list_line(text : String, length : Int) -> String {
   let flat = text.replace("\n"," ").replace("\r"," ").trim()
-  if flat.length() > length { flat.slice(0,length)+"…" } else { flat }
+  let head = station_common::truncate_utf16(flat,length)
+  if head == flat { flat } else { head+"…" }
 }
 
 fn peer_chat_link(cloud : base_codec::Json, ws : String, session : String) -> String {

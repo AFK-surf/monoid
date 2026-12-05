@@ -36,3 +36,14 @@ test "describe takes a complete load snapshot and only the requested workspace's
   debug_assert(plane.host_sandboxes("home").length() == 0,"home has no loaned credentials")
   debug_assert(field(plane.host_sandboxes("joined")[0],"name") == "colab-t4","the configured workspace sees its pool")
 }
+
+test "peer list truncates Chinese and emoji at valid Unicode boundaries" {
+  // non-ui: sample chat titles to exercise UTF-8 boundaries.
+  debug_assert(peer_list_line("大聊配对",3) == "大聊配…","Chinese title remains complete at the limit")
+  debug_assert(peer_list_line("AB🎉C",3) == "AB…","the emoji must fit as a whole")
+}
+
+test "load average is rounded to the same two places as station jobs on Node" {
+  let load = rounded_load_average(Some([8.080078,0.1234,16.9999])).unwrap_or([])
+  debug_assert(load.length() == 3 && load[0] == 8.08 && load[1] == 0.12 && load[2] == 17.0,"two-place averages")
+}

@@ -146,7 +146,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.jobs.memory_seen(self.host_pressure(),fn(_ : Result[base_codec::Json,String]) -> Unit { () })
-  let _ = hosts.actors.call_raw("#jobs","resumeQueue",[],None,fn(result : Result[base_codec::Json,String]) -> Unit {
+  let _ = hosts.actors.call_raw("#jobs","relaunch",[base_codec::json_obj([("processesAdopted",base_codec::json_bool(true))])],None,fn(result : Result[base_codec::Json,String]) -> Unit {
     match result { Err(e) => io_eprintln(self.w,"jobs: cannot resume queue: " + e); _ => () }
   })
   match self.plane {

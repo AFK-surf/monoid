@@ -38,6 +38,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const origin = "http://127.0.0.1:" + server.address().port;
+    const sampleHome = join(root, "home");
+    await mkdir(sampleHome);
+    await writeFile(join(sampleHome, "reference.txt"), "Peer Search Marker\n");
     const peers = [];
     for (const [name, build] of [["alpha", "41"], ["beta", "42"]]) {
       const dir = join(root, name);
@@ -72,7 +75,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     });
     const boot = async (p) => {
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: p.ips[0] },
+        env: { ...process.env, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: p.ips[0] },
         stdio: ["ignore", "ignore", "inherit"],
       });
       live.add(p);
@@ -144,6 +147,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.match(list, /CHAT\/[^ ]+ "Remote contract chat" \[unclassified\]/);
     assert.doesNotMatch(list, /Private other workspace/);
     assert.match(await call("search", { station: "beta", query: "Remote contract chat", kinds: ["chat"] }), /Remote contract chat/);
+    assert.match(await call("search", { station: "beta", query: "Peer Search Marker" }), /reference\.txt/);
     assert.match(await call("skill_read", { station: "beta", name: "peer-contract" }), /Sample peer skill/);
     assert.match(await call("skill_read", { station: "beta", name: "peer-contract", file: "REFERENCE" }), /Sample reference file/);
     const betaLink = `${origin}/o/team/${beta.id}/${encodeURIComponent(betaChat.key)}`;
