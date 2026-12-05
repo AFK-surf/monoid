@@ -2755,6 +2755,8 @@ test("password.saveFromVault: saves built-in vault items and secret_save request
   const bwCreatedFolders: Array<{ id: string; name: string }> = [];
   const bwCreatedCiphers: Array<Record<string, unknown>> = [];
   let failCipher401Once = false;
+  let failCipher500Once = false;
+  let onFolderPost: (() => Promise<void>) | null = null;
   let refreshCount = 0;
   let activeAccessToken = "bw-tok-1";
   let stationVaultSavesCalled = 0;
@@ -3082,17 +3084,24 @@ test("password.saveFromVault: saves built-in vault items and secret_save request
       );
     }
     if (req.method === "POST" && req.url === "https://bw.save.test/api/folders") {
-      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1];
-      if (auth !== `Bearer ${activeAccessToken}`) {
-        return Promise.resolve(jsonResponse(401, { message: "unauthorized" }));
-      }
-      const parsed = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as { name: string };
-      const created = { id: `f-created-${bwCreatedFolders.length + 1}`, name: parsed.name };
-      bwCreatedFolders.push(created);
-      bwFolders.push(created);
-      return Promise.resolve(jsonResponse(200, created));
+      return (async () => {
+        if (onFolderPost) await onFolderPost();
+        const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1];
+        if (auth !== `Bearer ${activeAccessToken}`) {
+          return jsonResponse(401, { message: "unauthorized" });
+        }
+        const parsed = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as { name: string };
+        const created = { id: `f-created-${bwCreatedFolders.length + 1}`, name: parsed.name };
+        bwCreatedFolders.push(created);
+        bwFolders.push(created);
+        return jsonResponse(200, created);
+      })();
     }
     if (req.method === "POST" && req.url === "https://bw.save.test/api/ciphers") {
+      if (failCipher500Once) {
+        failCipher500Once = false;
+        return Promise.resolve(jsonResponse(500, { ErrorModel: { Message: "Vault quota exceeded" } }));
+      }
       if (failCipher401Once) {
         failCipher401Once = false;
         return Promise.resolve(jsonResponse(401, { message: "token expired" }));
@@ -3140,7 +3149,7 @@ test("password.saveFromVault: saves built-in vault items and secret_save request
   assert.equal(savePlain.ok?.folder, "still.fail");
   assert.equal(JSON.stringify(savePlain.ok).includes("super-secret-login-pw"), false);
   assert.equal(bwCreatedFolders.length, 0);
-  const c1 = bwCreatedCiphers[0] as { type: number; folderId?: string; key: string; name: string; notes?: string; login: { username: string; password: string; totp: string; uris: { uri: string }[] } };
+  const c1 = bwCreatedCiphers[0] as { type: number; folderId?: string; key: string; name: string; notes?: string; login: { username: string; password: string; totp: string; uris: { uri: string; uriChecksum?: string }[] } };
   assert.equal(c1.type, 1);
   assert.equal(c1.folderId, "f-sf");
   const c1Key = decryptCipherKey(c1.key, userKey);
@@ -3149,6 +3158,10 @@ test("password.saveFromVault: saves built-in vault items and secret_save request
   assert.equal(decryptEncString(c1.login.password, c1Key), "super-secret-login-pw");
   assert.equal(decryptEncString(c1.login.totp, c1Key), "JBSWY3DPEHPK3PXP");
   assert.equal(decryptEncString(c1.login.uris[0]!.uri, c1Key), "https://github.com");
+  assert.equal(
+    decryptEncString(c1.login.uris[0]!.uriChecksum!, c1Key),
+    Buffer.from(sha256(utf8("https://github.com"))).toString("base64"),
+  );
   assert.equal(decryptEncString(c1.notes!, c1Key), "Org admin login");
 
   // 2) Save encrypted vault SSH key into a brand-new folder "Prod Keys"
@@ -3244,6 +3257,100 @@ test("password.saveFromVault: saves built-in vault items and secret_save request
   assert.equal(saveLocked.error?.code, "password_locked");
   assert.equal(biometricAsks, asksWhileLocked);
 
+  // Unlock Bitwarden again for review-fix fence/cache/binding checks
+  await askCall(host, core, ui, 11, "password.unlock", { workspace: "ws", masterPassword });
+
+  // 8) (Should fix #8) createFolder succeeds, createCipher fails with 500 -> folder STILL cached & published in state
+  failCipher500Once = true;
+  const failSave = await askCall(host, core, ui, 12, "password.saveFromVault", {
+    workspace: "ws",
+    item: "it-plain-login",
+    vault: "plain",
+    folder: "Orphan Folder",
+  });
+  assert.equal(failSave.error?.code, "password_save_failed");
+  assert.match(failSave.error?.message ?? "", /Vault quota exceeded/);
+  const stAfterFolderFail = await askCall(host, core, ui, 13, "password.state", { workspace: "ws" });
+  assert.ok((stAfterFolderFail.ok?.folders as string[]).includes("Orphan Folder"));
+
+  // 9) (Should fix #6) Built-in vault.lock mid-flight during createFolder aborts BEFORE createCipher with auth_stale
+  const ciphersBeforeLock = bwCreatedCiphers.length;
+  let releaseFolder!: () => void;
+  const folderHeld = new Promise<void>((r) => {
+    releaseFolder = r;
+  });
+  let folderStarted!: () => void;
+  const waitFolderStart = new Promise<void>((r) => {
+    folderStarted = r;
+  });
+  onFolderPost = async () => {
+    onFolderPost = null;
+    folderStarted();
+    await folderHeld;
+  };
+  call(core, ui, 14, "password.saveFromVault", {
+    workspace: "ws",
+    item: sshItemId,
+    vault: vaultId,
+    folder: "MidLock Folder",
+  });
+  await waitFolderStart;
+  const lockRes = await askCall(host, core, ui, 50, "vault.lock", { workspace: "ws" });
+  assert.equal(lockRes.error, undefined);
+  releaseFolder();
+  await host.settle();
+  const lockMidIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 14 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(lockMidIdx >= 0, "expected answer for mid-flight saveFromVault");
+  const lockMid = host.emitted.splice(lockMidIdx, 1)[0]![1] as { error?: { code: string; message: string } };
+  assert.equal(lockMid.error?.code, "auth_stale");
+  assert.equal(bwCreatedCiphers.length, ciphersBeforeLock, "createCipher must not run after built-in vault.lock");
+  const stAfterMidLock = await askCall(host, core, ui, 15, "password.state", { workspace: "ws" });
+  assert.ok((stAfterMidLock.ok?.folders as string[]).includes("MidLock Folder"));
+
+  // 10) (Must fix #1) Credentials stored for another serverUrl/email are rejected instead of used on token refresh
+  secureStore.set(
+    "pw-bw-creds",
+    utf8(JSON.stringify({ refreshToken: "rt-other", serverUrl: "https://evil.other", email: "other@example.com" })),
+  );
+  await host.time.pass(4000 * 1000);
+  // Re-unlock after idle lock (accessToken cleared, forcing ensureAccessToken to read pw-bw-creds)
+  const refreshesBefore = refreshCount;
+  const mismatch = await askCall(host, core, ui, 16, "password.unlock", { workspace: "ws", masterPassword });
+  assert.equal(mismatch.error?.code, "password_corrupt");
+  assert.equal(refreshCount, refreshesBefore, "must not refresh using credentials bound to a different server/account");
+
   core.close();
 });
+
+test("buildCreateCipherBody prepends trimmed uri with dedupe, trims totp, and sets uriChecksum", () => {
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 19 + 5) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const built = buildCreateCipherBody(
+    {
+      kind: "login",
+      name: "Dedupe Login",
+      password: "pw",
+      totp: "  JBSWY3DPEHPK3PXP  ",
+      uri: "  https://primary.example  ",
+      uris: ["https://secondary.example", "https://primary.example", "https://secondary.example"],
+    },
+    userKey,
+    (n) => new Uint8Array(n).fill(0x33),
+  ) as { key: string; login: { totp: string; uris: { uri: string; uriChecksum: string }[] } };
+  const ck = decryptCipherKey(built.key, userKey);
+  assert.equal(decryptEncString(built.login.totp, ck), "JBSWY3DPEHPK3PXP");
+  assert.deepEqual(
+    built.login.uris.map((u) => decryptEncString(u.uri, ck)),
+    ["https://primary.example", "https://secondary.example"],
+  );
+  assert.deepEqual(
+    built.login.uris.map((u) => decryptEncString(u.uriChecksum, ck)),
+    [
+      Buffer.from(sha256(utf8("https://primary.example"))).toString("base64"),
+      Buffer.from(sha256(utf8("https://secondary.example"))).toString("base64"),
+    ],
+  );
+});
+
 

@@ -555,6 +555,15 @@ let synced;
       notes: "OAuth",
       customFields: [{ name: "Env", value: "prod", hidden: false }, { name: "Secret", value: "tok", hidden: true }],
     }],
+    ["login_dedupe_trim", {
+      name: "GitHub Staging",
+      kind: "login",
+      username: "bob",
+      password: "pw",
+      totp: "  JBSWY3DPEHPK3PXP  ",
+      uri: " https://primary.example.com ",
+      uris: ["https://secondary.example.com", "https://primary.example.com", "  "],
+    }],
     ["token", { name: "CF Token", kind: "token", password: "cf-tok", uri: "https://api.cloudflare.com" }],
     ["note", { name: "Recovery Note", kind: "note", notes: "line1\nline2" }],
     ["ssh_key", {

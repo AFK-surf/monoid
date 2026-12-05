@@ -115,6 +115,8 @@ type StoredCredentials = {
   refreshToken?: string;
   clientId?: string;
   clientSecret?: string;
+  serverUrl?: string;
+  email?: string;
 };
 
 const ENABLED_KEY = "plugin-bitwarden-enabled";
@@ -430,22 +432,42 @@ function randomHex(inner: Inner, bytes: number): string {
   return hex(b);
 }
 
-function ensureAccessToken(inner: Inner, config: BitwardenConfig, urls: BitwardenUrls): Effect.Effect<string, CoreError> {
+function ensureAccessToken(
+  inner: Inner,
+  config: BitwardenConfig,
+  urls: BitwardenUrls,
+  checkFence?: () => Effect.Effect<void, CoreError>,
+): Effect.Effect<string, CoreError> {
   return Effect.gen(function* () {
+    if (checkFence) yield* checkFence();
     const m = mem(inner);
     if (m.accessToken && inner.host.nowMs() < m.tokenExpiresAt - 30_000) {
       return m.accessToken;
     }
     const creds = yield* loadCredentials(inner);
+    if (checkFence) yield* checkFence();
     if (!creds) {
       return yield* fail("password_auth_expired", t("core-views.passwords.authMissing"));
     }
+    if (
+      (creds.serverUrl !== undefined && creds.serverUrl !== config.serverUrl) ||
+      (creds.email !== undefined && creds.email !== config.email)
+    ) {
+      return yield* fail("password_corrupt", t("core-views.passwords.settingsUnreadable"));
+    }
     if (creds.refreshToken) {
       const refreshed = yield* refreshAccessToken(inner.host, urls, creds.refreshToken);
+      if (checkFence) yield* checkFence();
       m.accessToken = refreshed.accessToken;
       m.tokenExpiresAt = inner.host.nowMs() + refreshed.expiresIn * 1000;
       if (refreshed.refreshToken && refreshed.refreshToken !== creds.refreshToken) {
-        yield* saveCredentials(inner, { ...creds, refreshToken: refreshed.refreshToken });
+        yield* saveCredentials(inner, {
+          ...creds,
+          refreshToken: refreshed.refreshToken,
+          serverUrl: config.serverUrl,
+          email: config.email,
+        });
+        if (checkFence) yield* checkFence();
       }
       return refreshed.accessToken;
     }
@@ -456,6 +478,7 @@ function ensureAccessToken(inner: Inner, config: BitwardenConfig, urls: Bitwarde
         deviceId: config.deviceId,
         deviceName: "still.fail",
       });
+      if (checkFence) yield* checkFence();
       if (tokenOut.kind !== "ok") {
         return yield* fail("password_auth_expired", t("core-views.passwords.apiKeyFailed"));
       }
@@ -474,19 +497,31 @@ function syncUnlockedItems(
   expectedEpoch: number,
 ): Effect.Effect<BitwardenItem[], CoreError> {
   return Effect.gen(function* () {
+    const checkSyncFence = (): Effect.Effect<void, CoreError> =>
+      Effect.suspend(() => {
+        const cur = mem(inner);
+        if (
+          cur.unlockEpoch !== expectedEpoch ||
+          !cur.enabled ||
+          cur.config === null ||
+          cur.config.serverUrl !== config.serverUrl ||
+          cur.config.email !== config.email
+        ) {
+          return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        return Effect.void;
+      });
     const urls = normalizeBitwardenUrls(config.serverUrl);
-    const token = yield* ensureAccessToken(inner, config, urls);
+    const token = yield* ensureAccessToken(inner, config, urls, checkSyncFence);
     const synced = yield* syncVault(inner.host, urls, token, userKey);
+    yield* checkSyncFence();
     const m = mem(inner);
-    if (m.unlockEpoch !== expectedEpoch || !m.enabled || m.config === null) {
-      return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-    }
     m.items = synced.items;
     m.folders = synced.folders;
     m.policyDefaultMatch = synced.policyDefaultMatch;
     m.lastSyncAt = inner.host.nowMs();
     if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
-      yield* saveConfig(inner, { ...m.config, protectedKey: synced.protectedKey });
+      yield* saveConfig(inner, { ...m.config!, protectedKey: synced.protectedKey });
     }
     return visibleItems(m);
   });
@@ -931,7 +966,13 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             return yield* fail("password_auth", tokenOut.message);
           }
           if (tokenOut.kdf) kdf = tokenOut.kdf;
-          creds = { clientId, clientSecret, ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}) };
+          creds = {
+            clientId,
+            clientSecret,
+            serverUrl: urls.base,
+            email,
+            ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}),
+          };
         } else {
           kdf = yield* prelogin(inner.host, urls, email);
           const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
@@ -952,7 +993,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             return { status: "newDevice", message: tokenOut.message };
           }
           if (tokenOut.kdf) kdf = tokenOut.kdf;
-          creds = { ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}) };
+          creds = {
+            serverUrl: urls.base,
+            email,
+            ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}),
+          };
         }
 
         // Derive master key (with final KDF params) and decrypt user symmetric key.
@@ -1646,26 +1691,30 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           };
         }
 
+        const checkWriteFence = (): Effect.Effect<void, CoreError> =>
+          Effect.suspend(() => {
+            if (!isFenceValid()) return fail("password_locked", t("core-views.passwords.saveUnlock"));
+            return opened.authCap.assertValid();
+          });
+
         const urls = normalizeBitwardenUrls(config.serverUrl);
         const withToken = <A>(op: (token: string) => Effect.Effect<A, CoreError>): Effect.Effect<A, CoreError> =>
           Effect.gen(function* () {
+            yield* checkWriteFence();
             const hadCached = Boolean(mem(inner).accessToken && inner.host.nowMs() < mem(inner).tokenExpiresAt - 30_000);
-            const tok1 = yield* ensureAccessToken(inner, config, urls);
-            if (!isFenceValid()) {
-              return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
-            }
+            const tok1 = yield* ensureAccessToken(inner, config, urls, checkWriteFence);
+            yield* checkWriteFence();
             const first = yield* Effect.result(op(tok1));
             if (first._tag === "Success") return first.success;
             if (first.failure.code !== "password_auth_expired" || !hadCached) {
               return yield* Effect.fail(first.failure);
             }
             // Cached token rejected by Bitwarden; force refresh once and retry.
+            yield* checkWriteFence();
             mem(inner).accessToken = null;
             mem(inner).tokenExpiresAt = 0;
-            const tok2 = yield* ensureAccessToken(inner, config, urls);
-            if (!isFenceValid()) {
-              return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
-            }
+            const tok2 = yield* ensureAccessToken(inner, config, urls, checkWriteFence);
+            yield* checkWriteFence();
             return yield* op(tok2);
           });
 
@@ -1681,14 +1730,15 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             resolvedFolderName = existing.name;
           } else {
             createdFolder = yield* withToken((token) => createFolder(inner.host, urls, token, userKey, folderName, rand));
-            if (!isFenceValid()) {
-              return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
+            if (isFenceValid()) {
+              if (!mem(inner).folders.some((f) => f.id === createdFolder!.id)) {
+                mem(inner).folders = [...mem(inner).folders, createdFolder];
+              }
+              notifyChanged(inner, null);
             }
+            yield* checkWriteFence();
             folderId = createdFolder.id;
             resolvedFolderName = createdFolder.name;
-            if (!mem(inner).folders.some((f) => f.id === createdFolder!.id)) {
-              mem(inner).folders = [...mem(inner).folders, createdFolder];
-            }
           }
         }
 

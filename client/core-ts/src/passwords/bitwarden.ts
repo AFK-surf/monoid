@@ -1068,17 +1068,27 @@ export function buildCreateCipherBody(
   };
 
   if (cipherType === 1) {
-    const rawUris = input.uris && input.uris.length > 0
-      ? input.uris.map((u) => u.trim()).filter((u) => u !== "")
-      : input.uri && input.uri.trim() !== ""
-        ? [input.uri.trim()]
-        : [];
-    const uris = rawUris.map((u) => ({ uri: enc(u), match: null }));
+    const rawUris: string[] = [];
+    const pushUniqueUri = (raw: string | undefined) => {
+      if (!raw) return;
+      const u = raw.trim();
+      if (u !== "" && !rawUris.includes(u)) rawUris.push(u);
+    };
+    pushUniqueUri(input.uri);
+    if (input.uris) {
+      for (const u of input.uris) pushUniqueUri(u);
+    }
+    const uris = rawUris.map((u) => ({
+      uri: enc(u),
+      uriChecksum: enc(base64(sha256(utf8(u)))),
+      match: null,
+    }));
+    const totp = input.totp?.trim() ?? "";
     body.login = {
       username: input.username && input.username !== "" ? enc(input.username) : null,
       password: input.password !== undefined && input.password !== "" ? enc(input.password) : null,
       uris,
-      totp: input.totp && input.totp !== "" ? enc(input.totp) : null,
+      totp: totp !== "" ? enc(totp) : null,
     };
   } else if (cipherType === 2) {
     body.secureNote = { type: 0 };

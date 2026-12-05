@@ -278,6 +278,8 @@ pub struct VaultAsk {
   pub station : String
   pub answer : String
   pub lasts : String
+  pub hosts : Array[String]
+  pub save_plain : Bool
 }
 
 ///|
@@ -627,6 +629,8 @@ pub fn message_of(m : mbt_compat::MbtJson) -> Message {
             station: settings::text(a, "station"),
             answer: settings::text(a, "answer"),
             lasts: settings::text(a, "lasts"),
+            hosts: settings::strings(a, "hosts"),
+            save_plain: settings::flag(a, "savePlain"),
           })
           _ => Option::None
         },

@@ -211,7 +211,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       return
     }
     let hosts = settings::strings(r, "hosts")
-    let initial_uri = if hosts.length() > 0 { hosts[0] } else { "" }
+    let initial_uri = if hosts.length() > 0 { settings::bitwarden_initial_uri(hosts[0]) } else { "" }
     let initial_notes = settings::text(r, "about")
     close_own_dialog()
     let my_serial : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)

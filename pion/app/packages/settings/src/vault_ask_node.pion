@@ -61,7 +61,7 @@ fn vault_minutes_words(n : Int) -> String {
 /// last on its card, in the card's foot corners (@sf.foot_reach), its words where the card's are. Pressed, the one
 /// pressed turns and neither takes a press till the core has it; what was typed goes with 允许 and is let go once it
 /// went, the keyboard with it.
-pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, bitwarden_save? : () -> Option[(String, String, String)]) -> Unit {
+pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, bitwarden_save? : () -> Option[(String, String, String, String)]) -> Unit {
   let describe = match describe { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let remove = match remove { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let browse = match browse { Some(__mbt_v) => __mbt_v, None => fn() { false } }
@@ -416,9 +416,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     if !(save() && !remove() && !describe() && !browse() && signs_in() == "") {
       return false
     }
-    match bitwarden_save() {
-      Some((sk, _, _)) => bitwarden_save_kind_supported(sk) && bitwarden_save_available(core, ws())
-      Option::None => false
+    match answer() {
+      Some(.Approve(_)) => match bitwarden_save() {
+        Some((sk, _, _, _)) => bitwarden_save_kind_supported(sk) && bitwarden_save_available(core, ws())
+        Option::None => false
+      }
+      _ => false
     }
   }
   let primary = fn(p : view::View, kind : Int) {
@@ -443,7 +446,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.saveAction") }, fn() {
           signals::untracked(fn() {
             match bitwarden_save() {
-              Some((sk, item_name, reason)) => {
+              Some((sk, item_name, reason, initial_uri)) => {
                 let typed_val = if typed() is Some(_) {
                   let secret = field_of("/secret").text()
                   let user = if asks_user() { field_of("/username").text() } else { "" }
@@ -451,7 +454,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
                 } else {
                   Option::None
                 }
-                bitwarden_save_dialog(core, ws(), .SaveRequest(request(), typed_val), sk, item_name, initial_notes=reason)
+                bitwarden_save_dialog(core, ws(), .SaveRequest(request(), typed_val), sk, item_name, initial_uri=initial_uri, initial_notes=reason)
               }
               Option::None => ()
             }
@@ -478,7 +481,8 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         Some(.SetUp) => 1
         Some(.NoKey) => 2
         Some(.Empty) => 3
-        _ => if can_bw_save() { 4 } else { 0 }
+        Some(.Approve(_)) => if can_bw_save() { 4 } else { 0 }
+        _ => 0
       }
     }, fn(p, kind) {
       if grouped {
@@ -1016,15 +1020,16 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
   let can_deny = fn() {
     ended() is Option::None && ((match answer() { .Approve(_) | .SetUp | .Empty | .NoKey => true, _ => false }))
   }
-  let bw_save_meta = fn() -> Option[(String, String, String)] {
+  let bw_save_meta = fn() -> Option[(String, String, String, String)] {
     if !bitwarden_enabled() {
       return Option::None
     }
     let a = ask()
-    if a.save_kind == "" || a.describe || a.remove || a.browse || a.oauth != "" {
+    if a.save_kind == "" || a.describe || a.remove || a.browse || a.oauth != "" || (a.save_plain && !a.typed) {
       Option::None
     } else {
-      Some((a.save_kind, a.name, a.reason))
+      let initial_uri = if a.hosts.length() > 0 { bitwarden_initial_uri(a.hosts[0]) } else { "" }
+      Some((a.save_kind, a.name, a.reason, initial_uri))
     }
   }
   vault_pass_card_node(v, fn(k) {
@@ -1073,15 +1078,16 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
   // (in its card's foot corners where it is answered here: vault_card's `foot`)
   let foot = (match signals::untracked(said) { Some((Approve(_), _, _)) | Some((SetUp, _, _)) | Some((Empty, _, _)) => true, _ => false })
   let can_deny = fn() { foot && (match said() { Option::Some((Approve(_), _, _)) | Option::Some((SetUp, _, _)) | Option::Some((Empty, _, _)) => true, _ => false }) }
-  let bw_save_meta = fn() -> Option[(String, String, String)] {
+  let bw_save_meta = fn() -> Option[(String, String, String, String)] {
     if !bitwarden_enabled() {
       return Option::None
     }
     let a = ask()
-    if a.save_kind == "" || a.describe || a.remove || a.browse || a.oauth != "" {
+    if a.save_kind == "" || a.describe || a.remove || a.browse || a.oauth != "" || (a.save_plain && !a.typed) {
       Option::None
     } else {
-      Some((a.save_kind, a.name, a.reason))
+      let initial_uri = if a.hosts.length() > 0 { bitwarden_initial_uri(a.hosts[0]) } else { "" }
+      Some((a.save_kind, a.name, a.reason, initial_uri))
     }
   }
   vault_pass_card_node(v, fn(k) {

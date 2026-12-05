@@ -19,6 +19,20 @@ pub fn bitwarden_save_kind_supported(kind : String) -> Bool {
 }
 
 ///|
+/// Normalize a vault item's host entry into a Bitwarden URI prefill (trimming whitespace and
+/// adding `https://` when no scheme is present).
+pub fn bitwarden_initial_uri(host : String) -> String {
+  let trimmed = mbt_compat::str_trim(host, chars=" \n\t\r")
+  if trimmed == "" {
+    ""
+  } else if trimmed.contains("://") {
+    trimmed
+  } else {
+    "https://" + trimmed
+  }
+}
+
+///|
 /// Whether the Bitwarden plugin is enabled and connected in workspace `ws` on this device.
 pub fn bitwarden_save_available(core : Core, ws : String) -> Bool {
   let pv = (core.topic)("passwords", mbt_compat::ordered_map_from_array([("workspace", str(ws))])).get().value
@@ -108,6 +122,9 @@ pub fn bitwarden_save_dialog(
           sf::field_node(s, fn() { tr("web-pages.plugins.bitwarden.saveFolderNew") }, fn(f) {
             sf::input_node(f, new_folder_field, placeholder=tr("web-pages.plugins.bitwarden.saveFolderNewPlaceholder"), label=tr("web-pages.plugins.bitwarden.saveFolderNew"), solid=true, edited=fn(w) {
               new_folder_text.set(w)
+              if error.untracked() != "" {
+                error.set("")
+              }
             })
             |> ignore
           })
@@ -155,7 +172,12 @@ pub fn bitwarden_save_dialog(
         }
         let picked_folder = folder_choice.untracked()
         let folder = if picked_folder == new_folder_token {
-          mbt_compat::str_trim(new_folder_field.text(), chars=" \n\t\r")
+          let f = mbt_compat::str_trim(new_folder_field.text(), chars=" \n\t\r")
+          if f == "" {
+            error.set(tr("web-pages.plugins.bitwarden.saveFolderNewPlaceholder"))
+            return
+          }
+          f
         } else {
           mbt_compat::str_trim(picked_folder, chars=" \n\t\r")
         }
@@ -182,15 +204,13 @@ pub fn bitwarden_save_dialog(
             }
           }
         }
-        if folder != "" {
-          pairs.push(("folder", str(folder)))
-        }
-        if uri != "" {
+        // Always include folder, uri (when not ssh_key), and notes so an explicit empty value
+        // overrides the core's default folderName / source hosts / source about.
+        pairs.push(("folder", str(folder)))
+        if !is_ssh {
           pairs.push(("uri", str(uri)))
         }
-        if notes != "" {
-          pairs.push(("notes", str(notes)))
-        }
+        pairs.push(("notes", str(notes)))
         saving.set(true)
         error.set("")
         (core.call)("password.saveFromVault", obj(pairs), fn(res) {
@@ -209,7 +229,11 @@ pub fn bitwarden_save_dialog(
           }
         })
       }
-      sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.saveConfirm") }, submit, tone=.Primary, busy=fn() { saving.get() }, disabled=fn() { saving.get() || mbt_compat::str_trim(name_text.get(), chars=" \n\t\r") == "" })
+      sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.saveConfirm") }, submit, tone=.Primary, busy=fn() { saving.get() }, disabled=fn() {
+        saving.get() ||
+        mbt_compat::str_trim(name_text.get(), chars=" \n\t\r") == "" ||
+        (folder_choice.get() == new_folder_token && mbt_compat::str_trim(new_folder_text.get(), chars=" \n\t\r") == "")
+      })
       |> ignore
     })
   })

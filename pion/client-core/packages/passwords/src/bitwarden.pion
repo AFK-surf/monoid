@@ -1293,7 +1293,15 @@ pub fn build_create_cipher_body(
     let uris : Array[base_codec::Json] = []
     for u in raw_uris {
       let eu = match enc(u) { Ok(s) => s; Err(e) => { wipe_key(item_key); return Err(e) } }
-      uris.push(base_codec::json_obj([("uri", base_codec::json_str(eu)), ("match", base_codec::json_null())]))
+      let checksum = base_codec::base64_encode(crypto::sha256(u.to_bytes()))
+      let ec = match enc(checksum) { Ok(s) => s; Err(e) => { wipe_key(item_key); return Err(e) } }
+      uris.push(
+        base_codec::json_obj([
+          ("uri", base_codec::json_str(eu)),
+          ("uriChecksum", base_codec::json_str(ec)),
+          ("match", base_codec::json_null()),
+        ]),
+      )
     }
     let uval = match input.username {
       Some(u) => if u.length() > 0 {
@@ -1430,16 +1438,31 @@ pub fn create_cipher_answer(urls : BitwardenUrls, status : Int, body : Bytes) ->
   if status == 404 {
     return Err(endpoint_not_found("POST", endpoint))
   }
-  let failed = bw_err("password_save_failed", "Bitwarden cipher creation failed (POST " + endpoint + ", HTTP " + status.to_string() + ").")
-  if status < 200 || status >= 300 {
-    return Err(failed)
+  let parsed = obj_of(parse_json(body))
+  let fail_with = fn() -> BitwardenError {
+    let msg = match parsed {
+      Some(fs) =>
+      match obj_of(field(fs, "ErrorModel")) {
+        Some(m) => str_field(m, "Message").unwrap_or("")
+        None => ""
+      }
+      None => ""
+    }
+    if msg != "" {
+      bw_err("password_save_failed", "Bitwarden save failed: " + msg)
+    } else {
+      bw_err("password_save_failed", "Bitwarden save failed (POST " + endpoint + ", HTTP " + status.to_string() + ").")
+    }
   }
-  let fs = match obj_of(parse_json(body)) {
+  if status < 200 || status >= 300 {
+    return Err(fail_with())
+  }
+  let fs = match parsed {
     Some(fs) => fs
-    None => return Err(failed)
+    None => return Err(fail_with())
   }
   match nonempty(str_field(fs, "id")) {
     Some(id) => Ok(id)
-    None => Err(failed)
+    None => Err(fail_with())
   }
 }

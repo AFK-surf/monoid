@@ -340,3 +340,135 @@ test "bitwarden save on secret_save approval card: shows button when connected, 
     None => panic("expected password.saveFromVault call from approval card")
   }
 }
+
+///|
+test "bitwarden save review fixes: initial URI normalization, horizontal footer layout, savePlain/non-Approve hiding, explicit empty overrides, and new-folder validation" {
+  // 1. bitwarden_initial_uri normalizes bare hostnames and keeps existing schemes
+  if settings::bitwarden_initial_uri("api.github.com") != "https://api.github.com" {
+    panic("expected https:// prefix for bare host")
+  }
+  if settings::bitwarden_initial_uri(" https://vault.divcat.net/login ") != "https://vault.divcat.net/login" {
+    panic("expected trimmed URL with scheme kept")
+  }
+  if settings::bitwarden_initial_uri("   ") != "" {
+    panic("expected empty string for whitespace host")
+  }
+
+  // 2. Single-vault secret_save card: buttons sit side-by-side on the same row (not vertically stacked),
+  //    hosts[0] prefills URI with https://, and clearing fields sends explicit empty overrides.
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let ask = vault_request_asked(Some(settings::obj([
+    ("id", settings::str("req-tok-1")),
+    ("itemName", settings::str("GitHub Token")),
+    ("reason", settings::str("Run CI check")),
+    ("mode", settings::str("proxy")),
+    ("hosts", mbt_compat::MbtJson::Array([settings::str("api.github.com")])),
+    ("save", settings::obj([("kind", settings::str("token"))])),
+  ])))
+  let t = bw_save_item_tester(bw_save_pw_topic(true, true, true, folder_name="", folders=["Work"]), calls, w=720.0, h=640.0, fn(root, core) {
+    settings::vault_card_node(
+      root,
+      core,
+      fn() { rig_workspace.id },
+      fn() { "req-tok-1" },
+      fn() { ask },
+      fn() { settings::Answer::Approve("chat") },
+      fn() { Option::None },
+      bitwarden_enabled=fn() { true },
+    )
+  })
+  let save_btn = t.get(.Button, label="存入")
+  let bw_btn = t.get(.Button, label="保存到 Bitwarden")
+  // Both buttons must share the same horizontal row with a positive gap between them
+  let dy = (save_btn.rect.1 - bw_btn.rect.1).abs()
+  if dy > 2.0 {
+    panic("expected Save and Save to Bitwarden buttons on the same row, got y diff: " + dy.to_string())
+  }
+  if bw_btn.rect.0 <= save_btn.rect.0 + save_btn.rect.2 {
+    panic("expected positive gap between Save and Save to Bitwarden buttons")
+  }
+  let card_faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+  if !card_faults.is_empty() {
+    panic("secret_save card audit faults: " + card_faults.join(" | "))
+  }
+  // Open dialog -> submit with empty folder ("") sends explicit "folder": "" and normalized hosts[0] URI
+  t.click(.Button, label="保存到 Bitwarden")
+  t.draw()
+  if !sf::presenting() {
+    panic("expected save dialog to be presented")
+  }
+  t.click(.Button, label="保存到 Bitwarden")
+  t.draw()
+  let mut save_call : Option[mbt_compat::MbtJson] = Option::None
+  for c in calls {
+    if c.0 == "password.saveFromVault" {
+      save_call = Some(c.1)
+    }
+  }
+  match save_call {
+    Some(p) => {
+      if settings::field(Some(p), "folder") != Some(settings::str("")) {
+        panic("expected explicit empty folder key in payload: " + p.stringify())
+      }
+      if settings::text(Some(p), "uri") != "https://api.github.com" {
+        panic("expected normalized uri in payload: " + p.stringify())
+      }
+      if settings::text(Some(p), "notes") != "Run CI check" {
+        panic("expected notes in payload: " + p.stringify())
+      }
+    }
+    None => panic("expected password.saveFromVault call")
+  }
+
+  // 3. Plaintext vault save request (vault="plain", typed=false) hides Bitwarden button
+  let plain_ask = vault_request_asked(Some(settings::obj([
+    ("id", settings::str("req-plain-1")),
+    ("itemName", settings::str("Plain Token")),
+    ("vault", settings::str("plain")),
+    ("save", settings::obj([("kind", settings::str("token"))])),
+  ])))
+  let t_plain = bw_save_item_tester(bw_save_pw_topic(true, true, true), [], w=720.0, h=640.0, fn(root, core) {
+    settings::vault_card_node(
+      root,
+      core,
+      fn() { rig_workspace.id },
+      fn() { "req-plain-1" },
+      fn() { plain_ask },
+      fn() { settings::Answer::Approve("chat") },
+      fn() { Option::None },
+      bitwarden_enabled=fn() { true },
+    )
+  })
+  if t_plain.query(.Button, label="保存到 Bitwarden") is Some(_) {
+    panic("expected Save to Bitwarden button hidden for plaintext non-typed save request")
+  }
+
+  // 4. Non-Approve answer (SetUp) hides Bitwarden button
+  let t_setup = bw_save_item_tester(bw_save_pw_topic(true, true, true), [], w=720.0, h=640.0, fn(root, core) {
+    settings::vault_card_node(
+      root,
+      core,
+      fn() { rig_workspace.id },
+      fn() { "req-tok-1" },
+      fn() { ask },
+      fn() { settings::Answer::SetUp },
+      fn() { Option::None },
+      bitwarden_enabled=fn() { true },
+    )
+  })
+  if t_setup.query(.Button, label="保存到 Bitwarden") is Some(_) {
+    panic("expected Save to Bitwarden button hidden when answer is SetUp")
+  }
+
+  // 5. Selecting "New folder…" with blank folder name disables confirm button
+  let t_nf = bw_save_item_tester(bw_save_pw_topic(true, true, true, folder_name="", folders=["Work"]), [], w=900.0, h=720.0, fn(root, core) {
+    settings::bitwarden_save_dialog(core, rig_workspace.id, .SaveRequest("req-tok-1", Option::None), "token", "My Token")
+  })
+  t_nf.click(.Button, label="文件夹: 无文件夹")
+  t_nf.draw()
+  t_nf.tap_text("新建文件夹…")
+  t_nf.draw()
+  if !t_nf.get(.Button, label="保存到 Bitwarden").disabled {
+    panic("expected confirm button disabled when New folder is chosen with empty name")
+  }
+}

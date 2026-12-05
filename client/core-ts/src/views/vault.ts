@@ -3342,6 +3342,7 @@ export type AskAnswer = {
   answer: "approve" | "setUp" | "elsewhere" | "notHere" | "noKey" | "empty";
   lasts?: Scope;
   saveTargets?: { id: string; name: string; workspace?: boolean }[];
+  savePlain?: boolean;
   browseWorkspaces?: number;
   browseItems?: number;
 };
@@ -3633,7 +3634,13 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
       }
       return { answer: sourceNoKey ? "noKey" : "approve", lasts: lastsA() };
     }
-    if (unread) return save ? { answer: "approve" } : { answer: "approve", lasts: lastsOf(r) };
+    const savePlain =
+      save &&
+      r?.describe === undefined &&
+      r?.remove === undefined &&
+      (plain || r?.vault === PLAIN) &&
+      !r?.save?.typed;
+    if (unread) return save ? { answer: "approve", ...(savePlain ? { savePlain: true } : {}) } : { answer: "approve", lasts: lastsOf(r) };
     if (!plain && r?.vault !== PLAIN && untrusted) {
       return save ? { answer: "noKey" } : { answer: "noKey", lasts: lastsOf(r) };
     }
@@ -3652,7 +3659,11 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
               ? "noKey"
               : "approve";
       const saveTargets = answer === "approve" ? keyedTargets() : undefined;
-      return saveTargets !== undefined ? { answer, saveTargets } : { answer };
+      return {
+        answer,
+        ...(saveTargets !== undefined ? { saveTargets } : {}),
+        ...(savePlain ? { savePlain: true } : {}),
+      };
     }
     return { answer: noKey() ? "noKey" : "approve", lasts: lastsOf(r) };
   });
@@ -10189,7 +10200,7 @@ export class Vaults {
     const self = this;
     return Effect.gen(function* () {
       const startCap = self.#authCap();
-      const wsCap = startCap.workspace(self.ws, { trackVaultGlobal: true });
+      const wsCap = startCap.workspace(self.ws, { trackVaultGlobal: true, trackWsVault: true });
       const { r } = yield* self.#request(id);
       yield* wsCap.assertValid();
       if (!r.save || r.save.oauth) return yield* Effect.fail(CoreError.invalid("not a save request"));
@@ -10201,7 +10212,7 @@ export class Vaults {
         const given = typedFields(s, typed);
         if (given === undefined) return yield* fail("vault_typed_empty", t("core-misc.vault.typedEmpty"));
         if (given instanceof CoreError) return yield* Effect.fail(given);
-        return { kind: s.kind, name: s.name, fields: given, domains: s.hosts ?? [], notes: s.about ?? "" };
+        return { kind: s.kind, name: s.name, fields: given, domains: s.hosts ?? [], notes: s.about ?? "", authCap: wsCap };
       }
       if (r.vault === PLAIN) return yield* fail("vault_no_key", t("core-misc.vault.notSealedHere"));
       const { self: who } = yield* self.#ready();
@@ -10224,7 +10235,7 @@ export class Vaults {
       if (s.kind === "ssh_key" && !fields.public_key && s.public_key) {
         fields.public_key = s.public_key;
       }
-      return { kind: s.kind, name: s.name, fields, domains: s.hosts ?? [], notes: s.about ?? "" };
+      return { kind: s.kind, name: s.name, fields, domains: s.hosts ?? [], notes: s.about ?? "", authCap: wsCap };
     });
   }
 }
@@ -10235,6 +10246,8 @@ export type SecretForExternalSave = {
   readonly fields: Record<string, string>;
   readonly domains: readonly string[];
   readonly notes: string;
+  /// Built-in vault authorization capability anchored before reading the source; re-checked before every external write.
+  readonly authCap: AuthScopeCapability;
 };
 
 /// Open an existing built-in vault item (encrypted or plain) or unseal a pending `secret_save` request inside core for
@@ -10252,10 +10265,13 @@ export function openForExternalSave(
     if ("request" in source) {
       return yield* v.unsealSaveRequest(source.request, source.typed);
     }
+    const startCap = inner.store.authGen.capture();
+    const wsCap = startCap.workspace(ws, { trackVaultGlobal: true, trackWsVault: true });
     const h = held(inner, ws);
     const plainRow = h.plain[source.item];
     if (plainRow && (source.vault === undefined || source.vault === PLAIN)) {
       const opened = (yield* v.openPlain(source.item, source.vault)) as { plain: Plain };
+      yield* wsCap.assertValid();
       const p = opened.plain;
       return {
         kind: p.kind,
@@ -10263,9 +10279,12 @@ export function openForExternalSave(
         fields: p.fields,
         domains: p.domains.length > 0 ? p.domains : (plainRow.listing?.hosts ?? []),
         notes: p.notes !== "" ? p.notes : (plainRow.listing?.about ?? ""),
+        authCap: wsCap,
       };
     }
     const opened = (yield* v.open(source.item, source.vault)) as { vault: string; plain: Plain };
+    const authCap = AuthCapability.all(wsCap, startCap.vault(ws, opened.vault));
+    yield* authCap.assertValid();
     const p = opened.plain;
     const listing = items(inner, ws, opened.vault)[source.item]?.listing;
     return {
@@ -10274,6 +10293,7 @@ export function openForExternalSave(
       fields: p.fields,
       domains: p.domains.length > 0 ? p.domains : (listing?.hosts ?? []),
       notes: p.notes !== "" ? p.notes : (listing?.about ?? ""),
+      authCap,
     };
   });
 }
