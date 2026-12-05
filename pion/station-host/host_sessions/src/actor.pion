@@ -223,10 +223,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           None => ()
         }
       }
+      // (a station with none fences all the same, off the actor: its directory brought in line and had from the others,
+      // so what it shows of the workspace's connects is theirs from the start)
+      let fenced_first = host_upkeep::has_connects(w, data)
       match (moves, plane) {
-        (Some(m), Some(p)) if host_upkeep::has_connects(w, data) => spawn(s, fn() -> Unit { m.fence(w, s, data, p, box); if box.send(Request::ConnectsFenced) { wake() } })
-        _ => start_connects()
+        (Some(m), Some(p)) => spawn(s, fn() -> Unit { m.fence(w, s, data, p, box); if fenced_first && box.send(Request::ConnectsFenced) { wake() } })
+        _ => ()
       }
+      if !fenced_first || moves is None || plane is None { start_connects() }
       let mut stall_ms = test_stall_ms(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
