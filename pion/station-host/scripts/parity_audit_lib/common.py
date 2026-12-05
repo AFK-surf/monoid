@@ -88,10 +88,19 @@ _BLANK_CACHE: dict[tuple[str, bool], str] = {}
 
 
 _PION_STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
+_PION_MULTILINE_STRING = re.compile(r"^[ \t]*#\|[^\n]*", re.M)
+
+
+def blank_pion_multiline_strings(text: str) -> str:
+    """Replace Pion `#|...` multiline string literal lines with spaces, preserving offsets and newlines."""
+    if "#|" not in text:
+        return text
+    return _PION_MULTILINE_STRING.sub(lambda m: " " * len(m.group(0)), text)
 
 
 def blank_strings(text: str) -> str:
-    """Replace the interior of every double-quoted Pion string literal with spaces, preserving offsets and newlines."""
+    """Replace Pion string literals (double-quoted and `#|...` multiline) with spaces, preserving offsets and newlines."""
+    text = blank_pion_multiline_strings(text)
     return _PION_STRING.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', text)
 
 

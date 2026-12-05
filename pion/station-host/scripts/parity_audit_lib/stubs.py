@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, blank_strings, match_close, pion_prod_files, read_text, rel
+from .common import blank_comments, blank_pion_multiline_strings, blank_strings, match_close, pion_prod_files, read_text, rel
 
 TIERS = ("stub", "needs_review", "runtime_guard")
 
@@ -155,7 +155,7 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
     for f, raw in files:
         if CATALOG.search(f):
             continue
-        clean = blank_comments(raw, ts=False)
+        clean = blank_pion_multiline_strings(blank_comments(raw, ts=False))
         code_only = blank_strings(clean)
         lines = raw.splitlines()
         code_lines = code_only.splitlines()

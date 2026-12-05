@@ -205,7 +205,9 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
     log_503 = stubs.scan_stubs_of([("x.pion", 'fn trace(w : World) -> Unit {\n  log_status(w, 503, "feature unavailable")\n}\n')])["findings"]
     _check(not log_503, f"log_status(w, 503, ...) is not an HTTP 503 response: {log_503}", failures)
-    n += 10
+    ml_str = stubs.scan_stubs_of([("x.pion", 'pub let EX : String =\n#|reply(501, "example")\n#|return Err("not implemented")\n')])["findings"]
+    _check(not ml_str, f"Pion #| multiline string literal is not a stub: {ml_str}", failures)
+    n += 11
 
     # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:
@@ -342,7 +344,19 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
                "ledger rejects test(..., {todo: true})", failures)
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_alias])["errors"]),
                "ledger rejects non-canonical .. path alias", failures)
-        n += 24
+        ml_pion = tmp / "pion" / "t" / "ml_test.pion"
+        ml_pion.write_text('pub let DOC : String =\n#|test "doc only" { () }\n', encoding="utf-8")
+        led_ml = tmp / "test_coverage_ml.json"
+        led_ml.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/t/ml_test.pion", "test": "doc only"}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_ml], pion_covered_node_tests=set())["errors"]),
+               "ledger rejects test inside Pion #| multiline string literal", failures)
+        (tmp / "client" / "test").mkdir(parents=True)
+        (tmp / "client" / "test" / "c.test.ts").write_text('test("client case", () => {});\n', encoding="utf-8")
+        led_cli = tmp / "test_coverage_cli.json"
+        led_cli.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "client/test/c.test.ts", "test": "client case"}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_cli], pion_covered_node_tests=set())["errors"]),
+               "ledger rejects non-pion client test path", failures)
+        n += 26
     return n
 
 

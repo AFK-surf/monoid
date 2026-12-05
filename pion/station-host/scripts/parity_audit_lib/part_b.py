@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import _regex_context, _regex_end, blank_comments, match_close, read_text, rel, walk_files
+from .common import _regex_context, _regex_end, blank_comments, blank_pion_multiline_strings, match_close, read_text, rel, walk_files
 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
@@ -180,6 +180,8 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
     """Lexically extract declared test names (`test "..."` in Pion, `test("...")`/`it("...")`/`describe("...")` in TS),
     skipping comments and string literals so a docstring like `'test("imaginary", () => {})'` never matches."""
     clean = blank_comments(text, ts=is_ts)
+    if not is_ts:
+        clean = blank_pion_multiline_strings(clean)
     names: set[str] = set()
     i, n = 0, len(clean)
     quotes = "\"'`" if is_ts else "\""
@@ -379,10 +381,13 @@ def validate_ledgers(
                 if pf_rel == ts_path:
                     errors.append(f"{fname}: {ts_path} cannot cite itself as pion_ref")
                     continue
-                if pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
-                    if pion_covered_node_tests is None or pf_rel not in pion_covered_node_tests:
-                        errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")
+                if pion_covered_node_tests is not None:
+                    if not (pf_rel.startswith("pion/") or pf_rel in pion_covered_node_tests):
+                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/ or a direct Pion-running station/test)")
                         continue
+                elif pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
+                    errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")
+                    continue
                 declared = _declared_names(target)
                 if tn:
                     if tn not in declared:
