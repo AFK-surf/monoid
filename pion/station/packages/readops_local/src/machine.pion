@@ -1064,7 +1064,7 @@ fn roots_of(args : base_codec::Json) -> Result[Roots, readops_core::ReadError] {
   }
 }
 
-fn session_of_runtime(
+pub fn session_of_runtime(
   db : sql_db::Db,
   runtime : String,
   id : String,

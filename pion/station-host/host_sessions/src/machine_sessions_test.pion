@@ -1,0 +1,66 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn machine_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install station_store schema")
+  db
+}
+
+fn machine_put(path : String, text : String) -> Unit {
+  let dirs = path.split("/")
+  dirs.truncate(dirs.length() - 1)
+  debug_assert(station_sys::mkdir_p(dirs.join("/")), "folder made")
+  debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), "written " + path)
+}
+
+fn machine_read(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
+}
+
+test "a machine session gone on with is found by its runtime's id, a conversation left for a new one too, with its own chat" {
+  let db = machine_db()
+  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L))).is_none(), "none gone on with")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,5,'abc')", []).is_ok(), "session")
+  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L))).is_none(), "no chat of its own yet: none")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(7,'chat','CHAT','100.000001',0,'chat:c1')", []).is_ok(), "its chat")
+  match going_chat(db, "claude", "abc") {
+    Ok(Some((key, thread))) => { debug_assert(key == "chat:c1", key); debug_assert(thread == 7L, thread.to_string()) }
+    _ => panic("found by its runtime's id")
+  }
+  debug_assert(going_chat(db, "codex", "abc").unwrap_or(Some(("x", 0L))).is_none(), "another runtime's id is another session")
+  // (one that went on in a new conversation since: the one it left still names it)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='def' WHERE key='chat:c1'", []).is_ok(), "went on anew")
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c1','abc',NULL,1,'claude')", []).is_ok(), "ran in")
+  match going_chat(db, "claude", "abc") {
+    Ok(Some((key, _))) => debug_assert(key == "chat:c1", key)
+    _ => panic("found by a conversation it left")
+  }
+  db.close()
+}
+
+test "a Codex session's rollouts are copied under the station's transcripts as they lie under the machine's, the originals kept" {
+  let dir = scratch("machine-copy")
+  let root = dir + "/codex/sessions"
+  let id = "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"
+  let main = root + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl"
+  machine_put(main, "{\"a\":1}\n")
+  machine_put(root + "/2026/12/02/rollout-2026-12-02T10-00-00-" + id + "_2.jsonl", "{\"b\":2}\n")
+  machine_put(root + "/2026/12/02/rollout-2026-12-02T11-00-00-0199ffff-0000-0000-0000-000000000000.jsonl", "{\"other\":3}\n")
+  let roots = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_obj([("claude", base_codec::json_str(dir + "/claude")), ("codex", base_codec::json_str(root))]))]))
+  let found = MachineFound::{ runtime: "codex", id: id, cwd: dir, title: None, model: None, path: main }
+  let shared = dir + "/data/transcripts/codex"
+  match copy_transcript(roots, found, shared) {
+    Ok(copy) => debug_assert(copy == shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl", copy)
+    Err(e) => panic(e)
+  }
+  debug_assert(machine_read(shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl") == "{\"a\":1}\n", "its rollout copied")
+  debug_assert(machine_read(shared + "/2026/12/02/rollout-2026-12-02T10-00-00-" + id + "_2.jsonl") == "{\"b\":2}\n", "every rollout of its thread")
+  debug_assert(station_sys::lstat_raw(shared + "/2026/12/02/rollout-2026-12-02T11-00-00-0199ffff-0000-0000-0000-000000000000.jsonl").is_none(), "another thread's not")
+  debug_assert(station_sys::lstat_raw(shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl.part").is_none(), "nothing left half made")
+  debug_assert(machine_read(main) == "{\"a\":1}\n", "the machine's own kept")
+  let elsewhere = MachineFound::{ ..found, path: dir + "/elsewhere/" + id + ".jsonl" }
+  debug_assert(copy_transcript(roots, elsewhere, shared).is_err(), "a transcript not under the machine's root is refused")
+}

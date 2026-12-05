@@ -122,6 +122,14 @@ however late on whatever thread, a retry meanwhile waiting for it, ten minutes b
 next process in Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
 restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
 
+The machine's own Claude Code and Codex sessions (`machine_sessions.pion`: usage.ts `GET /machine-sessions`,
+`/machine-sessions/:runtime/:id`, hub.ts `POST /machine-sessions`) are read from the station's `HOME` by the reader's
+readops on the wait pool, never the sessions actor. Going on with one keeps the member's ask on the actor
+(`MachineDoor`): the pool finds it and looks at its folder, the actor chooses its profile, the pool copies its
+transcript (and, for Codex, every rollout of its thread) under `<data>/transcripts/<runtime>` and counts it, and the
+actor makes its chat with the coded `station.session.continued` notice. Importing an Antigravity CLI conversation
+(lifecycle.ts `withAgyMachineFiles`) is refused with 501 here (`tests/e2e/machine-sessions.test.ts`).
+
 Members' settings (`member_settings.pion`: api/routes/workspace-settings.ts, progress.ts, network.ts, agent-env.ts,
 context.ts, diagnostics.ts, search.ts, tools.ts) are kept where Node keeps them: the store's `workspace_settings` and
 `progress_prefs`, config.json through `update_config`, each change told as events.ts tells it. A congestion controller
