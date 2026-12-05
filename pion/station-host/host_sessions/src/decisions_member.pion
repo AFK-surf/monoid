@@ -489,19 +489,17 @@ fn dec_threads_match(saved : base_codec::Json, versions : Array[(Int64, Int64)])
 fn run_review_tasks(w : World, stop : host_runtime::CancelToken, data : String, tasks : ImmArray[ReviewTask]) -> ImmArray[ReviewOutcome] {
   let out : Array[ReviewOutcome] = []
   for t in tasks {
-    if host_runtime::cancelled(stop) { break }
-    if !dec_task_still_active(data, t.rule_model) { continue }
+    if host_runtime::cancelled(stop) || !dec_task_still_active(data, t.rule_model) { break }
     let started = clock_now_ms(w)
     let q = dec_policy_question(t.policy)
     let state = match base_codec::json_parse(t.state_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-    let mut selected_idx = 0
-    let mut res : Result[ChoiceResult, String] = Err("no decision profile available")
-    for i in 0..<t.candidates.length() {
-      selected_idx = i
-      match decide_http(w, stop, t.candidates[i].1, q, state) {
-        Ok(r) => { res = Ok(r); break }
-        Err(e) => res = Err(e)
-      }
+    let (selected_idx, res) = match dec_run_candidates(
+      t.candidates,
+      fn() -> Bool { !host_runtime::cancelled(stop) && dec_task_still_active(data, t.rule_model) },
+      fn(cfg : DecisionConfig) -> Result[ChoiceResult, String] { decide_http(w, stop, cfg, q, state) },
+    ) {
+      Some(v) => v
+      None => break
     }
     let (prof_id, cfg) = t.candidates[selected_idx]
     let elapsed = clock_now_ms(w) - started
@@ -568,59 +566,12 @@ fn run_refresh_decisions(w : World, stop : host_runtime::CancelToken, data : Str
   out.to_imm()
 }
 
-fn dec_with_accepted(detail_json : String, accepted : Bool, stale : Bool) -> String {
-  match base_codec::json_parse(detail_json) {
-    Ok(Obj(fs)) => {
-      let next : Array[(String, base_codec::Json)] = []
-      for kv in fs { if kv.0 != "accepted" && kv.0 != "stale" { next.push(kv) } }
-      next.push(("accepted", base_codec::json_bool(accepted)))
-      if stale { next.push(("stale", base_codec::json_bool(true))) }
-      base_codec::json_stringify(base_codec::json_obj(next))
-    }
-    _ => detail_json
-  }
-}
-
-fn dec_apply_review_outcome_with_policy(db : sql_db::Db, o : ReviewOutcome, cur_policy_at : Int64, now_enabled : Bool, now_model : String, now : Int64) -> Bool {
-  let mut versions_ok = o.versions.length() > 0
-  for v in o.versions {
-    let cur = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [sql_db::int64_to_json(v.0)]) {
-      Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(x, _) => x.to_int64(); _ => -1L }
-      _ => -1L
-    }
-    if cur != v.1 { versions_ok = false; break }
-  }
-  let unchanged = versions_ok && now_enabled && now_model == o.rule_model && cur_policy_at == o.policy_at
-  let detail_out = dec_with_accepted(o.record_detail_json, o.accepted && unchanged, !unchanged)
-  let _ = db.run(
-    "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, ?2, ?3)",
-    [base_codec::json_str(o.session), sql_db::int64_to_json(now), base_codec::json_str(detail_out)],
-  )
-  if !unchanged { return false }
-  for v in o.versions {
-    let _ = db.run(
-      "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at, verdict=excluded.verdict",
-      [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now), base_codec::json_str(o.verdict_json)],
-    )
-    if o.accepted {
-      let _ = db.run(
-        "INSERT INTO archive_suggestions(thread, version, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at",
-        [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now)],
-      )
-    } else {
-      let _ = db.run("DELETE FROM archive_suggestions WHERE thread = ?1", [sql_db::int64_to_json(v.0)])
-    }
-  }
-  true
-}
-
-/// Applies one review outcome while enforcing Node `review.ts:132-161` staleness guards:
-/// if thread entries advanced, the archive policy changed, or the rule/model changed since dispatch,
-/// records the check with `accepted: false` and leaves `archive_verdicts` & `archive_suggestions` untouched.
-fn apply_review_outcome(w : World, db : sql_db::Db, data : String, o : ReviewOutcome, now_enabled : Bool, now_model : String, now : Int64) -> Bool {
+/// Applies one review outcome atomically while enforcing Node `review.ts:132-161` staleness guards.
+fn apply_review_outcome(w : World, db : sql_db::Db, data : String, o : ReviewOutcome, now_enabled : Bool, now_model : String, now : Int64) -> Result[Bool, String] {
   let ws_raw = match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(o.session)]) {
     Ok(Some(r)) => text_column(r, "ws")
-    _ => ""
+    Ok(None) => ""
+    Err(e) => return Err("failed to read session workspace: " + e.message)
   }
   let (cur_policy_at, _, _) = dec_read_policy_row(w, db, data, dec_policy_ws(w, data, ws_raw))
   dec_apply_review_outcome_with_policy(db, o, cur_policy_at, now_enabled, now_model, now)
@@ -651,15 +602,22 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
     }
     Reviewed(outcomes, ack) => {
       let mut any = false
+      let mut all_ok = true
       if outcomes.length() > 0 {
         let cfg = base_codec::json_obj(read_config_obj(w, data))
         let comp = prop(prop(cfg, "automaticDecisions"), "completion")
         let now_enabled = prop(comp, "enabled") is Bool(true)
         let now_model = field(comp, "model")
         let now = clock_now_ms(w)
-        for o in outcomes { if apply_review_outcome(w, db, data, o, now_enabled, now_model, now) { any = true } }
+        for o in outcomes {
+          match apply_review_outcome(w, db, data, o, now_enabled, now_model, now) {
+            Ok(true) => any = true
+            Ok(false) => ()
+            Err(e) => { all_ok = false; io_eprintln(w, "decisions: review outcome persist failed: " + e) }
+          }
+        }
       }
-      let _ = ack.send(true)
+      let _ = ack.send(all_ok)
       any
     }
   }

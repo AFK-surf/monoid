@@ -475,3 +475,76 @@ struct OpsSweepJob {
 fn OpsSweepJob::run(self : OpsSweepJob, w : World) -> Unit {
   run_decisions_sweep_loop(w, self.stop, self.data, self.sweep, self.box)
 }
+
+fn dec_with_accepted(detail_json : String, accepted : Bool, stale : Bool) -> String {
+  match base_codec::json_parse(detail_json) {
+    Ok(Obj(fs)) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for kv in fs { if kv.0 != "accepted" && kv.0 != "stale" { next.push(kv) } }
+      next.push(("accepted", base_codec::json_bool(accepted)))
+      if stale { next.push(("stale", base_codec::json_bool(true))) }
+      base_codec::json_stringify(base_codec::json_obj(next))
+    }
+    _ => detail_json
+  }
+}
+
+fn dec_apply_review_outcome_tx(db : sql_db::Db, o : ReviewOutcome, cur_policy_at : Int64, now_enabled : Bool, now_model : String, now : Int64) -> Result[Bool, String] {
+  let mut versions_ok = o.versions.length() > 0
+  for v in o.versions {
+    let cur = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [sql_db::int64_to_json(v.0)]) {
+      Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(x, _) => x.to_int64(); _ => -1L }
+      Ok(None) => -1L
+      Err(e) => return Err("failed to read entries max: " + e.message)
+    }
+    if cur != v.1 { versions_ok = false; break }
+  }
+  let unchanged = versions_ok && now_enabled && now_model == o.rule_model && cur_policy_at == o.policy_at
+  let detail_out = dec_with_accepted(o.record_detail_json, o.accepted && unchanged, !unchanged)
+  match db.run(
+    "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, ?2, ?3)",
+    [base_codec::json_str(o.session), sql_db::int64_to_json(now), base_codec::json_str(detail_out)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("failed to insert decision_checks: " + e.message)
+  }
+  if !unchanged { return Ok(false) }
+  for v in o.versions {
+    match db.run(
+      "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at, verdict=excluded.verdict",
+      [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now), base_codec::json_str(o.verdict_json)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err("failed to upsert archive_verdicts: " + e.message)
+    }
+    if o.accepted {
+      match db.run(
+        "INSERT INTO archive_suggestions(thread, version, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at",
+        [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("failed to upsert archive_suggestions: " + e.message)
+      }
+    } else {
+      match db.run("DELETE FROM archive_suggestions WHERE thread = ?1", [sql_db::int64_to_json(v.0)]) {
+        Ok(_) => ()
+        Err(e) => return Err("failed to delete archive_suggestions: " + e.message)
+      }
+    }
+  }
+  Ok(true)
+}
+
+fn dec_apply_review_outcome_with_policy(db : sql_db::Db, o : ReviewOutcome, cur_policy_at : Int64, now_enabled : Bool, now_model : String, now : Int64) -> Result[Bool, String] {
+  match db.exec("BEGIN IMMEDIATE") {
+    Ok(_) => ()
+    Err(e) => return Err("failed to begin review transaction: " + e.message)
+  }
+  match dec_apply_review_outcome_tx(db, o, cur_policy_at, now_enabled, now_model, now) {
+    Ok(applied) => match db.exec("COMMIT") {
+      Ok(_) => Ok(applied)
+      Err(e) => { let _ = db.exec("ROLLBACK"); Err("failed to commit review transaction: " + e.message) }
+    }
+    Err(e) => { let _ = db.exec("ROLLBACK"); Err(e) }
+  }
+}

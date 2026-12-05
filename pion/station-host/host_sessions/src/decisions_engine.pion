@@ -750,3 +750,25 @@ fn dec_check_skips_session(db : sql_db::Db, key : String, policy_at : Int64, exp
     Err(e) => Err("failed to read decision_checks: " + e.message)
   }
 }
+
+/// Iterates candidate providers, re-checking `active()` before every provider call.
+/// Returns `None` if deactivated/cancelled before a provider succeeds, so later candidates receive 0 calls
+/// and no stale/error outcome is emitted.
+fn dec_run_candidates(
+  candidates : ImmArray[(String, DecisionConfig)],
+  active : () -> Bool,
+  call : (DecisionConfig) -> Result[ChoiceResult, String],
+) -> Option[(Int, Result[ChoiceResult, String])] {
+  let mut selected_idx = 0
+  let mut res : Result[ChoiceResult, String] = Err("no decision profile available")
+  for i in 0..<candidates.length() {
+    if !active() { return None }
+    selected_idx = i
+    match call(candidates[i].1) {
+      Ok(r) => return Some((i, Ok(r)))
+      Err(e) => res = Err(e)
+    }
+  }
+  if !active() { return None }
+  Some((selected_idx, res))
+}
