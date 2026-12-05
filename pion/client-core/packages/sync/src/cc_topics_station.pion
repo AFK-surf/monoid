@@ -205,7 +205,8 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
     StationGate::Said(ev) => Some(ev)
     StationGate::Listed(_, s) => {
       let part = topic_text(topic, "part")
-      Some(protocol::CoreEvent::Value(id, present::station_part(self.station_overview_read(s.address), s.address, part, self.station_clock()), None))
+      let overview = if part == "archiving" || part == "automaticDecisions" { self.overview_part(s.address, "settings") } else { self.station_overview_read(s.address) }
+      Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, self.station_clock()), None))
     }
   }
 }

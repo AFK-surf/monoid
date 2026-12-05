@@ -448,3 +448,539 @@ test("a station shared delta and a renamed chat rebuild one visible row at three
     for (const field of ["read", "made", "shared", "diffed"]) assert.ok(work[1][field] <= work[0][field], field);
   }
 });
+
+test("a chat reads its requested tail and forgets the row count when its last subscriber leaves", async () => {
+  const target = { station, thread: 47 };
+  const log = (name) => ({ id: 71, subscribe: { topic: name, ...target, compact: true } });
+  const trace = [];
+  const observed = {
+    ...db,
+    all(q, params) {
+      const rows = db.all(q, params);
+      if (/^SELECT n, json FROM entry WHERE/i.test(q)) trace.push(rows.length);
+      return rows;
+    },
+  };
+  const insert = db.raw.prepare("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)");
+  db.exec("BEGIN");
+  for (let n = 1; n <= 300; n++) {
+    insert.run(
+      station,
+      target.thread,
+      n,
+      JSON.stringify({ ...target, n, kind: "message", authorKind: "person", author: email, ts: n + ".0", at: now + n, text: "Entry " + n }),
+    );
+  }
+  db.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,300,?)", [
+    station,
+    target.thread,
+    JSON.stringify({ id: target.thread, last: 300, read: 300, unread: 0 }),
+  ]);
+  db.exec("COMMIT");
+  const session = "window-47";
+  db.run("INSERT INTO chat(station,archived,id,session,thread,json,ord) VALUES (?,0,?,?,?,?,0)", [
+    station,
+    session,
+    session,
+    target.thread,
+    JSON.stringify({ id: session, session, thread: target.thread }),
+  ]);
+  await rpc("budget.open", { workspace, station, email, sub: "s1" });
+  await wire({ id: 72, call: "chat.window", params: { station, session, rows: 30 } });
+  const bySession = await wire({ id: 71, subscribe: { topic: "chat", station, session } });
+  assert.equal(bySession.value.messages.length, 30);
+  await rpc("core.wire", { msg: { id: 71, unsubscribe: true } });
+  const messageBytes = [];
+  for (const rows of [30, null]) {
+    if (rows) await wire({ id: 72, call: "chat.window", params: { ...target, rows } });
+    trace.length = 0;
+    const reply = (await pion.call(observed, "core.wire", { msg: log("chat") })).ok;
+    messageBytes.push(Buffer.byteLength(JSON.stringify(reply.value.messages)));
+    const wanted = rows ?? 50;
+    assert.deepEqual(
+      reply.value.messages.map((m) => m.seq),
+      Array.from({ length: wanted }, (_, i) => 301 - wanted + i),
+    );
+    assert.deepEqual(trace, [wanted]);
+    const extra = rows ? 20 : 50;
+    trace.length = 0;
+    const older = await pion.call(observed, "core.wire", {
+      msg: { id: 73, call: "chat.older", params: { ...target, ...(rows ? { rows: extra } : {}) } },
+    });
+    assert.equal(older.ok.ok.more, true);
+    const updated = (await pion.call(observed, "core.wire", { msg: { ...log("chat"), id: 74 } })).ok.value;
+    assert.deepEqual(
+      updated.messages.map((m) => m.seq),
+      Array.from({ length: wanted + extra }, (_, i) => 301 - wanted - extra + i),
+    );
+    assert.deepEqual(trace.filter(Boolean), [extra]);
+    await rpc("core.wire", { msg: { id: 74, unsubscribe: true } });
+    await rpc("core.wire", { msg: { id: 71, unsubscribe: true } });
+  }
+  assert.ok(messageBytes[0] <= messageBytes[1] * 0.62, JSON.stringify(messageBytes));
+});
+
+test("cold chat and sub-chat pages batch moved links and read archived records only for a search", async () => {
+  const parent = { station, thread: 4848 };
+  const other = workspace + "/elm";
+  const opened = Array.from({ length: 80 }, (_, i) => ({ session: "child-" + i, led: true }));
+  const put = (st, archived, row) =>
+    db.run("INSERT INTO chat(station,archived,id,session,thread,title,json,ord) VALUES (?,?,?,?,?,?,?,0)", [
+      st,
+      archived,
+      row.id,
+      row.session,
+      row.thread,
+      row.title,
+      JSON.stringify(row),
+    ]);
+  db.exec("BEGIN");
+  put(station, 0, { id: "parent", session: "parent", thread: parent.thread, title: "Leader", opened });
+  const archivedBodies = new Set();
+  for (const [i, { session }] of opened.entries()) {
+    const row = {
+      id: session,
+      session,
+      thread: 5000 + i,
+      title: "Task " + i,
+      last: { seq: 1, authorKind: "agent", author: session, text: i === 6 ? "locate this phrase" : "progress" },
+      agents: [],
+    };
+    put(i === 0 ? other : station, Number(i >= 4), row);
+    if (i >= 4) archivedBodies.add(JSON.stringify(row));
+  }
+  const move = (src, session, dest) => db.run("INSERT INTO moved(station,session,there_station) VALUES (?,?,?)", [src, session, dest]);
+  move(station, "child-0", workspace + "/middle");
+  move(workspace + "/middle", "child-0", other);
+  move(station, "child-1", other);
+  move(other, "child-1", station);
+  put(station, 1, { id: "child-2", session: "duplicate", thread: 8999, title: "Older archived record" });
+  db.exec("COMMIT");
+  const measure = async (topic, id) => {
+    await rpc("budget.open", { workspace, station, email, sub: "s1" });
+    let archivedRead = 0,
+      moveReads = 0,
+      batches = 0,
+      childQueries = 0;
+    const observed = {
+      ...db,
+      all(query, args) {
+        const rs = db.all(query, args);
+        for (const r of rs) for (const v of r) if (archivedBodies.has(v)) archivedRead++;
+        if (/\b(?:FROM|JOIN) moved\b/i.test(query)) moveReads++;
+        if (/^WITH RECURSIVE opened_path/i.test(query)) batches++;
+        if (/json_each\(\?1\) AS k CROSS JOIN chat/i.test(query)) childQueries++;
+        return rs;
+      },
+    };
+    const reply = await pion.call(observed, "core.wire", { msg: { id, subscribe: { ...parent, ...topic } } });
+    return { value: reply.ok.value, archivedRead, moveReads, batches, childQueries };
+  };
+  for (let i = 0; i < 3; i++) {
+    const read = await measure({ topic: "chat", compact: true }, 75);
+    const items = read.value.opened;
+    assert.equal(items.length, 80);
+    assert.equal(read.archivedRead, 0);
+    assert.equal(read.batches, 1);
+    assert.ok(read.moveReads < 10, "move reads: " + read.moveReads);
+    assert.equal(items.find((r) => r.session === "child-0").station, other);
+    assert.equal(items.find((r) => r.session === "child-1").station, station);
+    assert.ok(items.slice(4).every((r) => r.archived));
+    for (const [i, { session }] of opened.entries()) assert.equal(items.find((r) => r.session === session).title, "Task " + i);
+    assert.ok(read.childQueries >= 1 && read.childQueries <= 2);
+  }
+  const all = await measure({ topic: "chatSubchats", q: "" }, 76);
+  assert.equal(all.value.items.length, 80);
+  assert.equal(all.archivedRead, 0);
+  const search = await measure({ topic: "chatSubchats", q: "locate" }, 77);
+  assert.deepEqual(
+    search.value.items.map((i) => [i.session, i.archived]),
+    [["child-6", true]],
+  );
+  assert.ok(search.archivedRead > 0);
+});
+
+test("the first settings subscriptions answer before cache.usage on a device holding chat logs", async () => {
+  const sub = "s1";
+  const accounts = [
+    {
+      sub,
+      email,
+      name: "Lin",
+      picture: "",
+      access: "test-access",
+      refresh: "test-refresh",
+      access_expires: 2000000000,
+      session: "test-session",
+    },
+  ];
+  const drive = nodeSql(path.join(dir, "settings-drive.sqlite"));
+  const account = nodeSql(path.join(dir, "settings-account.sqlite"));
+  try {
+    await pion.call(account, "l5real.initPionDb", {});
+    account.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [
+      JSON.stringify({
+        user: { sub, email },
+        workspaces: [{ id: workspace, name: "Example", role: "owner" }],
+      }),
+    ]);
+    account.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+      workspace,
+      JSON.stringify({ id: workspace, name: "Example", members: [], stations: [{ id: "maple", name: "Maple" }] }),
+    ]);
+    account.exec("BEGIN");
+    for (let id = 100; id < 140; id++) {
+      account.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,10,?)", [
+        station,
+        id,
+        JSON.stringify({ id, title: "Chat " + id, sessions: [{ session: "s" + id }] }),
+      ]);
+      for (let n = 1; n <= 10; n++) {
+        account.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [
+          station,
+          id,
+          n,
+          JSON.stringify({ kind: "message", n, text: "x".repeat(200) }),
+        ]);
+      }
+    }
+    account.exec("COMMIT");
+    const topics = [
+      { topic: "workspace", workspace },
+      { topic: "stations", scope: workspace },
+      { topic: "connects", scope: workspace, mine: false },
+      { topic: "vaults", workspace },
+      { topic: "profiles", scope: workspace },
+    ];
+    const requests = [{ id: 20, call: "cache.usage", params: {} }, ...topics.map((subscribe, i) => ({ id: 21 + i, subscribe }))];
+    const files = new Map([
+      ["drive-kept", drive],
+      ["account-s1", account],
+    ]);
+    const { frames } = await coldRuntime(dir, accounts, files, requests);
+    const answered = new Map();
+    for (const f of frames) {
+      if (f.id >= 20 && f.id <= 25 && !answered.has(f.id) && ("value" in f || "ok" in f || "error" in f)) {
+        assert.ok(!f.error, JSON.stringify(f));
+        answered.set(f.id, f);
+      }
+    }
+    assert.deepEqual([...answered.keys()].sort(), [20, 21, 22, 23, 24, 25]);
+    assert.equal([...answered.keys()].at(-1), 20, JSON.stringify([...answered.keys()]));
+    assert.ok(answered.get(20).ok.chats.length >= 40);
+    const target = { station, thread: 100 };
+    const changes = [
+      { id: 31, subscribe: { topic: "chat", ...target } },
+      { id: 32, call: "prefs.set", params: { workspace: "w2" } },
+      { id: 33, call: "client.focus", params: { visible: true, focused: true, workspace } },
+      { id: 34, subscribe: { topic: "chatJobs", station, session: "s100", summary: true, compact: true } },
+      { id: 35, call: "chat.place", params: target },
+      { id: 36, call: "client.focus", params: { chat: { ...target, session: "s100", end: true, seen: 10 } } },
+      { id: 37, call: "prefs.set", params: { chatTabs: { [station + ":100"]: { tabs: ["jobs"], active: "jobs" } } } },
+    ];
+    const switched = await coldRuntime(dir, accounts, files, changes);
+    const chatFrames = switched.frames.filter((f) => f.id === 31);
+    assert.equal(chatFrames[0].value.messages.length, 10);
+    const recordReads = (a, b) =>
+      switched.reads.slice(switched.requestsAt[a], switched.requestsAt[b]).filter((q) => /^SELECT n, json FROM entry/i.test(q));
+    assert.deepEqual(recordReads(1, 6), []);
+    assert.ok(recordReads(6, 7).length > 0);
+    assert.ok(chatFrames.length === 2 && JSON.stringify(chatFrames[1]).includes("jobs"), JSON.stringify(chatFrames.slice(1)));
+  } finally {
+    drive.close();
+    account.close();
+  }
+});
+
+test("the first unread or saved entry opens with a full page on either side at either requested size", async () => {
+  const target = { station, thread: 478 };
+  for (let n = 1; n <= 120; n++) {
+    db.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [
+      station,
+      target.thread,
+      n,
+      JSON.stringify({ ...target, n, kind: "message", authorKind: "person", author: email, text: "entry " + n }),
+    ]);
+  }
+  for (const [read, place, at, first, last] of [
+    [100, 40, 101, 51, 120],
+    [120, 40, 40, 1, 89],
+    [120, 121, null, null, 120],
+  ]) {
+    const summary = { id: target.thread, last: 120, read, unread: 120 - read };
+    db.run("INSERT OR REPLACE INTO thread(station,id,listed,last,read,unread,json) VALUES (?,?,1,120,?,?,?)", [
+      station,
+      target.thread,
+      read,
+      summary.unread,
+      JSON.stringify(summary),
+    ]);
+    for (const rows of [30, null]) {
+      await rpc("budget.open", { workspace, station, email, sub: "s1" });
+      await wire({ id: 70, call: "chat.place", params: { ...target, seq: place, offset: 3.5 } });
+      if (rows !== null) await wire({ id: 72, call: "chat.window", params: { ...target, rows } });
+      const { value } = await wire({ id: 71, subscribe: { topic: "chat", ...target } });
+      assert.deepEqual([value.at ?? null, value.atOffset ?? null], [at, at === 40 ? 3.5 : null]);
+      const start = first ?? 121 - (rows ?? 50);
+      assert.deepEqual(
+        value.messages.map((m) => m.seq),
+        Array.from({ length: last - start + 1 }, (_, i) => start + i),
+      );
+    }
+  }
+});
+
+test("a cold chat reads its station part, its own profiles, and only replacement ids on another station", async () => {
+  const id = 474;
+  const ownProfile = { id: "profile-one", name: "Own account", runtime: "claude" };
+  const large = "OVERVIEW-ONLY-" + "a".repeat(12000);
+  const ignored = { id: "unrelated", name: large, runtime: "codex" };
+  const key = "agent-474";
+  const there = workspace + "/elsewhere";
+  const doc = { id: "maple", profiles: [ownProfile, ignored], connects: [], ballast: large };
+  const foreign = { copies: { formerly: ["retired"] }, profiles: [ignored], ballast: large };
+  const save = (address, data) =>
+    db.run("INSERT OR REPLACE INTO station(address,kind,json) VALUES (?,'overview',?)", [address, JSON.stringify(data)]);
+  save(station, doc);
+  save(there, foreign);
+  const row = { id: key, thread: id, session: key, agents: [{ key, profile: ownProfile.id, runtime: "claude" }] };
+  db.run("INSERT INTO chat(station,archived,id,session,thread,json,ord) VALUES (?,0,?,?,?,?,0)", [station, key, key, id, JSON.stringify(row)]);
+  const link = "https://app.still.fail/o/" + workspace + "/retired/CHAT%2F22";
+  db.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,1,?)", [station, id, JSON.stringify({ n: 1, kind: "message", text: link })]);
+  const read = async () => {
+    const leaked = [],
+      queries = [];
+    const observed = {
+      ...db,
+      all(q, params) {
+        const rows = db.all(q, params);
+        for (const r of rows) if (r.some((v) => typeof v === "string" && v.includes(large))) leaked.push(q);
+        queries.push(q);
+        return rows;
+      },
+    };
+    const ask = async (msg) => (await pion.call(observed, "core.wire", { msg })).ok;
+    const { value } = await ask({ id: 83, subscribe: { topic: "chat", station, thread: id } });
+    assert.equal(value.agents[0].profile.name, ownProfile.name);
+    assert.equal(value.messages[0].text, link);
+    const dest = await ask({ id: 84, call: "link.parse", params: { url: link } });
+    assert.equal(dest.ok?.station, "elsewhere", JSON.stringify(dest));
+    assert.deepEqual(leaked, []);
+    await rpc("core.wire", { msg: { id: 83, unsubscribe: true } });
+    return { value, queries };
+  };
+  await rpc("budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+  const kept = await read();
+  assert.ok(kept.queries.some((q) => q.includes("FROM station_part_profiles")));
+  const older = () =>
+    db.exec(`
+    DROP TRIGGER station_part_put;
+    DROP TRIGGER station_part_set;
+    CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind='overview'
+      BEGIN INSERT OR REPLACE INTO station_part(address,part) VALUES(new.address,'{}'); END;
+    CREATE TRIGGER station_part_set AFTER UPDATE OF json ON station WHEN new.kind='overview'
+      BEGIN INSERT OR REPLACE INTO station_part(address,part) VALUES(new.address,'{}'); END;
+    DELETE FROM station_part;
+    INSERT INTO station_part(address,part) SELECT address,'{}' FROM station WHERE kind='overview';`);
+  older();
+  db.exec("ALTER TABLE station_part DROP COLUMN chat");
+  await rpc("budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+  assert.equal(db.all("SELECT count(*) FROM station_part WHERE chat IS NULL")[0][0], 0);
+  assert.deepEqual((await read()).value, kept.value);
+  older();
+  db.run("UPDATE station_part_profiles SET profiles=NULL WHERE address=?", [station]);
+  assert.deepEqual((await read()).value, kept.value);
+});
+
+test("settings pages answer without whole overviews and keep their SQL counts at five times the logs", async () => {
+  const account = nodeSql(path.join(dir, "settings-pages.sqlite"));
+  try {
+    await pion.call(account, "l5real.initPionDb", {});
+    const large = "only in whole overview";
+    const overview = {
+      id: "maple",
+      name: "Maple",
+      online: true,
+      ballast: large,
+      profiles: [{ id: "p", name: "Profile", runtime: "claude" }],
+      connects: [{ id: "c", kind: "slack" }],
+      automaticDecisions: { settings: {} },
+      archiving: {},
+    };
+    account.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+      workspace,
+      JSON.stringify({ id: workspace, name: "Example", stations: [{ id: "maple", name: "Maple" }] }),
+    ]);
+    account.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify(overview)]);
+    const groups = [
+      ["workspace", "stations", "connects", "vaults", "profiles"],
+      ["stations", "connects"],
+      ["mine"],
+      ["connect"],
+      ["stations"],
+      ["profiles"],
+      ["vaults"],
+      ["settings", "automaticDecisions"],
+      ["settings", "archiving"],
+      ["archive"],
+      ["stationUpdates"],
+      ["usage"],
+    ];
+    const topic = (k) =>
+      k === "mine"
+        ? { topic: "connects", mine: true, scope: workspace }
+        : ["archiving", "automaticDecisions"].includes(k)
+          ? { topic: "stationPart", station, scope: workspace, part: k }
+          : k === "workspace" || k === "vaults"
+            ? { topic: k, workspace }
+            : k === "connect"
+              ? { topic: k, id: "c", station, scope: workspace }
+              : { topic: k, scope: workspace, ...(k === "usage" ? { days: 7 } : {}) };
+    const start = () => pion.call(account, "budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+    const reads = async (group) => {
+      await start();
+      const full = [];
+      let statements = 0;
+      const observed = {
+        ...account,
+        all(q, args) {
+          const rows = account.all(q, args);
+          if (rows.some((r) => r.some((v) => typeof v === "string" && v.includes(large)))) full.push(q);
+          assert.doesNotMatch(q, /\b(?:FROM|JOIN) part\b/i);
+          return rows;
+        },
+      };
+      for (const [i, k] of group.entries()) {
+        const { ok: frame, count } = await pion.call(observed, "core.wire", { msg: { id: 90 + i, subscribe: topic(k) } });
+        assert.ok(frame && "value" in frame, JSON.stringify([k, frame]));
+        statements += count.statements;
+      }
+      return { full, statements };
+    };
+    // As on an existing device, populate the station-fit and profile-row projections before restarting.
+    await reads(groups[0]);
+    const one = [],
+      five = [];
+    for (const [from, to, results] of [
+      [0, 12, one],
+      [12, 60, five],
+    ]) {
+      account.exec("BEGIN");
+      for (let id = from; id < to; id++) {
+        account.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,4,?)", [station, id, JSON.stringify({ id, last: 4 })]);
+        for (let n = 1; n <= 4; n++)
+          account.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [
+            station,
+            id,
+            n,
+            JSON.stringify({ n, kind: "message", text: "line" }),
+          ]);
+      }
+      account.exec("COMMIT");
+      for (const group of groups) results.push(await reads(group));
+    }
+    assert.deepEqual(
+      five.map((r) => r.statements),
+      one.map((r) => r.statements),
+    );
+    assert.deepEqual(
+      one.flatMap((r, i) => r.full.map((q) => [groups[i], q])),
+      [],
+    );
+    assert.ok(five.every((r) => r.full.length === 0));
+  } finally {
+    account.close();
+  }
+});
+
+test("the cold chat screen writes after its four values and costs the same at five times the chats", async () => {
+  const accounts = [
+    {
+      sub: "s1",
+      email,
+      name: "Lin",
+      picture: "",
+      access: "test-access",
+      refresh: "test-refresh",
+      access_expires: 2000000000,
+      session: "test-session",
+    },
+  ];
+  const requests = [
+    { id: 42, call: "chat.window", params: { station, thread: 7, rows: 30 } },
+    { id: 43, subscribe: { topic: "chat", station, thread: 7 } },
+    { id: 44, subscribe: { topic: "draft", station, chat: "k" } },
+    { id: 45, subscribe: { topic: "stations", scope: workspace } },
+    { id: 46, subscribe: { topic: "chatJobs", station, session: "k", summary: true, compact: true } },
+    { id: 47, call: "prefs.get", params: {} },
+  ];
+  const work = [];
+  for (const count of [8, 40]) {
+    const drive = nodeSql(path.join(dir, "cold-drive-" + count + ".sqlite"));
+    const account = nodeSql(path.join(dir, "cold-account-" + count + ".sqlite"));
+    try {
+      await pion.call(account, "l5real.initPionDb", {});
+      account.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [
+        JSON.stringify({ user: { sub: "s1", email }, workspaces: [{ id: workspace, name: "Example", role: "owner" }] }),
+      ]);
+      account.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+        workspace,
+        JSON.stringify({ id: workspace, name: "Example", stations: [{ id: "maple", name: "Maple" }] }),
+      ]);
+      account.exec("BEGIN");
+      for (let id = 0; id < count; id++) {
+        const row = { id: "k" + id, session: id === 7 ? "k" : "k" + id, title: "Chat " + id, thread: id };
+        account.run("INSERT INTO chat(station,archived,id,session,thread,title,json,ord) VALUES (?,0,?,?,?,?,?,?)", [
+          station,
+          row.id,
+          row.session,
+          id,
+          row.title,
+          JSON.stringify(row),
+          id,
+        ]);
+        account.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,6,?)", [
+          station,
+          id,
+          JSON.stringify({ id, last: 6, sessions: [{ session: row.session }] }),
+        ]);
+        for (let n = 1; n <= 6; n++)
+          account.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [
+            station,
+            id,
+            n,
+            JSON.stringify({ n, thread: id, kind: "message", authorKind: "agent", author: row.session, text: "**Line** " + n }),
+          ]);
+      }
+      account.exec("COMMIT");
+      const files = new Map([
+        ["drive-kept", drive],
+        ["account-s1", account],
+      ]);
+      const storage = fs.mkdtempSync(path.join(dir, "cold-storage-"));
+      const samples = [];
+      for (const warm of [false, true]) {
+        const run = await coldRuntime(dir, accounts, files, requests, undefined, storage);
+        for (let id = 43; id <= 46; id++)
+          assert.ok(
+            run.frames.some((f) => f.id === id && "value" in f),
+            "missing " + id,
+          );
+        assert.equal(run.frames.find((f) => f.id === 43).value.messages.length, 6);
+        assert.deepEqual(
+          run.writes.slice(run.writesAt[0], run.writesAt[5]).map((w) => w.sql),
+          [],
+        );
+        const reads = run.reads.slice(run.requestsAt[0], run.requestsAt[5]);
+        if (warm) assert.ok(reads.filter((q) => /\bFROM md_kept\b/i.test(q)).length <= 1);
+        assert.ok(account.all("SELECT count(*) FROM md_kept")[0][0] > 0);
+        samples.push(reads.length);
+      }
+      work.push(samples);
+    } finally {
+      drive.close();
+      account.close();
+    }
+  }
+  assert.deepEqual(work[1], work[0]);
+});

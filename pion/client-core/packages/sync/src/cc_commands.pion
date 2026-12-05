@@ -311,7 +311,7 @@ pub fn ClientCore::station_briefs_for_scope(
   // 1. Collect live `station(addr, "overview")` documents strictly matching `ws_scope`.
   let overview_by_addr : Map[String, base_codec::Json] = Map::new()
   let overview_addrs : Array[String] = []
-  match store::list_stations(self.db, kind="overview") {
+  match store::station_page_documents(self.db, if is_own_scope && !self.station.contains("/") { "" } else { ws_scope }, "brief") {
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
         let r = rows[i]

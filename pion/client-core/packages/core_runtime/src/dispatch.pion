@@ -219,6 +219,13 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
       emit_topic_refresh(sess, tname, changed_keys=ck)
       let followers = call_refresh_followers(tname)
       for i in 0..<followers.length() {
+        // A chat whose station is explicit does not depend on the selected workspace.
+        if followers[i] == "chat" {
+          match req {
+            protocol::CoreRequest::Call(_, "prefs.set", base_codec::Json::Obj(fs), _) if fs.length() == 1 && fs[0].0 == "workspace" => continue
+            _ => ()
+          }
+        }
         emit_topic_refresh(sess, followers[i])
       }
     }

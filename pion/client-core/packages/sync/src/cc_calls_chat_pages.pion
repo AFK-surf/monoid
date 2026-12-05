@@ -28,6 +28,8 @@ let CHAT_TS_LOOK : Int = 500
 struct ChatPage {
   mut rows : Int
   mut at : Option[Int]
+  offset : Option[Double]
+  entries : store::OpenEntries
 }
 
 fn chat_page_key(station : String, thread : Int) -> String {
@@ -46,6 +48,38 @@ pub fn ClientCore::chat_page_window(self : ClientCore, station : String, thread 
   }
 }
 
+/// Open the station's thread window once, at its first unread entry or its saved place.
+fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, rows : Int) -> ChatPage {
+  let key = chat_page_key(station, thread)
+  match self.chat_pages.get(key) { Some(p) => return p; None => () }
+  let summary = match store::get_thread(self.db, station, thread) {
+    sql::SqlResult::Ok(t) => t
+    _ => None
+  }
+  let (at, offset) = match summary {
+    Some(t) if t.unread.unwrap_or(0) > 0 && t.read.is_some() => (Some(t.read.unwrap_or(0) + 1), None)
+    _ => self.chat_place_for(station, Some(thread))
+  }
+  let page = match at {
+    Some(n) if n > 0 && n <= self.chat_latest(station, thread) => {
+      let before = self.entry_window_numbers(station, thread, if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }, n, false)
+      if before.length() > 0 { ChatPage::{ entries: store::OpenEntries::new(), rows: CHAT_PAGE, at, offset } }
+      else { ChatPage::{ entries: store::OpenEntries::new(), rows, at: None, offset: None } }
+    }
+    _ => ChatPage::{ entries: store::OpenEntries::new(), rows, at: None, offset: None }
+  }
+  self.chat_pages.set(key, page)
+  page
+}
+
+/// A newly delivered log entry invalidates the parsed rows of its opened page.
+pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, thread : Int) -> Unit {
+  match self.chat_pages.get(chat_page_key(station, thread)) {
+    Some(page) => { page.entries.raw = [] }
+    None => ()
+  }
+}
+
 /// Forget the moved windows of `station` (its workspace dropped) or of one chat (its last subscription gone).
 fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
   let ks = self.chat_pages.keys()
@@ -58,8 +92,7 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
 
 /// The chat's last entry (its summary's `last`), else the last held.
 fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int) -> Int {
-  let held = self.held_entries_from_end(station, thread, 1)
-  let held_last = if held.length() > 0 { held[held.length() - 1].n } else { 0 }
+  let held_last = match store::log_max_n(self.db, "entry", station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
   match store::get_thread(self.db, station, thread) {
     sql::SqlResult::Ok(Some(t)) =>
     match t.last {
@@ -225,7 +258,7 @@ fn ClientCore::read_entries_page_k(
 
 /// The window of `(station, thread)` moved (`store.invalidate` of its `thread` topic): its `chat` topic read again.
 fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int, rows : Int, at : Option[Int]) -> Unit {
-  self.chat_pages.set(chat_page_key(station, thread), ChatPage::{ rows, at })
+  self.chat_pages.set(chat_page_key(station, thread), ChatPage::{ entries: store::OpenEntries::new(), rows, at, offset: None })
   self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + thread.to_string(), "chat_window"))
 }
 
@@ -278,6 +311,25 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     Err(e) => return Some(e)
   }
   let rows_param = proto_int(params, "rows")
+  match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(p) if p.entries.valid(self.db) && p.at.is_none() => {
+      let before = p.entries.raw[0].0
+      let start = if before > CHAT_PAGE { before - CHAT_PAGE } else { 1 }
+      if before <= 1 || self.entry_window_numbers(st, th, start, before - 1, false).length() == before - start {
+        match p.entries.grow(self.md_store_for(st), th, rows_param, CHAT_PAGE) {
+          Some(first) => {
+            if first < before {
+              p.rows = p.entries.row_count()
+              self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
+            }
+            return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("more", base_codec::json_bool(first > 1))]), None))
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
   let base_rows = self.chat_window_for(st, Some(th), None)
   let (before, last) = self.chat_window_bounds(st, th, base_rows)
   let more = fn(v : Bool) -> protocol::CoreEvent { protocol::CoreEvent::Ok(id, base_codec::json_obj([("more", base_codec::json_bool(v))]), None) }

@@ -51,10 +51,15 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   if op != "budget.open" { return err_resp("unknown budget operation") }
   sess.core.stop()
   let sh = make_real_sqlite_shell(sess.rt, world)
-  sess.db = match sql::Sql::open(sh, "budget") {
+  sess.db = if j_b(args, "openAccount") {
+    match store::open_account_db(sh, "budget", slack_read=Some(sync::slack_read_item)) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  } else { match sql::Sql::open(sh, "budget") {
     sql::SqlResult::Ok(db) => db
     sql::SqlResult::Err(e) => return err_resp(e.to_string())
-  }
+  } }
   sess.core = sync::ClientCore::new(j_s(args, "workspace"), j_s(args, "station"), sess.rt, sess.db, make_noop_transport(), fn() -> Unit {})
   sess.core.set_viewer(j_s(args, "email"), sub=j_s(args, "sub"), role="owner")
   sess.core.note_station_link(sess.core.station, sync::ConnectionState::Connected)

@@ -89,6 +89,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           let tk = thread_touch_key(st, th)
           if seen_entry_threads.get(tk).is_none() {
             seen_entry_threads.set(tk, true)
+            sess.core.chat_entry_changed(st, th)
             // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
             sess.core.history_caught_up(st, th, false)
             refresh_chat = true
@@ -296,7 +297,6 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "job")
       emit_topic_refresh(sess, "fleet")
     }
-    flush_session_md_stores(sess)
   }
   // what is chosen changed (`choose.ts` `#changed`: a pick, a draft, a borrowing, a pending chat's key)
   let choose_touched = sess.core.take_choose_touched()

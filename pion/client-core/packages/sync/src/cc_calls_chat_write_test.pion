@@ -242,7 +242,7 @@ test "chat pages: older reads the page before the window, around the page about 
   cw_seed(sim_db, station, 7, 151, 200)
   let base = core.chat_window_for(station, Some(7), None)
   let (first0, last0) = core.chat_window_bounds(station, 7, base)
-  cc_calls_chat_write_must(last0.is_none() && first0 > 151, "the window follows the end: " + first0.to_string())
+  cc_calls_chat_write_must(last0.is_none() && first0 == 151, "the window follows the end: " + first0.to_string())
   // newer and latest at the end: nothing to read
   let held_2 = cw_now(core, 1, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}").contains("\"more\":false")
   cc_calls_chat_write_must(held_2, "no newer at the end")

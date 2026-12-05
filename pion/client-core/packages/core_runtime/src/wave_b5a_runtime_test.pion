@@ -268,7 +268,8 @@ test "reader upgrade shows the old AST first and tells the chat after all replac
   let entries : Array[base_codec::Json] = []
   let old : Map[String, String] = Map::new()
   let writes : Map[String, Int] = Map::new()
-  for i in 1..<11 {
+  for offset in 0..<10 {
+    let i = 10 - offset
     let num = i.to_string()
     let text = "**fresh " + num + "**"
     old.set(store::older_md_keys(store::md_key(text))[0], "[[\"p\",[\"previous AST " + num + "\"]]]")

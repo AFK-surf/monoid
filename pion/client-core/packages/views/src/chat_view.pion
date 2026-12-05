@@ -547,6 +547,8 @@ pub fn project_chat(
   viewer_email : String,
   now_ms : Int64,
   rows : Int = 30,
+  kept : Option[store::OpenEntries] = None,
+  weighted : Bool = true,
   at : Option[Int] = None,
   at_offset : Option[Double] = None,
   utc_offset_min : Int = 0,
@@ -572,7 +574,7 @@ pub fn project_chat(
   // (`given`: the entries a picture of the chat is drawn of, `views.ts` `listed`: nothing of the page's own in them)
   let raw_entries = match given {
     Some(g) => g
-    None => match store::read_chat_entries(md_store, thread, now_ms, rows=rows, at=at) {
+    None => match store::read_chat_entries(md_store, thread, now_ms, rows=rows, at=at, kept=kept, weighted=weighted) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => v
     }
@@ -1251,6 +1253,8 @@ pub fn project_chat_by_params(
   viewer_email : String,
   now_ms : Int64,
   rows : Int = 30,
+  kept : Option[store::OpenEntries] = None,
+  weighted : Bool = true,
   at : Option[Int] = None,
   at_offset : Option[Double] = None,
   utc_offset_min : Int = 0,
@@ -1358,7 +1362,7 @@ pub fn project_chat_by_params(
         th,
         viewer_email,
         now_ms,
-        rows=rows,
+        rows=rows, kept=kept, weighted=weighted,
         at=at,
         at_offset=at_offset,
         utc_offset_min=utc_offset_min,

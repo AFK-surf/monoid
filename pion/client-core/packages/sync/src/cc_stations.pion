@@ -670,6 +670,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  self.cache_usage_requests.clear()
+  self.chat_pages.clear()
   self.md_ahead_reset()
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None

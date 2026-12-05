@@ -28,74 +28,87 @@ pub struct ChatOpenView {
   pub last_opened : Option[Int64]
 }
 
+fn reversed_page[T](page : Array[T]) -> Array[T] {
+  let out : Array[T] = []
+  for i in 0..<page.length() { out.push(page[page.length() - i - 1]) }
+  out
+}
+
 fn chat_window(
   store : MdStore,
   thread : Int,
   rows : Int,
   at : Option[Int],
+  before : Option[Int] = None,
+  limit : Int = 150,
+  weighted : Bool = true,
 ) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)])] {
   let station = base_codec::json_str(store.station)
   let id = base_codec::json_int(thread)
-  let read = match at {
-    Some(a) =>
-    match store.db.all(sql_window_at(), params=[
-      station,
-      id,
-      base_codec::json_int(a - rows),
-      base_codec::json_int(a + rows - 1),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(r) => r
-    }
-    None =>
-    match store.db.all(sql_window_end(), params=[
-      station,
-      id,
-      base_codec::json_int(window_read_most(rows)),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(back) => back
-    }
-  }
-  let all : Array[Entry] = []
-  let all_raw : Array[(Int, base_codec::Json)] = []
-  let mut shown = 0
-  let mut weight = 0
-  for r in read {
+  let entries : Array[Entry] = []
+  let raw_entries : Array[(Int, base_codec::Json)] = []
+  let append = fn(r : Array[base_codec::Json]) -> Entry {
     let n = sql::col_int(r, 0)
     let parsed = match base_codec::json_parse(sql::col_text(r, 1)) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
     }
-    let entry = Entry::of_json(n, parsed)
-    all.push(entry)
-    all_raw.push((n, parsed))
-    // The end query is newest first. Stop decoding as soon as the visible window is full.
-    if at.is_none() && entry.shown() {
-      shown += 1
-      weight += entry_min_rows(entry)
-      if first_shown_reached(rows, shown, weight) {
-        break
-      }
-    }
+    let e = Entry::of_json(n, parsed)
+    entries.push(e)
+    raw_entries.push((n, parsed))
+    e
   }
-  let entries : Array[Entry] = []
-  let raw_entries : Array[(Int, base_codec::Json)] = []
   match at {
-    None => {
-      let mut i = all.length() - 1
-      while i >= 0 {
-        entries.push(all[i])
-        raw_entries.push(all_raw[i])
-        i -= 1
+    Some(a) => {
+      match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(a - rows), base_codec::json_int(a + rows - 1)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => { for r in rs { let _ = append(r) } }
       }
     }
-    Some(_) => {
-      let (from, to) = first_shown_window(all, rows, at=at)
-      for i in from..<to {
-        entries.push(all[i])
-        raw_entries.push(all_raw[i])
+    None => {
+      // topics.ts #firstShown: ask for one screen at a time. Edits and letters can
+      // require another chunk. A hole terminates the contiguous window.
+      let chunk = if rows < limit { rows } else { limit }
+      let mut page = match before {
+        Some(n) => match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(n - chunk), base_codec::json_int(n - 1)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => reversed_page(rs)
+        }
+        None => match store.db.all(sql_window_end(), params=[station, id, base_codec::json_int(chunk)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => rs
+        }
       }
+      let mut shown = 0
+      let mut weight = 0
+      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { sql::col_int(page[0], 0) } else { 0 } }
+      while page.length() > 0 {
+        let mut done = false
+        for r in page {
+          if sql::col_int(r, 0) != expected {
+            done = true
+            break
+          }
+          expected -= 1
+          let e = append(r)
+          if e.shown() {
+            shown += 1
+            weight += entry_min_rows(e)
+            if weighted && (if before.is_some() { shown >= rows } else { first_shown_reached(rows, shown, weight) }) {
+              done = true
+              break
+            }
+          }
+        }
+        if done || expected < 1 || page.length() < chunk || entries.length() >= limit || !weighted { break }
+        let next = if chunk < limit - entries.length() { chunk } else { limit - entries.length() }
+        let first = if expected < next { 1 } else { expected - next + 1 }
+        page = match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(first), base_codec::json_int(expected)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => reversed_page(rs)
+        }
+      }
+      return sql::SqlResult::Ok((reversed_page(entries), reversed_page(raw_entries)))
     }
   }
   sql::SqlResult::Ok((entries, raw_entries))
@@ -120,6 +133,55 @@ fn preload_chat_markdown(store : MdStore, entries : Array[Entry]) -> Array[Strin
   keys
 }
 
+/// Parsed entries of one subscribed thread, valid only on the SQLite generation
+/// that supplied them. Owned by the open page and released along with it.
+pub struct OpenEntries {
+  pub mut raw : Array[(Int, base_codec::Json)]
+  mut epoch : Int64
+  mut station : String
+  mut thread : Int
+  mut rows : Int
+  mut at : Option[Int]
+  mut weighted : Bool
+}
+
+pub fn OpenEntries::new() -> OpenEntries {
+  OpenEntries::{ raw: [], station: "", thread: -1, epoch: -1L, rows: 0, at: None, weighted: true }
+}
+
+pub fn OpenEntries::valid(self : OpenEntries, db : sql::Sql) -> Bool {
+  self.raw.length() > 0 && self.epoch == db.write_generation()
+}
+
+/// Prepend only the part of the previous page still outside the window.
+pub fn OpenEntries::grow(self : OpenEntries, store : MdStore, thread : Int, asked : Option[Int], page_size : Int) -> Option[Int] {
+  if !self.valid(store.db) || self.station != store.station || self.thread != thread || self.at.is_some() { return None }
+  let before = self.raw[0].0
+  if before <= 1 { return Some(before) }
+  let rows = asked.unwrap_or(page_size)
+  if rows < 1 { return None }
+  match chat_window(store, thread, rows, None, before=Some(before), limit=page_size, weighted=asked.is_some()) {
+    sql::SqlResult::Ok((entries, raw)) if raw.length() > 0 => {
+      let _ = preload_chat_markdown(store, entries)
+      let first = raw[0].0
+      for old in self.raw { raw.push(old) }
+      self.raw = raw
+      self.rows += rows_from_entries(entries)
+      self.weighted = true
+      Some(first)
+    }
+    _ => None
+  }
+}
+
+fn rows_from_entries(entries : Array[Entry]) -> Int {
+  let mut n = 0
+  for e in entries { if e.shown() { n += entry_min_rows(e) } }
+  n
+}
+
+pub fn OpenEntries::row_count(self : OpenEntries) -> Int { self.rows }
+
 /// Open the entries a chat topic renders. The renderer reads the preloaded Markdown as it builds the value.
 pub fn read_chat_entries(
   store : MdStore,
@@ -127,12 +189,23 @@ pub fn read_chat_entries(
   now : Int64,
   rows : Int = 30,
   at : Option[Int] = None,
+  kept : Option[OpenEntries] = None,
+  weighted : Bool = true,
 ) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
-  match chat_window(store, thread, rows, at) {
+  match kept {
+    Some(k) if k.valid(store.db) && k.station == store.station && k.thread == thread && k.rows == rows && k.at == at && k.weighted == weighted => return sql::SqlResult::Ok(k.raw)
+    _ => ()
+  }
+  let limit = if rows > 150 { rows } else { 150 }
+  match chat_window(store, thread, rows, at, limit=limit, weighted=weighted) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((entries, raw_entries)) => {
       let _ = preload_chat_markdown(store, entries)
       store.note_opened("entry", thread.to_string(), now)
+      match kept {
+        Some(k) => { k.station = store.station; k.thread = thread; k.epoch = store.db.write_generation(); k.raw = raw_entries; k.rows = rows; k.at = at; k.weighted = weighted }
+        None => ()
+      }
       sql::SqlResult::Ok(raw_entries)
     }
   }

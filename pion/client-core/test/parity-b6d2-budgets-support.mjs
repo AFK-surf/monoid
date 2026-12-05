@@ -139,7 +139,7 @@ export class Pion {
   }
 }
 
-export async function coldRuntime(dir, accounts, files, request, onStarted) {
+export async function coldRuntime(dir, accounts, files, request, onStarted, storageDir = dir) {
   const lib = path.join(dir, "runtime.a");
   const bin = path.join(dir, "startup");
   const compiler = pionc();
@@ -150,12 +150,14 @@ export async function coldRuntime(dir, accounts, files, request, onStarted) {
       "pion/client-core/test/parity-b6d2-budgets-host.c", "pion/client-core/packages/core_runtime/native/core_runtime_test_host.c",
       lib, rt, "-lpthread", "-lm", "-o", bin], { cwd: repoRoot });
   }
-  const proc = spawn(bin, [dir, JSON.stringify(accounts), JSON.stringify(request)], { stdio: ["pipe", "pipe", "inherit"] });
+  const requests = Array.isArray(request) ? request : [request];
+  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => JSON.stringify(r))], { stdio: ["pipe", "pipe", "inherit"] });
   const exited = once(proc, "exit");
   const handles = new Map();
   const opens = [], reads = [], writes = [], frames = [];
   let started = false;
   let startupReads = 0;
+  const requestsAt = [], writesAt = [];
   try {
     for await (const line of createInterface({ input: proc.stdout })) {
       const msg = JSON.parse(line);
@@ -165,6 +167,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted) {
         if (onStarted) await onStarted(opens);
         continue;
       }
+      if ("requestIndex" in msg) { requestsAt[msg.requestIndex] = reads.length; writesAt[msg.requestIndex] = writes.length; continue; }
       if (!msg.op) { frames.push(msg); continue; }
       const { op, args } = msg;
       let value;
@@ -192,7 +195,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted) {
     }
     const [code] = await exited;
     if (code !== 0 || !started) throw new Error(`startup exited ${code}`);
-    return { opens, reads, startupReads, writes, frames };
+    return { opens, reads, requestsAt, writesAt, startupReads, writes, frames };
   } finally {
     proc.stdin.end();
     proc.kill();
