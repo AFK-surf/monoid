@@ -465,31 +465,13 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
   // candidate device to remove or add/update (avoids spurious cloud reads when already aligned).
   let pre_on = self.personal_live_base_ids(sub)
   let pre_ever = personal_ever_base_ids(log)
-  let mut pre_bound_idx = -1
-  for i in 0..<entries.length() {
-    let kind = bind_form_str(form::json_field(Some(entries[i]), "kind")).unwrap_or("")
-    if kind == "person" && bind_form_str(form::json_field(form::json_field(Some(entries[i]), "body"), "sub")) == Some(sub) {
-      pre_bound_idx = i
-    }
-  }
+  let pre_bound_idx = ws_person_bound_idx(entries, sub)
   let mut has_work = false
   let pre_dks = f.devices.keys()
   for i in 0..<pre_dks.length() {
-    match f.devices.get(pre_dks[i]) {
-      Some(d) => if d.sub == sub && d.kind == "app" && d.id != base && pre_on.get(d.id).is_none() && lock_dev_live(d, now) {
-        let mut last_dev = -1
-        for j in 0..<entries.length() {
-          let kind = bind_form_str(form::json_field(Some(entries[j]), "kind")).unwrap_or("")
-          if kind == "device" && bind_form_str(form::json_field(form::json_field(Some(entries[j]), "body"), "id")) == Some(d.id) {
-            last_dev = j
-          }
-        }
-        if pre_ever.get(d.id).is_some() || (last_dev >= 0 && last_dev < pre_bound_idx) {
-          has_work = true
-          break
-        }
-      }
-      None => ()
+    if keep_device_removable(sub, base, pre_dks[i], f, entries, pre_on, pre_ever, pre_bound_idx, now) {
+      has_work = true
+      break
     }
   }
   if !has_work {
@@ -588,30 +570,13 @@ fn ClientCore::keep_to_person_after_refresh(
   let log = self.personal_pinned()
   let on = self.personal_live_base_ids(sub)
   let ever = personal_ever_base_ids(log)
-  let mut bound_idx = -1
-  for i in 0..<entries.length() {
-    let kind = bind_form_str(form::json_field(Some(entries[i]), "kind")).unwrap_or("")
-    if kind == "person" && bind_form_str(form::json_field(form::json_field(Some(entries[i]), "body"), "sub")) == Some(sub) {
-      bound_idx = i
-    }
-  }
+  let bound_idx = ws_person_bound_idx(entries, sub)
   let gone : Array[String] = []
   let dks = f.devices.keys()
   for i in 0..<dks.length() {
-    match f.devices.get(dks[i]) {
-      Some(d) => if d.sub == sub && d.kind == "app" && d.id != base && on.get(d.id).is_none() && lock_dev_live(d, now) {
-        let mut last_dev = -1
-        for j in 0..<entries.length() {
-          let kind = bind_form_str(form::json_field(Some(entries[j]), "kind")).unwrap_or("")
-          if kind == "device" && bind_form_str(form::json_field(form::json_field(Some(entries[j]), "body"), "id")) == Some(d.id) {
-            last_dev = j
-          }
-        }
-        if ever.get(d.id).is_some() || (last_dev >= 0 && last_dev < bound_idx) {
-          gone.push(d.id)
-        }
-      }
-      None => ()
+    let did = dks[i]
+    if keep_device_removable(sub, base, did, f, entries, on, ever, bound_idx, now) {
+      gone.push(did)
     }
   }
   let sign_keys = self.keep_person_sign_keys(ws, sub, root, f.devices, now)
@@ -646,10 +611,60 @@ fn ClientCore::keep_to_person_after_refresh(
   self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, 0, false)
 }
 
+/// Last index of `person` entry for `sub` in workspace lock `entries` (`-1` if absent).
+fn ws_person_bound_idx(entries : Array[form::Json], sub : String) -> Int {
+  let mut bound_idx = -1
+  for i in 0..<entries.length() {
+    let kind = bind_form_str(form::json_field(Some(entries[i]), "kind")).unwrap_or("")
+    if kind == "person" && bind_form_str(form::json_field(form::json_field(Some(entries[i]), "body"), "sub")) == Some(sub) {
+      bound_idx = i
+    }
+  }
+  bound_idx
+}
+
+/// Pure single-source-of-truth predicate for whether `gid` on workspace lock `(st, entries)`
+/// should be removed to align with `sub`'s bound personal lock (`on`, `ever`).
+/// Shared by `keep_to_person` pre-check, `keep_to_person_after_refresh` candidate collection,
+/// sign-time `body_of`, and pre-send `extra_may_send`.
+fn keep_device_removable(
+  sub : String,
+  base : String,
+  gid : String,
+  st : lock::LockState,
+  entries : Array[form::Json],
+  on : Map[String, Bool],
+  ever : Map[String, Bool],
+  bound_idx : Int,
+  now : Double,
+) -> Bool {
+  if gid.length() == 0 || gid == base || on.get(gid).is_some() {
+    return false
+  }
+  match st.devices.get(gid) {
+    Some(d) => if d.id != gid || d.sub != sub || d.kind != "app" || !lock_dev_live(d, now) {
+      return false
+    }
+    None => return false
+  }
+  if ever.get(gid).is_some() {
+    return true
+  }
+  let mut last_dev = -1
+  for j in 0..<entries.length() {
+    let kind = bind_form_str(form::json_field(Some(entries[j]), "kind")).unwrap_or("")
+    if kind == "device" && bind_form_str(form::json_field(form::json_field(Some(entries[j]), "body"), "id")) == Some(gid) {
+      last_dev = j
+    }
+  }
+  last_dev >= 0 && last_dev < bound_idx
+}
+
 /// Single-source-of-truth check for `keep_to_person_remove_k`, shared between sign-time `body_of`
 /// and pre-send `extra_may_send` so sign and send never drift.
 fn ClientCore::keep_remove_valid(
   self : ClientCore,
+  ws : String,
   sub : String,
   root : String,
   epoch : Int64,
@@ -668,16 +683,20 @@ fn ClientCore::keep_remove_valid(
   if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
     return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
   }
-  let live_on = self.personal_live_base_ids(sub)
-  if live_on.get(gid).is_some() {
+  let (_, _, entries, _) = match self.held_lock_of(ws) {
+    Some(h) => h
+    None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  }
+  if entries.length() == 0 {
     return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
   }
+  let log = self.personal_pinned()
+  let live_on = self.personal_live_base_ids(sub)
+  let live_ever = personal_ever_base_ids(log)
+  let bound_idx = ws_person_bound_idx(entries, sub)
   let live_now = self.pair_now_secs()
-  match st.devices.get(gid) {
-    Some(d) => if d.sub != sub || d.kind != "app" || !lock_dev_live(d, live_now) {
-      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-    }
-    None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  if !keep_device_removable(sub, self.device_id, gid, st, entries, live_on, live_ever, bound_idx, live_now) {
+    return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
   }
   Ok(())
 }
@@ -756,7 +775,7 @@ fn ClientCore::keep_to_person_remove_k(
   }
   let gid = gone[idx]
   self.lock_append_k(fence, "device.remove", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-    match self.keep_remove_valid(sub, root, epoch, gid, st) {
+    match self.keep_remove_valid(ws, sub, root, epoch, gid, st) {
       Ok(_) => Ok(form::Json::Obj([("id", form::Json::Str(gid))]))
       Err(e) => Err(e)
     }
@@ -783,7 +802,7 @@ fn ClientCore::keep_to_person_remove_k(
     self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, idx + 1, next_did)
   }, extra_may_send=fn() -> Bool {
     match self.held_lock_state(ws) {
-      Some(cur_st) => match self.keep_remove_valid(sub, root, epoch, gid, cur_st) { Ok(_) => true; Err(_) => false }
+      Some(cur_st) => match self.keep_remove_valid(ws, sub, root, epoch, gid, cur_st) { Ok(_) => true; Err(_) => false }
       None => false
     }
   })

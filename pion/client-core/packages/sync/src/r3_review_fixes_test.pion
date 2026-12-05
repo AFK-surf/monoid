@@ -851,3 +851,138 @@ test "r6 P1: extra_may_send aborts signed POST for stale key A when only source 
   }
   r3_must(count_a == 0 && count_b == 1, "expected 0 POSTs with stale key A and 1 POST with rotated key B, got A=" + count_a.to_string() + " B=" + count_b.to_string())
 }
+
+test "r7 P1: extra_may_send aborts queued device.remove when same-root personal fork switches to branch where post-bind device never appeared" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "r7-p1", k, Some(k.a1_sign), st)
+  let _ = store::upsert_workspace(
+    core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+
+  let a1_id = lw_pub_hex(k.a1_base)
+  let a1_key = ed25519_key_id(k.a1_sign)
+  let ph = PlHost::new(k.a1_sign)
+  ph.id = Some(a1_key)
+  core.set_personal_host(ph.host())
+  let dev2_id = lw_pub_hex(lw_seed(101))
+  let dev2_pkey = ed25519_key_id(lw_seed(102))
+  let dev3_id = lw_pub_hex(lw_seed(103))
+  let dev3_pkey = ed25519_key_id(lw_seed(104))
+  let dev4_id = lw_pub_hex(lw_seed(105))
+  let dev4_pkey = ed25519_key_id(lw_seed(106))
+
+  // Personal lock branch A: genesis(a1) -> add dev2 -> remove dev2 (so dev2 is in `ever` and NOT in `on`).
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(a1_id)),
+      ("key", lw_s(a1_key)),
+      ("label", lw_s("A1")),
+      ("sign_key", lw_s(a1_key)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let p1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("key", lw_s(dev2_pkey)),
+    ("label", lw_s("Dev2")),
+  ]))
+  let p2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(dev2_pkey)),
+  ]))
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1, p2]), "u-alice"), "pin personal branch A")
+
+  // Workspace lock: genesis(0) -> person bind(1) -> dev2 approved AFTER bind(2) (last_dev=2 > bound_idx=1).
+  let g = lw_genesis(k, LW_WS)
+  let bind_e = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(root)),
+  ]))
+  let dev2_ws = lw_entry(k.a1_sign, LW_WS, 2, Some(lw_hash(bind_e)), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Dev2")),
+  ]))
+  match core.apply_lock_chain([g, bind_e, dev2_ws], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply chain: " + e)
+  }
+
+  let cloud_posts : Array[String] = []
+  let cloud_personal : Array[base_codec::Json] = [lw_codec([pg, p1, p2])]
+  let deferred_post : Array[Option[(String, () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)]] = [None]
+  let deferred_once : Array[Bool] = [false]
+  core.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "POST" {
+      let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
+      if !deferred_once[0] {
+        deferred_once[0] = true
+        deferred_post[0] = Some((b, may, k_cb))
+        return
+      }
+      if !may() {
+        k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted by may_send" }))
+        return
+      }
+      cloud_posts.push(b)
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+    } else {
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]) }))
+    }
+  })
+
+  // 1. Trigger `keep_to_person`: dev2 is in branch A's `ever` (and not in `on`), so `device.remove(dev2)` is signed & deferred.
+  core.keep_to_person(LW_WS)
+  let _ = rt.run_ready()
+  r3_must(deferred_post[0].is_some(), "queued device.remove POST must be deferred")
+  r3_must(cloud_posts.length() == 0, "no POST sent yet while deferred")
+
+  // 2. Before POST is sent, personal lock legally switches under the SAME root to longer branch B
+  //    where dev2 NEVER appeared (neither in `ever` nor in `on`).
+  let b1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 3.0, "device", form::Json::Obj([
+    ("id", lw_s(dev3_id)),
+    ("key", lw_s(dev3_pkey)),
+    ("label", lw_s("Dev3")),
+  ]))
+  let b2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(b1)), 4.0, "device", form::Json::Obj([
+    ("id", lw_s(dev4_id)),
+    ("key", lw_s(dev4_pkey)),
+    ("label", lw_s("Dev4")),
+  ]))
+  let b3 = lw_entry(k.a1_sign, "person:u-alice", 3, Some(lw_hash(b2)), 5.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(dev4_pkey)),
+  ]))
+  cloud_personal[0] = lw_codec([pg, b1, b2, b3])
+  r3_must(core.load_person_lock_json(lw_codec([pg, b1, b2, b3]), "u-alice"), "switch personal lock to longer branch B")
+  r3_must(core.personal_root() == Some(root), "same personal root preserved")
+  r3_must(personal_ever_base_ids(core.personal_pinned()).get(dev2_id).is_none(), "dev2 must not be in branch B ever")
+
+  // 3. Deferred executor checks `may()` before sending -> MUST return false and abort!
+  match deferred_post[0] {
+    Some((b, may, k_cb)) => {
+      r3_must(b.contains("\"kind\":\"device.remove\"") && b.contains(dev2_id), "deferred entry must be device.remove for dev2")
+      r3_must(!may(), "extra_may_send must return false after fork switch drops dev2 from ever")
+      k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted by may_send" }))
+    }
+    None => panic("expected deferred POST")
+  }
+  let _ = rt.run_ready()
+
+  // 4. Assert 0 device.remove POSTs sent and workspace lock still retains dev2.
+  let mut rm_count = 0
+  for i in 0..<cloud_posts.length() {
+    if cloud_posts[i].contains("\"kind\":\"device.remove\"") && cloud_posts[i].contains(dev2_id) {
+      rm_count += 1
+    }
+  }
+  r3_must(rm_count == 0, "expected 0 device.remove POSTs for dev2, got " + rm_count.to_string())
+  match core.held_lock_state(LW_WS) {
+    Some(cur_st) => r3_must(cur_st.devices.get(dev2_id).is_some(), "workspace lock must retain dev2")
+    None => panic("expected held workspace lock state")
+  }
+}
