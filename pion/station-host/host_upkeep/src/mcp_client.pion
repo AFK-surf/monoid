@@ -13,7 +13,7 @@ pub let MCP_HANDSHAKE_MS : Int64 = 30000L
 pub let MCP_CALL_MS : Int64 = 900000L
 let MCP_STDIO_GRACE_MS : Int64 = 3000L
 let MCP_HTTP_CLOSE_MS : Int = 2000
-let MCP_MAX_FRAME : Int = 4194304
+let MCP_MAX_FRAME : Int = 12582912
 let MCP_MAX_STDERR : Int = 4096
 let MCP_PROTOCOL_VERSION : String = "2025-06-18"
 let MCP_LIST_PAGES : Int = 16
@@ -326,7 +326,7 @@ fn Stdio::serve(self : Stdio, w : World, asks : Channel[StdioAsk], told : Channe
           }
         }
         self.out = joined.slice(start, joined.length())
-        if self.out.length() > MCP_MAX_FRAME { return Some("stdio server " + self.name + ": stdout line exceeded 4 MiB limit") }
+        if self.out.length() > MCP_MAX_FRAME { return Some("stdio server " + self.name + ": stdout line exceeded 12 MiB limit") }
       }
       Ok(Timeout) => ()
       Ok(Eof) | Err(_) => {
