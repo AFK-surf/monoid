@@ -2669,6 +2669,8 @@ jobs:
           fi
           minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
           [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+      # Keep this save BEFORE bundling so a cold `pion/station/TOOLCHAIN` bump still persists the rebuilt updater and
+      # toolchain even if the subsequent app bundle step is cut at `JOB_END - 40`.
       - if: github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true

@@ -273,8 +273,7 @@ else
   # Only the copies in the app are trimmed, before signing: the build keeps its symbols for diagnostics.
   strip -S -x "$APPDIR/Contents/MacOS/$EXE"
   # Bundled crash-safe Pion updater helper (pion/updater -> Contents/Helpers/stillfail-updater), cached by input hash.
-  # CI can prebuild the helper in a dedicated parallel job (`desktop-updater-mac`) and pass `MBUI_UPDATER_BIN` so
-  # `desktop-build` stays well within its 5-minute budget even on cold cache misses.
+  # CI (`desktop-build`) restores or builds the helper inline and passes `MBUI_UPDATER_BIN` to skip local hashing.
   if [ -n "${MBUI_UPDATER_BIN:-}" ] && [ -x "$MBUI_UPDATER_BIN" ]; then
     UPDATER_BIN="$MBUI_UPDATER_BIN"
   else
