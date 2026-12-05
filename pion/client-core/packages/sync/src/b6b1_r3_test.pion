@@ -1225,3 +1225,182 @@ test "b6b1 R7 pair: verified personal pairing rejects stale approver when seen a
   pt_settle(w.rt)
   lw_must(received.length() == 0 && closed[0], "stale approver rejected with 0 hello frames when seen and pinned are both empty")
 }
+
+test "b6b1 R8 pair: unpinned direct personal pairing invalidates try and blocks unvouched join when multiple roots appear in flight" {
+  let k = pt_keys()
+  let tp_a = lw_seed(401)
+  let d2_pseed = lw_seed(402)
+  let tp_b = lw_seed(403)
+  let np = lw_seed(404)
+  let a2_id = lw_pub_hex(k.a2_base)
+  let g_a = pp_genesis(tp_a, k.a1_base, k.a1_sign)
+  let add_d2 = lw_entry(tp_a, "person:u-alice", 1, Some(lw_hash(g_a)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(d2_pseed))),
+    ("id", lw_s(a2_id)),
+    ("label", lw_s("Alice Old iPad")),
+  ]))
+  let rem_d2 = lw_entry(tp_a, "person:u-alice", 2, Some(lw_hash(add_d2)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(d2_pseed))),
+  ]))
+  let g_b = pp_genesis(tp_b, k.a2_base, k.a2_sign)
+
+  let (w, _th, _nh) = pp_world("b6b1-r8-personal-multi-root", [g_a, add_d2], tp_a, np)
+  let late_a2 : Array[() -> Unit] = []
+  let a2_received : Array[base_codec::Json] = []
+  let a2_closed = [false]
+  w.fresh.set_pair_host(PairHost::new(
+    fn(_, ck) -> Unit { ck(Ok(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))) },
+    fn(id, _, dk) -> Unit {
+      if id == a2_id {
+        late_a2.push(fn() -> Unit {
+          dk(Ok(PairDuplex::new(
+            fn(msg) -> Unit { a2_received.push(msg) },
+            fn(_on) -> Unit { () },
+            fn() -> Unit { a2_closed[0] = true },
+          )))
+        })
+        return
+      }
+      let (n_end, t_end, peer_line, trusted_line) = pt_link(w.rt, 1)
+      w.ends.push((n_end, t_end))
+      w.trusted.pair_serve(lw_pub_hex(k.n_base), trusted_line)
+      dk(Ok(peer_line))
+    },
+  ))
+
+  // Initially only Root A (`[g_a, add_d2]`) is seen: single-root personalJoin builds an eager hello (not `later: true`).
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [g_a, add_d2])
+  lw_must(pt_ok(pt_answer(w.fresh, 1)) && late_a2.length() == 1 && w.ends.length() == 1, "single-root personalJoin dialed a1 and queued a2")
+  let code = pt_code(w.trusted)
+  let (n_end, _) = w.ends[0]
+  lw_must(pt_any_sent(n_end, ed25519_key_id(np)) && !pt_any_sent(n_end, "\"later\":true"), "initial single-root hello was built eagerly")
+
+  // Mid-flight, stations report two unpinned roots: Root A revoked `a2_id`, while Root B still lists `a2_id`.
+  w.fresh.personal_put_seen([g_a, add_d2, rem_d2], None)
+  let rd = w.fresh.lock_writes.personal.read
+  rd.read_no = 2
+  rd.last_read = Some(LockRead::{
+    no: 2,
+    heard_none: false,
+    kept_none: false,
+    fresh: true,
+    roots: [lw_hash(g_a), lw_hash(g_b)],
+    unasked: [],
+    unreached: [],
+    elsewhere: [[g_a, add_d2, rem_d2], [g_b]],
+  })
+  lw_must(w.fresh.personal_approvers_unverified() && w.fresh.personal_unverified_in(), "multiple unpinned roots mark personal approvers unverified in flight")
+
+  // Pending dial to `a2_id` must NOT emit the eager single-root hello even though `a2_id` is in the multi-root union.
+  (late_a2[0])()
+  pt_settle(w.rt)
+  lw_must(a2_received.length() == 0 && a2_closed[0], "a2 received 0 eager single-root hello frames and its connection closed")
+
+  // Submitting `code` on the single-root try must also refuse to send `confirm` and fail immediately with `pair_ended`.
+  pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
+  pt_settle(w.rt)
+  lw_must(!pt_any_sent(n_end, "\"t\":\"confirm\""), "0 confirm frames sent once multiple unpinned roots appeared")
+  lw_must(w.t_cloud.waiting() == 0, "trusted device never committed personal lock")
+  let ans = pt_answer(w.fresh, 2)
+  lw_must(ans.is_some() && !pt_ok(ans) && pt_err(ans).contains("pair_ended"), "personalCode failed immediately with pair_ended: " + pt_err(ans))
+  lw_must(w.fresh.personal_standing() != "member" && w.fresh.person_lock_kept_entries().length() == 0, "fresh remained unpinned")
+
+  // Acceptance guard: unvouched `personal_joined_k(..., None, ...)` must fail closed while multiple unpinned roots exist.
+  let add_fresh_b = lw_entry(tp_b, "person:u-alice", 1, Some(lw_hash(g_b)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(np))),
+    ("id", lw_s(lw_pub_hex(k.n_base))),
+    ("label", lw_s("Alice New Phone")),
+  ]))
+  let joined : Array[Result[Unit, protocol::CoreError]] = []
+  w.fresh.personal_joined_k(w.fresh.personal_fence(), [g_b, add_fresh_b], None, fn(r) -> Unit { joined.push(r) })
+  pt_settle(w.rt)
+  lw_must(joined.length() == 1 && joined[0].is_err() && w.fresh.person_lock_kept_entries().length() == 0, "unvouched personal_joined_k rejected while multiple unpinned roots exist")
+}
+
+test "b6b1 R8 pair: carried-unbound removal after code shown cancels confirm and returns pair_ended" {
+  let (trusted, t_station, thost, t_cloud) = b6b1_carried_admin("b6b1-r8-carried-trusted", role="member")
+  let rt = trusted.rt
+  let f_station = MvStation::new(rt)
+  f_station.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  f_station.routes.set("POST /lock/person", (200, "{}"))
+  let f_db = mv_db(rt, "b6b1-r8-carried-fresh")
+  let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, f_db, f_station.transport(), fn() -> Unit {})
+  let _ = fresh.set_db_account_sub("u-bob")
+  fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
+  fresh.membership.set_role(LW_WS, "member")
+  let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  fresh.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(pt_keys().n_sign, words)
+    Some(sig)
+  }))
+  let f_pseed = lw_seed(813)
+  let f_host = PlHost::new(f_pseed)
+  fresh.set_personal_host(f_host.host())
+  fresh.set_pair_random(pt_random(884))
+  fresh.set_on_person_lock_pinned(fn(_sub, _entries, done) -> Unit { done(true) })
+  let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+  let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"last_seen\":0}],\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+  let _ = f_db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  let _ = f_db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+  let entries = trusted.lock_kept_entries_for(LW_WS)
+  match fresh.apply_lock_chain(entries, lw_hash(entries[0])) {
+    Ok(_) => ()
+    Err(e) => panic("fresh workspace chain: " + e)
+  }
+  let f_cloud = LwCloud::new(rt)
+  f_cloud.wire(fresh)
+  pt_settle(rt)
+
+  b6b1_refusal(fresh, mv_st(), base_codec::json_obj([
+    ("error", base_codec::json_str("left")),
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("left", base_codec::json_obj([
+      ("approvers", base_codec::json_arr([base_codec::json_str(trusted.device_id)])),
+      ("apps", base_codec::json_bool(true)),
+      ("first", base_codec::json_bool(false)),
+      ("v", base_codec::json_int(2)),
+    ])),
+  ]))
+  let ends : Array[(PtEnd, PtEnd)] = []
+  fresh.set_pair_host(PairHost::new(
+    fn(_, k) -> Unit { k(Ok(pm_cred("u-bob", "bob@example.com"))) },
+    fn(id, _, k) -> Unit {
+      let (n_end, t_end, peer_line, trusted_line) = pt_link(rt, 1)
+      ends.push((n_end, t_end))
+      trusted.pair_serve(fresh.device_id, trusted_line)
+      k(Ok(peer_line))
+    },
+  ))
+
+  let _ = lw_call(fresh, 780, "lock.pair", b6b1_pair_args())
+  pt_settle(rt)
+  lw_must(ends.length() == 1 && pt_pair_state(fresh, LW_WS) == "code", "carried-unbound code shown")
+  let (n_end, t_end) = ends[0]
+  lw_must(pt_any_sent(t_end, "\"workspaces\":[\"person:u-bob\"]"), "code reply scoped to person:u-bob")
+  let code = pt_code(trusted)
+
+  // Before `lock.pairCode`, station updates `left.approvers` to `[]` while `fresh` stays readable, non-first, and unbound.
+  b6b1_refusal(fresh, mv_st(), base_codec::json_obj([
+    ("error", base_codec::json_str("left")),
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("left", base_codec::json_obj([
+      ("approvers", base_codec::json_arr([])),
+      ("apps", base_codec::json_bool(true)),
+      ("first", base_codec::json_bool(false)),
+      ("v", base_codec::json_int(2)),
+    ])),
+  ]))
+  let st_reads_before = f_station.count("GET /lock") + f_station.count("GET /lock/person")
+  let cloud_reads_before = f_cloud.asked.length()
+
+  pt_call(fresh, 781, "lock.pairCode", pt_code_param(LW_WS, code))
+  pt_settle(rt)
+
+  lw_must(!pt_any_sent(n_end, "\"t\":\"confirm\""), "0 confirm frames written after carried-unbound candidate removal: " + n_end.sent.join(" | "))
+  lw_must(thost.asked.length() == 0 && t_cloud.waiting() == 0 && t_station.count("POST /lock/person") == 0, "trusted device never prompted or committed personal lock")
+  lw_must(f_station.count("GET /lock") + f_station.count("GET /lock/person") == st_reads_before && f_cloud.asked.length() == cloud_reads_before, "0 pair_signed_anyway_k rereads issued")
+  let ans = pt_answer(fresh, 781)
+  lw_must(ans.is_some() && !pt_ok(ans) && pt_err(ans).contains("pair_ended"), "pairCode immediately failed with pair_ended: " + pt_err(ans))
+  lw_must(pt_pair_state(fresh, LW_WS) == "failed" && fresh.personal_standing() == "none" && fresh.personal_pinned().length() == 0, "fresh remained unpinned and pair state failed")
+}

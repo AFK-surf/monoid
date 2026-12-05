@@ -225,6 +225,10 @@ fn ClientCore::pair_peer_live_eligible(self : ClientCore, y : PairTry, id : Stri
       if p.elsewhere.is_some() || p.unverified.contains(y.sub) {
         return pair_static_approver(y, id)
       }
+      if self.personal_approvers_unverified() {
+        y.approvers.set(lock::person_ws(y.sub), [])
+        return false
+      }
       let ids : Array[String] = []
       for d in self.personal_approvers() {
         if d.id != y.base && !ids.contains(d.id) {
@@ -342,20 +346,60 @@ fn ClientCore::pair_peer_current(self : ClientCore, y : PairTry, id : String, he
   self.pair_admission_current(y) && self.pair_hello_live_eligible(y, id, hello)
 }
 
-fn ClientCore::pair_confirm_peer_current(self : ClientCore, y : PairTry, id : String) -> Bool {
+fn ClientCore::pair_confirm_peer_current(
+  self : ClientCore,
+  y : PairTry,
+  id : String,
+  met_wss : Array[String],
+) -> Bool {
   if !self.pair_admission_current(y) {
     return false
   }
   if y.adopt.is_some() {
-    return true
+    return pair_static_approver(y, id)
   }
   if y.personal.is_some() {
     return self.pair_peer_live_eligible(y, id, [])
   }
   match y.hello {
-    Some(checked) => self.pair_peer_live_eligible(y, id, [checked.workspace])
-    None => true
+    Some(checked) => return self.pair_peer_live_eligible(y, id, [checked.workspace])
+    None => ()
   }
+  let now_approvers = self.pair_sync_approvers(y)
+  let allows_ws = fn(ws : String) -> Bool {
+    if !y.workspaces.contains(ws) || !y.credentialed.contains(ws) {
+      return false
+    }
+    match now_approvers.get(ws) {
+      Some(ids) => ids.contains(id)
+      None => false
+    }
+  }
+  if met_wss.length() == 0 {
+    for hw in y.workspaces {
+      if allows_ws(hw) {
+        return true
+      }
+    }
+    return false
+  }
+  let carried_personal = match y.hello_parts {
+    Some(parts) => parts.carried_key.is_some()
+    None => false
+  }
+  let person = lock::person_ws(y.sub)
+  for w in met_wss {
+    if carried_personal && w == person {
+      for hw in y.workspaces {
+        if self.moved_held(hw).is_some() && allows_ws(hw) {
+          return true
+        }
+      }
+    } else if allows_ws(w) {
+      return true
+    }
+  }
+  false
 }
 
 /// Rebuilds a narrowed `hello` scoped to `id`'s remaining live-eligible workspaces when a multi-workspace `hello` lost

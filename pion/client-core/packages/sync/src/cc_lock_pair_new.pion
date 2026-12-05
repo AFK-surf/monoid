@@ -976,7 +976,7 @@ fn ClientCore::pair_try_one_k(
     }
     match proved {
       Some(ks) => {
-        if !self.pair_confirm_peer_current(y, m.id) {
+        if !self.pair_confirm_peer_current(y, m.id, m.workspaces) {
           m.line.close()
           k(PairTried::Ended(lock_err("pair_ended", pair_ended_text(self.lang, []))))
           return
@@ -1006,7 +1006,7 @@ fn ClientCore::pair_try_one_k(
         }
         let sent_confirm = [false]
         m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
-          let ok = self.pair_confirm_peer_current(y, m.id)
+          let ok = self.pair_confirm_peer_current(y, m.id, m.workspaces)
           if ok {
             sent_confirm[0] = true
           }

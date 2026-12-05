@@ -79,9 +79,14 @@ fn ClientCore::personal_unverified_in(self : ClientCore) -> Bool {
 fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) -> Bool {
   let sub = self.membership.effective_sub()
   match y {
-    Some(t) => match t.personal {
-      Some(p) => return p.elsewhere == Some(sub) || p.unverified.contains(sub)
-      None => ()
+    Some(t) => {
+      if t.adopt.is_some() {
+        return false
+      }
+      match t.personal {
+        Some(p) => return p.elsewhere == Some(sub) || p.unverified.contains(sub) || self.personal_approvers_unverified()
+        None => ()
+      }
     }
     None => ()
   }
@@ -369,15 +374,15 @@ fn ClientCore::personal_approved_now_k(
   }
   let fence = self.personal_fence()
   let unverified = match y.personal {
-    Some(p) => p.elsewhere == Some(sub) || p.unverified.contains(sub)
-    None => false
+    Some(p) => p.elsewhere == Some(sub) || p.unverified.contains(sub) || self.personal_approvers_unverified()
+    None => self.personal_approvers_unverified()
   }
   if !unverified {
     self.personal_joined_k(fence, chain, None, k)
   } else {
     match by {
       Some(b) => self.personal_joined_k(fence, chain, Some([b]), k)
-      None => k(Ok(()))
+      None => k(Err(self.personal_outside_err()))
     }
   }
 }
@@ -442,9 +447,15 @@ fn ClientCore::personal_joined_in_turn_k(self : ClientCore, fence : PersonalFenc
         return
       }
     }
-    None => if other && self.personal_standing() == "member" {
-      k(Ok(()))
-      return
+    None => {
+      if self.personal_approvers_unverified() {
+        k(Err(self.personal_outside_err()))
+        return
+      }
+      if other && self.personal_standing() == "member" {
+        k(Ok(()))
+        return
+      }
     }
   }
   self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
