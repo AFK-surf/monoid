@@ -94,6 +94,17 @@ def main() -> int:
             sys.stderr.write(f"CASE 2 FAILED (expected rc=2, got {r2.returncode}):\n{r2.stdout}\n{r2.stderr}\n")
             return 1
         print("PASS 2/10: zero-match filter rejected (exit 2)")
+        # 2b) Mixed matched + unmatched --include-file-substr -> MUST exit 2 (no silent dropped selector)
+        r2b = run_runner(
+            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--include-file-substr", "does_not_exist"],
+            env,
+        )
+        if r2b.returncode != 2 or "does_not_exist" not in r2b.stderr:
+            sys.stderr.write(
+                f"CASE 2b FAILED (expected rc=2 with unmatched selector in stderr, got {r2b.returncode}):\n{r2b.stdout}\n{r2b.stderr}\n"
+            )
+            return 1
+        print("PASS 2b: mixed matched + unmatched --include-file-substr exits 2")
 
         # 3) Missing package -> exit 2
         r3 = run_runner([os.path.join(tmp, "missing_pkg"), "--shard", "1/1"], env)

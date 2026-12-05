@@ -4548,6 +4548,41 @@ test("an_agent_only_in_slack_shows_what_was_said_there_on_its_page", async () =>
   ]);
 });
 
+test("an_agent_in_feishu_keeps_historical_model_labels_and_makers_after_switching_models", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, agentPage("ws/a", "k"));
+  // Session has already switched from claude / claude-opus-5-5 to agy / gemini-4-neon.
+  t.set(sessions("ws/a"), [fullSession("k", { connect: "feishu-1", runtime: "agy", model: "gemini-4-neon", effort: null })]);
+  t.set(rows("ws/a"), [{ id: "k", session: "k", thread: null, title: "飞书切换模型", agents: [] }]);
+  t.set(overview("ws/a"), overviewOf([], []));
+  const call = (text: string, at: string, callId: string, agentIdentity?: J) => ({
+    at,
+    kind: "tool_call",
+    tool: "mcp__stillfail__chat_post",
+    text: JSON.stringify({ to: "oc_demo1/om_root1", text }),
+    callId,
+    ...(agentIdentity !== undefined ? { agentIdentity } : {}),
+  });
+  t.data.putItems("transcript", "ws/a", "k", [
+    [0, call("切换前回复", "2026-12-03T08:34:44Z", "c1", { model: "claude-opus-5-5", effort: "high", runtime: "claude" })],
+    [1, call("旧进程退出前回复", "2026-12-03T08:39:40Z", "c2", { model: "claude-opus-5-5", effort: "high", runtime: "claude" })],
+    [2, call("切换后新回复", "2026-12-03T08:42:00Z", "c3", { model: "gemini-4-neon", effort: null, runtime: "agy" })],
+    [3, call("无身份旧记录", "2026-12-03T08:43:00Z", "c4")],
+  ]);
+  await t.read(u, 1);
+  const v = u.value;
+  assert.deepEqual(
+    v.elsewhere.map((s: J) => [s.text, s.by.name, s.by.maker?.id, s.by.runtime, s.by.agent]),
+    [
+      ["切换前回复", "Opus 5.5 · high", "anthropic", "claude", "k"],
+      ["旧进程退出前回复", "Opus 5.5 · high", "anthropic", "claude", "k"],
+      ["切换后新回复", "Gemini 4 Neon", "gemini", "agy", "k"],
+      ["无身份旧记录", "Gemini 4 Neon", "gemini", "agy", "k"],
+    ],
+  );
+});
+
 test("another_chats_letter_given_in_a_slack_thread_is_on_the_letters_page_not_said_in_slack_and_bots_go_by_their_names", async () => {
   const t = setup({ all: true });
   const u = ui();

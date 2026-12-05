@@ -16,7 +16,7 @@ fn re_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// `slack_said` as the stood-in shell keeps it, by `<station>\n<session>\n<i>\n<k>`: its row's columns
-/// (`i, k, out, call, user, who, at, dest, text, failed, refused`), in the order put.
+/// (`i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity`), in the order put.
 struct ReSaid {
   keys : Array[String]
   rows : Map[String, Array[base_codec::Json]]
@@ -64,6 +64,7 @@ fn re_said(h : Harness) -> ReSaid {
       }
       row.push(base_codec::json_int(0))
       row.push(base_codec::json_int(0))
+      row.push(if p.length() > 11 { p[11] } else { base_codec::Json::Null })
       d.rows.set(k, row)
       return Some([base_codec::Json::Null])
     }
@@ -98,7 +99,7 @@ fn re_said(h : Harness) -> ReSaid {
       }
       return Some(gone)
     }
-    if stmt == "SELECT i, k, out, call, user, who, at, dest, text, failed, refused FROM slack_said WHERE station = ? AND session = ? ORDER BY i, k" {
+    if stmt == "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ? ORDER BY i, k" {
       let rows : Array[base_codec::Json] = []
       for r in of_session(param_text(p, 0), param_text(p, 1)) {
         rows.push(base_codec::json_arr(r))

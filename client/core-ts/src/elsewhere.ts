@@ -78,7 +78,7 @@ export function outcome(entry: J): { failed: boolean; refused: boolean; ts: stri
 /// the tool refused it (`outcome`).
 export type Said = {
   i: number; k: number; out: boolean; call: string | null; user: string | null; who: string | null; at: number; to: string;
-  text: string; failed: boolean; refused: boolean;
+  text: string; failed: boolean; refused: boolean; agentIdentity: J | null;
 };
 
 /// A file a person's Slack message came with, where the station keeps it (in the workspace of the session it was given
@@ -161,7 +161,8 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
   if (e?.kind === "tool_call") {
     const s = sending(typeof e.tool === "string" ? e.tool : "", typeof e.text === "string" ? e.text : "");
     if (s === null) return null;
-    return { said: [{ i, k: 0, out: true, call: typeof e.callId === "string" ? e.callId : null, user: null, who: null, at, to: s.to, text: markdownOf(s.text), failed: false, refused: false }] };
+    const agentIdentity = e.agentIdentity !== null && typeof e.agentIdentity === "object" && !Array.isArray(e.agentIdentity) ? e.agentIdentity : null;
+    return { said: [{ i, k: 0, out: true, call: typeof e.callId === "string" ? e.callId : null, user: null, who: null, at, to: s.to, text: markdownOf(s.text), failed: false, refused: false, agentIdentity }] };
   }
   if (e?.kind === "tool_result") return { result: { call: typeof e.callId === "string" ? e.callId : null, ...outcome(e) } };
   if (e?.kind === "user" && typeof e.text === "string") {
@@ -178,7 +179,7 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
       const split = heardFiles(m.text);
       const trailer = split.files.length > 0 ? m.text.slice(split.text.length) : "";
       const rendered = split.files.length > 0 ? `${markdownOf(split.text)}${trailer}` : markdownOf(m.text);
-      return [{ i, k, out: false, call: null, user: m.user || null, who: m.name, at: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts * 1000) : at, to, text: rendered, failed: false, refused: false }];
+      return [{ i, k, out: false, call: null, user: m.user || null, who: m.name, at: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts * 1000) : at, to, text: rendered, failed: false, refused: false, agentIdentity: null }];
     });
     return said.length > 0 ? { said } : null;
   }

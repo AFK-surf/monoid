@@ -296,6 +296,203 @@ export function parseI64(text: string): number | null {
 
 // ---- a session's timeline and widgets ----
 
+const OWN_CHANNELS = new Set(["CHAT", "EMBER", "STILLFAIL"]);
+
+function stripPostingToolPrefix(tool: string): string {
+  for (const prefix of ["mcp__stillfail__", "stillfail__", "stillfail.", "mcp__ember__", "ember__", "ember."]) {
+    if (tool.startsWith(prefix)) return tool.slice(prefix.length);
+  }
+  return tool;
+}
+
+function postingTarget(entry: Json): { channel: string; threadTs: string; text: string } | null {
+  if (entry === null || typeof entry !== "object" || entry.kind !== "tool_call" || entry.subagent === true) return null;
+  if (entry.agentIdentity !== undefined && entry.agentIdentity !== null && typeof entry.agentIdentity === "object" && !Array.isArray(entry.agentIdentity)) return null;
+  if (typeof entry.tool !== "string" || typeof entry.text !== "string") return null;
+  const tool = stripPostingToolPrefix(entry.tool);
+  if (tool !== "chat_post" && tool !== "slack_api") return null;
+  let args: Json;
+  try {
+    args = JSON.parse(entry.text);
+  } catch {
+    return null;
+  }
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return null;
+  if (tool === "chat_post") {
+    if (typeof args.to !== "string" || args.to === "" || typeof args.text !== "string") return null;
+    const text = args.text.trim();
+    if (text === "") return null;
+    const slash = args.to.indexOf("/");
+    const channel = slash >= 0 ? args.to.slice(0, slash) : args.to;
+    const threadTs = slash >= 0 ? args.to.slice(slash + 1) : "";
+    if (channel === "" || OWN_CHANNELS.has(channel)) return null;
+    return { channel, threadTs, text };
+  }
+  if (args.method !== "chat.postMessage" && args.method !== "chat.scheduleMessage") return null;
+  const p = args.params;
+  if (p === null || typeof p !== "object" || Array.isArray(p)) return null;
+  if (typeof p.channel !== "string" || p.channel === "" || OWN_CHANNELS.has(p.channel) || typeof p.text !== "string") return null;
+  const text = p.text.trim();
+  if (text === "") return null;
+  const threadTs = typeof p.thread_ts === "string" ? p.thread_ts : "";
+  return { channel: p.channel, threadTs, text };
+}
+
+function callFailed(entries: Json[], idx: number): boolean {
+  const cid = entries[idx]?.callId;
+  if (typeof cid === "string" && cid !== "") {
+    for (let j = 0; j < entries.length; j++) {
+      if (entries[j]?.kind === "tool_result" && entries[j]?.callId === cid) return entries[j]?.ok === false;
+    }
+    return false;
+  }
+  return idx + 1 < entries.length && entries[idx + 1]?.kind === "tool_result" && entries[idx + 1]?.ok === false;
+}
+
+function enrichTimelineIdentities(s: Store, key: string, entries: Json[]): Json[] {
+  const calls: { idx: number; channel: string; threadTs: string; text: string; at: number | null }[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const target = postingTarget(entries[i]);
+    if (target === null || callFailed(entries, i)) continue;
+    const parsedAt = typeof entries[i]?.at === "string" ? Date.parse(entries[i].at) : Number.NaN;
+    calls.push({ idx: i, ...target, at: Number.isFinite(parsedAt) ? parsedAt : null });
+  }
+  if (calls.length === 0) return entries;
+  const dests: { channel: string; threadTs: string; allAt: boolean; minAt: number; maxAt: number }[] = [];
+  const destIndex = new Map<string, number>();
+  for (const c of calls) {
+    const dk = `${c.channel}\0${c.threadTs}`;
+    const pos = destIndex.get(dk);
+    if (pos !== undefined) {
+      const d = dests[pos]!;
+      if (c.at === null) d.allAt = false;
+      else if (d.allAt) {
+        if (c.at < d.minAt) d.minAt = c.at;
+        if (c.at > d.maxAt) d.maxAt = c.at;
+      }
+    } else if (dests.length < 50) {
+      destIndex.set(dk, dests.length);
+      dests.push({ channel: c.channel, threadTs: c.threadTs, allAt: c.at !== null, minAt: c.at ?? 0, maxAt: c.at ?? 0 });
+    }
+  }
+  const dbRows: { channel: string; threadTs: string; text: string; at: number; identity: Json }[] = [];
+  const rowSeen = new Set<string>();
+  for (const d of dests) {
+    let rows: { thread: number; n: number; channel: string; thread_ts: string; text: string | null; at: number; agent_identity: string }[];
+    try {
+      if (d.threadTs !== "") {
+        rows = d.allAt
+          ? (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND t.thread_ts = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL AND e.at >= ? AND e.at <= ? ORDER BY e.at, e.n LIMIT 2000").all(d.channel, d.threadTs, key, d.minAt - 300_000, d.maxAt + 300_000) as typeof rows)
+          : (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND t.thread_ts = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL ORDER BY e.at, e.n LIMIT 2000").all(d.channel, d.threadTs, key) as typeof rows);
+      } else {
+        rows = d.allAt
+          ? (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = ? JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL AND e.at >= ? AND e.at <= ? ORDER BY e.at, e.n LIMIT 2000").all(key, d.channel, key, d.minAt - 300_000, d.maxAt + 300_000) as typeof rows)
+          : (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = ? JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL ORDER BY e.at, e.n LIMIT 2000").all(key, d.channel, key) as typeof rows);
+      }
+    } catch {
+      continue;
+    }
+    for (const row of rows) {
+      const rk = `${row.thread}:${row.n}`;
+      if (rowSeen.has(rk)) continue;
+      let identity: Json;
+      try {
+        identity = JSON.parse(row.agent_identity);
+      } catch {
+        continue;
+      }
+      if (identity === null || typeof identity !== "object" || Array.isArray(identity)) continue;
+      rowSeen.add(rk);
+      dbRows.push({
+        channel: String(row.channel),
+        threadTs: typeof row.thread_ts === "string" ? row.thread_ts : "",
+        text: typeof row.text === "string" ? row.text.trim() : "",
+        at: typeof row.at === "number" ? row.at : 0,
+        identity,
+      });
+    }
+  }
+  if (dbRows.length === 0) return entries;
+  const used = new Array<boolean>(dbRows.length).fill(false);
+  const matched = new Array<Json | null>(calls.length).fill(null);
+  const destMatches = (c: (typeof calls)[number], r: (typeof dbRows)[number]) =>
+    c.threadTs !== "" ? r.channel === c.channel && r.threadTs === c.threadTs : r.channel === c.channel;
+  // Pass 1: exact trimmed text match.
+  for (let c = 0; c < calls.length; c++) {
+    const call = calls[c]!;
+    let best = -1;
+    let bestDiff = 0;
+    for (let r = 0; r < dbRows.length; r++) {
+      if (used[r] || !destMatches(call, dbRows[r]!) || dbRows[r]!.text !== call.text) continue;
+      if (call.at !== null) {
+        const diff = Math.abs(dbRows[r]!.at - call.at);
+        if (best < 0 || diff < bestDiff) {
+          best = r;
+          bestDiff = diff;
+        }
+      } else {
+        best = r;
+        break;
+      }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      matched[c] = dbRows[best]!.identity;
+    }
+  }
+  // Pass 2: prefix / attachment-augmented text match within [-5s, +120s].
+  for (let c = 0; c < calls.length; c++) {
+    if (matched[c] !== null) continue;
+    const call = calls[c]!;
+    if (call.at === null) continue;
+    let best = -1;
+    let bestDiff = 0;
+    for (let r = 0; r < dbRows.length; r++) {
+      const row = dbRows[r]!;
+      if (used[r] || !destMatches(call, row)) continue;
+      if (row.text === "" || row.at < call.at - 5_000 || row.at > call.at + 120_000) continue;
+      if (!row.text.startsWith(call.text) && !call.text.startsWith(row.text)) continue;
+      const diff = Math.abs(row.at - call.at);
+      if (best < 0 || diff < bestDiff) {
+        best = r;
+        bestDiff = diff;
+      }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      matched[c] = dbRows[best]!.identity;
+    }
+  }
+  // Pass 3: timestamp proximity within [-5s, +60s] for the same destination.
+  for (let c = 0; c < calls.length; c++) {
+    if (matched[c] !== null) continue;
+    const call = calls[c]!;
+    if (call.at === null) continue;
+    let best = -1;
+    let bestDiff = 0;
+    for (let r = 0; r < dbRows.length; r++) {
+      const row = dbRows[r]!;
+      if (used[r] || !destMatches(call, row)) continue;
+      if (row.at < call.at - 5_000 || row.at > call.at + 60_000) continue;
+      const diff = Math.abs(row.at - call.at);
+      if (best < 0 || diff < bestDiff) {
+        best = r;
+        bestDiff = diff;
+      }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      matched[c] = dbRows[best]!.identity;
+    }
+  }
+  if (!matched.some((m) => m !== null)) return entries;
+  const out = entries.slice();
+  for (let c = 0; c < calls.length; c++) {
+    if (matched[c] !== null) out[calls[c]!.idx] = { ...out[calls[c]!.idx], agentIdentity: matched[c] };
+  }
+  return out;
+}
+
 /// GET /sessions/:key/timeline: transcript entries before those a page was sent: up to `limit` (200, from 1 to 1000)
 /// before entry `before` (0), and the index of the first; in brief (transcript.ts `brief`) with
 /// `brief=1`. `after` instead: up to `limit` entries just after entry `after` (what a device that holds up to there has yet
@@ -318,7 +515,7 @@ export function timeline(s: Store, key: string, beforeParam: string | undefined,
   // unsaid where.
   const read: Read = { bytes: 0, lines: 0, packed: 0 };
   const between = (a: number, b: number) => {
-    const entries = entriesOf(runtime, chain, a, b, briefParam === "1", read);
+    const entries = enrichTimelineIdentities(s, key, entriesOf(runtime, chain, a, b, briefParam === "1", read));
     const ms = Math.round(performance.now() - started);
     if (ms >= 1_000) log.warn("readers", "a timeline read's stages", { ms, found: Math.round(looked - started), readOn: Math.round(readOnAt - looked), runtime, transcripts: paths.length, end, from: a, to: b, entries: entries.length, ...read });
     return entries;

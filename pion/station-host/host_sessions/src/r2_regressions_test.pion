@@ -149,7 +149,9 @@ test "r2 p1-2: a local stream coming back from before the overview changed is to
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
   let ev = open_member_events(root, db, None)
+  let initial_head = ev.log.at()
   ev.tell_overview("{\"logins\":[]}")
+  debug_assert(ev.log.at() == initial_head, "tell_overview before any local stream does not advance shared event log seq")
   let m_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let m = match m_r { Ok(x) => x; Err(e) => panic(e) }
   let t = ev.open_local("", None, m)
@@ -173,6 +175,35 @@ test "r2 p1-2: a local stream coming back from before the overview changed is to
   let t3 = ev.open_local("since=" + cursor2, None, quiet)
   let none = match quiet.try_recv() { Ok(Some(c)) => c; _ => panic("no chunk") }
   debug_assert(!none.contains("event: overview"), "nothing missed, nothing told again")
+  ev.gone_local(t3)
+  // New handover snapshot with `local_listened: false` preserves false across restart;
+  // legacy snapshot without `local_listened` defaults to true for backward compatibility.
+  let _ = station_sys::mkdir_p(root + "/run")
+  let now = events_now()
+  let kept = ev.log.kept_json()
+  let snap_false = base_codec::json_obj([
+    ("pid", base_codec::json_int(host_shim::pid())),
+    ("at", base_codec::json_int64(now)),
+    ("log", kept),
+    ("local_listened", base_codec::json_bool(false)),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/run/events.json", base_codec::json_stringify(snap_false).to_bytes())
+  let ev_false = open_member_events(root, db, None)
+  debug_assert(!ev_false.local_listened, "handover with local_listened:false stays false")
+  let head_false = ev_false.log.at()
+  ev_false.tell_overview("{\"n\":10}")
+  debug_assert(ev_false.log.at() == head_false, "member-only handover does not bump seq on tell_overview")
+  let snap_legacy = base_codec::json_obj([
+    ("pid", base_codec::json_int(host_shim::pid())),
+    ("at", base_codec::json_int64(now)),
+    ("log", ev_false.log.kept_json()),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/run/events.json", base_codec::json_stringify(snap_legacy).to_bytes())
+  let ev_legacy = open_member_events(root, db, None)
+  debug_assert(ev_legacy.local_listened, "legacy handover without local_listened defaults to true")
+  let head_legacy = ev_legacy.log.at()
+  ev_legacy.tell_overview("{\"n\":11}")
+  debug_assert(ev_legacy.log.at() != head_legacy, "legacy handover still advances seq on tell_overview")
   ev.gone_local(t3)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
