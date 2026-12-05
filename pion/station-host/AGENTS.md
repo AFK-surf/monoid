@@ -163,7 +163,7 @@ every batch and file, no copy taken while the disk is low). A separate worker se
 It publishes a chat head before sending transcripts. Changes to `config.json` wake the worker and cancel any old request.
 The backup settings read shows target progress without credentials. One chat of a copy kept here is read for another
 station's handoff (`replica.chat`, `copies_chat.pion`: `--builder replica-chat` in a process of its own, one at a time,
-three waiting at most, the last four kept). Copies are not handed over between keepers here yet.
+three waiting at most, one asked again meanwhile sharing its reading, the last four kept). Copies are not handed over between keepers here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;

@@ -30,12 +30,14 @@ pub struct MoveItems {
   ended : Mutex[Array[String]]
   // The clones under way here for other stations, by remote.
   clones : Mutex[Map[String, Bool]]
+  // Closed as the station stops: a step's end no longer told again.
+  quit : Channel[Bool]
 }
 
 fn items_ok() -> base_codec::Json { base_codec::json_obj([("ok", base_codec::json_bool(true))]) }
 
 pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> MoveItems {
-  let m = MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()) }
+  let m = MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()), quit: Channel::new(1) }
   for _ in 0..<2 {
     spawn(s, fn() -> Unit {
       while true {
@@ -53,7 +55,10 @@ pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::
   m
 }
 
-pub fn MoveItems::stop(self : MoveItems) -> Unit { self.peers.close() }
+pub fn MoveItems::stop(self : MoveItems) -> Unit {
+  self.peers.close()
+  self.quit.close()
+}
 
 fn here_name(w : World, data : String) -> String {
   match disk_json(w, data + "/mesh/cloud.json") { Ok(c) => { let n = field(c, "name"); if n != "" { n } else { field(c, "station") } }; Err(_) => "" }
@@ -144,6 +149,30 @@ fn tell_step(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : Stri
   ask_station(lang, plane, ws, peer, base_codec::json_obj(fs), None)
 }
 
+// told.ts `#tellEnd`: a step's end told until it is answered (a refusal is an answer: a station from before has no told
+// steps), again after RETRY_MS, twice as long each time up to RETRY_MOST_MS, until the station stops.
+let TELL_RETRY_MS : Int64 = 10000L
+let TELL_RETRY_MOST_MS : Int64 = 600000L
+
+fn tell_end(quit : Channel[Bool], plane : host_mesh::PlaneInbox, ws : String, peer : String, told : String, body : Array[(String, base_codec::Json)]) -> Unit {
+  let fs : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.told")), ("workspace", base_codec::json_str(ws)), ("told", base_codec::json_str(told))]
+  for b in body { fs.push(b) }
+  let request = base_codec::json_obj(fs)
+  let mut wait = TELL_RETRY_MS
+  while true {
+    let queue = host_mesh::ReplyQueue::new(1)
+    let _ = plane.ask_to(Some(ws), peer, request, None, host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
+    match queue.recv_timeout(75000L) {
+      Ok(Some(r)) => match r.result { Ok(_) => return; Err(_) if !r.unreached => return; Err(_) => () }
+      Ok(None) => return
+      Err(_) => ()
+    }
+    // (timer: a retry after a failure)
+    match quit.recv_timeout(wait) { Err(_) => (); _ => return }
+    wait = if wait * 2L > TELL_RETRY_MOST_MS { TELL_RETRY_MOST_MS } else { wait * 2L }
+  }
+}
+
 fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, peer : String, ws : String, told : String, work : StepWork) -> (Result[base_codec::Json, String], Bool) {
   let at = peer + "\n" + told
   let under = base_codec::json_obj([("under", base_codec::json_bool(true)), ("told", base_codec::json_str(told))])
@@ -180,7 +209,7 @@ fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, la
     }
     self.step_ended(at, base_codec::json_stringify(base_codec::json_obj(end)))
     // (its end told until answered: a refusal is an answer; one lost, the asker asks again past its silence)
-    let _ = tell_step(lang, plane, ws, peer, told, said)
+    tell_end(self.quit, plane, ws, peer, told, said)
   })
   (Ok(under), true)
 }

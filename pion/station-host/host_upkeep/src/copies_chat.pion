@@ -37,10 +37,13 @@ pub struct ChatReads {
   // The readings done, by copy and chat (`key`), as their JSON; their order, oldest first.
   done : Mutex[Map[String, String]]
   order : Mutex[Array[String]]
+  // The readings under way or waiting, by copy and chat, with the asks of the same that came meanwhile: each answered
+  // as that reading ends (copies.ts `#chats`: one asked again shares the reading under way).
+  reading : Mutex[Map[String, Array[host_mesh::PeerRequest]]]
 }
 
 pub fn ChatReads::new() -> ChatReads {
-  ChatReads::{ jobs: Channel::new(CHAT_READS_WAITING + 1), waiting: AtomicInt::new(0), done: Mutex::new(Map::new()), order: Mutex::new([]) }
+  ChatReads::{ jobs: Channel::new(CHAT_READS_WAITING + 1), waiting: AtomicInt::new(0), done: Mutex::new(Map::new()), order: Mutex::new([]), reading: Mutex::new(Map::new()) }
 }
 
 fn answer_chat(req : host_mesh::PeerRequest, text : String) -> Unit {
@@ -96,13 +99,22 @@ pub fn ChatReads::asked(self : ChatReads, root : String, ws : String, origin : S
   let (gen, head) = match newest { Some(n) => n; None => { not_kept(req, false); return } }
   let key = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(ws), base_codec::json_str(origin), base_codec::json_str(gen), base_codec::json_int64(head.to), base_codec::json_int64(head.made), base_codec::json_int64(thread)]))
   match self.kept(key) { Some(text) => { answer_chat(req, text); return }; None => () }
+  let r = self.reading.lock()
+  match r.get(key) {
+    Some(others) => { others.push(req); r.set(key, others); self.reading.unlock(); return }
+    None => ()
+  }
+  self.reading.unlock()
   if self.waiting.fetch_add(1) >= CHAT_READS_WAITING {
     let _ = self.waiting.fetch_add(-1)
     req.answer(Err("busy reading other chats from copies: try again in a minute"))
     return
   }
+  let r2 = self.reading.lock()
+  r2.set(key, [])
+  self.reading.unlock()
   let job = ChatJob::{ req: req, key: key, dir: root + "/" + ws + "/" + origin + "/" + gen, origin: origin, gen: gen, thread: thread }
-  if !self.jobs.send(move job) { let _ = self.waiting.fetch_add(-1) }
+  if !self.jobs.send(move job) { let _ = self.waiting.fetch_add(-1); let _ = self.sharing(key) }
 }
 
 pub fn ChatReads::close(self : ChatReads) -> Unit { self.jobs.close() }
@@ -114,23 +126,34 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
   for name in leftover { if name.starts_with("chat-") && name.contains(".db") { let _ = station_sys::unlink(data + "/replica/" + name) } }
   while true {
     let job = match self.jobs.recv() { Some(j) => j; None => break }
-    match self.kept(job.key) {
-      Some(text) => answer_chat(job.req, text)
+    let answer : Result[String, String] = match self.kept(job.key) {
+      Some(text) => Ok(text)
       None => match read_chat_copy(w, data, job.dir, job.thread) {
         Ok(text) => {
           let chat = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-          if jstr(chat, "origin") != job.origin || jstr(chat, "gen") != job.gen {
-            job.req.answer(Err("the reading was of another copy"))
-          } else {
+          if jstr(chat, "origin") != job.origin || jstr(chat, "gen") != job.gen { Err("the reading was of another copy") } else {
             self.keep(job.key, text)
-            answer_chat(job.req, text)
+            Ok(text)
           }
         }
-        Err(e) => job.req.answer(Err(e))
+        Err(e) => Err(e)
       }
     }
+    // (every ask of it that came meanwhile answered with it; one that failed is read again when asked again)
+    let asks = [job.req]
+    for o in self.sharing(job.key) { asks.push(o) }
+    for q in asks { match answer { Ok(text) => answer_chat(q, text); Err(e) => q.answer(Err(e)) } }
     let _ = self.waiting.fetch_add(-1)
   }
+}
+
+// The asks that shared the reading of `key`, no longer under way.
+fn ChatReads::sharing(self : ChatReads, key : String) -> Array[host_mesh::PeerRequest] {
+  let r = self.reading.lock()
+  let out = r.get(key).unwrap_or([])
+  let _ = r.remove(key)
+  self.reading.unlock()
+  out
 }
 
 fn ChatReads::keep(self : ChatReads, key : String, text : String) -> Unit {

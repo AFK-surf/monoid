@@ -42,14 +42,6 @@ pub struct DriveRemoval {
   pub now : Int64
 }
 
-// Where a removal goes: the machine's trash (`trash`, whose `home`), or nowhere (`permanent`).
-pub struct DriveRemoval {
-  pub permanent : Bool
-  pub trash : Option[TrashKind]
-  pub home : TrashHome
-  pub now : Int64
-}
-
 fn drive_op_remove_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool, how : DriveRemoval) -> Result[base_codec::Json, DriveErr] {
   let (_, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
   if clean_rel == "" { return Err(d_err(400, "invalid_request", "the root itself is not removed")) }

@@ -210,3 +210,24 @@ test "drive_op_stage attaches media dimensions, duration, and frames for videos 
   debug_assert(base_codec::json_get(r_txt, "width").is_none() && base_codec::json_get(r_txt, "height").is_none(), "staged txt has no dims")
   let _ = remove_path_tree_strict(base, [])
 }
+
+test "a transfer cancelled is never taken up to run, and one cancelled as it runs keeps nothing its run says after" {
+  let dir = make_temp_dir("drv-cancel-race")
+  let ts = DriveTransfers::open(dir + "/drive-transfers", 1L)
+  let spec = TransferSpec::{ by: "a@x", workspace: "ws", home: true, anywhere: true, move_files: false, from_station: None, from_station_name: None, from_grant: None, from_root: "/r", from_path: "", from_names: ["f"], to_root: "/r", to_path: "d", conflicts: [] }
+  let a = match ts.start(spec, 1L) { Ok(t) => t; Err(e) => panic(e.message) }
+  let b = match ts.start(spec, 2L) { Ok(t) => t; Err(e) => panic(e.message) }
+  // (cancelled before it is taken: never taken)
+  debug_assert(ts.cancel("a@x", a.id, 3L).is_ok(), "cancel a")
+  let taken = match ts.next() { Some(t) => t; None => panic("b to run") }
+  debug_assert(taken.id == b.id, "the cancelled one is not taken up")
+  // (cancelled while it runs: told to stop, and what its run keeps after is not kept over the cancellation)
+  debug_assert(ts.cancel("a@x", b.id, 4L).is_ok(), "cancel b")
+  taken.state = "copying"
+  debug_assert(!ts.keep(taken, false), "a stopped run keeps nothing")
+  debug_assert(ts.get(b.id).unwrap_or(taken).state == "cancelled", "cancelled stays")
+  ts.finished(b.id)
+  debug_assert(ts.next().is_none(), "nothing left to run")
+  debug_assert(DriveTransfers::open(dir + "/drive-transfers", 5L).get(b.id).unwrap_or(taken).state == "cancelled", "kept on disk so")
+  let _ = remove_path_tree_strict(dir, [])
+}

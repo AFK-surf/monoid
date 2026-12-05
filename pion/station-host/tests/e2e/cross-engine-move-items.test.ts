@@ -1,7 +1,7 @@
-// A Node station's repository and settings moved to a Pion one (this host) and back over real iroh, both under the real
+// A Node station's repository, settings and a chat's job moved to a Pion one (this host) and back over real iroh, both under the real
 // launcher (cross-engine-harness.ts; station/test/chat-handover-moves.test.ts "a linked worktree with commits no remote
 // has…" and "settings and secrets each moved, then back…"): what the Pion station is asked of them (`move.repo.have`,
-// `.make`, `.made`, `.bundle`, `.drop`; `move.setting.values`, `.put`, `.back`) answered as Node answers, the clone
+// `.make`, `.made`, `.bundle`, `.drop`; `move.setting.values`, `.put`, `.back`; `move.job.start`, `.stop`) answered as Node answers, the clone
 // made there with the commits no remote has, the setting there taking only what it lacked, and back as they were.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -30,7 +30,7 @@ const git = (dir: string, ...args: string[]) =>
 const configOf = (s: Station) => JSON.parse(readFileSync(join(s.data, "config.json"), "utf8"));
 const setConfig = (s: Station, more: Record<string, unknown>) => writeFileSync(join(s.data, "config.json"), JSON.stringify({ ...configOf(s), ...more }));
 
-test("a Node station's repository and setting moved to a Pion one and back: the clone made there with what no remote has, the setting there taking only what it lacked, both as they were after", { skip, timeout: 240_000 }, async () => {
+test("a Node station's repository, setting and a chat's job moved to a Pion one and back: the clone made there with what no remote has, the setting there taking only what it lacked, the job started in its chat's directory there and stopped by name, both as they were after", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   try {
     twins.plane = await controlPlane();
@@ -119,6 +119,72 @@ test("a Node station's repository and setting moved to a Pion one and back: the 
     assert.doesNotMatch(textOf(asked!.preview), /isError\":true|no such retire request/, textOf(asked!.preview));
     assert.doesNotMatch(textOf(asked!.status), /isError\":true/, textOf(asked!.status));
     assert.match(textOf(asked!.start), /retiring a station is switched off for now/, textOf(asked!.start));
+
+    // ── a job a chat had running (move/jobs.ts; station.ts `move.job.start`, `.stop`): moved after its chat, started
+    // there in its chat's directory as it is there; back, stopped there by its name alone; one of that name and command
+    // up there already left as it is ──
+    const jc = await node.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+    assert.equal(jc.status, 200, jc.text);
+    const jm = { key: jc.json.key, thread: jc.json.thread?.id ?? jc.json.thread?.thread?.id };
+    const roomOf = (s: Station) => {
+      const d = s.db();
+      try {
+        return (d.prepare("SELECT workspace FROM sessions WHERE key = ?").get(jm.key) as { workspace: string } | undefined)?.workspace;
+      } finally {
+        d.close();
+      }
+    };
+    const jobsOf = (s: Station, name?: string) => {
+      const d = s.db();
+      try {
+        return d.prepare("SELECT id, name, command, cwd, state FROM jobs WHERE session_key = ? AND state = 'running' ORDER BY started_at").all(jm.key).filter((j: any) => name === undefined || j.name === name) as { id: string; name: string; command: string; cwd: string }[];
+      } finally {
+        d.close();
+      }
+    };
+    // (a folder of its room with a file in it: a hand-over carries files, an empty folder none)
+    mkdirSync(join(roomOf(node)!, "sub"), { recursive: true });
+    writeFileSync(join(roomOf(node)!, "sub", "serve.txt"), "served\n");
+    const svc = "sleep 117";
+    await turn({ scripts: twins.scripts, stations: [node] } as unknown as Twins, [jm], "job-node", [["start", mcp(1, "job_start", { name: "svc", command: svc, cwd: "sub" })], ["post", mcp(2, "chat_post", { to: "$TO", text: "started", kind: "all_done", done: "started the svc job in sub; the test moves it" })]]);
+    await until("node: the job up", () => jobsOf(node, "svc").length === 1, node.tail);
+    await settled("chats", jm.key, "here");
+    assert.equal((await node.ask("POST", "/move", { to: pion.id, module: "chats", item: jm.key, withNeeds: true })).status, 202);
+    await settled("chats", jm.key, "there");
+    // (its jobs right after it: stopped here, started there)
+    const job = `${jm.key}#svc`;
+    await settled("jobs", job, "there");
+    assert.equal(jobsOf(node, "svc").length, 0, "stopped here as its chat went");
+    const roomThere = roomOf(pion)!;
+    assert.ok(roomThere.startsWith(pion.data), roomThere);
+    const up = await until("pion: the job up there", () => (jobsOf(pion, "svc").length === 1 ? jobsOf(pion, "svc") : null), pion.tail);
+    assert.equal(up[0]!.command, svc);
+    assert.equal(up[0]!.cwd, join(roomThere, "sub"), "in its chat's directory as it is there");
+    // (back: every job of that name stopped there, another of the chat's left running)
+    const onPion = { scripts: twins.scripts, stations: [pion] } as unknown as Twins;
+    const threadThere = (() => {
+      const d = pion.db();
+      try {
+        return (d.prepare("SELECT thread FROM thread_sessions WHERE session = ? ORDER BY thread LIMIT 1").get(jm.key) as { thread: number }).thread;
+      } finally {
+        d.close();
+      }
+    })();
+    await turn(onPion, [{ key: jm.key, thread: threadThere }], "job-pion-other", [["start", mcp(1, "job_start", { name: "other", command: "sleep 118" })], ["post", mcp(2, "chat_post", { to: "$TO", text: "another", kind: "all_done", done: "started another job beside svc; the test checks it stays" })]]);
+    await until("pion: the other job up", () => jobsOf(pion, "other").length === 1, pion.tail);
+    assert.equal((await node.ask("POST", "/move/back", { from: pion.id, module: "jobs", item: job })).status, 202);
+    // (kept here stopped: its chat is still there, and a job never runs here before its chat's room is here)
+    await settled("jobs", job, "stopped");
+    assert.equal(jobsOf(pion, "svc").length, 0, "stopped there by its name");
+    assert.equal(jobsOf(pion, "other").length, 1, "another of its chat's jobs left running");
+    assert.equal(jobsOf(node, "svc").length, 0, "not run here before its chat");
+    // (one of that name and command up there already: moved again, it is left as it is, not started twice)
+    await turn(onPion, [{ key: jm.key, thread: threadThere }], "job-pion-same", [["start", mcp(1, "job_start", { name: "svc", command: svc })], ["post", mcp(2, "chat_post", { to: "$TO", text: "same", kind: "all_done", done: "started svc there by hand; the test moves the same job onto it" })]]);
+    const mine = await until("pion: svc up by hand", () => (jobsOf(pion, "svc").length === 1 ? jobsOf(pion, "svc")[0] : null), pion.tail);
+    assert.equal((await node.ask("POST", "/move", { to: pion.id, module: "jobs", item: job })).status, 202);
+    await settled("jobs", job, "there");
+    assert.deepEqual(jobsOf(pion, "svc").map((j) => j.id), [mine.id], "the one up there left as it is, none started beside it");
+    assert.equal(jobsOf(node, "svc").length, 0, "a job runs on one station at a time");
   } finally {
     await twins.stop();
   }

@@ -87,12 +87,17 @@ fn repos_made(w : World, data : String) -> Array[(String, base_codec::Json)] {
 
 fn repos_made_change(w : World, data : String, change : (Array[(String, base_codec::Json)]) -> Unit) -> Result[Unit, String] {
   let _ = MOVE_REPOS_LOCK.lock()
+  let r = repos_made_write(w, data, change)
+  MOVE_REPOS_LOCK.unlock()
+  r
+}
+
+// (under MOVE_REPOS_LOCK)
+fn repos_made_write(w : World, data : String, change : (Array[(String, base_codec::Json)]) -> Unit) -> Result[Unit, String] {
   let made = repos_made(w, data)
   change(made)
   let _ = station_sys::mkdir_p(data + "/move")
-  let ok = station_sys::write_file_atomic(repos_made_path(data), base_codec::json_stringify(base_codec::json_obj(made)).to_bytes(), mode=420)
-  MOVE_REPOS_LOCK.unlock()
-  if ok { Ok(()) } else { Err("cannot keep the clones a move made") }
+  if station_sys::write_file_atomic(repos_made_path(data), base_codec::json_stringify(base_codec::json_obj(made)).to_bytes(), mode=420) { Ok(()) } else { Err("cannot keep the clones a move made") }
 }
 
 // Whether the move made the clone of `url` here (`move.repo.make` answers it of one there already).
@@ -110,12 +115,6 @@ pub fn move_repo_clone(w : World, data : String, url : String, named : String) -
   }
   let base = if sb.to_string() == "" { "repo" } else { sb.to_string() }
   let repos = move_repos_dir(data)
-  let mut name = base
-  let mut n = 2
-  while station_sys::lstat_raw(repos + "/" + name).is_some() {
-    name = base + "-" + n.to_string()
-    n = n + 1
-  }
   let _ = station_sys::mkdir_p(repos)
   let temp = ".cloning-" + random_hex(4)
   let args = ["clone", "-q"]
@@ -124,13 +123,24 @@ pub fn move_repo_clone(w : World, data : String, url : String, named : String) -
   args.push(url)
   args.push(temp)
   let cloned = repo_git(w, repos, args, ms=REPO_GIT_MS)
-  let placed = match cloned { Ok(_) => station_sys::rename(repos + "/" + temp, repos + "/" + name); Err(_) => false }
+  match cloned { Err(e) => { repo_remove_tree(repos + "/" + temp); return Err(e) }; Ok(_) => () }
+  // (its name chosen, put there and kept as made in one hold: two clones made at once never take one name)
+  let _ = MOVE_REPOS_LOCK.lock()
+  let mut name = base
+  let mut n = 2
+  while station_sys::lstat_raw(repos + "/" + name).is_some() {
+    name = base + "-" + n.to_string()
+    n = n + 1
+  }
+  let placed = station_sys::rename(repos + "/" + temp, repos + "/" + name)
+  let kept = if placed {
+    repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
+      base_codec::json_obj_set(made, url, base_codec::json_obj([("dir", base_codec::json_str(repos + "/" + name)), ("made", base_codec::json_bool(true))]))
+    })
+  } else { Err("the clone of " + url + " could not be put in place") }
+  MOVE_REPOS_LOCK.unlock()
   repo_remove_tree(repos + "/" + temp)
-  match cloned { Err(e) => return Err(e); Ok(_) => () }
-  if !placed { return Err("the clone of " + url + " could not be put in place") }
-  repos_made_change(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
-    base_codec::json_obj_set(made, url, base_codec::json_obj([("dir", base_codec::json_str(repos + "/" + name)), ("made", base_codec::json_bool(true))]))
-  })
+  kept
 }
 
 // A clone refused for want of a login, in words that say what to do (None: another failure).

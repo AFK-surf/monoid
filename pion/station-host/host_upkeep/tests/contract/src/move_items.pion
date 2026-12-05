@@ -45,7 +45,17 @@ fn mi_settings(w : World, root : String) -> Result[Unit, String] {
   let _ = mi_back(w, data, "askToName")?
   let _ = mi_back(w, data, "maxNudges")?
   let cfg = mi_cfg(w, data)
-  mi_want(mi_text(cfg, "agentEnv") == "{\"FOO\":\"B's\"}" && base_codec::json_get(cfg, "askToName").is_none() && mi_text(cfg, "maxNudges") == "5", "back: B as it was " + base_codec::json_stringify(cfg))
+  mi_want(mi_text(cfg, "agentEnv") == "{\"FOO\":\"B's\"}" && base_codec::json_get(cfg, "askToName").is_none() && mi_text(cfg, "maxNudges") == "5", "back: B as it was " + base_codec::json_stringify(cfg))?
+  // What a put added kept only with it: its record not kept (`move/` not a folder here), the setting not left behind;
+  // asked again once it can be, put.
+  let _ = station_sys::unlink(data + "/move/settings.json")
+  let _ = station_sys::rmdir(data + "/move")
+  let _ = fs_write(w, data + "/move", "in the way")
+  mi_want(mi_put(w, data, "warmMinutes", "7").is_err() && base_codec::json_get(mi_cfg(w, data), "warmMinutes").is_none(), "no record, no setting")?
+  let _ = station_sys::unlink(data + "/move")
+  let _ = mi_put(w, data, "warmMinutes", "7")?
+  let _ = mi_back(w, data, "warmMinutes")?
+  mi_want(base_codec::json_get(mi_cfg(w, data), "warmMinutes").is_none(), "put again, and back")
 }
 
 fn mi_git(w : World, dir : String, args : Array[String]) -> Result[String, String] {

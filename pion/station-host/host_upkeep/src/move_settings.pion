@@ -7,6 +7,10 @@ import "station_sys"
 // rest; another value of its own it keeps, and the item cannot move, saying so. What it added is kept
 // (`<data>/move/settings.json`, Node's `Former`), so moving back takes out exactly that.
 
+// Every put and back of a setting, one at a time (the peers' threads): what is read of `settings.json` and
+// `config.json` is what is written back.
+let MOVE_SETTINGS_LOCK : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
 fn settings_former_path(data : String) -> String { data + "/move/settings.json" }
 
 fn settings_former(w : World, data : String) -> Array[(String, base_codec::Json)] {
@@ -39,6 +43,15 @@ fn obj_keys(j : base_codec::Json) -> Array[String] {
 
 // `move.setting.put`: setting `key` as station `peer` has it, taken where this station lacks it.
 pub fn move_setting_put(w : World, data : String, peer : String, request : base_codec::Json, lang : Words) -> Result[base_codec::Json, String] {
+  let _ = MOVE_SETTINGS_LOCK.lock()
+  let r = setting_put(w, data, peer, request, lang)
+  MOVE_SETTINGS_LOCK.unlock()
+  r
+}
+
+// What a put added is kept (`settings.json`) only once `config.json` has it: one that could not be written leaves
+// neither, so asked again it is put again; one whose record could not be kept is taken out of `config.json` again.
+fn setting_put(w : World, data : String, peer : String, request : base_codec::Json, lang : Words) -> Result[base_codec::Json, String] {
   let key = jstr(request, "key")
   if !MOVED_SETTINGS.contains(key) { return Err("not a setting that moves") }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
@@ -48,13 +61,18 @@ pub fn move_setting_put(w : World, data : String, peer : String, request : base_
   let mine = jget(cfg, key)
   let value = jget(request, "value")
   if !setting_given(mine) {
-    former.push((key, base_codec::json_obj([("from", base_codec::json_str(peer)), ("whole", base_codec::json_bool(true))])))
-    settings_former_save(data, former)?
     update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
       base_codec::json_obj_set(fields, key, value)
       Ok(true)
     })?
-    return Ok(ok)
+    former.push((key, base_codec::json_obj([("from", base_codec::json_str(peer)), ("whole", base_codec::json_bool(true))])))
+    match settings_former_save(data, former) {
+      Ok(_) => return Ok(ok)
+      Err(e) => {
+        let _ = update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] { Ok(obj_without(fields, key)) })
+        return Err(e)
+      }
+    }
   }
   if base_codec::json_stringify(mine) == base_codec::json_stringify(value) { return Ok(ok) }
   if setting_is_map(mine) && setting_is_map(value) {
@@ -62,21 +80,39 @@ pub fn move_setting_put(w : World, data : String, peer : String, request : base_
     let keys : Array[String] = []
     for k in obj_keys(value) { if !theirs.contains(k) { keys.push(k) } }
     if keys.length() == 0 { return Ok(ok) }
-    former.push((key, base_codec::json_obj([("from", base_codec::json_str(peer)), ("keys", station_common::json_str_arr(keys))])))
-    settings_former_save(data, former)?
     update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
       let into : Array[(String, base_codec::Json)] = match base_codec::json_obj_get(fields, key) { Some(Obj(fs)) => fs.copy(); _ => [] }
       for k in keys { base_codec::json_obj_set(into, k, jget(value, k)) }
       base_codec::json_obj_set(fields, key, base_codec::json_obj(into))
       Ok(true)
     })?
-    return Ok(ok)
+    former.push((key, base_codec::json_obj([("from", base_codec::json_str(peer)), ("keys", station_common::json_str_arr(keys))])))
+    match settings_former_save(data, former) {
+      Ok(_) => return Ok(ok)
+      Err(e) => {
+        let _ = update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+          match base_codec::json_obj_get(fields, key) {
+            Some(Obj(map)) => { let kept = map.copy(); for k in keys { let _ = obj_without(kept, k) }; base_codec::json_obj_set(fields, key, base_codec::json_obj(kept)); Ok(true) }
+            _ => Ok(false)
+          }
+        })
+        return Err(e)
+      }
+    }
   }
   Err(lang.tr("station.move.sched.settingHere", [("key", key)]))
 }
 
 // `move.setting.back`: what a move added to setting `key` taken out again, and nothing else of it.
 pub fn move_setting_back(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  let _ = MOVE_SETTINGS_LOCK.lock()
+  let r = setting_back(w, data, request)
+  MOVE_SETTINGS_LOCK.unlock()
+  r
+}
+
+// (`config.json` first: its record let go only once what it names is out, so asked again it is taken out again)
+fn setting_back(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
   let key = jstr(request, "key")
   if !MOVED_SETTINGS.contains(key) { return Err("not a setting that moves") }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])

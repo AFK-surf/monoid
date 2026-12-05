@@ -317,6 +317,7 @@ pub fn DriveTransfers::get(self : DriveTransfers, id : String) -> Option[DriveTr
 
 // Kept on disk and in memory, and told to the asker's streams. Not while `id` was told to stop, unless `stopped` says
 // it is the stop itself: what a stopped run still had is never kept over the stop.
+// (lock order, everywhere: `records`, then `running`, then `stopping`)
 fn DriveTransfers::keep(self : DriveTransfers, t : DriveTransfer, stopped : Bool) -> Bool {
   let text = transfer_record(t)
   let m = self.records.lock()
@@ -330,6 +331,12 @@ fn DriveTransfers::keep(self : DriveTransfers, t : DriveTransfer, stopped : Bool
   let _ = write_private_bytes(self.dir + "/" + t.id + ".json", text.to_bytes())
   m.set(t.id, text)
   self.records.unlock()
+  self.tell(t)
+  true
+}
+
+// Told to the asker's streams, in order.
+fn DriveTransfers::tell(self : DriveTransfers, t : DriveTransfer) -> Unit {
   let told = self.told.lock()
   // (untold for long, only the latest of each is kept: the members' streams keep no more of it)
   if told.length() >= TOLD_MOST {
@@ -342,7 +349,6 @@ fn DriveTransfers::keep(self : DriveTransfers, t : DriveTransfer, stopped : Bool
   self.told.unlock()
   let wake = self.told_wake.load()
   if wake != 0 { sth_push_sys(wake.to_int64(), ptr_null(), 0L) }
-  true
 }
 
 // What is still to be told (`email`, `transfer` as shown, `id`), in order, taken.
@@ -405,18 +411,29 @@ fn DriveTransfers::mine(self : DriveTransfers, by : String, id : String) -> Resu
 
 // Stopped (what is in place stays; the file under way is let go with its upload).
 pub fn DriveTransfers::cancel(self : DriveTransfers, by : String, id : String, now : Int64) -> Result[DriveTransfer, DriveErr] {
-  let t = self.mine(by, id)?
-  if transfer_ended(t.state) { return Ok(t) }
+  // (read, told to stop and kept in one hold of `records`: the runner's `next` takes one under the same hold, so a
+  // transfer is either taken to run before it is cancelled, and told to stop, or never taken)
+  let m = self.records.lock()
+  let t = match m.get(id) { Some(text) => transfer_parse(text); None => None }
+  let t = match t {
+    Some(x) if x.by == by => x
+    _ => { self.records.unlock(); return Err(d_err(404, "not_found", "no such transfer")) }
+  }
+  if transfer_ended(t.state) { self.records.unlock(); return Ok(t) }
   let r = self.running.lock()
   if r.get(id) == Some(true) {
-    let s = self.stopping.lock()
-    s.set(id, true)
+    let st = self.stopping.lock()
+    st.set(id, true)
     self.stopping.unlock()
   }
   self.running.unlock()
   t.state = "cancelled"
   t.ended_at = Some(now)
-  let _ = self.keep(t, true)
+  let text = transfer_record(t)
+  let _ = write_private_bytes(self.dir + "/" + t.id + ".json", text.to_bytes())
+  m.set(t.id, text)
+  self.records.unlock()
+  self.tell(t)
   Ok(t)
 }
 
@@ -434,17 +451,18 @@ pub fn DriveTransfers::retry(self : DriveTransfers, by : String, id : String) ->
 
 // The oldest one to run (not ended, not failed), now running; None when there is none.
 fn DriveTransfers::next(self : DriveTransfers) -> Option[DriveTransfer] {
-  let texts : Array[String] = []
+  // (chosen and marked running in one hold of `records`: see `cancel`)
   let m = self.records.lock()
-  for id in m.keys() { match m.get(id) { Some(s) => texts.push(s); None => () } }
-  self.records.unlock()
   let mut best : Option[DriveTransfer] = None
-  for s in texts {
-    match transfer_parse(s) {
-      Some(t) if !transfer_ended(t.state) && t.state != "failed" => {
-        match best { Some(b) if b.created_at <= t.created_at => (); _ => best = Some(t) }
+  for id in m.keys() {
+    match m.get(id) {
+      Some(s) => match transfer_parse(s) {
+        Some(t) if !transfer_ended(t.state) && t.state != "failed" => {
+          match best { Some(b) if b.created_at <= t.created_at => (); _ => best = Some(t) }
+        }
+        _ => ()
       }
-      _ => ()
+      None => ()
     }
   }
   match best {
@@ -455,6 +473,7 @@ fn DriveTransfers::next(self : DriveTransfers) -> Option[DriveTransfer] {
     }
     None => ()
   }
+  self.records.unlock()
   best
 }
 
