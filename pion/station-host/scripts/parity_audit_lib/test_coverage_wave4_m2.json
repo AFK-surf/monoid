@@ -9,20 +9,25 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
-          "test": "parity(close-card-bounded): all 7 close_card cases on ember surface and already-closed idempotency"
+          "test": "parity(close-card-bounded): all 7 close_card cases on chat surface and already-closed idempotency"
         },
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
-          "test": "parity(close-card-bounded): untold card choices use card_choices_untold without TEMP B-TREE and isolate per session"
+          "test": "parity(close-card-bounded): Slack undelivered person message, later login card, and vault system card stay closeable"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
+          "test": "parity(close-card-bounded): untold choices use card_choices_untold, fall back on v13 under write lock, and commit_pending_input marks told per session"
         }
       ],
       "bugs_fixed": [
-        "Fixed host_sessions/src/cards.pion close_card to check CLOSED_CARD_AFTER_SQL (entries_people_by_n, entries_cards, entries_options) instead of pending_cards (which missed person messages on non-chat surfaces like ember/slack) and added INDEXED BY card_choices_untold to choices()"
+        "Aligned host_sessions/src/cards.pion close_card 1:1 with Node Store.closeCard (SYSTEM_CARD_AT_SQL, ANSWER_AFTER_SQL with chat/deliveries surface rule, card_posts_ready_in_tx + CLOSED_CARD_AFTER_SQL)",
+        "Added O(1) install_card_choices_untold_index in station_store/src/read_indexes.pion and safe index-existence fallback in cards.pion choices() so v13 stores under write lock never fail delivery"
       ],
       "missing_assertions": [
         "5000-row SQLite UDF visit counter (visited <= 16) via JS Proxy on store.db.prepare; boundedness is verified via EXPLAIN QUERY PLAN on CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL"
       ],
-      "notes": "All 7 close_card cases, already-closed idempotency, untold choices ordering/isolation, and card_choices_untold EXPLAIN QUERY PLAN verified."
+      "notes": "All 7 close_card cases, Slack undelivered person / later login / vault system card parity, v13 missing-index write-lock fallback, and pending_turns::commit_pending_input verified."
     },
     {
       "ts_file": "station/test/closed-card-bounded.test.ts",
@@ -38,27 +43,22 @@
         }
       ],
       "bugs_fixed": [
-        "Added production CLOSED_CARD_AFTER_SQL in host_sessions/src/cards.pion matching Node CLOSED_CARD_AFTER"
+        "Added production CLOSED_CARD_AFTER_SQL and card_ended_after_in_tx in host_sessions/src/cards.pion matching Node Store.#cardEndedAfter"
       ],
       "missing_assertions": [
-        "5000-row SQLite UDF visit counter via JS Proxy and Store.closedCard full tuple return for unclosed post (visited == 0)"
+        "5000-row SQLite UDF visit counter via JS Proxy and Store.closedCard full [MessageRow, Json, viewer] read tuple for unclosed post (visited == 0)"
       ],
-      "notes": "Production CLOSED_CARD_AFTER_SQL EXPLAIN QUERY PLAN (all 3 partial indexes, zero SCAN entries) and all 6 termination cases verified."
+      "notes": "Tests host_sessions/src/cards.pion CLOSED_CARD_AFTER_SQL EXPLAIN QUERY PLAN and card_ended_after_in_tx across all 6 wait-termination cases (not a standalone Store.closedCard tuple reader)."
     },
     {
       "ts_file": "station/test/cloud-state.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_cloud/src/control_plane_presence_test.pion",
-          "test": "station_cloud: relay-token.json written and taken up as Node keeps it, unless expired or unreadable"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "cloud.json Hub settings round-trip/drop invalid, unreadable cloud.json error message without leaking contents, EMFILE watch error handling, workspace lookup isolation, and workspace_emoji/workspace_icon persistence"
+        "cloud.json Hub settings round-trip/drop invalid, unreadable cloud.json error without leaking contents, EMFILE watch error handling, workspace lookup isolation, and workspace_emoji/workspace_icon persistence"
       ],
-      "notes": "station_cloud has presence/relay-token tests; full cloud.json state reload/watch suite remains to be ported."
+      "notes": "Full cloud.json state reload, Hub settings, EMFILE watch resilience, and workspace emoji/icon persistence tests not yet ported."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",
@@ -183,18 +183,13 @@
     },
     {
       "ts_file": "station/test/colab-service.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
         "HTTP colab service routes, shared account quota/lease coordination, and multi-workspace isolation E2E"
       ],
-      "notes": "Core colab pool state tested in station_drivers_test.pion; full HTTP service suite not yet ported."
+      "notes": "Colab HTTP service routes and shared-account coordination tests are not yet ported to Pion."
     },
     {
       "ts_file": "station/test/compress.test.ts",
@@ -267,13 +262,18 @@
     },
     {
       "ts_file": "station/test/connect-refusal.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
+          "test": "Comma's socket refused with 409 says Comma's words in its state, asked again on a backoff, then connected; cut, connected again; Feishu's token answered 503, then its long connection cut: connected again each time, its events taken; the station serving throughout"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "refusalWords header/JSON-error/JSON-message/plain-text extraction with 300-char cap and Comma 409 handshake refusal surfacing in socket status"
+        "Standalone unit test for refusalWords header/JSON-error/JSON-message/plain-text extraction with 300-char cap"
       ],
-      "notes": "Requires refusalWords helper and mock WebSocket upgrade 409 refusal test."
+      "notes": "E2E Comma 409 socket refusal wording and backoff reconnect verified on real Pion station in fault-move-and-connects.test.ts."
     },
     {
       "ts_file": "station/test/context-settings.test.ts",
@@ -368,11 +368,15 @@
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
-      "status": "node_only",
+      "status": "deferred_gap",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "100% Node/V8-only: tests node:inspector V8 CPU profiler session lifecycle, .cpuprofile output, and JS fs.watch EMFILE handling (also classified NODE_ONLY by part_b.py)."
+      "missing_assertions": [
+        "CLI seconds parsing/clamping (1..300 bounds, defaults, invalid flag rejection)",
+        "Concurrent second profile request refusal, 0600 file permissions, keep-latest-only retention, and watcher EMFILE error handling",
+        "V8 node:inspector CPU profiler session lifecycle and .cpuprofile output (Node/V8-specific runtime mechanism)"
+      ],
+      "notes": "Contains cross-runtime CLI/concurrency/permission/retention assertions alongside V8 inspector profiling; not strictly node_only."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",

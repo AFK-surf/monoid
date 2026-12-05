@@ -2,7 +2,9 @@
 // and station/test/context-settings.test.ts.
 
 import "base_codec"
+import "host_shim"
 import "station_store"
+import "station_sys"
 
 test "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes" {
   let win_data = "C:\\Users\\alice\\.stillfail"
@@ -67,4 +69,29 @@ test "parity(context-settings): context_view defaults, validates nonnegative afr
     let v = context_view(base_codec::json_obj([("afreshAbove", bad)]))
     debug_assert(match prop(v, "afreshAbove") { Num(n, _) => n == 1.0; _ => false }, "invalid afreshAbove falls back to 1")
   }
+}
+
+test "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once" {
+  let app_dir = station_sys::tmpdir() + "/stillfail-built-at-ov-" + host_shim::pid().to_string()
+  let assets_dir = app_dir + "/station"
+  let _ = station_sys::mkdir_p(assets_dir)
+  debug_assert(station_sys::write_file_atomic(app_dir + "/BUILT_AT", "1795000000000\n".to_bytes()), "write BUILT_AT")
+
+  let fields : Array[(String, base_codec::Json)] = []
+  append_overview_built_at(fields, assets_dir)
+  let ov = base_codec::json_obj(fields)
+  debug_assert(match base_codec::json_get(ov, "builtAt") { Some(Num(n, _)) => n.to_int64() == 1795000000000L; _ => false }, "overview has builtAt key from <app>/BUILT_AT")
+
+  // Removing BUILT_AT still returns cached value without re-reading disk.
+  let _ = station_sys::unlink(app_dir + "/BUILT_AT")
+  let fields2 : Array[(String, base_codec::Json)] = []
+  append_overview_built_at(fields2, assets_dir)
+  debug_assert(match base_codec::json_get(base_codec::json_obj(fields2), "builtAt") { Some(Num(n, _)) => n.to_int64() == 1795000000000L; _ => false }, "cached builtAt")
+
+  // Missing BUILT_AT omits the key entirely.
+  let empty_dir = station_sys::tmpdir() + "/stillfail-built-at-none-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(empty_dir + "/station")
+  let fields3 : Array[(String, base_codec::Json)] = []
+  append_overview_built_at(fields3, empty_dir + "/station")
+  debug_assert(base_codec::json_get(base_codec::json_obj(fields3), "builtAt") is None, "absent BUILT_AT omits builtAt key")
 }

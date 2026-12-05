@@ -164,13 +164,18 @@
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "api key priority ordering and 402 credit classification"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Profile selection priority between subscription accounts and API-key profiles across runtimes and quota exhaustion"
+        "Full Accounts/Pool runtime profile fallback across mixed subscription and API-key profiles under live quota exhaustion"
       ],
-      "notes": "Requires full Accounts + Pool profile selection test harness."
+      "notes": "API key priority ordering and 402 credit-exhaustion classification verified in station_drivers_test.pion."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
@@ -229,30 +234,30 @@
         {
           "file": "pion/station-main/packages/station_ops/src/cli_ops_parity_test.pion",
           "test": "parity(built-at): station_built_at reads positive Unix ms from BUILT_AT and rejects missing, zero, or invalid"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion",
+          "test": "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once"
         }
       ],
       "bugs_fixed": [
-        "Implemented station_ops::parse_built_at and station_built_at in pion/station-main/packages/station_ops/src/version.pion and wired overview builtAt into pion/station-host/host_sessions/src/overview_admin.pion"
+        "Implemented station_ops::parse_built_at (with JS MAX_SAFE_INTEGER 9007199254740991L cap and overflow rejection) and station_built_at in pion/station-main/packages/station_ops/src/version.pion",
+        "Wired cached release-root <app>/BUILT_AT reading into overview_admin.pion (append_overview_built_at) so GET /admin-api/overview emits builtAt without per-request disk I/O"
       ],
       "missing_assertions": [
-        "Direct unit test invoking build_overview_fields with World to assert builtAt presence/omission in overview JSON"
+        "Full HTTP GET /admin-api/overview E2E test over live ELF host verifying builtAt field"
       ],
-      "notes": "station_built_at/parse_built_at fully tested; overview_admin.pion now emits builtAt when owner.assets/BUILT_AT is positive."
+      "notes": "station_built_at safe-integer bounds and overview append_overview_built_at (<app>/BUILT_AT beside <app>/station + caching + omission) verified."
     },
     {
       "ts_file": "station/test/bus.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_mesh/src/answer_test.pion",
-          "test": "R3 P1-3: PeerQueue rejects busy non-blockingly when full and timeout marks queued PeerRequest cancelled"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
         "PeerBus exact-method vs prefix vs fallback handler routing, handleOutside before registration, and pre-attach ask waiting/timeout"
       ],
-      "notes": "Pion PlaneInbox::serve/serve_outside uses typed PeerQueue dispatch rather than JS PeerBus."
+      "notes": "Pion PlaneInbox::serve/serve_outside uses typed PeerQueue dispatch; no direct PeerBus routing unit test yet."
     },
     {
       "ts_file": "station/test/carry-walk-bounded.test.ts",
@@ -276,23 +281,49 @@
     },
     {
       "ts_file": "station/test/claude-reset.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
+          "test": "claude-reset: claude_claim selection, ends_at ordering, sha256 request_id, and outcomes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
+          "test": "claude-reset: mock upstream verifies headers, request body, 401 refresh retry, and outcome mapping"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Claude OAuth token refresh under lock, quota reset probe, and keychain/file persistence"
+        "Real OS keychain / Claude Code lockfile contention during OAuth token refresh"
       ],
-      "notes": "host_sessions/src/claude_oauth.pion exists; mock HTTP OAuth reset test not yet ported."
+      "notes": "claude_claim selection, ends_at ordering, sha256 request_id, mock upstream headers/body, 401 refresh retry, and outcome mapping verified in profiles_parity_test.pion."
     },
     {
       "ts_file": "station/test/claude-setup-token.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
+          "test": "a pasted setup token: wrapped whitespace taken out, anything else refused before Anthropic is asked"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
+          "test": "a probe's line: the rate_limit_event's info alone"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
+          "test": "a token login's allowance is probed as accounts/index.ts #probeDue says"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
+          "test": "what was kept of a token login's allowance before this run stands for it, once, never over a sign-in anew"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "POST /profiles/claude-token and /login-token setup-token flow, one-turn Haiku probe in isolated empty dir, rate_limit_event parsing, and borrowed share status refresh"
+        "End-to-end POST /profiles/claude-token and /login-token HTTP routes with live one-turn Haiku subprocess probe in isolated empty directory"
       ],
-      "notes": "host_sessions/src/claude_token.pion and profiles_member.pion exist; 626-line HTTP/subprocess probe suite not yet ported."
+      "notes": "Setup-token validation, rate_limit_event parsing, #probeDue scheduling, and sign-in generation isolation verified in profiles_test.pion."
     },
     {
       "ts_file": "station/test/claude.test.ts",

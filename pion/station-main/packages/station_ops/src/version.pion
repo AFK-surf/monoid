@@ -33,14 +33,24 @@ pub fn station_version(fs : OpsFs, app : String, sep : String = "/") -> Option[S
   }
 }
 
-/// Parse a `BUILT_AT` text payload as positive Unix ms (`> 0`), else `None`.
+let MAX_SAFE_INTEGER_I64 : Int64 = 9007199254740991L
+
+/// Parse a `BUILT_AT` text payload as positive JS safe integer Unix ms (`1..=9007199254740991`), else `None`.
 pub fn parse_built_at(raw : String) -> Option[Int64] {
   let trimmed = station_common::trim_ascii(raw)
   if !is_all_ascii_digits(trimmed) {
     return None
   }
-  match base_codec::parse_int64_str(trimmed) {
-    Some(ms) if ms > 0L => Some(ms)
+  let mut start = 0
+  while start < trimmed.length() && (trimmed.code_unit_at(start) & 0xFF) == 48 {
+    start += 1
+  }
+  let sig = trimmed.slice(start, trimmed.length())
+  if sig.length() == 0 || sig.length() > 16 {
+    return None
+  }
+  match base_codec::parse_int64_str(sig) {
+    Some(ms) if ms > 0L && ms <= MAX_SAFE_INTEGER_I64 => Some(ms)
     _ => None
   }
 }

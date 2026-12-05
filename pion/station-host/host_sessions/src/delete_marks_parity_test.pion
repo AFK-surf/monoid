@@ -145,6 +145,34 @@ test "parity(delete-marks-bounded): delete_session removes orphan marks across n
         debug_assert(db.exec("UPDATE " + tbl + " SET rowid = -rowid").is_ok(), "negate " + tbl)
       }
     }
+    // Verify the live production selector chooses indexed SEARCH (never SCAN) on this >512-row table.
+    for pair in [
+      ("reads", "thread"),
+      ("dismissed", "thread"),
+      ("kept_chats", "thread"),
+      ("hidden_chats", "thread"),
+      ("muted_chats", "thread"),
+      ("pins", "session"),
+    ] {
+      let (tbl, key) = pair
+      let chosen_sql = match station_store::select_viewer_mark_delete_sql(db, tbl) {
+        Ok(Some(s)) => s
+        _ => panic("expected sql for " + tbl)
+      }
+      let arg = if key == "thread" { sql_db::int64_to_json(1L) } else { base_codec::json_str("a") }
+      let plan = dm_explain(db, chosen_sql, [arg])
+      let mut saw_seek = false
+      let mut saw_scan = false
+      for detail in plan {
+        if detail.contains("SEARCH " + tbl) && detail.contains("viewer=? AND " + key + "=?") {
+          saw_seek = true
+        }
+        if detail == "SCAN " + tbl {
+          saw_scan = true
+        }
+      }
+      debug_assert(saw_seek && !saw_scan, "large table must select indexed seek for " + tbl + ": " + plan.join("; "))
+    }
     debug_assert(match st.delete_session("a") { Ok(true) => true; _ => false }, "delete_session a")
     for tbl in ["reads", "dismissed", "kept_chats", "hidden_chats", "muted_chats"] {
       debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM " + tbl + " WHERE thread = 1", []) == 0L, tbl + " own deleted")
@@ -211,5 +239,11 @@ test "parity(delete-marks-bounded): failed mark deletion rolls back session and 
   for tbl in ["reads", "dismissed", "kept_chats", "pins"] {
     debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM " + tbl, []) == 1L, tbl + " rolled back")
   }
+  // Small table (< 512 rowid span) is allowed to choose direct small_sql delete.
+  let small_sql = match station_store::select_viewer_mark_delete_sql(db, "reads") {
+    Ok(Some(s)) => s
+    _ => panic("expected small sql")
+  }
+  debug_assert(small_sql == "DELETE FROM reads WHERE thread = ?1", "small table uses direct delete: " + small_sql)
   db.close()
 }

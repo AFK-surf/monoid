@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "sql_db"
+import "station_store"
 
 fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> base_codec::Json {
   let send = field(args,"send")
@@ -41,15 +42,50 @@ fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String,
   post_state(w,db,owner,session,args,true)
 }
 
+let SYSTEM_CARD_AT_SQL : String =
+"SELECT 1 AS x FROM entries e WHERE e.thread = ?1 AND e.n = ?2 AND e.kind = 'message' AND " +
+station_store::system_card_sql("e.card")
+
+let ANSWER_AFTER_SQL : String =
+"SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2" +
+" AND ((SELECT surface FROM threads WHERE id = ?1) = 'chat' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1"
+
+let CONVERSATION_CARD_AFTER_POSTS_SQL : String =
+"SELECT 1 AS x FROM card_posts c JOIN entries e ON e.thread = c.thread AND e.n = c.n" +
+" WHERE c.thread = ?1 AND c.n > ?2 AND NOT " + station_store::system_card_sql("e.card") + " LIMIT 1"
+
 pub let CLOSED_CARD_AFTER_SQL : String =
-"SELECT EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND author_kind = 'person')" +
-" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND card IS NOT NULL)" +
-" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND options IS NOT NULL) AS ended"
+"SELECT EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND author_kind = 'person'" +
+" AND ((SELECT surface FROM threads WHERE id = ?1) = 'chat' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = entries.n)))" +
+" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND card IS NOT NULL AND NOT " + station_store::system_card_sql("card") + ")" +
+" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND options IS NOT NULL AND NOT " + station_store::system_card_sql("card") + ") AS ended"
 
 pub let UNTOLD_CARD_CHOICES_SQL : String =
 "SELECT thread, n, viewer, option FROM card_choices INDEXED BY card_choices_untold WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
 
+let UNTOLD_CARD_CHOICES_FALLBACK_SQL : String =
+"SELECT thread, n, viewer, option FROM card_choices WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
+
+fn card_posts_ready_in_tx(t : sql_db::Db, thread_j : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  if !t.has_schema("table", "card_post_meta")? || !t.has_schema("table", "card_post_scopes")? {
+    return Ok(false)
+  }
+  if t.first("SELECT 1 FROM card_post_meta WHERE id = 1 AND version = 1", [])?.is_none() {
+    return Ok(false)
+  }
+  Ok(t.first("SELECT 1 FROM card_post_scopes WHERE thread = ?1 AND phase = 2", [thread_j])?.is_some())
+}
+
 fn card_ended_after_in_tx(t : sql_db::Db, thread_j : base_codec::Json, n_j : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  if t.first(SYSTEM_CARD_AT_SQL, [thread_j, n_j])?.is_some() {
+    return Ok(false)
+  }
+  if t.first(ANSWER_AFTER_SQL, [thread_j, n_j])?.is_some() {
+    return Ok(true)
+  }
+  if card_posts_ready_in_tx(t, thread_j)? {
+    return Ok(t.first(CONVERSATION_CARD_AFTER_POSTS_SQL, [thread_j, n_j])?.is_some())
+  }
   match t.first(CLOSED_CARD_AFTER_SQL, [thread_j, n_j])? {
     Some(r) => match sql_db::row_val(r, "ended") {
       Num(v, _) => Ok(v.to_int64() != 0L)
@@ -130,7 +166,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
 }
 
 fn choices(db : sql_db::Db, key : base_codec::Json) -> Result[(String,Array[Map[String,base_codec::Json]]),String] {
-  let rows = match db.all(UNTOLD_CARD_CHOICES_SQL,[key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
+  let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
+  let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
+  let rows = match db.all(sql,[key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
   let text = StringBuilder()
   for row in rows { text.write_string("<card-choice>"+text_column(row,"viewer")+" chose "+text_column(row,"option")+"</card-choice>\n") }
   Ok((text.to_string(),rows))

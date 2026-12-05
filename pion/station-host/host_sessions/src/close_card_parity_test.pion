@@ -1,14 +1,19 @@
 // Track Test-Matrix-M: parity tests for station/test/close-card-bounded.test.ts and
 // station/test/closed-card-bounded.test.ts.
 // Verifies EXPLAIN QUERY PLAN on exact production CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL,
-// all 7 close_card cases, already-closed idempotency after later person message, untold card choices
-// ordering and per-session isolation, and all 6 closed-card wait termination cases.
+// all 7 close_card cases on `chat` surface, system-card & Slack undelivered-person parity,
+// v13 missing-index fallback under concurrent write lock, pending_turns commit_pending_input,
+// and all 6 closed-card wait termination cases.
 
 import "base_codec"
+import "host_shim"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 let CC_CARD_JSON : String = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\",\"action\":\"close\"}]}"
+let CC_VAULT_CARD_JSON : String = "{\"type\":\"options\",\"vault\":{\"id\":\"v1\"},\"options\":[{\"label\":\"yes\",\"action\":\"close\"}]}"
+let CC_LOGIN_CARD_JSON : String = "{\"type\":\"login\",\"login\":\"l1\"}"
 
 fn cc_open_db() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") {
@@ -44,8 +49,7 @@ test "parity(closed-card-bounded): CLOSED_CARD_AFTER_SQL uses entries_people_by_
   db.close()
 }
 
-test "parity(close-card-bounded): all 7 close_card cases on ember surface and already-closed idempotency" {
-  // (name, kind, author_kind, next_card, next_options, should_close)
+test "parity(close-card-bounded): all 7 close_card cases on chat surface and already-closed idempotency" {
   let cases : Array[(String, String, String, Option[String], Option[String], Bool)] = [
     ("ordinary message", "message", "agent", None, None, true),
     ("card edit", "edit", "agent", Some("{}"), None, true),
@@ -59,7 +63,7 @@ test "parity(close-card-bounded): all 7 close_card cases on ember surface and al
     let (name, kind, author_kind, next_card, next_opts, should_close) = c
     let db = cc_open_db()
     debug_assert(
-      db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT',?1,1)", [base_codec::json_str(name)]).is_ok(),
+      db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT',?1,1)", [base_codec::json_str(name)]).is_ok(),
       "thread " + name,
     )
     debug_assert(
@@ -85,7 +89,7 @@ test "parity(close-card-bounded): all 7 close_card cases on ember surface and al
 
   // A previously closed card stays closed even after a later person message.
   let db = cc_open_db()
-  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','closed',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','closed',1)", []).is_ok(), "thread")
   debug_assert(
     db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','card','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
     "card",
@@ -96,7 +100,58 @@ test "parity(close-card-bounded): all 7 close_card cases on ember surface and al
   db.close()
 }
 
-test "parity(close-card-bounded): untold card choices use card_choices_untold without TEMP B-TREE and isolate per session" {
+test "parity(close-card-bounded): Slack undelivered person message, later login card, and vault system card stay closeable" {
+  // 1. Slack thread: undelivered person message leaves conversational card closeable; delivered person message ends it.
+  let db1 = cc_open_db()
+  debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','t1',1)", []).is_ok(), "slack thread")
+  debug_assert(
+    db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','c1','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+    "card",
+  )
+  debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','p1','person','U1','aside to colleague',2)", []).is_ok(), "undelivered person")
+  debug_assert(close_card_in_tx_db(db1, 1L, 1L, "yes", "U1", 10L).is_ok(), "undelivered Slack person message must not block close")
+  // Same Slack thread with delivered person message after card at n=3 -> refused.
+  debug_assert(
+    db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,3,'message','c3','agent','a','choose2',3,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+    "card 3",
+  )
+  debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,4,'message','p4','person','U1','@bot hi',4)", []).is_ok(), "delivered person")
+  debug_assert(db1.run("INSERT INTO deliveries(thread,n,session) VALUES(1,4,'a')", []).is_ok(), "delivery")
+  debug_assert(close_card_in_tx_db(db1, 1L, 3L, "yes", "U1", 11L).is_err(), "delivered Slack person message ends card")
+  db1.close()
+
+  // 2. Normal options card followed by a login system card stays closeable (both with and without card_posts index ready).
+  for with_index in [false, true] {
+    let db2 = cc_open_db()
+    if with_index {
+      debug_assert(station_store::install_card_post_index(db2).is_ok(), "install card_posts")
+    }
+    debug_assert(db2.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','login-after',1)", []).is_ok(), "thread")
+    debug_assert(
+      db2.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','c1','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+      "normal card",
+    )
+    debug_assert(
+      db2.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,2,'message','c2','agent','a','sign in',2,?1)", [base_codec::json_str(CC_LOGIN_CARD_JSON)]).is_ok(),
+      "login card",
+    )
+    debug_assert(close_card_in_tx_db(db2, 1L, 1L, "yes", "person", 10L).is_ok(), "login card after normal card must not block close")
+    db2.close()
+  }
+
+  // 3. System options card (with vault object) stays closeable even after a person speaks in a chat thread.
+  let db3 = cc_open_db()
+  debug_assert(db3.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','vault-sys',1)", []).is_ok(), "thread")
+  debug_assert(
+    db3.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','c1','agent','a','approve secret',1,?1)", [base_codec::json_str(CC_VAULT_CARD_JSON)]).is_ok(),
+    "vault card",
+  )
+  debug_assert(db3.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','p2','person','U1','hold on',2)", []).is_ok(), "person speaks")
+  debug_assert(close_card_in_tx_db(db3, 1L, 1L, "yes", "U1", 10L).is_ok(), "vault system card stays closeable after person message")
+  db3.close()
+}
+
+test "parity(close-card-bounded): untold choices use card_choices_untold, fall back on v13 under write lock, and commit_pending_input marks told per session" {
   let db = cc_open_db()
   let plan = cc_explain(db, UNTOLD_CARD_CHOICES_SQL, [base_codec::json_str("a")])
   let joined = plan.join(" | ")
@@ -104,7 +159,7 @@ test "parity(close-card-bounded): untold card choices use card_choices_untold wi
   debug_assert(!joined.contains("TEMP B-TREE"), "must not use TEMP B-TREE: " + joined)
   debug_assert(!joined.contains("SCAN card_choices"), "must not SCAN card_choices: " + joined)
 
-  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','choices',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','choices',1)", []).is_ok(), "thread")
   for n in [1L, 2L, 3L] {
     let author = if n == 2L { "b" } else { "a" }
     debug_assert(
@@ -123,16 +178,45 @@ test "parity(close-card-bounded): untold card choices use card_choices_untold wi
   let second_n = match sql_db::row_val(rows_a[1], "n") { Num(v, _) => v.to_int64(); _ => -1L }
   debug_assert(first_n == 1L && second_n == 3L, "oldest first for session a: 1 then 3")
 
-  // Marking told for session a must not affect session b's choice (n=2).
-  debug_assert(db.run("UPDATE card_choices SET told_at = 100 WHERE session = 'a' AND thread = 1 AND n IN (1, 2)", []).is_ok(), "mark told")
+  // Mark told via production pending_turns::commit_pending_input; next round for "a" is empty while "b" stays pending.
+  let notices = InboxNotices::new()
+  let pending = PendingInput::{ deliveries: [], notices_upto: 0L, choices: rows_a, newest: "" }
+  debug_assert(commit_pending_input(db, notices, "a", pending, 100L).is_ok(), "commit_pending_input")
   let (_, rows_a2) = match choices(db, base_codec::json_str("a")) { Ok(v) => v; Err(e) => panic(e) }
   let (_, rows_b) = match choices(db, base_codec::json_str("b")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(rows_a2.length() == 1, "session a has 1 remaining")
+  debug_assert(rows_a2.length() == 0, "session a has 0 remaining after commit_pending_input")
   debug_assert(rows_b.length() == 1, "session b untouched")
-  let rem_a = match sql_db::row_val(rows_a2[0], "n") { Num(v, _) => v.to_int64(); _ => -1L }
   let rem_b = match sql_db::row_val(rows_b[0], "n") { Num(v, _) => v.to_int64(); _ => -1L }
-  debug_assert(rem_a == 3L && rem_b == 2L, "remaining choices exact")
+  debug_assert(rem_b == 2L, "session b choice n=2 still pending")
   db.close()
+
+  // Legacy v13 DB missing card_choices_untold under a concurrent writer lock: choices() must fall back cleanly.
+  let dir = station_sys::tmpdir() + "/stillfail-v13-choices-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let _ = station_sys::unlink(db_path)
+  let wdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(wdb, 1).is_ok(), "init file db")
+  debug_assert(wdb.exec("DROP INDEX IF EXISTS card_choices_untold").is_ok(), "simulate v13 missing index")
+  debug_assert(
+    wdb.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(1,1,'a','ts1','person','yes',5)", []).is_ok(),
+    "seed v13 choice",
+  )
+  let rdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // Hold a write transaction on wdb while rdb reads choices().
+  let read_ok = wdb.tx(fn(_t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match choices(rdb, base_codec::json_str("a")) {
+      Ok((_, rows)) => Ok(rows.length() == 1)
+      Err(e) => panic("choices failed under write lock without index: " + e)
+    }
+  })
+  debug_assert(match read_ok { Ok(true) => true; _ => false }, "v13 choices read succeeded under write lock")
+  // Once unlocked, O(1) read_indexes installs card_choices_untold.
+  debug_assert(station_store::install_card_choices_untold_index(wdb).is_ok(), "install_card_choices_untold_index")
+  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(true) => true; _ => false }, "index restored")
+  rdb.close()
+  wdb.close()
+  let _ = station_sys::unlink(db_path)
 }
 
 test "parity(closed-card-bounded): all 6 closed-card wait termination cases" {
@@ -147,7 +231,7 @@ test "parity(closed-card-bounded): all 6 closed-card wait termination cases" {
   for c in cases {
     let (name, kind, author_kind, next_card, next_opts, ended) = c
     let db = cc_open_db()
-    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT',?1,1)", [base_codec::json_str(name)]).is_ok(), "thread")
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT',?1,1)", [base_codec::json_str(name)]).is_ok(), "thread")
     debug_assert(
       db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','card','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
       "card",
