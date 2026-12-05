@@ -4,30 +4,57 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "profiles_crud helpers validate hex64 station ids, runtimes, workspace scope, and query parsing" {
+test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pause, keyed inputs, search kinds, and priorities" {
   debug_assert(is_hex64_lower("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "valid 64-hex")
   debug_assert(!is_hex64_lower("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"), "uppercase rejected")
-  debug_assert(!is_hex64_lower("short"), "short rejected")
-  debug_assert(known_runtime_name("claude") && known_runtime_name("codex") && known_runtime_name("agy"), "known runtimes")
-  debug_assert(!known_runtime_name("unknown-rt"), "unknown runtime rejected")
+  debug_assert(known_runtime_name("claude") && known_runtime_name("codex") && !known_runtime_name("unknown-rt"), "runtime check")
 
+  // P1-8: member search kinds strictly limited to chat/message/job/file.
+  let def_k = member_search_kinds("")
+  debug_assert(def_k.length() == 4 && def_k.contains("chat") && def_k.contains("message") && def_k.contains("job") && def_k.contains("file"), "default member kinds = PEOPLE")
+  let bad_k = member_search_kinds("history,skill,memory,profile")
+  debug_assert(bad_k.length() == 0, "disallowed kinds filtered to empty")
+  let mix_k = member_search_kinds("chat,memory,file,profile")
+  debug_assert(mix_k.length() == 2 && mix_k.contains("chat") && mix_k.contains("file"), "mixed kinds narrowed to allowed subset")
+
+  // P1-2: borrowed pause preserves share.hostOff and toggles share.paused.
+  let host_off_copy = base_codec::json_obj([
+    ("id", base_codec::json_str("b1")),
+    ("enabled", base_codec::json_bool(false)),
+    ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true))])),
+  ])
+  let paused = apply_borrowed_pause(host_off_copy, false)
+  debug_assert(base_codec::json_get(prop(paused, "share"), "hostOff") is Some(Bool(true)), "hostOff preserved")
+  debug_assert(base_codec::json_get(prop(paused, "share"), "paused") is Some(Bool(true)), "paused set")
+  let unpaused = apply_borrowed_pause(paused, true)
+  debug_assert(base_codec::json_get(prop(unpaused, "share"), "paused").is_none(), "paused cleared")
+  debug_assert(base_codec::json_get(prop(unpaused, "share"), "hostOff") is Some(Bool(true)), "hostOff stays true")
+  debug_assert(base_codec::json_get(unpaused, "enabled") is Some(Bool(false)), "enabled stays false while hostOff")
+
+  // P1-3: keyed profile validation rejects missing key, wrong runtime/kind combo, bad protocol/endpoint.
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api"))]))])).is_err(), "missing key rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("k"))]))])).is_err(), "anthropic-api on codex rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("ftp://bad"))]))])).is_err(), "bad endpoint rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_ok(), "valid env profile accepted")
+
+  // P1-5: workspace visibility covers withheld (owned) and share.workspaces (borrowed).
   let home_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let joined_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
-  let p_home_only = base_codec::json_obj([("id", base_codec::json_str("p1"))])
-  let p_shared_w2 = base_codec::json_obj([("id", base_codec::json_str("p2")), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))])
-  debug_assert(profile_allowed_in_ws(p_home_only, home_v, "w1"), "home viewer sees home profile")
-  debug_assert(!profile_allowed_in_ws(p_home_only, joined_v, "w1"), "joined viewer cannot see home-only profile")
-  debug_assert(profile_allowed_in_ws(p_shared_w2, joined_v, "w1"), "joined viewer sees allowed profile")
+  let p_withheld = base_codec::json_obj([("id", base_codec::json_str("p1")), ("withheld", base_codec::json_arr([base_codec::json_str("w1")]))])
+  debug_assert(!profile_allowed_in_pace(p_withheld, home_v, "w1"), "withheld hides owned profile from w1")
+  let p_borrowed = base_codec::json_obj([("id", base_codec::json_str("b1")), ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))]))])
+  debug_assert(!profile_allowed_in_pace(p_borrowed, home_v, "w1"), "borrowed with share.workspaces=[w2] hidden from w1")
+  debug_assert(profile_allowed_in_pace(p_borrowed, joined_v, "w1"), "borrowed with share.workspaces=[w2] visible to w2")
 
   let qm = parse_query_map("q=hello+world&limit=10&archived=true")
   debug_assert(qm.get("q") == Some("hello world") && qm.get("limit") == Some("10") && qm.get("archived") == Some("true"), "query parsed")
 }
 
-test "core_schema_ddl SQLite DB supports workspace-scoped job stop ownership and usage pace queries" {
+test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation" {
   let dir = "/tmp/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
+  match db.exec(station_store::core_schema_ddl() + "ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;") { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
   match db.run(
     "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s_w1', 'chat', 'claude', 'p1', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'w1')",
     [base_codec::json_str(dir)],
@@ -36,34 +63,30 @@ test "core_schema_ddl SQLite DB supports workspace-scoped job stop ownership and
     "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log) VALUES('job_w1', 's_w1', 'build', 'sleep 10', ?1, 'jtok1', 'running', 1000, '/tmp/j.log')",
     [base_codec::json_str(dir)],
   ) { Ok(_) => (); Err(e) => panic("insert job failed: " + e.message) }
-  // Verify workspace-scoped job visibility query isolates w1 from w2.
-  let w1_ok = match db.first(
-    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
-    [base_codec::json_str("job_w1"), base_codec::json_str("w1")],
-  ) {
-    Ok(Some(r)) => text_column(r, "ws") == "w1"
-    _ => false
-  }
-  debug_assert(w1_ok, "job_w1 belongs to w1")
-  let w2_ok = match db.first(
-    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
-    [base_codec::json_str("job_w1"), base_codec::json_str("w1")],
-  ) {
-    Ok(Some(r)) => text_column(r, "ws") == "w2"
-    _ => false
-  }
-  debug_assert(!w2_ok, "job_w1 must not be visible to w2")
-  // Verify usage pace query runs cleanly against core_schema_ddl().
+  // Insert usage rows in TWO different 15-minute quarters of the same hour.
+  let base_ms = 1700000000000L
+  let hr_start = (base_ms / 3600000L) * 3600000L
   match db.run(
-    "INSERT INTO usage(id, at, session, profile, runtime, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('u1', 2000, 's_w1', 'p1', 'claude', 100, 50, 10, 0, 40, 2)",
-    [],
+    "INSERT INTO usage(id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_output, gen_ms) VALUES('u1', ?1, 's_w1', 'p1', 'claude', 'claude-opus-5-5', 100, 50, 10, 0, 40, 1, 200, 1000), ('u2', ?2, 's_w1', 'p1', 'claude', 'claude-opus-5-5', 100, 0, 0, 0, 60, 1, 300, 1500)",
+    [sql_db::int64_to_json(hr_start + 1000L), sql_db::int64_to_json(hr_start + 901000L)],
   ) { Ok(_) => (); Err(e) => panic("insert usage failed: " + e.message) }
-  match db.first(
-    "SELECT COALESCE(SUM(input + output + cache_read + cache_write + cache_write_long), 0) AS toks, COALESCE(SUM(calls), 0) AS n FROM usage WHERE profile=?1 AND at>=?2",
-    [base_codec::json_str("p1"), sql_db::int64_to_json(0L)],
-  ) {
-    Ok(Some(r)) => debug_assert(sql_int64_col(r, "toks") == 200L && sql_int64_col(r, "n") == 2L, "usage sum matches")
-    _ => panic("usage query failed")
+  // Verify distinct hour (1 bucket) vs quarter (2 buckets) speed aggregation!
+  let hr_cnt = match db.first("SELECT COUNT(*) AS n FROM (SELECT CAST(at/3600000 AS INTEGER) AS hr FROM usage WHERE profile='p1' GROUP BY hr)", []) {
+    Ok(Some(r)) => sql_int64_col(r, "n")
+    _ => 0L
   }
+  let qtr_cnt = match db.first("SELECT COUNT(*) AS n FROM (SELECT CAST(at/900000 AS INTEGER) AS q FROM usage WHERE profile='p1' GROUP BY q)", []) {
+    Ok(Some(r)) => sql_int64_col(r, "n")
+    _ => 0L
+  }
+  debug_assert(hr_cnt == 1L && qtr_cnt == 2L, "hour vs 15-min quarter buckets must be distinct")
+
+  // P2-1: cross-platform native machine_stats_json returns non-zero memory and >=1 cpu.
+  let stats = match base_codec::json_parse(station_sys::machine_stats_json()) { Ok(v) => v; Err(e) => panic(e) }
+  let mem_tot = match base_codec::json_get(stats, "totalmem") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  debug_assert(mem_tot > 0L, "native machine_stats_json must report non-zero totalmem")
+
+  // P2-2: validate workspace id helper and priority integer check.
+  debug_assert(valid_ws_id("ws_1-abc") && !valid_ws_id("") && !valid_ws_id("bad space"), "ws id validator")
   db.close()
 }

@@ -2,18 +2,37 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
-import "host_shim"
 import "host_upkeep"
 import "http"
 import "sql_db"
 import "station_jobs"
-import "station_sys"
 
 // Residual local-admin -> member door routes with strict permission and workspace isolation:
-// - `GET /host`
+// - `GET /host` (P2-1: cross-platform native sampler on WaitPool)
 // - `POST /jobs/:p/stop`
-// - `GET /search`
-// - `POST /station/restart`
+// - `GET /search` (P1-8: member kinds strictly limited to chat/message/job/file)
+// - `POST /station/restart` (P1-7: reuses production launcher control_fd)
+// - `POST /station/cloud-origin`
+
+let MEMBER_SEARCH_ALLOWED : Array[String] = ["chat", "message", "job", "file"]
+
+// P1-8: Restrict member search kinds strictly to PEOPLE = ["chat", "message", "job", "file"]
+// (matching station/src/api/routes/search.ts:17,51). Omitted kinds defaults to PEOPLE;
+// disallowed kinds (history, skill, memory, profile, etc.) are filtered out.
+fn member_search_kinds(kinds_raw : String) -> Array[String] {
+  let trimmed = kinds_raw.trim()
+  if trimmed == "" {
+    return ["chat", "message", "job", "file"]
+  }
+  let out : Array[String] = []
+  for raw in trimmed.split(",") {
+    let k = raw.trim()
+    if k != "" && MEMBER_SEARCH_ALLOWED.contains(k) && !out.contains(k) {
+      out.push(k)
+    }
+  }
+  out
+}
 
 struct MemberSearchJob {
   stop : host_runtime::CancelToken
@@ -41,19 +60,25 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   }
   let params = parse_query_map(self.query)
   let q = params.get("q").unwrap_or(params.get("query").unwrap_or("")).trim()
-  let kinds_raw = params.get("kinds").unwrap_or("").trim()
-  let limit = match params.get("limit") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(5L).to_int(); None => 5 }
+  if q.length() > 200 {
+    self.ask.answer(400, "application/json", "{\"error\":\"a search is at most 200 characters\"}")
+    return
+  }
+  let allowed_kinds = member_search_kinds(params.get("kinds").unwrap_or(""))
+  if allowed_kinds.length() == 0 {
+    self.ask.answer(200, "application/json", "{\"groups\":[],\"building\":false}")
+    return
+  }
+  let limit = match params.get("limit") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(8L).to_int(); None => 8 }
   let offset = match params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L).to_int(); None => 0 }
+  let ks : Array[base_codec::Json] = []
+  for k in allowed_kinds { ks.push(base_codec::json_str(k)) }
   let req_fields : Array[(String, base_codec::Json)] = [
     ("query", base_codec::json_str(q)),
+    ("kinds", base_codec::json_arr(ks)),
     ("limit", base_codec::json_int(limit)),
     ("offset", base_codec::json_int(offset)),
   ]
-  if kinds_raw != "" {
-    let ks : Array[base_codec::Json] = []
-    for k in kinds_raw.split(",") { if k.trim() != "" { ks.push(base_codec::json_str(k.trim())) } }
-    req_fields.push(("kinds", base_codec::json_arr(ks)))
-  }
   match params.get("archived") {
     Some("1") | Some("true") => req_fields.push(("archived", base_codec::json_bool(true)))
     Some("0") | Some("false") => req_fields.push(("archived", base_codec::json_bool(false)))
@@ -82,77 +107,6 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   }
 }
 
-fn parse_double_or_zero(s : String) -> Double {
-  match base_codec::json_parse(s) { Ok(Num(d, _)) => d; _ => 0.0 }
-}
-
-fn read_proc_load_avg(w : World) -> (Double, Array[Double]) {
-  match fs_read(w, "/proc/loadavg") {
-    Ok(text) => {
-      let ps = text.trim().split(" ")
-      let a = if ps.length() >= 1 { parse_double_or_zero(ps[0]) } else { 0.0 }
-      let b = if ps.length() >= 2 { parse_double_or_zero(ps[1]) } else { 0.0 }
-      let c = if ps.length() >= 3 { parse_double_or_zero(ps[2]) } else { 0.0 }
-      (a, [a, b, c])
-    }
-    Err(_) => (0.0, [0.0, 0.0, 0.0])
-  }
-}
-
-fn read_proc_cpu_info(w : World) -> (Int, String) {
-  match fs_read(w, "/proc/cpuinfo") {
-    Ok(text) => {
-      let mut cpus = 0
-      let mut model = ""
-      for line in text.split("\n") {
-        if line.starts_with("processor") { cpus = cpus + 1 }
-        if model == "" && line.starts_with("model name") {
-          let c = line.index_of(":")
-          if c > 0 { model = line.slice(c + 1, line.length()).trim() }
-        }
-      }
-      (if cpus > 0 { cpus } else { 1 }, model)
-    }
-    Err(_) => (1, "")
-  }
-}
-
-fn member_host_json(w : World, data : String) -> base_codec::Json {
-  let host_name = { let h = station_sys::hostname(); if h != "" { h } else { fs_read(w, "/proc/sys/kernel/hostname").unwrap_or("localhost").trim() } }
-  let (cpus, cpu_model) = read_proc_cpu_info(w)
-  let (load1, load_avg) = read_proc_load_avg(w)
-  let (disk_free, disk_total) = host_upkeep::disk_space(data).unwrap_or((0L, 0L))
-  let uptime = match fs_read(w, "/proc/uptime") {
-    Ok(t) => parse_double_or_zero(t.trim().split(" ")[0]).to_int64()
-    Err(_) => 0L
-  }
-  let rss = match base_codec::json_parse(station_sys::process_usage_json([host_shim::pid()])) {
-    Ok(Arr(rows)) if rows.length() > 0 => match base_codec::json_get(rows[0], "rssBytes") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
-    _ => 0L
-  }
-  let now = clock_now_ms(w)
-  base_codec::json_obj([
-    ("hostname", base_codec::json_str(host_name)),
-    ("os", base_codec::json_str(station_sys::os_name())),
-    ("arch", base_codec::json_str(station_sys::arch_name())),
-    ("cpus", base_codec::json_int(cpus)),
-    ("cpuModel", base_codec::json_str(cpu_model)),
-    ("load", base_codec::json_num(load1)),
-    ("loadAvg", base_codec::json_arr([base_codec::json_num(load_avg[0]), base_codec::json_num(load_avg[1]), base_codec::json_num(load_avg[2])])),
-    ("uptimeSec", sql_db::int64_to_json(uptime)),
-    ("memTotalBytes", sql_db::int64_to_json(0L)),
-    ("memUsedBytes", sql_db::int64_to_json(0L)),
-    ("swapUsedBytes", sql_db::int64_to_json(0L)),
-    ("diskPath", base_codec::json_str(data)),
-    ("diskTotalBytes", sql_db::int64_to_json(disk_total)),
-    ("diskFreeBytes", sql_db::int64_to_json(disk_free)),
-    ("stationRssBytes", sql_db::int64_to_json(rss)),
-    ("emberRssBytes", sql_db::int64_to_json(rss)),
-    ("checkedAt", sql_db::int64_to_json(now)),
-    ("gpus", base_codec::json_arr([])),
-  ])
-}
-
 fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, data : String, ask : host_mesh::MemberAsk, id : String) -> host_http::Reply {
   if ask.viewer.read_only() { return said(403, "read-only") }
   if id == "" { return said(400, "missing job id") }
@@ -168,35 +122,33 @@ fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
   admin_stop_job(w, db, jobs, id)
 }
 
-fn member_station_restart(w : World, ask : host_mesh::MemberAsk) -> host_http::Reply {
+// P1-7: Reuse the production launcher control channel opened by host_main (--launcher-fds / --control-fd / --launcher-pipe).
+fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk) -> host_http::Reply {
   if !ask.viewer.manages() || !ask.viewer.home {
     return said(403, "only the home workspace's owners and admins can restart this station")
   }
-  let fd_opt = match env_get(w, "STILLFAIL_LAUNCHER_FD") {
-    Some(s) => base_codec::parse_int64_str(s.trim())
-    None => None
+  if control_fd < 0 {
+    return said(409, "not launched by launcher")
   }
-  match fd_opt {
-    Some(fd) if fd > 2L => {
-      let msg = "{\"restartFront\":true}\n"
-      if tcp_write(w, fd.to_int(), msg) != msg.length() {
-        return said(500, "launcher channel write failed")
-      }
-      reply(202, "{\"ok\":true}")
-    }
-    _ => said(409, "not launched by launcher")
+  let msg = "{\"restartFront\":true}\n"
+  if tcp_write(w, control_fd, msg) != msg.length() {
+    return said(500, "launcher channel write failed")
   }
+  reply(202, "{\"ok\":true}")
 }
 
-fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk, path : String, query : String) -> Option[Option[host_http::Reply]] {
+fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], control_fd : Int, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[Option[host_http::Reply]] {
   let parts = path.split("/")
   match (ask.method, parts.length()) {
-    ("GET", 2) if parts[1] == "host" => Some(Some(reply(200, base_codec::json_stringify(member_host_json(w, owner.data)))))
+    ("GET", 2) if parts[1] == "host" => {
+      let job = MemberHostJob::{ stop: owner.stop, data: owner.data, ask: ask }
+      if pool.submit(Job::MemberHost(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
+    }
     ("GET", 2) if parts[1] == "search" => {
       let job = MemberSearchJob::{ stop: owner.stop, data: owner.data, viewer: ask.viewer, query: query, ask: ask }
       if pool.submit(Job::MemberSearch(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
     }
-    ("POST", 3) if parts[1] == "station" && parts[2] == "restart" => Some(Some(member_station_restart(w, ask)))
+    ("POST", 3) if parts[1] == "station" && parts[2] == "restart" => Some(Some(member_station_restart(w, control_fd, ask)))
     ("POST", 3) if parts[1] == "station" && parts[2] == "cloud-origin" => {
       let a = settings_ask(ask)
       let words = ask_words(w, owner.data, a)
