@@ -595,6 +595,43 @@ test "lock calls: disable asks the person first; addStation checks the code and 
   lw_must(lw_ok(lw_frame(fr, 23)), "taken by the station it is for")
 }
 
+test "addStation reads back its signed entry when the approving station loses the reply" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let target = LwStation::new(rt)
+  let core = lw_core(rt, "lw-addstation-lost", k, Some(k.a1_sign), LwStation::new(rt))
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 24, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+  let added = lw_posted_entries(cloud.asked[0].3)[0]
+  cloud.reply(200, base_codec::json_obj([]))
+  let mut post = -1
+  for i in 0..<target.seen.length() {
+    if target.seen[i].starts_with("POST /lock ") { post = i }
+  }
+  lw_must(post >= 0, "the named station got the signed chain")
+  target.held[post](effect::Exit::Failed(effect::EffectError::IoError("connection lost")))
+  let _ = rt.run_ready()
+  let mut read = -1
+  for i in (post + 1)..<target.seen.length() {
+    if target.seen[i].starts_with("GET /lock?after=0 ") { read = i }
+  }
+  lw_must(read >= 0, "the named station is read after a lost update reply")
+  lw_must(lw_frame(lw_frames(core), 24).is_none(), "Cloud acceptance alone does not answer the call")
+  let head_hash = lw_hash(added)
+  let head = lock_head_json(1, head_hash, lw_hash(lw_genesis(k, LW_WS)))
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("head", head),
+    ("entries", base_codec::json_arr([form_to_codec(added)])),
+  ]))
+  target.held[read](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  let _ = rt.run_ready()
+  lw_must(lw_ok(lw_frame(lw_frames(core), 24)), "the named station confirms the exact entry")
+  lw_must(target.posts() == 1, "no signed write was repeated")
+  core.stop()
+}
+
 test "lock calls: another workspace's lock, a workspace not readable, or a moved one sign nothing" {
   let rt = effect::Runtime::new()
   let k = lw_keys()

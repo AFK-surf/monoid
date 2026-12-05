@@ -925,7 +925,7 @@ fn ClientCore::lock_bring_and_confirm_k(
       }
       k(Err(lock_err("lock_station_refused", why)))
     })
-  })
+  }, readback_entry=Some(entry))
 }
 
 /// A station took the lock held of `ws`: what is held is a station's word now (`from_station`), so a lock the cloud
@@ -1025,6 +1025,7 @@ fn ClientCore::bring_lock_k(
   stations : Array[String],
   k : (Array[(String, base_codec::Json)]) -> Unit,
   each : Option[(String, base_codec::Json) -> Unit] = None,
+  readback_entry : Option[form::Json] = None,
 ) -> Unit {
   let ws = fence.ws
   let said : Array[(String, base_codec::Json)] = []
@@ -1076,6 +1077,15 @@ fn ClientCore::bring_lock_k(
         let _ = self.rt.fork_quiet_named("lock-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
           (tr.request_k)("POST", "/lock", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
             deadline.interrupt()
+            match (ex, readback_entry) {
+              (effect::Exit::Failed(e), Some(entry)) =>
+              if !answered[0] && is_transient_station_transport_error(e) {
+                self.lock_bring_readback_k(fence, id, entry, e, once)
+                fk(effect::Exit::Succeeded(()))
+                return
+              }
+              _ => ()
+            }
             let v = match ex {
               effect::Exit::Succeeded(reply) => {
                 let data = match base_codec::json_parse(bytes_to_str(reply.body)) {
@@ -1103,6 +1113,45 @@ fn ClientCore::bring_lock_k(
       }
     }
   }
+}
+
+/// Cloud may deliver the entry while the station's first connection is being replaced. Confirm which entry it
+/// pinned over the current connection when the direct delivery lost its reply.
+fn ClientCore::lock_bring_readback_k(
+  self : ClientCore,
+  fence : LockFence,
+  id : String,
+  entry : form::Json,
+  error : effect::EffectError,
+  k : (base_codec::Json) -> Unit,
+) -> Unit {
+  let ws = fence.ws
+  let seq = lock_entry_seq(entry)
+  let c = native_lock_crypto()
+  let hash = lock_entry_hash(entry, c)
+  let may = fn() -> Bool { self.fence_broken(fence).is_none() }
+  self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + (seq - 1).to_string(), Bytes::new(0), fn(answer : StationSaid) -> Unit {
+    match mv_ok(answer) {
+      Some(data) =>
+      match classify_station_lock_reply(data) {
+        StationLockReply::Head(head) => {
+          let tail = lock_form_entries(base_codec::json_get(data, "entries"))
+          let took = if tail.length() > 0 {
+            lock_entry_seq(tail[0]) == seq && lock_entry_hash(tail[0], c) == hash
+          } else {
+            proto_str(head, "hash") == Some(hash)
+          }
+          if may() && took && self.head_on_chain(ws, head, tail) {
+            k(base_codec::json_obj([("head", head)]))
+            return
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    k(base_codec::json_obj([("error", base_codec::json_str(effect_error_text(error)))]))
+  }, may=Some(may))
 }
 
 /// Whether one of the stations that answered took `entry` (`#takenBy`): its head the entry itself, or one after it on
