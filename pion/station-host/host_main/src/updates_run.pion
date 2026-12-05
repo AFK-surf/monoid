@@ -292,14 +292,13 @@ fn conditions_met(wait : Array[station_cli::WaitCondition], release : station_cl
   true
 }
 
-/// `toUpdateTo`: the version the station updates itself to now, when it does.
-fn Updates::to_update_to(self : Updates, w : World) -> Option[String] {
+/// Pure decision core of `toUpdateTo`: whether automatic update should start for `latest` right now.
+fn Updates::to_update_to_state(self : Updates, channel : String, auto : Bool, when : Option[station_cli::AutoUpdateWhen]) -> Option[String] {
+  if self.door.is_held() { return None }
   let item = self.items.get("station").unwrap_or(empty_item())
-  let channel = self.channel(w)
   if item.note is Some(_) || item.updating is Some(_) || item.channel != Some(channel) || self.runtime_updating() is Some(_) { return None }
   let latest = item.latest?
   let due = self.tried != Some(latest) || self.retry_due == Some(latest)
-  let when = self.auto_when(w)
   match self.override_meta {
     Some(o) => {
       let x = when?
@@ -322,9 +321,14 @@ fn Updates::to_update_to(self : Updates, w : World) -> Option[String] {
     }
     None => ()
   }
-  if !self.auto(w) { return None }
+  if !auto { return None }
   let (is_newer, _) = offer(item.version, Some(latest), channel, self.installed)
   if is_newer && due { Some(latest) } else { None }
+}
+
+/// `toUpdateTo`: the version the station updates itself to now, when it does.
+fn Updates::to_update_to(self : Updates, w : World) -> Option[String] {
+  self.to_update_to_state(self.channel(w), self.auto(w), self.auto_when(w))
 }
 
 fn Updates::runtime_updating(self : Updates) -> Option[String] {
@@ -343,17 +347,22 @@ fn Updates::auto_update(self : Updates, w : World, s : Scope, why : String) -> U
   }
 }
 
-/// `retryStation`'s attempt: the release read again, then updated to where it updates itself; backed off while not.
-fn Updates::retry_now(self : Updates, w : World, s : Scope) -> Unit {
-  let version = match self.tried { Some(v) => v; None => return }
-  if self.retried == Some(version) { return }
+/// Pure retry-tick transition (`retry_now`): marks `retry_due` and schedules exponential backoff if still unconsumed.
+fn Updates::on_retry_tick(self : Updates, now : Int64) -> Option[String] {
+  let version = match self.tried { Some(v) => v; None => return None }
+  if self.retried == Some(version) { return None }
   self.retry_due = Some(version)
-  if self.auto(w) || self.auto_when(w) is Some(_) { self.check(w, s, true, None) }
-  // (once read, `autoUpdate` takes it; while the installer cannot be started, asked again later)
   if self.retried != Some(version) {
-    self.retry_at = clock_now_ms(w) + self.retry_wait
+    self.retry_at = now + self.retry_wait
     self.retry_wait = if self.retry_wait * 2L > 900000L { 900000L } else { self.retry_wait * 2L }
   }
+  Some(version)
+}
+
+/// `retryStation`'s attempt: the release read again, then updated to where it updates itself; backed off while not.
+fn Updates::retry_now(self : Updates, w : World, s : Scope) -> Unit {
+  if self.on_retry_tick(clock_now_ms(w)) is None { return }
+  if self.auto(w) || self.auto_when(w) is Some(_) { self.check(w, s, true, None) }
 }
 
 /// `resumeAuto`: updating by itself turned off as the station went back, on again once a release newer than the one
