@@ -38,9 +38,20 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
   if way == WebPageIn::Narrow {
     sf::nav_bar_node(v, back, fn() { sfbase::web_page_title(at) }, on_back, top=top)
   }
-  // (a window of its own started with it alone, MBUI_WINDOW's, holds none handed over: its own made here)
-  if way == WebPageIn::Lone {
+  // (its view made again where it was let go of: its page come back to by the app's history, forward; a window of its
+  // own started with it alone, MBUI_WINDOW's. Never in a window of this run its view was handed to: let go of there, an
+  // account gone, it is not made again)
+  let wid = ui::current_window_id()
+  if way != WebPageIn::Lone || wid == 0 {
     signals::untracked(fn() { sfbase::web_session(at) }) |> ignore
+  }
+  // (a window of its own whose page was let go of, its account signed out or switched: closed, nothing of it shown)
+  if way == WebPageIn::Lone && wid > 0 {
+    v.reacts(fn() { sfbase::web_page_dropped(at) || sfbase::web_session_of(at) is Option::None }, fn(gone) {
+      if gone {
+        on_back()
+      }
+    })
   }
   // 0: drawn here; 1: a window of its own draws it; 2: none held (no browser's view on this host)
   v.pick(at_once=true, fn() {
@@ -259,7 +270,7 @@ let web_title_most : Double = 220.0
 
 ///|
 /// All of the room for the page in `parent`: the browser's view, on the card's ground till it has drawn; why its last
-/// page did not load over it, with ⟳ (sfbase's view, its `page_error`).
+/// page did not load over it, with ⟳ and 在系统浏览器中打开 (sfbase's view, its `page_error`).
 fn web_stage_node(parent : view::View, view : ui::NativeView) -> Unit {
   parent.ground(.By(fn() { if view.shown() { sf::no_ground } else { sf::theme().p.card } })) |> ignore
   ui::native(parent, view, kept=true).grow(.Is(1.0)).min_height(.Is(Some(0.0))).over(.Is(true)) |> ignore
@@ -267,6 +278,8 @@ fn web_stage_node(parent : view::View, view : ui::NativeView) -> Unit {
     e.over(.Is(true)).ground(.By(fn() { sf::theme().p.bg })).lies_along(.Is(.Middle)) |> ignore
     sf::empty_state_node(e, "web", fn() { sf::t("web-pages.webPage.failed") }, note=fn() { view.page_error() }, action=fn(a) {
       sf::button_node(a, fn() { sf::t("web-main.preview.reload") }, fn() { view.reload() }, tone=.Primary) |> ignore
+      // (where it does not load here at all, a way on still: the system's browser)
+      sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() { web_open_in_system(view) }) |> ignore
     })
     |> ignore
   })

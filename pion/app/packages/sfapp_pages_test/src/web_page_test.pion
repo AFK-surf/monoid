@@ -3,6 +3,7 @@ import "sf"
 import "sfapp"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A page of the open web in the app's own browser (sfbase's web_page.pion, sfpages' web_page_node): a link tapped
@@ -21,15 +22,33 @@ fn wpt_check(ok : Bool, what : String) -> Unit {
 let wpt_url : String = "https://example.com/docs"
 
 ///|
+/// The page of the open web the test opened last (wpt_took), whichever address its page went to since.
+let wpt_last : signals::Ref[Option[sfbase::WebPageAt]] = mbt_compat::ref_new(Option::None)
+
+///|
 fn wpt_at() -> sfbase::WebPageAt {
-  sfbase::WebPageAt::{ url: wpt_url }
+  match wpt_last.v {
+    Some(a) => a
+    Option::None => panic("web page: none opened")
+  }
+}
+
+///|
+/// The page on top of the stack, a page of the open web, taken as the one the test opened.
+fn wpt_took() -> Unit {
+  match sfbase::app.nav.top() {
+    .WebPage(a) => wpt_last.v = Some(a)
+    _ => panic("web page: none on top")
+  }
 }
 
 ///|
 /// The desktop app over the made-up core's chat, at `fps`, its windows of this run opening beside it.
 fn wpt_desk(fps : Double) -> ui::Tester {
   sfapp::new_run()
+  wpt_last.v = Option::None
   let src = sffixture::fixture("chat-info")
+  wpt_src.v = Some(src)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0)
   t.set_frame_period(1000.0 / fps)
@@ -39,6 +58,9 @@ fn wpt_desk(fps : Double) -> ui::Tester {
   t.run_for(ui::move_most_ms)
   t
 }
+
+///|
+let wpt_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 ///|
 fn wpt_settle(t : ui::Tester) -> Unit {
@@ -92,6 +114,7 @@ test "web page: an http(s) link opens in the app's browser, still.fail's in the 
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": the page on top")
     wpt_check(t.opened().is_empty(), at + ": nothing handed to the system")
     wpt_check(wpt_opened(t) == 1, at + ": one browser's view")
@@ -126,6 +149,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     let id = wpt_view_id()
     let back = sf::t("web-main.keymap.nav.back")
     let forward = sf::t("web-main.keymap.nav.forward")
@@ -190,6 +214,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     let id = wpt_view_id()
     // to a window of its own
     t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
@@ -257,6 +282,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     // opened again: a new view, then let go of as its page leaves
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     let id2 = wpt_view_id()
     wpt_check(id2 != id, at + ": a new view")
     sfbase::close_page(.WebPage(wpt_at())) |> ignore
@@ -272,6 +298,7 @@ test "web page: moved back from its window while other pages cover it, it comes 
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     let id = wpt_view_id()
     t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
     wpt_settle(t)
@@ -304,6 +331,7 @@ test "web page: on a phone, its nav bar's back over the browser's bar, no window
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top")
     wpt_check(t.holes().length() > 0, at + ": its view drawn")
     wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.openWindow")) is Option::None, at + ": no window on a phone")
@@ -323,6 +351,7 @@ test "web page: 移回主窗口 brings the app's window to the front where the p
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
+    wpt_took()
     t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
@@ -334,4 +363,127 @@ test "web page: 移回主窗口 brings the app's window to the front where the p
     wpt_check(ui::window_visible_of(0), at + ": the app's window brought to the front")
     wpt_check(t.windows_beside().length() == 0 && sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top there, its window closed")
   }
+}
+
+///|
+test "web page: what its page leaves by is never opened unasked: the app's own schemes and scripts nowhere, another app's only once the person says so (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    let id = wpt_view_id()
+    // the app's own: nowhere, nothing asked
+    for href in ["stillfail://o/ws/st/chat", "monoid://x", "fail.still.android.beta://auth?code=1", "javascript:alert(1)"] {
+      t.browser_follows(id, href)
+      wpt_settle(t)
+      wpt_check(t.opened().is_empty() && !sf::presenting(), at + ": nowhere, nothing asked: " + href)
+    }
+    // another app's: asked first, opened only once said so
+    t.browser_follows(id, "zoommtg://zoom.us/join?confno=1")
+    wpt_settle(t)
+    wpt_check(t.opened().is_empty(), at + ": not opened unasked")
+    wpt_check(sf::presenting() && t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_), at + ": asked")
+    wpt_check(t.find("example.com") is Some(_) && t.find("zoommtg://zoom.us/join?confno=1") is Some(_), at + ": what asks it and what it opens said")
+    // (said again while it is asked: one ask)
+    t.browser_follows(id, "zoommtg://zoom.us/join?confno=2")
+    wpt_settle(t)
+    wpt_check(t.find("zoommtg://zoom.us/join?confno=2") is Option::None, at + ": one ask at a time")
+    t.click(.Button, label=sf::t("web-pages.webPage.leaveOpen"))
+    wpt_settle(t)
+    wpt_check(t.opened() == ["zoommtg://zoom.us/join?confno=1"], at + ": opened once said so: " + t.opened().join(","))
+  }
+}
+
+///|
+test "web page: its account signed out or switched, its window closes and its view is let go of; the next account's same link opens its own (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    let first = sfbase::account_principal_now()
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    let id = wpt_view_id()
+    t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
+    wpt_settle(t)
+    wpt_check(t.windows_beside().length() == 1, at + ": a window of its own")
+    sfbase::account_principal_set(first + "-other")
+    wpt_settle(t)
+    wpt_check(t.views().contains("close \{id}") && sfbase::web_sessions_held() == 0, at + ": its view let go of")
+    wpt_check(t.windows_beside().length() == 0, at + ": its window closed")
+    // the next account's same link: its own view, no old window found
+    let fronted = t.window_ids_fronted().length()
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_check(t.window_ids_fronted().length() == fronted && t.windows_beside().length() == 0, at + ": no old window fronted")
+    wpt_check(sfbase::app.nav.top() is .WebPage(a) && a != wpt_at(), at + ": a page of its own")
+    wpt_check(wpt_opened(t) == 2, at + ": a view of its own")
+  }
+}
+
+///|
+test "web page: the same page by another spelling finds it; one gone elsewhere since is not taken for where it began (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    let first = wpt_at()
+    let id = wpt_view_id()
+    t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
+    wpt_settle(t)
+    let wid = t.windows_beside()[0].0
+    // its host in capitals, its scheme's own port: the same page, its window to the front
+    sfbase::open_link("https://EXAMPLE.COM:443/docs")
+    wpt_settle(t)
+    wpt_check(t.window_ids_fronted() == [wid] && wpt_opened(t) == 1, at + ": the same page")
+    // its page gone on to B: A tapped is a page of its own, B the one that went there
+    t.browser_follows(id, "https://example.com/b")
+    wpt_settle(t)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_check(wpt_opened(t) == 2, at + ": A, a page of its own")
+    wpt_check(sfbase::app.nav.top() is .WebPage(a) && a != first, at + ": never the one now at B")
+    sfbase::open_link("https://example.com/b")
+    wpt_settle(t)
+    wpt_check(t.window_ids_fronted() == [wid, wid] && wpt_opened(t) == 2, at + ": B, the window now at it")
+  }
+}
+
+///|
+test "web page: come back to by the app's history, forward, its view made again (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    sfbase::go_back() |> ignore
+    wpt_settle(t)
+    wpt_check(sfbase::web_sessions_held() == 0, at + ": let go of as it was left")
+    let src = match wpt_src.v {
+      Some(s) => s
+      Option::None => panic("web page: no source")
+    }
+    wpt_check(sfbase::go_forward(src), at + ": forward")
+    wpt_settle(t)
+    wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top again")
+    wpt_check(sfbase::web_sessions_held() == 1 && t.holes().length() > 0, at + ": its view made again and drawn")
+  }
+}
+
+///|
+test "web page: on Android, the system's browser (its WebView's one store shared with the app's own pages)" {
+  sfapp::new_run()
+  let src = sffixture::fixture("chat-info")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_check(t.opened() == [wpt_url], "the system's: " + t.opened().join(","))
+  wpt_check(!(sfbase::app.nav.top() is .WebPage(_)) && wpt_opened(t) == 0, "no page of its own")
 }

@@ -14,7 +14,7 @@ test "web_link: http(s) inside, other schemes the system's, those that run or re
   wp_check(web_link("  http://example.com  ") == WebLink::Inside("http://example.com"), "http, trimmed")
   wp_check(web_link("https://notstill.fail.example.com/") == WebLink::Inside("https://notstill.fail.example.com/"), "a site only named like the cloud's")
   wp_check(web_link("HTTPS://Example.com/") == WebLink::Inside("HTTPS://Example.com/"), "a scheme in capitals")
-  for href in ["https://still.fail./w/ws1", "https://app.still.fail../x", "https://still.fail/w/ws1/s/st1/adb", "https://app.youdid.wtf/x", "https://APP.Monoid.Build:443/y", "mailto:a@example.com", "slack://channel?id=1", "itms-beta://", "tel:+123", "feishu://x"] {
+  for href in ["https://ember.3720.org/o/x", "https://still.fail./w/ws1", "https://app.still.fail../x", "https://still.fail/w/ws1/s/st1/adb", "https://app.youdid.wtf/x", "https://APP.Monoid.Build:443/y", "mailto:a@example.com", "slack://channel?id=1", "itms-beta://", "tel:+123", "feishu://x"] {
     wp_check(web_link(href) == WebLink::Outside, "the system's: " + href)
   }
   for href in [
@@ -60,4 +60,25 @@ test "web_scheme_refused, web_link_is_page: refused before the core is asked; pa
   for href in ["mailto:a@b.c", "slack://x", "javascript:x", "https://user:pass@example.com/", "https://exa mple.com"] {
     wp_check(!web_link_is_page(href), "not a page: " + href)
   }
+}
+
+///|
+test "web_url_key: one page by any spelling of its scheme, host and default port" {
+  let k = web_url_key("https://example.com/docs")
+  for u in ["https://EXAMPLE.COM/docs", "HTTPS://example.com:443/docs", "https://example.com./docs", " https://example.com/docs "] {
+    wp_check(web_url_key(u) == k, "the same page: " + u)
+  }
+  wp_check(web_url_key("https://example.com") == "https://example.com/", "an empty path")
+  wp_check(web_url_key("https://example.com?q=1") == "https://example.com/?q=1", "a query with no path")
+  wp_check(web_url_key("http://example.com:80/a") == "http://example.com/a", "http's own port")
+  wp_check(web_url_key("https://example.com:8443/a") == "https://example.com:8443/a", "another port kept")
+  wp_check(web_url_key("https://example.com/Docs") != k, "a path's case kept")
+  wp_check(web_url_key("http://example.com/docs") != k, "another scheme another page")
+}
+
+///|
+test "web_page_new_at: a session's id never given twice" {
+  let a = web_page_new_at("https://example.com")
+  let b = web_page_new_at("https://example.com")
+  wp_check(a.id != b.id && a.url == b.url, "two pages at one address")
 }

@@ -1146,7 +1146,7 @@ fn open_web_fixture(mode : String) -> Unit {
   let h = hostapi::host()
   h.window_opens = fn() { true }
   h.windows_in_process = fn() { true }
-  let at = sfbase::WebPageAt::{ url: "https://example.com/docs/getting-started" }
+  let at = sfbase::web_page_new_at("https://example.com/docs/getting-started")
   sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   match sfbase::web_session(at) {
     Some(s) => if mode == "webpage-held" { s.wid.set(1) }

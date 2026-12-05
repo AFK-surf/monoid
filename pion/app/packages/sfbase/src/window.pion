@@ -123,7 +123,7 @@ pub fn window_text(p : Page) -> Option[String] {
     .SideTab(f) if f.tab != "" && f.chat.station != "" && f.chat.session != "" =>
     (({ let __mbt_pairs_152_9 : Array[(String, mbt_compat::MbtJson)] = [("sideTab", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(f.chat.station)), ("session", mbt_compat::MbtJson::String(f.chat.session)), ("chatTitle", mbt_compat::MbtJson::String(f.chat.title)), ("tab", mbt_compat::MbtJson::String(f.tab))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_152_9) }), window_title(p))
     .WebPage(at) if at.url != "" =>
-    (mbt_compat::ordered_map_from_array([("webPage", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String(at.url))])))]), window_title(p))
+    (mbt_compat::ordered_map_from_array([("webPage", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(at.id)), ("url", mbt_compat::MbtJson::String(at.url))])))]), window_title(p))
     _ => return Option::None
   }
   let (role, w, h, min_w, min_h) = window_spec(p)
@@ -208,7 +208,11 @@ pub fn window_page(s : String) -> Option[Page] {
       match mbt_compat::ordered_map_get_mapkey(m, "webPage") {
         Some(.Object(at)) =>
         match mbt_compat::ordered_map_get_mapkey(at, "url") {
-          Some(.String(url)) if ui::browser_url_allowed(url) => Some(.WebPage(WebPageAt::{ url: url }))
+          Some(.String(url)) if ui::browser_url_allowed(url) =>
+          match mbt_compat::ordered_map_get_mapkey(at, "id") {
+            Some(.String(id)) if id != "" => Some(.WebPage(WebPageAt::{ id: id, url: url }))
+            _ => Some(.WebPage(web_page_new_at(url)))
+          }
           _ => Option::None
         }
         _ => Option::None
@@ -428,7 +432,8 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     Page::Screen(at) => Some(owner + "\u{2}screen\n" + at.station + "\n" + at.screen)
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" => Some("terminal\n" + at.station + "\n" + at.terminal)
     .SideTab(f) if f.tab != "" => Some(owner + "\u{2}tab\n" + f.chat.station + "\n" + f.chat.session + "\n" + f.tab)
-    .WebPage(at) if at.url != "" => Some("web\n" + at.url)
+    // (its session's, of the account that opened it: another's never finds its window)
+    .WebPage(at) if at.id != "" => Some(owner + "\u{2}web\n" + at.id)
     _ => Option::None
   }
 }
