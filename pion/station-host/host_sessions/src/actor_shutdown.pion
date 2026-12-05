@@ -24,6 +24,7 @@ fn refuse_stopping(req : Request) -> Unit {
     LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
     DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
     MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     _ => ()
   }

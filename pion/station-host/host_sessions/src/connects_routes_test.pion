@@ -215,3 +215,25 @@ test "where a chat goes: places relayed to before first, the latest first, then 
   debug_assert(ids == ["n","o","a","b"], ids.join(","))
   debug_assert(group_topic_title("  Plan\nnext  ") == "Plan next", group_topic_title("  Plan\nnext  "))
 }
+
+test "claim_relay_slot matches workspace-suffixed surfaces and blocks concurrent duplicate relays" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','c1','thread','claude','p','/w1','t1',1,1,'w2')",[]).is_ok(), "s1")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s2','c1','thread','claude','p','/w2','t2',1,1,'w2')",[]).is_ok(), "s2")
+  // Thread stored under workspace-suffixed surface `slack:T1@w2` (same as find_workspace_thread_in_tx).
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T1@w2','C1','1700.1',1)",[]).is_ok(), "scoped thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s1','c1',1)",[]).is_ok(), "joined s1")
+  let claims : Map[String,String] = Map::new()
+  let k1 = relay_claim_key("w2","slack:T1","C1","1700.1","c1")
+  debug_assert(claim_relay_slot(db,claims,k1,"slack:T1","slack:T1@w2","C1","1700.1","c1","s1") == Err("this chat's agent is in that thread already"), "same session on scoped surface")
+  debug_assert(claim_relay_slot(db,claims,k1,"slack:T1","slack:T1@w2","C1","1700.1","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "other session on scoped surface")
+  // Concurrent in-flight claim for a new target thread reserves slot atomically before DB commit.
+  let k2 = relay_claim_key("w2","slack:T1","C2","1700.2","c1")
+  debug_assert(claim_relay_slot(db,claims,k2,"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Ok(()), "first claim succeeds")
+  debug_assert(claim_relay_slot(db,claims,k2,"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Err("this chat's agent is in that thread already"), "concurrent same session blocked")
+  debug_assert(claim_relay_slot(db,claims,k2,"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "concurrent other session blocked")
+  let _ = claims.remove(k2)
+  debug_assert(claim_relay_slot(db,claims,k2,"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Ok(()), "succeeds after release")
+  db.close()
+}

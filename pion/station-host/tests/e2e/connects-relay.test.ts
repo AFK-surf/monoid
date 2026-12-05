@@ -10,28 +10,31 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { gunzipSync } from "node:zlib";
+import wsPkg from "../../../../station/node_modules/ws/index.js";
+import { DATA as FEISHU_DATA, encode as encodeFeishuFrame } from "../../../../station/src/feishu/frame.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+const { WebSocketServer } = wsPkg;
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { closers, stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, http } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
-type Asked = { path: string; auth: string; form: URLSearchParams; json: any };
+type Asked = { method: string; path: string; query: URLSearchParams; auth: string; form: URLSearchParams; json: any };
 
 /// Slack's and Feishu's APIs as the routes ask them, each call kept.
 async function platforms() {
   const asked: Asked[] = [];
-  const said: Record<string, (a: Asked) => unknown> = {};
+  const said: Record<string, (a: Asked) => unknown | Promise<unknown>> = {};
   const body = (req: IncomingMessage) => new Promise<string>((resolve) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => resolve(b)); });
   const server = createServer(async (req, res) => {
     const text = await body(req);
     let json: any = null;
     try { json = JSON.parse(text); } catch {}
-    const path = (req.url ?? "").split("?")[0]!;
-    const a: Asked = { path, auth: String(req.headers.authorization ?? ""), form: new URLSearchParams(text), json };
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = u.pathname;
+    const a: Asked = { method: req.method ?? "GET", path, query: u.searchParams, auth: String(req.headers.authorization ?? ""), form: new URLSearchParams(text), json };
     asked.push(a);
-    const answer = said[path]?.(a) ?? { ok: false, error: "unknown_method" };
+    const answer = (await said[path]?.(a)) ?? { ok: false, error: "unknown_method" };
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(answer));
   });
@@ -56,7 +59,40 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
   ], response_metadata: { next_cursor: "" } });
   s["/api/users.lookupByEmail"] = (a) => (a.form.get("email") === "lin@example.com" ? { ok: true, user: { id: "U9" } } : { ok: false, error: "users_not_found" });
   let n = 0;
-  s["/api/chat.postMessage"] = () => ({ ok: true, ts: `1700000000.00010${n++}` });
+  let slowThread = "";
+  s["/api/chat.postMessage"] = async (a) => {
+    if (slowThread !== "" && a.form.get("thread_ts") === slowThread) await new Promise((r) => setTimeout(r, 80));
+    return { ok: true, ts: `1700000000.00010${n++}` };
+  };
+  // Feishu mock API + WebSocket server for normal group follow-up delivery and topic (`omt_`) origin post-back.
+  const feishuSockets: any[] = [];
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((r) => wss.once("listening", r));
+  closers.push(() => { for (const ws of feishuSockets) ws.close(); wss.close(); });
+  wss.on("connection", (ws) => { feishuSockets.push(ws); });
+  const wsPort = (wss.address() as { port: number }).port;
+  s["/open-apis/auth/v3/tenant_access_token/internal"] = () => ({ code: 0, tenant_access_token: "t-fei", expire: 7200 });
+  s["/open-apis/bot/v3/info"] = () => ({ code: 0, bot: { app_name: "Fei Bot", open_id: "ou_bot" } });
+  s["/open-apis/tenant/v2/tenant/query"] = () => ({ code: 0, data: { tenant: { name: "Acme", tenant_key: "tk1" } } });
+  s["/callback/ws/endpoint"] = () => ({ code: 0, data: { URL: `ws://127.0.0.1:${wsPort}/feishu`, ClientConfig: { PingInterval: 120 } } });
+  s["/open-apis/im/v1/chats"] = () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } });
+  s["/open-apis/im/v1/chats/oc_flat"] = () => ({ code: 0, data: { chat_mode: "group", group_message_type: "chat" } });
+  let feishuMsgN = 0;
+  s["/open-apis/im/v1/messages"] = (a) => {
+    if (a.method === "GET") {
+      if (a.query.get("container_id_type") === "thread" && a.query.get("container_id") === "omt_topic1") {
+        return { code: 0, data: { items: [{ message_id: "om_topic_root1" }] } };
+      }
+      if (a.query.get("container_id_type") === "thread" && a.query.get("container_id") === "omt_fail") {
+        return { code: 0, data: { items: [{ message_id: "om_fail_root" }] } };
+      }
+      return { code: 0, data: { items: [] } };
+    }
+    feishuMsgN++;
+    return { code: 0, data: { message_id: `om_open${feishuMsgN}` } };
+  };
+  s["/open-apis/im/v1/messages/om_topic_root1/reply"] = () => ({ code: 0, data: { message_id: "om_reply_back1" } });
+  s["/open-apis/im/v1/messages/om_fail_root/reply"] = () => ({ code: 230001, msg: "reply refused" });
 
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -72,7 +108,7 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: pl.origin, relay_url: "", relay_urls: [], revocations: [] }));
   const out = fresh("out");
-  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `${p0.origin}/api` });
+  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `${p0.origin}/api`, STILLFAIL_FEISHU_API: p0.origin });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const eps = [await bound(), await bound()];
@@ -131,21 +167,80 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     assert.ok(rows("SELECT text FROM entries WHERE thread = ?", thread).some((r: any) => String(r.text).startsWith("↗ Lin relayed this chat to [#general](https://acme.slack.com/archives/C1/p1700000000000100)")), "the chat it came from is told");
     assert.equal(rows("SELECT channel FROM relayed_to WHERE connect = 'mock-bot'").length, 1);
     // The notice wakes the chat's agent (no person wrote): its process starts and takes the notice as a turn's prompt.
-    await given("the agent woken by the relay's notice", () => existsSync(join(out, "started")) && readdirSync(out).some((f) => f.startsWith("post-")), station.err);
+    await given("the agent woken by the relay's notice", () => existsSync(join(out, "started")) && readdirSync(out).some((f) => f.startsWith("prompt-")), station.err);
     assert.match(readFileSync(join(out, "started"), "utf8"), /^a new \S+\n/);
+    const promptFile = readdirSync(out).find((f) => f.startsWith("prompt-") && f.endsWith("-1.json"))!;
+    const promptText = readFileSync(join(out, promptFile), "utf8");
+    assert.ok(promptText.includes("C1/1700000000.000100"), `prompt must include target thread address: ${promptText}`);
+    assert.ok(promptText.includes("<@U1> please look; mail@amy stays"), `prompt must include relay note: ${promptText}`);
 
-    // Relayed there before: listed first. A message's link: its thread, once.
+    // Relayed there before: listed first. A message's link: its thread, once (even under concurrent requests).
     const again = await ask(owner, "GET", `/threads/${thread}/relay`);
     assert.equal(again.json.connects[0].places[0].id, "C1");
     assert.equal(typeof again.json.connects[0].places[0].used, "number");
-    const link = await http(station.door, `/admin-api/threads/${thread}/relay`, { body: { link: "https://acme.slack.com/archives/C2/p1700000000000200?thread_ts=1700000000.000150" } });
-    assert.equal(link.status, 200, link.text);
-    assert.equal(link.json.to, "C2/1700000000.000150");
-    assert.equal(p0.of("/api/chat.postMessage").at(-1)!.form.get("thread_ts"), "1700000000.000150", "posted in that thread");
+    slowThread = "1700000000.000150";
+    const postsBeforeRace = p0.of("/api/chat.postMessage").filter((a) => a.form.get("thread_ts") === "1700000000.000150").length;
+    const [raceA, raceB] = await Promise.all([
+      http(station.door, `/admin-api/threads/${thread}/relay`, { body: { link: "https://acme.slack.com/archives/C2/p1700000000000200?thread_ts=1700000000.000150" } }),
+      http(station.door, `/admin-api/threads/${thread}/relay`, { body: { link: "https://acme.slack.com/archives/C2/p1700000000000200?thread_ts=1700000000.000150" } }),
+    ]);
+    slowThread = "";
+    const raceStatuses = [raceA.status, raceB.status].sort();
+    assert.deepEqual(raceStatuses, [200, 400], `concurrent relays must allow only one: ${raceA.status}/${raceB.status}`);
+    const winner = raceA.status === 200 ? raceA : raceB;
+    const loser = raceA.status === 400 ? raceA : raceB;
+    assert.equal(winner.json.to, "C2/1700000000.000150");
+    assert.equal(loser.json.error, "this chat's agent is in that thread already");
+    assert.equal(p0.of("/api/chat.postMessage").filter((a) => a.form.get("thread_ts") === "1700000000.000150").length, postsBeforeRace + 1, "only one external post made under concurrency");
     const twice = await http(station.door, `/admin-api/threads/${thread}/relay`, { body: { link: "https://acme.slack.com/archives/C2/p1700000000000150" } });
     assert.equal(twice.status, 400);
     assert.equal(twice.json.error, "this chat's agent is in that thread already");
     assert.equal((await ask(owner, "POST", `/threads/${thread}/relay`, { link: "https://other.slack.com/archives/C2/p1700000000000150" })).status, 400);
+
+    // Feishu flat normal group: relay records current conversation, and a follow-up message without parent/root reaches the original agent.
+    const fc = await ask(owner, "POST", "/feishu/connects", { feishu: { appId: "cli_abc", appSecret: "good" }, bind: { runtime: "claude", profile: "p" } });
+    assert.equal(fc.status, 200, fc.text);
+    await given("Feishu worker connected to mock WS", () => feishuSockets.length >= 1, station.err);
+    const feiRelayed = await ask(owner, "POST", `/threads/${thread}/relay`, { connect: "fei-bot", channel: "oc_flat", note: "take over" });
+    assert.equal(feiRelayed.status, 200, feiRelayed.text);
+    assert.equal(feiRelayed.json.to, "oc_flat/om_open1");
+    const feiThreadId = feiRelayed.json.thread as number;
+    const feiThreadsFile = JSON.parse(readFileSync(join(a.data, "feishu-threads.json"), "utf8"));
+    assert.equal(feiThreadsFile["fei-bot"]?.chats?.["oc_flat"], "om_open1");
+    const promptsBeforeFollowup = readdirSync(out).filter((f) => f.startsWith("prompt-")).length;
+    const inboundPayload = Buffer.from(JSON.stringify({
+      header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_human" } },
+        message: { chat_id: "oc_flat", message_id: "om_next_flat", chat_type: "group", content: JSON.stringify({ text: "follow up in flat group" }) },
+      },
+    }));
+    feishuSockets[0]!.send(encodeFeishuFrame({ seqId: 1n, logId: 1n, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload: inboundPayload }));
+    await given("flat group follow-up message routed to relayed thread and agent", () => {
+      const es = rows("SELECT text FROM entries WHERE thread = ?", feiThreadId);
+      return es.some((r: any) => String(r.text).includes("follow up in flat group")) &&
+        readdirSync(out).filter((f) => f.startsWith("prompt-")).length > promptsBeforeFollowup;
+    }, station.err);
+
+    // Relaying FROM an existing Feishu topic (`omt_`): resolves root message and replies with reply_in_thread: true (never `/messages/omt_.../reply`).
+    const topicDb = new DatabaseSync(join(a.data, "stillfail.db"));
+    topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9001,'feishu:tk1','oc_topic','omt_topic1','Topic Chat',1)").run();
+    topicDb.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9001,?,'fei-bot',1)").run(key);
+    topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9002,'feishu:tk1','oc_topic','omt_fail','Fail Topic',1)").run();
+    topicDb.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9002,?,'fei-bot',1)").run(key);
+    topicDb.close();
+    const fromTopic = await ask(owner, "POST", "/threads/9001/relay", { connect: "mock-bot", channel: "C1" });
+    assert.equal(fromTopic.status, 200, fromTopic.text);
+    assert.equal(p0.of("/open-apis/im/v1/messages/omt_topic1/reply").length, 0, "must never treat omt_ topic ID as message ID");
+    const topicReplies = p0.of("/open-apis/im/v1/messages/om_topic_root1/reply");
+    assert.equal(topicReplies.length, 1, "must reply to resolved root message");
+    assert.equal(topicReplies[0]!.json?.reply_in_thread, true, "must pass reply_in_thread: true");
+    assert.equal(rows("SELECT ts FROM entries WHERE thread = 9001").length, 1, "origin entry kept when reply succeeded");
+
+    // When origin post-back fails, relay still succeeds and does not insert a phantom origin entry.
+    const fromFailTopic = await ask(owner, "POST", "/threads/9002/relay", { connect: "mock-bot", channel: "C1" });
+    assert.equal(fromFailTopic.status, 200, fromFailTopic.text);
+    assert.equal(rows("SELECT ts FROM entries WHERE thread = 9002").length, 0, "no phantom origin entry when reply failed");
   } finally {
     for (const ep of eps) ep.close?.();
     await station.stop();

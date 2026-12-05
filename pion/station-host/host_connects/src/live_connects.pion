@@ -258,6 +258,7 @@ fn strip_feishu_mentions(raw_text : String) -> String {
 
 fn run_feishu_worker(
   w : World,
+  data_dir : String,
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
@@ -327,9 +328,10 @@ fn run_feishu_worker(
                     let author = j_str(sid, "open_id")
                     let chat_id = j_str(msg, "chat_id")
                     let mid = j_str(msg, "message_id")
+                    let msg_thread_id = j_str(msg, "thread_id")
                     let root_id = j_str(msg, "root_id")
                     let parent_id = j_str(msg, "parent_id")
-                    let thread_ts = if root_id != "" { root_id } else if parent_id != "" { parent_id } else { mid }
+                    let thread_ts = feishu_inbound_thread_ts(w, data_dir, cfg.id, chat_id, mid, msg_thread_id, root_id, parent_id)
                     let chat_type = j_str(msg, "chat_type")
                     let content_raw = j_str(msg, "content")
                     let text_raw = match base_codec::json_parse(content_raw) {
@@ -713,7 +715,7 @@ fn run_connects(
         let h = handle.clone()
         let c = cfg
         spawn(s, fn() -> Unit {
-          if slack { run_slack_worker(w, data, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, move c, move h, inbound, on_change, own) }
+          if slack { run_slack_worker(w, data, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, data, move c, move h, inbound, on_change, own) }
           let _ = done.send(true)
         })
       }

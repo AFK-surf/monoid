@@ -264,9 +264,28 @@ fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, 
   if first == "" { Err("nothing to post") } else { Ok(first) }
 }
 
-// `message` said in a conversation of a platform (`post`): a Slack thread's reply, a reply to a Feishu thread's root
-// message, a group topic's message; its ts.
-fn relay_post_in(w : World, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, thread_ts : String, message : String) -> Result[String,String] {
+// Resolve the root message id of a Feishu topic (`omt_…`) from feishu-threads.json or Feishu's message list API.
+fn feishu_resolve_topic_root(w : World, data : String, v : RelayVia, base : String, token : String, topic : String) -> Option[String] {
+  match host_connects::feishu_threads_topic_root(w,data,v.id,topic) {
+    Some(root) => return Some(root)
+    None => ()
+  }
+  let path = "/open-apis/im/v1/messages?container_id_type=thread&container_id=" + station_common::encode_uri_component(topic) + "&sort_type=ByCreateTimeAsc&page_size=1"
+  match feishu_raw(w,base,"GET",path,base_codec::json_null(),token) {
+    Ok(d) => match prop(prop(d,"data"),"items") {
+      Arr(items) if items.length() > 0 => {
+        let mid = field(items[0],"message_id")
+        if mid != "" { host_connects::feishu_threads_heard_topic(w,data,v.id,topic,mid); Some(mid) } else { None }
+      }
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
+// `message` said in a conversation of a platform (`post`): a Slack thread's reply, a reply to a Feishu thread/topic's
+// root message (with `reply_in_thread: true`) or flat chat message, or a group topic's message; its ts.
+fn relay_post_in(w : World, data : String, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, thread_ts : String, message : String) -> Result[String,String] {
   match v.kind {
     "slack" => slack_post_in(w,v,channel,thread_ts,message)
     "group" => {
@@ -279,9 +298,23 @@ fn relay_post_in(w : World, groups : host_connects::GroupBridge, v : RelayVia, w
     _ => {
       let token = feishu_token(w,v)?
       let base = host_connects::feishu_base_url(w,field(v.own(),"domain"))
+      let reply_root : Option[String] = if thread_ts.starts_with("omt_") {
+        match feishu_resolve_topic_root(w,data,v,base,token,thread_ts) {
+          Some(root) => Some(root)
+          None => return Err("feishu topic root message not found for " + thread_ts)
+        }
+      } else {
+        match host_connects::feishu_threads_topic_root(w,data,v.id,thread_ts) {
+          Some(root) => Some(root)
+          None => if prop(v.own(),"threads") is Bool(true) { Some(thread_ts) } else { None }
+        }
+      }
       let mut first = ""
       for post in station_connects::feishu_text_posts(message) {
-        let d = feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(thread_ts) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(post))]),token)?
+        let d = match reply_root {
+          Some(root) => feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(root) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(post)),("reply_in_thread",base_codec::json_bool(true))]),token)?
+          None => feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(post))]),token)?
+        }
         if first == "" { first = field(prop(d,"data"),"message_id") }
       }
       if first == "" { Err("nothing to post") } else { Ok(first) }
@@ -290,7 +323,7 @@ fn relay_post_in(w : World, groups : host_connects::GroupBridge, v : RelayVia, w
 }
 
 // A new conversation begun with `message` in a place (`begin`): its thread (channel, ts) and its first message's ts.
-fn relay_begin(w : World, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, message : String, title : String) -> Result[(String,String,String),String] {
+fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, place_kind : String, message : String, title : String) -> Result[(String,String,String),String] {
   match v.kind {
     "slack" => { let ts = slack_post_in(w,v,channel,"",message)?; Ok((channel,ts,ts)) }
     "group" => {
@@ -315,11 +348,31 @@ fn relay_begin(w : World, groups : host_connects::GroupBridge, v : RelayVia, ws 
       let first = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[0]))]),token)?
       let id = field(prop(first,"data"),"message_id")
       if id == "" { return Err("feishu gave no message_id") }
-      // (what is too long for one message goes on as replies to it: its thread, as replies to it come in)
-      for i in 1..<posts.length() {
-        let _ = feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(id) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i]))]),token)?
+      let topics = place_kind == "topics"
+      let mut topic = if topics { field(prop(first,"data"),"thread_id") } else { "" }
+      if topics && topic == "" {
+        match feishu_raw(w,base,"GET","/open-apis/im/v1/messages/" + station_common::encode_uri_component(id),base_codec::json_null(),token) {
+          Ok(got) => match prop(prop(got,"data"),"items") { Arr(items) if items.length() > 0 => { topic = field(items[0],"thread_id") }; _ => () }
+          Err(_) => ()
+        }
       }
-      Ok((channel,id,id))
+      let thread_ts = if topic != "" {
+        host_connects::feishu_threads_heard_topic(w,data,v.id,topic,id)
+        topic
+      } else {
+        if prop(v.own(),"threads") is Bool(true) { host_connects::feishu_threads_heard_topic(w,data,v.id,id,id) }
+        else { host_connects::feishu_threads_begin(w,data,v.id,channel,id) }
+        id
+      }
+      let in_thread = topic != "" || prop(v.own(),"threads") is Bool(true)
+      for i in 1..<posts.length() {
+        if in_thread {
+          let _ = feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(id) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i])),("reply_in_thread",base_codec::json_bool(true))]),token)?
+        } else {
+          let _ = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i]))]),token)?
+        }
+      }
+      Ok((channel,thread_ts,id))
     }
   }
 }
