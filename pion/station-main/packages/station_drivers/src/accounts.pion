@@ -468,36 +468,8 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
     Some(s) => s
     None => return None
   }
-  let windows : Array[QuotaWindow] = []
-  match base_codec::json_get(obj, "windows") {
-    Some(base_codec::Json::Arr(arr)) => {
-      for i in 0..<arr.length() {
-        let w = arr[i]
-        let label = match station_common::json_str_field(w, "label") {
-          Some(l) => l
-          None => ""
-        }
-        let used = match json_get_num(w, "usedPercent") {
-          Some(n) => percent_clamped(n)
-          None => 0
-        }
-        let resets_at = parse_epoch_ms(base_codec::json_get(w, "resetsAt"))
-        let minutes = match json_get_num(w, "minutes") {
-          Some(m) if m > 0.0 => Some(m.to_int())
-          _ => None
-        }
-        let model_scope = station_common::json_str_field(w, "scope")
-        windows.push(QuotaWindow::{
-          label: label,
-          used_percent: used,
-          resets_at: resets_at,
-          minutes: minutes,
-          model_scope: model_scope,
-        })
-      }
-    }
-    _ => ()
-  }
+  let windows = parse_quota_windows(base_codec::json_get(obj, "windows"))
+  let scoped = parse_quota_windows(base_codec::json_get(obj, "scoped"))
   let credits = match base_codec::json_get(obj, "credits") {
     Some(c) => {
       let has = match station_common::json_bool_field(c, "hasCredits") {
@@ -527,7 +499,7 @@ pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
   Some(ProfileQuota::{
     state: state,
     windows: windows,
-    scoped: [],
+    scoped: scoped,
     resets: [],
     credits: credits,
     extra_usage: None,
@@ -552,7 +524,7 @@ pub fn pick_profile(
   let mut serving : Array[Int] = []
   for i in 0..<candidates.length() {
     let p = candidates[i]
-    healths.push((signals.health_fn)(p.id))
+    healths.push(health_for_model((signals.health_fn)(p.id), p, model))
     if profile_serves_model(p, model) {
       serving.push(i)
     }

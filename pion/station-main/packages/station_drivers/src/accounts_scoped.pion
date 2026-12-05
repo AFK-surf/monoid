@@ -1,0 +1,103 @@
+// Model-scoped quota window parsing and selection (`station/src/sessions/accounts.ts` `modelQuota`/`ownedBy`).
+
+import "base_codec"
+import "station_common"
+
+fn parse_quota_windows(field : Option[base_codec::Json]) -> Array[QuotaWindow] {
+  let out : Array[QuotaWindow] = []
+  match field {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let w = arr[i]
+        let label = match station_common::json_str_field(w, "label") {
+          Some(l) => l
+          None => ""
+        }
+        let used = match json_get_num(w, "usedPercent") {
+          Some(n) => percent_clamped(n)
+          None => 0
+        }
+        let resets_at = parse_epoch_ms(base_codec::json_get(w, "resetsAt"))
+        let minutes = match json_get_num(w, "minutes") {
+          Some(m) if m > 0.0 => Some(m.to_int())
+          _ => None
+        }
+        let model_scope = station_common::json_str_field(w, "scope")
+        out.push(QuotaWindow::{
+          label: label,
+          used_percent: used,
+          resets_at: resets_at,
+          minutes: minutes,
+          model_scope: model_scope,
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn model_words(m : String) -> Array[String] {
+  let lower = station_common::ascii_lower(m)
+  let out : Array[String] = []
+  let mut start = -1
+  let n = lower.length()
+  for i in 0..<(n + 1) {
+    let is_alnum = if i < n {
+      let c = lower.code_unit_at(i)
+      (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+    } else {
+      false
+    }
+    if is_alnum {
+      if start < 0 { start = i }
+    } else if start >= 0 {
+      out.push(lower.slice(start, i))
+      start = -1
+    }
+  }
+  out
+}
+
+fn scope_owned_by_model(sc : String, model : String) -> Bool {
+  let sw = model_words(sc)
+  if sw.length() == 0 { return false }
+  let mw = model_words(model)
+  for w in sw {
+    let mut found = false
+    for x in mw {
+      if x == w { found = true; break }
+    }
+    if !found { return false }
+  }
+  true
+}
+
+/// Folds model-matching `scoped` windows (e.g. Claude Fable weekly window) into `windows`
+/// for quota evaluation (`station/src/sessions/accounts.ts` `modelQuota`).
+pub fn quota_for_model(quota : Option[ProfileQuota], model : Option[String]) -> Option[ProfileQuota] {
+  let q = match quota { Some(v) => v; None => return None }
+  if q.state != "ok" || q.scoped.length() == 0 { return Some(q) }
+  let m = match model { Some(s) if s.length() > 0 => s; _ => return Some(q) }
+  let matched : Array[QuotaWindow] = []
+  for w in q.scoped {
+    match w.model_scope {
+      Some(sc) if scope_owned_by_model(sc, m) => matched.push(w)
+      _ => ()
+    }
+  }
+  if matched.length() == 0 { return Some(q) }
+  let merged : Array[QuotaWindow] = []
+  for w in q.windows { merged.push(w) }
+  for w in matched { merged.push(w) }
+  Some(ProfileQuota::{ ..q, windows: merged })
+}
+
+fn health_for_model(h : ProfileHealth, p : Profile, model : Option[String]) -> ProfileHealth {
+  let eff_model = match model {
+    Some(m) if m.length() > 0 => Some(m)
+    _ => p.model
+  }
+  let q = quota_for_model(h.quota, eff_model)
+  ProfileHealth::{ ..h, quota: q }
+}

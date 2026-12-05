@@ -27,6 +27,47 @@ struct InputBatch {
   mut notices_upto : Int64
 }
 
+fn is_pasted_text_name(name : String) -> Bool {
+  // Matches Node `^pasted-text-[0-9a-f-]{36}\.txt$` (length 12 + 36 + 4 = 52).
+  if name.length() != 52 || !name.starts_with("pasted-text-") || !name.ends_with(".txt") { return false }
+  for i in 12..<48 {
+    let c = name.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+fn format_incoming_message(text : String, attachments_json : String) -> String {
+  if attachments_json == "" || attachments_json == "[]" { return text }
+  let items = match base_codec::json_parse(attachments_json) {
+    Ok(Arr(xs)) if xs.length() > 0 => xs
+    _ => return text
+  }
+  let pasted : Array[String] = []
+  let attached : Array[String] = []
+  for item in items {
+    let name = field(item, "name")
+    let path = field(item, "path")
+    if path == "" { continue }
+    if is_pasted_text_name(name) { pasted.push("- " + path) }
+    let sz = match prop(item, "size") {
+      Num(n, _) => n.to_int64().to_string()
+      _ => "0"
+    }
+    attached.push("- " + path + " (" + name + ", " + sz + " bytes)")
+  }
+  let parts : Array[String] = []
+  if text != "" { parts.push(text) }
+  if pasted.length() > 0 {
+    parts.push("The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:\n" + pasted.join("\n"))
+  }
+  if attached.length() > 0 {
+    parts.push("Attached files:\n" + attached.join("\n"))
+  }
+  if parts.length() == 0 { text } else { parts.join("\n\n") }
+}
+
 fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json]) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
@@ -49,7 +90,8 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
     }
   }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
-  self.messages.push("<message thread=\""+address+"\">\n"+text_column(row,"incoming")+"\n</message>")
+  let body = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"))
+  self.messages.push("<message thread=\""+address+"\">\n"+body+"\n</message>")
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {
@@ -99,8 +141,8 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 }
 
 fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
-  let letters = db.all("SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
+  let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
+  let letters = db.all("SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,'' AS incoming_attachments,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
   let keys : Array[String] = []
   let said_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
   let letters_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
