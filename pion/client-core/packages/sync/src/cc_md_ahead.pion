@@ -8,10 +8,10 @@
 // - `md_ahead_thread(st, th)` enqueues unparsed agent/notice replies from the latest locally held
 //   page (50 entries, matching TS `channel-kinds.ts` `PAGE`) and opening window (first unread /
 //   saved `place`) into a pure-data O(1) cursor queue with zero background fibers or timers.
-// - The host runtime (`drain_and_emit`) drains at most one batch (`MD_AHEAD_STEP = 8`) at the
-//   very end of each turn AFTER all pending `FrameOutbox` chat updates have been emitted, and
-//   returns `Some(1L)` while more items remain so incoming UI calls always run first and `stop()`
-//   leaves zero live fibers or timers immediately.
+// - The host wake callback (`pion_core_runtime_on_wake`) drains at most one batch
+//   (`MD_AHEAD_STEP = 8`) AFTER `drain_and_emit` has emitted all pending `FrameOutbox` updates,
+//   returning relative `0L` (matching TS `laterSleep(0)`) while more items remain so incoming UI
+//   calls (`pion_core_runtime_send`) always run first and `stop()` leaves zero live timers.
 
 import "base_codec"
 import "present"
