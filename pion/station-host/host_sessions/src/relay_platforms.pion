@@ -226,7 +226,9 @@ fn relay_thread_of(w : World, v : RelayVia, link : String) -> Option[(String,Str
   let l = link.trim()
   let home = host_of(slack_home(w,v))
   if home == "" || host_of(l) != home { return None }
-  let after = l.slice(l.index_of(home) + home.length(),l.length())
+  // (what follows the host, whatever case the link's host was written in: after `//` and the host's length)
+  let start = l.index_of("//") + 2 + home.length()
+  let after = l.slice(start,l.length())
   let path = after.split("?")[0].split("#")[0]
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
@@ -260,6 +262,31 @@ fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, 
     if first == "" { first = ts }
   }
   if first == "" { Err("nothing to post") } else { Ok(first) }
+}
+
+// `message` said in a conversation of a platform (`post`): a Slack thread's reply, a reply to a Feishu thread's root
+// message, a group topic's message; its ts.
+fn relay_post_in(w : World, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, thread_ts : String, message : String) -> Result[String,String] {
+  match v.kind {
+    "slack" => slack_post_in(w,v,channel,thread_ts,message)
+    "group" => {
+      let reply : Channel[Result[String,String]] = Channel::new(1)
+      let meta = host_connects::GroupPostMeta::{session:"",identity:"",state:""}
+      let topic = host_connects::group_topic_of_thread(channel,thread_ts)
+      if !groups.send_outbound(v.id,host_connects::GroupOutboundCmd::Post(ws,channel,topic,message,None,[],meta,clock_monotonic_us() / 1000L + 60000L,AtomicInt::new(0),reply)) { return Err("the group connect is not connected") }
+      match reply.recv_timeout(65000L) { Ok(Some(r)) => r; _ => Err("the group connect did not answer") }
+    }
+    _ => {
+      let token = feishu_token(w,v)?
+      let base = host_connects::feishu_base_url(w,field(v.own(),"domain"))
+      let mut first = ""
+      for post in station_connects::feishu_text_posts(message) {
+        let d = feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(thread_ts) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(post))]),token)?
+        if first == "" { first = field(prop(d,"data"),"message_id") }
+      }
+      if first == "" { Err("nothing to post") } else { Ok(first) }
+    }
+  }
 }
 
 // A new conversation begun with `message` in a place (`begin`): its thread (channel, ts) and its first message's ts.

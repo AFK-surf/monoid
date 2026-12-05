@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -71,7 +71,8 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
   const pl = await plane(() => ({ ...membership, workspaces: membership.joined }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: pl.origin, relay_url: "", relay_urls: [], revocations: [] }));
-  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `${p0.origin}/api` });
+  const out = fresh("out");
+  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `${p0.origin}/api` });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const eps = [await bound(), await bound()];
@@ -129,6 +130,9 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     assert.equal(JSON.parse(opening.notice).key, "station.relay.opening");
     assert.ok(rows("SELECT text FROM entries WHERE thread = ?", thread).some((r: any) => String(r.text).startsWith("↗ Lin relayed this chat to [#general](https://acme.slack.com/archives/C1/p1700000000000100)")), "the chat it came from is told");
     assert.equal(rows("SELECT channel FROM relayed_to WHERE connect = 'mock-bot'").length, 1);
+    // The notice wakes the chat's agent (no person wrote): its process starts and takes the notice as a turn's prompt.
+    await given("the agent woken by the relay's notice", () => existsSync(join(out, "started")) && readdirSync(out).some((f) => f.startsWith("post-")), station.err);
+    assert.match(readFileSync(join(out, "started"), "utf8"), /^a new \S+\n/);
 
     // Relayed there before: listed first. A message's link: its thread, once.
     const again = await ask(owner, "GET", `/threads/${thread}/relay`);
