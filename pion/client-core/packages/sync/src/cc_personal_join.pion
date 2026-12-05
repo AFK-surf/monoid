@@ -613,21 +613,23 @@ fn ClientCore::personal_recover_joined_k(
 fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Array[(PairMet, PairTried)]) -> (Array[String], Array[String]) {
   let roots : Array[String] = []
   let gone : Array[String] = []
-  if y.personal.is_none() {
+  if !pair_personal_requested(y) {
     return (roots, gone)
   }
-  let sub = self.membership.effective_sub()
+  let sub = if y.sub.length() > 0 { y.sub } else { self.membership.effective_sub() }
   for i in 0..<results.length() {
     let (m, r) = results[i]
     match r {
-      PairTried::Ended(e) => if m.confirmed && e.code == "pair_gone" {
+      PairTried::Ended(e) => if m.confirmed && e.code == "pair_gone" && pair_personal_allowed(y, Some(m.workspaces)) {
         match m.roots {
           Some(rs) => match base_codec::json_get(rs, sub) {
             Some(base_codec::Json::Str(root)) => {
               if !roots.contains(root) {
                 roots.push(root)
               }
-              gone.push(m.id)
+              if !gone.contains(m.id) {
+                gone.push(m.id)
+              }
             }
             _ => ()
           }

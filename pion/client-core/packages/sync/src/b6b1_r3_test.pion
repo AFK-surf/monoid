@@ -1565,3 +1565,331 @@ test "b6b1 R9 pair: ordinary workspace pairing ignores unrequested personal chai
   lw_must(!base_codec::json_stringify(pt_or_null(ans)).contains("person:u-alice"), "sanitized approved result stripped unrequested person:u-alice")
   lw_must(pinned_calls[0] == 0 && w.fresh.person_lock_kept_entries().length() == 0 && w.fresh.personal_root().is_none(), "smuggled personal chain was NOT pinned")
 }
+
+test "b6b1 R10 pair: personal lock requires explicit person workspace in code across online, disconnect, and carried-unbound recovery" {
+  // 1. Direct `adb.personalJoin`: omitted/empty `workspaces: []` and non-person `workspaces: [PT_WS]` are rejected at `code`.
+  for bad_mode in ["empty", "other_ws"] {
+    let k = pt_keys()
+    let tp = lw_seed(431)
+    let np = lw_seed(432)
+    let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+    let (w, _th, _nh) = pp_world("b6b1-r10-direct-" + bad_mode, [g], tp, np)
+    let a1_id = lw_pub_hex(k.a1_base)
+    w.fresh.set_pair_host(PairHost::new(
+      fn(ws, ck) -> Unit { ck(Ok(pt_jwt(k.cloud, ws, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))) },
+      fn(id, _wss, dk) -> Unit {
+        if id != a1_id {
+          dk(Err("not reached"))
+          return
+        }
+        let (n_end, t_end, peer_line, trusted_line) = pt_link(w.rt, 1)
+        w.ends.push((n_end, t_end))
+        trusted_line.listen(fn(raw) -> Unit {
+          match raw {
+            Some(msg) => if pair_jstr(msg, "t") == Some("hello") {
+              if bad_mode == "empty" {
+                trusted_line.send(base_codec::json_obj([("t", base_codec::json_str("code"))]))
+              } else {
+                trusted_line.send(base_codec::json_obj([
+                  ("t", base_codec::json_str("code")),
+                  ("workspaces", base_codec::json_arr([base_codec::json_str(PT_WS)])),
+                ]))
+              }
+            }
+            None => ()
+          }
+        })
+        dk(Ok(peer_line))
+      },
+    ))
+    pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pp_cloud_says(w, [g])
+    lw_must(pt_ok(pt_answer(w.fresh, 1)) && w.ends.length() == 1, "direct personalJoin dialed a1: " + bad_mode)
+    let (n_end, _) = w.ends[0]
+    let met_count = match w.fresh.pair.trying { Some(y) => y.met.length(); None => 0 }
+    lw_must(met_count == 0 && n_end.closed, "direct personalJoin rejected bad code workspaces (" + bad_mode + ")")
+  }
+
+  // 2 & 3. Carried-unbound `lock.pair` (`y.personal == None`, `carried_key` present):
+  // - `"empty_online"`: legacy omitted `workspaces: []` on `code` + smuggled `person:u-bob` in `approved` -> 0 personal entries pinned;
+  // - `"empty_gone"`: legacy omitted `workspaces: []` on `code` + smuggled `roots` in `pake` + `pair_gone` -> 0 roots collected, 0 entries pinned;
+  // - `"explicit_gone"`: explicit `workspaces: ["person:u-bob"]` on `code` + `roots` in `pake` + `pair_gone` -> recovers and pins `[g_bob, add_fresh_bob]`.
+  for mode in ["empty_online", "empty_gone", "explicit_gone"] {
+    let (trusted, _t_station, _thost, _t_cloud) = b6b1_carried_admin("b6b1-r10-carried-t-" + mode, role="member")
+    let rt = trusted.rt
+    let f_station = MvStation::new(rt)
+    f_station.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+    f_station.routes.set("POST /lock/person", (200, "{}"))
+    let f_db = mv_db(rt, "b6b1-r10-carried-f-" + mode)
+    let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, f_db, f_station.transport(), fn() -> Unit {})
+    let _ = fresh.set_db_account_sub("u-bob")
+    fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
+    fresh.membership.set_role(LW_WS, "member")
+    let n_sign = pt_keys().n_sign
+    let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(n_sign)))
+    fresh.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
+      let (_, sig) = mesh::ed25519_sign(n_sign, words)
+      Some(sig)
+    }))
+    let f_pseed = lw_seed(853)
+    let f_host = PlHost::new(f_pseed)
+    fresh.set_personal_host(f_host.host())
+    fresh.set_pair_random(pt_random(920))
+    let pinned_calls = [0]
+    fresh.set_on_person_lock_pinned(fn(_sub, _entries, done) -> Unit {
+      pinned_calls[0] += 1
+      done(true)
+    })
+    let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+    let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"last_seen\":0}],\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+    let _ = f_db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    let _ = f_db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+    let entries = trusted.lock_kept_entries_for(LW_WS)
+    match fresh.apply_lock_chain(entries, lw_hash(entries[0])) {
+      Ok(_) => ()
+      Err(e) => panic("fresh workspace chain: " + e)
+    }
+    let f_cloud = LwCloud::new(rt)
+    f_cloud.wire(fresh)
+    pt_settle(rt)
+
+    b6b1_refusal(fresh, mv_st(), base_codec::json_obj([
+      ("error", base_codec::json_str("left")),
+      ("code", base_codec::json_str("lock_unconfirmed")),
+      ("left", base_codec::json_obj([
+        ("approvers", base_codec::json_arr([base_codec::json_str(trusted.device_id)])),
+        ("apps", base_codec::json_bool(true)),
+        ("first", base_codec::json_bool(false)),
+        ("v", base_codec::json_int(2)),
+      ])),
+    ]))
+
+    let bob_tp = lw_seed(854)
+    let g_bob = lw_entry(bob_tp, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
+      ("sub", lw_s("u-bob")),
+      ("device", form::Json::Obj([
+        ("key", lw_s(ed25519_key_id(bob_tp))),
+        ("id", lw_s(trusted.device_id)),
+        ("label", lw_s("Bob Trusted")),
+        ("sign_key", lw_s(ed25519_key_id(lw_seed(855)))),
+      ])),
+    ]))
+    let code = "535353"
+    let session_wss : Array[String] = if mode == "explicit_gone" { ["person:u-bob"] } else { [] }
+    let built_chain : Array[Array[form::Json]] = []
+    fresh.set_pair_host(PairHost::new(
+      fn(_, ck) -> Unit { ck(Ok(pm_cred("u-bob", "bob@example.com"))) },
+      fn(id, _, dk) -> Unit {
+        if id != trusted.device_id {
+          dk(Err("not reached"))
+          return
+        }
+        let (_n_end, _t_end, peer_line, trusted_line) = pt_link(rt, 1)
+        let expected_mac : Array[Bytes] = []
+        trusted_line.listen(fn(raw) -> Unit {
+          let msg = match raw {
+            Some(j) => j
+            None => return
+          }
+          let t = pair_jstr(msg, "t")
+          if t == Some("hello") {
+            let ckey = match base_codec::json_get(msg, "personal") {
+              Some(pp) => match pair_jstr(pp, "key") { Some(s) => s; None => "" }
+              None => ""
+            }
+            lw_must(ckey.length() > 0, "carried-unbound hello carries personal key")
+            let add_fresh_bob = lw_entry(bob_tp, "person:u-bob", 1, Some(lw_hash(g_bob)), 1.0, "device", form::Json::Obj([
+              ("key", lw_s(ckey)),
+              ("id", lw_s(fresh.device_id)),
+              ("label", lw_s("Bob Fresh")),
+              ("sign_key", lw_s(ed25519_key_id(n_sign))),
+            ]))
+            built_chain.push([g_bob, add_fresh_bob])
+            if mode == "explicit_gone" {
+              trusted_line.send(base_codec::json_obj([
+                ("t", base_codec::json_str("code")),
+                ("workspaces", base_codec::json_arr([base_codec::json_str("person:u-bob")])),
+              ]))
+            } else {
+              // Legacy omitted `workspaces` (`[]`): allowed for ordinary workspaces only, NEVER for personal lock.
+              trusted_line.send(base_codec::json_obj([("t", base_codec::json_str("code"))]))
+            }
+            return
+          }
+          if t == Some("pake") {
+            let p = pair::pake_start(code, pair::pair_session(fresh.device_id, trusted.device_id, session_wss), pt_random(921))
+            let share = p.share()
+            let ks = match pair::pake_keys(p, pair_unhex(pair_jstr(msg, "y")), pair::Side::Trusted) {
+              Some(x) => x
+              None => panic("trusted pake_keys failed: " + mode)
+            }
+            p.forget()
+            expected_mac.push(ks.theirs)
+            let fields : Array[(String, base_codec::Json)] = [
+              ("t", base_codec::json_str("pake")),
+              ("y", base_codec::json_str(base_codec::hex_encode(share))),
+              ("mac", base_codec::json_str(base_codec::hex_encode(ks.mine))),
+              ("roots", base_codec::json_obj([("u-bob", base_codec::json_str(lw_hash(g_bob)))])),
+            ]
+            trusted_line.send(base_codec::json_obj(fields))
+            return
+          }
+          if t == Some("confirm") {
+            lw_must(expected_mac.length() == 1 && pair::same_mac(expected_mac[0], pair_unhex(pair_jstr(msg, "mac"))), "confirm MAC valid: " + mode)
+            let full_bob = built_chain[0]
+            if mode == "empty_online" {
+              trusted_line.send(base_codec::json_obj([
+                ("t", base_codec::json_str("approved")),
+                ("workspaces", base_codec::json_arr([base_codec::json_str("person:u-bob")])),
+                ("failed", base_codec::json_arr([])),
+                ("chains", base_codec::json_obj([("u-bob", lw_codec(full_bob))])),
+              ]))
+            } else {
+              f_station.routes.set("GET /lock/person", (200, "{\"chains\":[" + base_codec::json_stringify(lw_codec(full_bob)) + "]}"))
+              trusted_line.close()
+            }
+          }
+        })
+        dk(Ok(peer_line))
+      },
+    ))
+
+    let _ = lw_call(fresh, 790, "lock.pair", b6b1_pair_args())
+    pt_settle(rt)
+    lw_must(pt_pair_state(fresh, LW_WS) == "code", "carried-unbound reached code state: " + mode)
+
+    pt_call(fresh, 791, "lock.pairCode", pt_code_param(LW_WS, code))
+    pt_settle(rt)
+    let mut ans = pt_answer(fresh, 791)
+    let mut steps = 0
+    while ans.is_none() && steps < 80 {
+      rt.advance(500)
+      pt_settle(rt)
+      while f_cloud.waiting() > 0 {
+        let path = f_cloud.asked[f_cloud.asked.length() - f_cloud.waiting()].2
+        if path == PERSONAL_LOCK_PATH {
+          f_cloud.reply(200, lw_chain_json(built_chain[0]))
+        } else {
+          f_cloud.reply(200, lw_chain_json(entries))
+        }
+        pt_settle(rt)
+      }
+      ans = pt_answer(fresh, 791)
+      steps += 1
+    }
+
+    lw_must(ans.is_some(), "pairCode answered in mode: " + mode)
+    if mode == "explicit_gone" {
+      lw_must(pt_ok(ans), "carried-unbound disconnect recovery succeeded when person:u-bob was negotiated: " + pt_err(ans))
+      lw_must(base_codec::json_stringify(pt_or_null(ans)).contains("person:u-bob"), "recovered result includes person:u-bob")
+      lw_must(pinned_calls[0] == 1 && fresh.personal_standing() == "member" && fresh.person_lock_kept_entries().length() == 2, "carried-unbound recovered and pinned personal lock")
+    } else {
+      lw_must(!pt_ok(ans), "omitted workspaces rejected personal lock in mode " + mode + ": " + base_codec::json_stringify(pt_or_null(ans)))
+      lw_must(pinned_calls[0] == 0 && fresh.personal_standing() == "none" && fresh.person_lock_kept_entries().length() == 0, "0 personal entries pinned on omitted workspaces: " + mode)
+    }
+  }
+}
+
+test "b6b1 R10 pair: ordinary workspace approved outside negotiated PAKE workspace subset is rejected without lock reread" {
+  let k = pt_keys()
+  let g_ws1 = pt_genesis(k, PT_WS, [])
+  let g_ws2 = pt_genesis(k, PT_WS2, [])
+  let w = pt_world("b6b1-r10-ws-subset", "u-alice", "alice@example.com", "owner", [g_ws1], k)
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + PT_WS + "\",\"name\":\"W1\",\"role\":\"owner\"},{\"id\":\"" + PT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\"}]}"
+  let ws1_view = "{\"id\":\"" + PT_WS + "\",\"name\":\"W1\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}],\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+  let ws2_view = "{\"id\":\"" + PT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\",\"stations\":[],\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+  for c in [w.trusted, w.fresh] {
+    let _ = c.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    let _ = c.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(ws1_view), base_codec::json_int64(1000L)])
+    let _ = c.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS2), base_codec::json_str(ws2_view), base_codec::json_int64(1000L)])
+    c.membership.set_role(PT_WS2, "owner")
+    match c.apply_lock_chain_for_workspace(PT_WS2, [g_ws2], lw_hash(g_ws2)) {
+      Ok(_) => ()
+      Err(e) => panic("ws2 chain: " + e)
+    }
+  }
+
+  let a1_id = lw_pub_hex(k.a1_base)
+  let n_id = lw_pub_hex(k.n_base)
+  let code = "646464"
+  w.fresh.set_pair_host(PairHost::new(
+    fn(ws, ck) -> Unit { ck(Ok(pt_jwt(k.cloud, ws, n_id, "u-alice", "alice@example.com", 4000000000.0))) },
+    fn(id, _wss, dk) -> Unit {
+      if id != a1_id {
+        dk(Err("not reached"))
+        return
+      }
+      let (n_end, t_end, peer_line, trusted_line) = pt_link(w.rt, 1)
+      w.ends.push((n_end, t_end))
+      let expected_mac : Array[Bytes] = []
+      trusted_line.listen(fn(raw) -> Unit {
+        let msg = match raw {
+          Some(j) => j
+          None => return
+        }
+        let t = pair_jstr(msg, "t")
+        if t == Some("hello") {
+          // Peer negotiates ONLY `PT_WS` (not `PT_WS2`) at `code`.
+          trusted_line.send(base_codec::json_obj([
+            ("t", base_codec::json_str("code")),
+            ("workspaces", base_codec::json_arr([base_codec::json_str(PT_WS)])),
+          ]))
+          return
+        }
+        if t == Some("pake") {
+          let p = pair::pake_start(code, pair::pair_session(n_id, a1_id, [PT_WS]), pt_random(931))
+          let share = p.share()
+          let ks = match pair::pake_keys(p, pair_unhex(pair_jstr(msg, "y")), pair::Side::Trusted) {
+            Some(x) => x
+            None => panic("trusted pake_keys failed")
+          }
+          p.forget()
+          expected_mac.push(ks.theirs)
+          trusted_line.send(base_codec::json_obj([
+            ("t", base_codec::json_str("pake")),
+            ("y", base_codec::json_str(base_codec::hex_encode(share))),
+            ("mac", base_codec::json_str(base_codec::hex_encode(ks.mine))),
+          ]))
+          return
+        }
+        if t == Some("confirm") {
+          lw_must(expected_mac.length() == 1 && pair::same_mac(expected_mac[0], pair_unhex(pair_jstr(msg, "mac"))), "confirm MAC valid")
+          // Peer answers `approved` naming ONLY unnegotiated `PT_WS2`.
+          trusted_line.send(base_codec::json_obj([
+            ("t", base_codec::json_str("approved")),
+            ("workspaces", base_codec::json_arr([base_codec::json_str(PT_WS2)])),
+            ("failed", base_codec::json_arr([])),
+          ]))
+        }
+      })
+      dk(Ok(peer_line))
+    },
+  ))
+
+  pt_call(w.fresh, 1, "lock.pair", "{\"workspace\":\"" + PT_WS + "\"}")
+  pt_settle(w.rt)
+  for _ in 0..<PAIR_DIAL_TRIES {
+    w.rt.advance(PAIR_REDIAL_MS)
+    pt_settle(w.rt)
+  }
+  lw_must(pt_pair_state(w.fresh, PT_WS) == "code", "code state reached for PT_WS")
+  let asked_before = w.n_cloud.asked.length()
+
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_settle(w.rt)
+  while w.n_cloud.waiting() > 0 {
+    w.n_cloud.reply(200, lw_chain_json([g_ws1]))
+    pt_settle(w.rt)
+  }
+
+  let mut ws2_rereads = 0
+  for i in asked_before..<w.n_cloud.asked.length() {
+    if w.n_cloud.asked[i].2.contains(PT_WS2) {
+      ws2_rereads += 1
+    }
+  }
+  let ans = pt_answer(w.fresh, 2)
+  lw_must(ans.is_some() && !pt_ok(ans) && pt_err(ans).contains("pair_ended"), "unnegotiated PT_WS2 approval rejected: " + pt_err(ans))
+  lw_must(ws2_rereads == 0, "0 cloud lock rereads issued for unnegotiated PT_WS2: " + ws2_rereads.to_string())
+  lw_must(pt_pair_state(w.fresh, PT_WS) == "failed", "pair state failed")
+}

@@ -299,11 +299,24 @@ fn ClientCore::pair_code_live_eligible(
     return pair_static_approver(y, id)
   }
   if y.personal.is_some() {
+    if wss.length() == 0 {
+      return false
+    }
+    let person = lock::person_ws(y.sub)
+    for w in wss {
+      if w != person {
+        return false
+      }
+    }
     return self.pair_peer_live_eligible(y, id, [])
   }
   let now_approvers = self.pair_sync_approvers(y)
+  let hello_wss = match pair_hello_workspaces(hello) {
+    Some(xs) => xs
+    None => return false
+  }
   let allows_ws = fn(ws : String) -> Bool {
-    if !y.workspaces.contains(ws) || !y.credentialed.contains(ws) {
+    if !hello_wss.contains(ws) || !y.workspaces.contains(ws) || !y.credentialed.contains(ws) {
       return false
     }
     match now_approvers.get(ws) {
@@ -311,11 +324,10 @@ fn ClientCore::pair_code_live_eligible(
       None => false
     }
   }
-  let hello_wss = match pair_hello_workspaces(hello) {
-    Some(xs) => xs
-    None => return false
-  }
   if wss.length() == 0 {
+    if hello_wss.length() == 0 {
+      return false
+    }
     for hw in hello_wss {
       if !allows_ws(hw) {
         return false
@@ -379,13 +391,33 @@ fn pair_personal_allowed(y : PairTry, met_wss : Option[Array[String]]) -> Bool {
   }
   let person = lock::person_ws(y.sub)
   match met_wss {
-    Some(wss) => wss.length() == 0 || wss.contains(person)
+    Some(wss) => wss.contains(person)
     None => true
   }
 }
 
-/// Strips any unrequested or unnegotiated `person:` workspace (and `chains` when personal admission was not allowed)
-/// from an `"approved"` reply, returning `(sanitized_json, effective_workspaces)`.
+fn pair_negotiated_places(y : PairTry, results : Array[(PairMet, PairTried)]) -> Array[String] {
+  let places : Array[String] = []
+  for i in 0..<y.workspaces.length() {
+    let ws = y.workspaces[i]
+    if !ws.starts_with("person:") {
+      let mut ok = false
+      for j in 0..<results.length() {
+        let (m, _) = results[j]
+        if m.confirmed && (m.workspaces.length() == 0 || m.workspaces.contains(ws)) {
+          ok = true
+        }
+      }
+      if ok {
+        places.push(ws)
+      }
+    }
+  }
+  places
+}
+
+/// Strips any unrequested or unnegotiated workspace, `person:` chain, or vault handover from an `"approved"` reply,
+/// returning `(sanitized_json, effective_workspaces)`.
 fn pair_sanitize_approved(
   y : PairTry,
   met_wss : Option[Array[String]],
@@ -393,6 +425,20 @@ fn pair_sanitize_approved(
 ) -> (base_codec::Json, Array[String]) {
   let personal_ok = pair_personal_allowed(y, met_wss)
   let person = lock::person_ws(y.sub)
+  let ws_allowed = fn(s : String) -> Bool {
+    match y.adopt {
+      Some(ad) => s == ad.ws
+      None => {
+        if !y.workspaces.contains(s) {
+          return false
+        }
+        match met_wss {
+          Some(wss) => wss.length() == 0 || wss.contains(s)
+          None => true
+        }
+      }
+    }
+  }
   let inn : Array[String] = []
   match base_codec::json_get(a, "workspaces") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -400,10 +446,10 @@ fn pair_sanitize_approved(
         match x {
           base_codec::Json::Str(s) => {
             if s.starts_with("person:") {
-              if personal_ok && s == person {
+              if personal_ok && s == person && !inn.contains(s) {
                 inn.push(s)
               }
-            } else {
+            } else if ws_allowed(s) && !inn.contains(s) {
               inn.push(s)
             }
           }
@@ -430,6 +476,20 @@ fn pair_sanitize_approved(
           out.push(("workspaces", base_codec::json_arr(ws_json)))
         } else if k == "chains" && !personal_ok {
           ()
+        } else if k == "vaults" {
+          match v {
+            base_codec::Json::Arr(vs) => if y.adopt.is_none() {
+              let kept_vs : Array[base_codec::Json] = []
+              for item in vs {
+                match pair_jstr(item, "ws") {
+                  Some(ws) => if ws_allowed(ws) { kept_vs.push(item) }
+                  None => ()
+                }
+              }
+              out.push(("vaults", base_codec::json_arr(kept_vs)))
+            }
+            _ => ()
+          }
         } else {
           out.push((k, v))
         }

@@ -1327,12 +1327,7 @@ fn ClientCore::pair_signed_anyway_k(
       _ => ()
     }
   }
-  let places : Array[String] = []
-  for i in 0..<y.workspaces.length() {
-    if !y.workspaces[i].starts_with("person:") {
-      places.push(y.workspaces[i])
-    }
-  }
+  let places = pair_negotiated_places(y, results)
   // (the person's own lock it asked into: looked for by the roots the devices that went said, `recoverJoined`)
   let (roots, gone) = self.personal_gone_roots(y, results)
   let chain : Array[Option[Array[form::Json]]] = [None]
