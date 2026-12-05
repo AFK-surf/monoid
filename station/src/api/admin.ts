@@ -643,6 +643,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
           config: agents.config,
           data: agents.hub.config().dataDir,
           hub: () => agents.hub,
+          decisionModels: () => agents.accounts?.decisionModels() ?? [],
           overview: (viewer, lang) => agents.overview(viewer, lang),
           place: () => agents.place(),
           entry: (kind) => agents.connectKinds?.get(kind)?.entry,

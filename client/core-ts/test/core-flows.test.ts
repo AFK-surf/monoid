@@ -1719,6 +1719,56 @@ test("a Comma connect's Workers get a model control of their own (connect-worker
   core.close();
 });
 
+test("a connect's automatic run: its page says its decision models and runs, each tier picked (connect-tier:) and saved with the others", async () => {
+  const tiers = { low: { runtime: "codex", model: "gpt-6-astra", effort: "low" }, medium: { runtime: "claude", model: "claude-opus-5-5", effort: "medium" }, high: { runtime: "claude", model: "claude-opus-5-5", effort: "high" } };
+  const autoModels = [{ id: "jev-latest", name: "Jev" }];
+  const connect = (id: string, kind: string, extra: J) => ({ id, name: id, kind, mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", effort: "medium" }, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0, ...extra });
+  const { host, core } = await started({
+    ...base(),
+    "GET /overview": {
+      ...overview,
+      connectRuntimeChange: true,
+      connectAutoTiers: true,
+      connects: [
+        connect("on", "slack", { bind: { runtime: "claude", model: "claude-opus-5-5", effort: "medium", auto: { decisionModel: "jev-latest", tiers } }, autoModels }),
+        connect("off", "slack", { autoModels }),
+        connect("none", "slack", { autoModels: [] }),
+        connect("old", "slack", {}),
+        connect("cm", "comma", { workerBind: { runtime: "claude", auto: { decisionModel: "jev-latest", tiers } }, autoModels }),
+      ],
+      profiles: [profile("p2", "claude", ["claude-opus-5-5"], true, 80), profile("p3", "codex", ["gpt-6-astra"], true, 0)],
+    },
+    "PUT /connects/on": { ok: true },
+    "PUT /connects/cm": { ok: true },
+  });
+  const ui = core.connect();
+  const ids = ["on", "off", "none", "old", "cm"];
+  ids.forEach((id, i) => subscribe(core, ui, i + 1, { topic: "connect", scope: "ws", station: "ws/st", id }));
+  subscribe(core, ui, 10, { topic: "pick", station: "ws/st", of: "connect-tier:on:low" });
+  subscribe(core, ui, 11, { topic: "pick", station: "ws/st", of: "connect-tier:on:high" });
+  subscribe(core, ui, 12, { topic: "pick", station: "ws/st", of: "connect-worker-tier:cm:low" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.deepEqual(v(values, 1).auto, { models: [{ id: "jev-latest", name: "Jev" }], run: { decisionModel: "jev-latest", decisionName: "Jev" } });
+  assert.deepEqual(v(values, 2).auto, { models: [{ id: "jev-latest", name: "Jev" }] }, "offered, not on");
+  assert.equal(v(values, 3).auto, undefined, "no decision model and none on: not offered");
+  assert.equal(v(values, 4).auto, undefined, "a station from before: not offered");
+  assert.deepEqual(v(values, 5).auto.worker, { decisionModel: "jev-latest", decisionName: "Jev" });
+  assert.deepEqual([v(values, 10).value.runtime, v(values, 10).value.model, v(values, 10).value.effort], ["codex", "gpt-6-astra", "low"]);
+  assert.deepEqual([v(values, 11).value.runtime, v(values, 11).value.effort], ["claude", "high"]);
+  assert.equal(v(values, 12).value.runtime, "codex");
+  await ask(host, core, ui, 13, "pick.set", { station: "ws/st", of: "connect-tier:on:high", effort: "max" });
+  await ask(host, core, ui, 14, "pick.save", { station: "ws/st", of: "connect-tier:on:high" });
+  const put = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/on")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(put, [{ bind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, high: { model: "claude-opus-5-5", effort: "max", profile: null, runtime: "claude" } } } } }]);
+  await ask(host, core, ui, 15, "pick.set", { station: "ws/st", of: "connect-worker-tier:cm:low", effort: "medium" });
+  await ask(host, core, ui, 16, "pick.save", { station: "ws/st", of: "connect-worker-tier:cm:low" });
+  const worker = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/cm")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(worker, [{ workerBind: { auto: { decisionModel: "jev-latest", tiers: { ...tiers, low: { model: "gpt-6-astra", effort: "medium", profile: null, runtime: "codex" } } } } }]);
+  core.close();
+});
+
 test("a connect stays on its runtime on a station from before", async () => {
   const { host, core } = await choosing();
   const ui = core.connect();

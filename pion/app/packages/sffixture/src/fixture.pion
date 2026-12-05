@@ -1728,6 +1728,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "pick" if params.get("of") is Some(mbt_compat::MbtJson::String(o)) && o.starts_with("session:") => Some(fix_session_pick())
     "pick" if params.get("of") is Some(mbt_compat::MbtJson::String(o)) && o.starts_with("connect-worker:") =>
     Some(fix_worker_pick(settings::fixture_worker_model()))
+    // a tier of connect k1's automatic run (settings-connect-auto): Opus for high, Sonnet for medium, GPT for low
+    "pick" if params.get("of") is Some(mbt_compat::MbtJson::String(o)) && o.starts_with("connect-tier:") =>
+    Some(fix_worker_pick(if o.ends_with(":high") { "" } else if o.ends_with(":medium") { "claude-sonnet-5" } else { "gpt-6.2-sol" }))
     "pick" if params.get("of") is Some(mbt_compat::MbtJson::String("connect-new:preset")) && preset_model_cleared.v =>
     match fix_pick() {
       mbt_compat::MbtJson::Object(o) => {

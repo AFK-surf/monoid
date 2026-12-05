@@ -412,6 +412,27 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         ChooseSaved::Op("session.settings", base_codec::json_obj(p), None)
       }
     }
+    present::ChooseOf::ConnectTier(cid, worker, tier) => {
+      // (a tier of its automatic run: every tier as it is, this one as picked; the station puts `medium`'s above)
+      let bind : Array[(String, base_codec::Json)] = [("model", present::cj_at(next, "model")), ("effort", text_of("effort")), ("profile", present::cj_at(next, "profile"))]
+      match present::cj_get(next, "profiles") {
+        Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { bind.push(("profiles", base_codec::json_arr(xs))) }
+        _ => ()
+      }
+      bind.push(("runtime", present::cj_at(next, "runtime")))
+      let ov = match self.choose_overview(station) { Some(x) => x; None => base_codec::Json::Null }
+      let connects = present::cj_arr(ov, "connects")
+      let mut connect = base_codec::Json::Null
+      for c in connects { if cj_string(c, "id") == Some(cid) { connect = c } }
+      let worker_bind = if worker { present::cj_at(connect, "workerBind") } else { base_codec::Json::Null }
+      let own = if present::cj_none(worker_bind) { present::cj_at(connect, "bind") } else { worker_bind }
+      let auto = present::cj_at(own, "auto")
+      let tiers : Array[(String, base_codec::Json)] = match present::cj_at(auto, "tiers") { base_codec::Json::Obj(fs) => { let out : Array[(String, base_codec::Json)] = []; for f in fs { out.push(f) }; out }; _ => return Err(choose_invalid("connect.put")) }
+      base_codec::json_obj_set(tiers, tier, base_codec::json_obj(bind))
+      let run = base_codec::json_obj([("decisionModel", present::cj_at(auto, "decisionModel")), ("tiers", base_codec::json_obj(tiers))])
+      let input = base_codec::json_obj([(if worker { "workerBind" } else { "bind" }, base_codec::json_obj([("auto", run)]))])
+      ChooseSaved::Op("connect.put", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(cid)), ("input", input)]), None)
+    }
     present::ChooseOf::Connect(cid, worker) => {
       let bind : Array[(String, base_codec::Json)] = [("model", present::cj_at(next, "model")), ("effort", text_of("effort")), ("profile", present::cj_at(next, "profile"))]
       match present::cj_get(next, "profiles") {

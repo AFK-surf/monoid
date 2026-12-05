@@ -164,7 +164,15 @@ fn build_overview_fields(
   }
   let connects_arr : Array[base_codec::Json] = []
   match connects {
-    Some(h) => { for c in host_connects::build_connects_overview(w, data, h, counts_map) { if seen_connects.contains(field(c, "id")) { connects_arr.push(c) } } }
+    Some(h) => {
+      // (with each, the decision models its automatic run may ask, model_tiers.pion: api/overview.ts `autoModels`)
+      let auto_models : Array[base_codec::Json] = []
+      for m in dec_models_list(w, db, data) { auto_models.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))])) }
+      for c in host_connects::build_connects_overview(w, data, h, counts_map) {
+        if !seen_connects.contains(field(c, "id")) { continue }
+        match c { Obj(fs) => { base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models)); connects_arr.push(base_codec::json_obj(fs)) }; _ => connects_arr.push(c) }
+      }
+    }
     None => ()
   }
   let cloud = read_cloud_doc(w, data)
@@ -230,6 +238,7 @@ fn build_overview_fields(
     ("rigs", base_codec::json_arr([])),
     ("sessionRuntimeChange", base_codec::json_bool(true)),
     ("connectRuntimeChange", base_codec::json_bool(true)),
+    ("connectAutoTiers", base_codec::json_bool(true)),
     ("accountSubsets", base_codec::json_bool(true)),
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),

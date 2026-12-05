@@ -208,9 +208,25 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let cfg = disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null())
   let ws_opt = optional(target_ws)
   let accounts = cmft_accounts(w, owner.data, cfg, ws_opt, optional(home))
-  let bind = cmft_connect_bind(cfg, cid, cmft_is_worker(msg.metadata, msg.thread_key))
-  let target = cmft_resolve_target(msg.runtime, msg.model, msg.effort, bind, fn(m : String, pref : String) -> String { cmft_infer_runtime(cfg, owner.data, accounts, m, pref) })
-  let next_sig = cmft_target_signature(target)
+  let worker = cmft_is_worker(msg.metadata, msg.thread_key)
+  let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(cfg, owner.data, accounts, m, pref) }
+  // A connect's automatic run, where Cue names no runtime or model (model_tiers.pion): a new session made on `medium`
+  // and held for its tier, an existing one on the tier it started on.
+  let auto = if msg.runtime.trim() == "" && msg.model.trim() == "" { connect_auto(cfg, cid, worker) } else { None }
+  let targets : Map[String, CmftTarget] = Map::new()
+  let mut auto_tier : Option[String] = None
+  let (target, next_sig) = match auto {
+    Some(a) => {
+      for t in TIERS { targets.set(t, cmft_resolve_target(msg.runtime, msg.model, msg.effort, Some(cmft_bind_of(a.tiers.get(t).unwrap_or(base_codec::json_null()))), infer)) }
+      let tier = if srow.is_none() { "medium" } else { match cc { Some(r) => cmft_read_auto_tier(text_column(r, "meta_json")).unwrap_or("medium"); None => "medium" } }
+      auto_tier = Some(tier)
+      (match targets.get(tier) { Some(x) => x; None => return Err("automatic run without its tier") }, cmft_auto_signature(targets))
+    }
+    None => {
+      let t = cmft_resolve_target(msg.runtime, msg.model, msg.effort, cmft_connect_bind(cfg, cid, worker), infer)
+      (t, cmft_target_signature(t))
+    }
+  }
   let prev_sig = match cc { Some(r) => cmft_read_target_sig(text_column(r, "meta_json")); None => None }
   let sig_changed = prev_sig != Some(next_sig)
   let now = clock_now_ms(w)
@@ -260,7 +276,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     instr_changed = changed
     mode_changed = match prev { Some(r) => text_column(r, "outbound_mode") != msg.outbound_mode; None => false }
     let mcp_json = match msg.session_mcp { Some(smcp) => base_codec::json_stringify(smcp); None => match prev { Some(r) => text_column(r, "session_mcp_json"); None => "{}" } }
-    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig)
+    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=auto_tier)
     let _ = t.run("INSERT INTO cloud_channel_sessions (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'connect', ?8, ?9) ON CONFLICT(chat_key) DO UPDATE SET thread_key = excluded.thread_key, outbound_mode = excluded.outbound_mode, context_rev = excluded.context_rev, system_instructions = excluded.system_instructions, session_mcp_json = excluded.session_mcp_json, meta_json = excluded.meta_json, transport = excluded.transport, connect_id = excluded.connect_id, updated_at = excluded.updated_at", [
       k, base_codec::json_str(msg.thread_key), base_codec::json_str(msg.outbound_mode), sql_db::int64_to_json(rev), base_codec::json_str(instr),
       base_codec::json_str(mcp_json), base_codec::json_str(next_meta), base_codec::json_str(cid), sql_db::int64_to_json(now),
@@ -283,6 +299,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
   match mcp { Some(specs) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L); None => () }
+  match auto { Some(a) if !existed => hold_for_tier(w, db, owner, "cmft", key, prompt_text, a.decision_model, targets); _ => () }
   told_session(owner, key)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
   Ok(ok)

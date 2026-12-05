@@ -26,6 +26,7 @@ import { contextView } from "./routes/context.ts";
 import { CONTEXT_LEAST, CONTEXT_RUNTIMES } from "../sessions/context-cap.ts";
 import { diagnosticsView } from "./routes/diagnostics.ts";
 import type { ConnectKind } from "../connects/connections.ts";
+import { TIERS } from "../sessions/config.ts";
 
 export type OverviewDeps = {
   store: Store;
@@ -154,20 +155,31 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     const counts = counted;
     const sessionsOf = (connect: unknown) => connect === null ? counts.total : typeof connect === "string" ? counts.byConnect.get(connect) ?? 0 : 0;
     const states = [...d.hub.processes()].filter(([key]) => sees(viewer, d.store.sessionWs(key) ?? null)).map(([, state]) => state);
+    // The decision models a connect's automatic run may ask (sessions/model-tiers.ts), said with each connect so a
+    // connect's page has them beside it: none here, none offered.
+    const autoModels = (d.accounts?.decisionModels() ?? []).map((m) => ({ id: m.id, name: m.name }));
     const connects = visibleConnects.map((c: any) => {
       const mode = c.mode ?? "multi-session";
       const nonEmpty = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
       const kind = typeof c.kind === "string" && c.kind !== "" ? c.kind : "slack";
-      const shownBind = (bind: any) => {
+      const shownBind = (bind: any, tier = false): any => {
         const bindProfiles: string[] = Array.isArray(bind?.profiles)
           ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
           : [];
+        // (its automatic run, sessions/model-tiers.ts: shown whole where it names a decision model and every tier)
+        const auto = bind?.auto;
+        const tiers = auto !== null && typeof auto === "object" ? auto.tiers : null;
+        const shownAuto = !tier && typeof auto?.decisionModel === "string" && auto.decisionModel !== "" && tiers !== null && typeof tiers === "object"
+          && TIERS.every((t) => tiers[t] !== null && typeof tiers[t] === "object")
+          ? { auto: { decisionModel: auto.decisionModel, tiers: Object.fromEntries(TIERS.map((t) => [t, shownBind(tiers[t], true)])) } }
+          : {};
         return {
           runtime: bind?.runtime,
           model: nonEmpty(bind?.model),
           effort: nonEmpty(bind?.effort),
           profile: nonEmpty(bind?.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0]! : null),
           ...(bindProfiles.length > 1 ? { profiles: bindProfiles } : {}),
+          ...shownAuto,
         };
       };
       const startsOnAuto = c.autoStation === true;
@@ -188,6 +200,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
         mode,
         requireMention: mode === "multi-session" ? true : (c.requireMention ?? true),
         bind: shownBind(c.bind),
+        autoModels,
         // A Comma connect's Workers' own run, null while they run as `bind` says: said of every Comma connect, so a
         // station from before (none said) is told apart by the key alone.
         ...(kind === "comma" ? { workerBind: c.workerBind !== null && typeof c.workerBind === "object" ? shownBind(c.workerBind) : null } : {}),
@@ -249,6 +262,8 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     profiles: profileBundle.profiles,
     sessionRuntimeChange: true,
     connectRuntimeChange: true,
+    // (a connect's run may be chosen by how demanding a new conversation is, `bind.auto`: sessions/model-tiers.ts)
+    connectAutoTiers: true,
     accountSubsets: true,
     modelSpeeds: true,
     claudeTui: true,

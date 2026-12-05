@@ -313,6 +313,9 @@ let fx_connect_auto : collections::OrderedMap[String, Bool] = mbt_compat::ordere
 // origin: fixture.mbt:685:1:37:49
 let fx_worker_model : signals::Ref[String] = mbt_compat::ref_new("")
 
+// the decision model connect k1's automatic run asks ("": off; settings-connect-auto), fixture_reset clears it
+let fx_auto_run : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
 // origin: fixture.mbt:697:1:32:44
 let fx_runs_none : signals::Ref[Bool] = mbt_compat::ref_new(false)
 

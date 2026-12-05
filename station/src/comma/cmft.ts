@@ -22,7 +22,8 @@ import { latest as latestNote } from "../agents/migrations.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Hub, newToken } from "../sessions/hub.ts";
-import { allowedIn, runtimeNamed } from "../sessions/config.ts";
+import { allowedIn, type AutoBind, type ConnectBind, runtimeNamed, type Tier, TIERS } from "../sessions/config.ts";
+import { askOf, chooseTier } from "../sessions/model-tiers.ts";
 import type { LiveMessage } from "../sessions/live.ts";
 import { serves } from "../sessions/pool.ts";
 import { STILLFAIL_SURFACE } from "../store/rows.ts";
@@ -614,11 +615,15 @@ export function resolveChannelInstructions(
 }
 
 const CMFT_APPLIED_TARGET_SIG_KEY = "_applied_target_sig";
+/// The tier a session of a connect's automatic run started on (sessions/model-tiers.ts), kept so a later dispatch goes
+/// on there and a changed automatic run puts it on that tier's run, never asking the decision again.
+const CMFT_AUTO_TIER_KEY = "_auto_tier";
 
 export function mergeSessionMetaJson(
   prevJson: string,
   incoming: Record<string, Json>,
   appliedTargetSig?: string,
+  autoTier?: Tier,
 ): string {
   const merged: Record<string, Json> = {};
   try {
@@ -626,7 +631,7 @@ export function mergeSessionMetaJson(
     if (isPlainObject(prev)) Object.assign(merged, prev);
   } catch {}
   for (const [k, v] of Object.entries(incoming)) {
-    if (k === CMFT_APPLIED_TARGET_SIG_KEY) continue;
+    if (k === CMFT_APPLIED_TARGET_SIG_KEY || k === CMFT_AUTO_TIER_KEY) continue;
     if (v === null || v === undefined) continue;
     if (typeof v === "string" && v === "") continue;
     merged[k] = v;
@@ -634,7 +639,33 @@ export function mergeSessionMetaJson(
   if (appliedTargetSig !== undefined) {
     merged[CMFT_APPLIED_TARGET_SIG_KEY] = appliedTargetSig;
   }
+  if (autoTier !== undefined) merged[CMFT_AUTO_TIER_KEY] = autoTier;
   return JSON.stringify(merged);
+}
+
+/// The tier kept for a session (`_auto_tier`), none where it has none.
+export function readAutoTier(metaJson: string | null | undefined): Tier | null {
+  if (!metaJson) return null;
+  try {
+    const parsed = JSON.parse(metaJson);
+    const tier = isPlainObject(parsed) ? parsed[CMFT_AUTO_TIER_KEY] : undefined;
+    return tier === "low" || tier === "medium" || tier === "high" ? tier : null;
+  } catch {}
+  return null;
+}
+
+/// A connect's bind as a CMFT dispatch reads it (`connectBindFor`): its profiles sorted, so one pool in another order is
+/// the same target (Pion `cp_bind_profiles`).
+export function cmftBindOf(bind: Pick<ConnectBind, "runtime" | "model" | "effort" | "profile" | "profiles">): CmftConnectBind {
+  const { runtime, model, effort, profile, profiles } = bind;
+  const profileIds = profiles && profiles.length > 0 ? [...new Set(profiles)].sort() : profile ? [profile] : null;
+  return { runtime, model: model ?? null, effort: effort ?? null, profileIds };
+}
+
+/// What an automatic run's sessions converge on, whichever tier each took: each tier's target as `msg` resolves it. A
+/// change of a tier's run changes it; the decision model does not.
+export function cmftAutoSignature(targets: Record<Tier, CmftSessionTarget>): string {
+  return JSON.stringify(["auto", ...TIERS.map((t) => cmftTargetSignature(targets[t]))]);
 }
 
 export function readAppliedTargetSig(metaJson: string | null | undefined): string | null {
@@ -1420,20 +1451,19 @@ export class CmftConnectRuntime {
   /// What a dispatch to connect `connectId` runs on when Cue does not say: a Worker's its own (`workerBind`), where it
   /// has one, else the connect's `bind` (a Router's always).
   private connectBindFor(connectId: string, worker: boolean): CmftConnectBind | null {
+    const bind = this.bindOfConnect(connectId, worker);
+    return bind ? cmftBindOf(bind) : null;
+  }
+
+  private bindOfConnect(connectId: string, worker: boolean): ConnectBind | undefined {
     const connects = this.deps.hub.config().connects;
     const found = Array.isArray(connects) ? connects.find((c) => c.id === connectId) : undefined;
-    const bind = (worker ? found?.workerBind : undefined) ?? found?.bind;
-    if (!bind) return null;
-    const { runtime, model, effort, profile, profiles } = bind;
-    // Sorted, so one pool in another order is the same target (Pion `cp_bind_profiles`).
-    const profileIds =
-      profiles && profiles.length > 0 ? [...new Set(profiles)].sort() : profile ? [profile] : null;
-    return {
-      runtime,
-      model: model ?? null,
-      effort: effort ?? null,
-      profileIds,
-    };
+    return (worker ? found?.workerBind : undefined) ?? found?.bind;
+  }
+
+  /// The automatic run of what a dispatch to connect `connectId` runs on (`bind.auto`; a Worker's `workerBind.auto`).
+  private connectAutoFor(connectId: string, worker: boolean): AutoBind | undefined {
+    return this.bindOfConnect(connectId, worker)?.auto;
   }
 
   private inferRuntimeForModel(
@@ -1638,11 +1668,28 @@ export class CmftConnectRuntime {
       throw new Error("channel_inbound: duplicate id belongs to another session");
     }
 
-    const connectBind = this.connectBindFor(cid, isCmftWorker(msg));
-    const target = resolveCmftConnectTarget(msg, connectBind, (model, preferredRuntime) =>
-      this.inferRuntimeForModel(targetWs || null, model, preferredRuntime),
-    );
-    const nextTargetSig = cmftTargetSignature(target);
+    const worker = isCmftWorker(msg);
+    const connectBind = this.connectBindFor(cid, worker);
+    const infer = (model: string, preferredRuntime: string) => this.inferRuntimeForModel(targetWs || null, model, preferredRuntime);
+    // A connect's automatic run, where Cue names no runtime or model: a new session's tier asked of its first message
+    // (model-tiers.ts, `medium` failing open), an existing one's the tier it started on (`medium` for one from before).
+    const auto = msg.runtime.trim() === "" && msg.model.trim() === "" ? this.connectAutoFor(cid, worker) : undefined;
+    let autoTier: Tier | undefined;
+    let target: CmftSessionTarget;
+    let nextTargetSig: string;
+    if (auto !== undefined) {
+      if (existingSrow === null) {
+        const choice = await chooseTier(promptText, askOf(this.deps.hub.decisionTransport(auto.decisionModel)), this.deps.hub.clock);
+        log.info("cmft", "automatic run's tier chosen", { chat: chatKey, connect: cid, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
+        autoTier = choice.tier;
+      } else autoTier = readAutoTier(existingCcRow?.metaJson) ?? "medium";
+      const targets = Object.fromEntries(TIERS.map((t) => [t, resolveCmftConnectTarget(msg, cmftBindOf(auto.tiers[t]), infer)])) as Record<Tier, CmftSessionTarget>;
+      target = targets[autoTier];
+      nextTargetSig = cmftAutoSignature(targets);
+    } else {
+      target = resolveCmftConnectTarget(msg, connectBind, infer);
+      nextTargetSig = cmftTargetSignature(target);
+    }
     const prevTargetSig = readAppliedTargetSig(existingCcRow?.metaJson);
     const targetSigChanged = prevTargetSig !== nextTargetSig;
     const now = this.deps.store.now();
@@ -1888,7 +1935,7 @@ export class CmftConnectRuntime {
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
           const appliedSig = targetApplied ? nextTargetSig : converged ? "" : (prevTargetSig ?? undefined);
-          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig);
+          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig, autoTier);
           db.prepare(
             `INSERT INTO cloud_channel_sessions
                (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)

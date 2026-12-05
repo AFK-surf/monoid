@@ -171,7 +171,29 @@ pub enum ChooseOf {
   /// (`connect:<id>`: what a connect runs on; `connect-worker:<id>`, `true`: what a Comma connect's Workers run on,
   /// theirs or else the connect's)
   Connect(String, Bool)
+  /// (`connect-tier:<id>:<tier>`, `connect-worker-tier:<id>:<tier>`: a tier of their automatic run, station
+  /// sessions/model-tiers.ts)
+  ConnectTier(String, Bool, String)
   ConnectNew(String)
+}
+
+/// `<id>:<tier>` of a tier's pick.
+fn choose_tier_of(rest : String, worker : Bool) -> Option[ChooseOf] {
+  let mut at = -1
+  for i in 0..<rest.length() {
+    if rest.code_unit_at(i) == 58 {
+      at = i
+    }
+  }
+  if at <= 0 {
+    return None
+  }
+  let tier = rest.slice(at + 1, rest.length())
+  if tier == "low" || tier == "medium" || tier == "high" {
+    Some(ChooseOf::ConnectTier(rest.slice(0, at), worker, tier))
+  } else {
+    None
+  }
 }
 
 /// `of`: a control's name read, or why it names none.
@@ -201,6 +223,12 @@ pub fn choose_of(o : String, lang : String) -> Result[ChooseOf, String] {
     }
     if head == "connect-worker" && rest.length() > 0 {
       return Ok(ChooseOf::Connect(rest, true))
+    }
+    if head == "connect-tier" || head == "connect-worker-tier" {
+      match choose_tier_of(rest, head == "connect-worker-tier") {
+        Some(t) => return Ok(t)
+        None => ()
+      }
     }
   }
   Err(i18n::tr(lang, "core-logic.choose.error.no_such", args=[("of", o)]))

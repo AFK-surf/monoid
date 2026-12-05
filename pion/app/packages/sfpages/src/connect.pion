@@ -360,8 +360,15 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
   let binding = fn() { settings::is_doing(core, ["connect.bindSession"], bind_on) }
   sf::section_node(b, fn() { sf::t("web-pages.connect.run") }, fn(sec) {
     sf::group_node(sec, fn(g) {
-      // its model: picked here, or none its station runs for its runtime (to the station's profiles)
-      g.pick(runs_none, fn(p, none) {
+      // its model by how demanding a new conversation is (ConnectView `auto`), switched where its station offers it
+      let auto_on = fn(worker : Bool) { settings::field(settings::field(item(), "auto"), if worker { "worker" } else { "run" }) is Some(mbt_compat::MbtJson::Object(_)) }
+      g.show(fn() { settings::field(item(), "auto") is Some(mbt_compat::MbtJson::Object(_)) }, fn(a) {
+        cd_auto_switch_node(a, core, station, id, item, false)
+      }, loc="src/sfpages/connect.pion:cd_run_node:auto")
+      g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
+      // its model: picked here, or none its station runs for its runtime (to the station's profiles); its tiers' in
+      // its place while its run is chosen by complexity
+      g.show(fn() { !auto_on(false) }, fn(g) { g.pick(runs_none, fn(p, none) {
         if none {
           sf::link_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn() { (core.push)(.Profiles(station)) }, note=fn() {
             sf::t("web-pages.connect.noModelsFor", args=[("runtime", settings::text(cv(), "runtimeText"))])
@@ -372,12 +379,15 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
             model_triple_node(e, src, station, "connect:" + id, saved=sf::t("web-pages.connect.bindSaved"))
           }, loc="src/sfpages/connect.mbt:424:11-426:13@stillfail")
         }
-      }, loc="src/sfpages/connect.mbt:417:7-428:9@stillfail")
+      }, loc="src/sfpages/connect.mbt:417:7-428:9@stillfail") }, loc="src/sfpages/connect.pion:cd_run_node:model")
       // a Comma connect's Workers' model, picked in one step: the Router's (the one above) till another is, said so; one
       // of their own beside its ×, which puts them back on the Router's (picked back to it, they follow it too); only
       // where its station takes it (`workerBindOn`, false too) and runs a model for it, or the Workers have one of their
       // own (its × still puts them back when nothing runs here)
-      g.show(fn() { (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
+      let comma_auto = fn() { settings::text(cv(), "kind") == "comma" && settings::field(item(), "auto") is Some(mbt_compat::MbtJson::Object(_)) && (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) }
+      g.show(comma_auto, fn(a) { cd_auto_switch_node(a, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerAuto")
+      g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
+      g.show(fn() { !auto_on(true) && (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
         let own = fn() { settings::flag(cv(), "workerBindOn") }
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.mbt:436:11-436:25@stillfail") |> ignore
@@ -452,6 +462,52 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       sf::t(if settings::text(cv(), "mode") == "single-session" { key } else { key + ".multi" }, args=[("runtime", settings::text(cv(), "runtimeText"))])
     }, loc="src/sfpages/connect.mbt:551:5-556:7@stillfail")
   }, loc="src/sfpages/connect.mbt:414:3-557:5@stillfail")
+}
+
+///|
+/// A connect's (or its Comma Workers') run chosen by how demanding each new conversation's first message is (ConnectView
+/// `auto`, station sessions/model-tiers.ts), switched: on, it asks the first decision model its station verified (every
+/// tier the run it had), off, it runs as before.
+fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[mbt_compat::MbtJson], worker : Bool) -> Unit {
+  let auto = fn() { settings::field(item(), "auto") }
+  let on = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) is Some(mbt_compat::MbtJson::Object(_)) }
+  let key = if worker { "workerBind" } else { "bind" }
+  sf::switch_row_node(b, fn() { sf::t(if worker { "web-pages.connect.workerAuto" } else { "web-pages.connect.auto" }) }, on, fn(turn) {
+    let models = settings::items(signals::untracked(auto), "models")
+    let mut first : Option[String] = None
+    for m in models { if first.is_none() && settings::text(Some(m), "id") != "" { first = Some(settings::text(Some(m), "id")) } }
+    match (turn, first) {
+      (true, Some(model)) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", mbt_compat::MbtJson::String(model))]))]))]), done=sf::t("web-pages.connect.autoOn"))
+      (false, _) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", mbt_compat::MbtJson::Null)]))]), done=sf::t("web-pages.connect.autoOff"))
+      _ => ()
+    }
+  }, note=fn() { sf::t("web-pages.connect.autoNote") }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion:cd_auto_switch_node")
+}
+
+///|
+/// An automatic run's decision model, picked among those its station verified, and its three tiers' models, each the
+/// model control a connect's own is (`connect-tier:<id>:<tier>`, its Workers' `connect-worker-tier:`).
+fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[mbt_compat::MbtJson], worker : Bool) -> Unit {
+  let auto = fn() { settings::field(item(), "auto") }
+  let run = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) }
+  let key = if worker { "workerBind" } else { "bind" }
+  sf::link_row_opens_node(b, fn() { sf::t("web-pages.connect.autoDecision") }, fn(k) {
+    let now = settings::text(signals::untracked(run), "decisionModel")
+    let items : Array[Option[sf::MenuItem]] = []
+    for m in settings::items(signals::untracked(auto), "models") {
+      let model = settings::text(Some(m), "id")
+      items.push(Some(sf::menu_item_of(settings::text(Some(m), "name"), chosen=model == now, fn() {
+        if model != now { cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", mbt_compat::MbtJson::String(model))]))]))]), done=sf::t("web-pages.connect.autoDecisionSaved")) }
+      })))
+    }
+    sf::menu(items, from=.Node(k), along=.End)
+  }, value=fn() { settings::text(run(), "decisionName") }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:decision")
+  for tier in ["high", "medium", "low"] {
+    let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
+    sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
+      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }))
+    }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
+  }
 }
 
 ///|

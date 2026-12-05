@@ -123,7 +123,7 @@ fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
 }
 
 fn asker_of(w : World, data : String, call : ConnectsCall) -> Asker {
-  Asker::{viewer:call.viewer,words:words_in(w,data,call.lang),home:home_workspace(w,data).unwrap_or("")}
+  Asker::{viewer:call.viewer,words:words_in(w,data,call.lang),home:home_workspace(w,data).unwrap_or(""),decision_models:[]}
 }
 
 // A member's request of the connects (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
@@ -367,7 +367,11 @@ fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, db : sql_db::Db, 
   apply_connect_edit(w,db,owner,self.data,asker_of(w,self.data,call),cid,input,existing,expected=call.hub_enable,local=call.local)
 }
 
-fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, asker : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, given : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+  // (an automatic run's decision model one the station verified now: model_tiers.pion)
+  let ids : Array[String] = []
+  for m in dec_models_list(w,db,data) { ids.push(field(m,"id")) }
+  let asker = Asker::{..given,decision_models:ids}
   update_connect(w,data,asker,cid,input,expected=expected,local=local)?
   match sync_single_session_bind(w,db,owner,data,cid,prop(existing,"bind")) {
     Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }
