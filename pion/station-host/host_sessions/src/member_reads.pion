@@ -449,6 +449,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_widget_sources(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
   // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }

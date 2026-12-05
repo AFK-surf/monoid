@@ -3,6 +3,10 @@ import "sql_db"
 import "station_store"
 
 fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool) -> base_codec::Json {
+  post_state_at(db, owner, key, args, post, clock_now_ms(w))
+}
+
+fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64) -> base_codec::Json {
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
   let text = field(args,"text")
@@ -48,7 +52,7 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
       let num = match tid { Num(d,repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => return Err(reject("invalid thread id")) }
       let withdraw = field(args,"withdraw")
       if withdraw != "" {
-        let changed = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(clock_now_ms(w)),tid,base_codec::json_str(withdraw)])?
+        let changed = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)])?
         if changed == 0 { return Err(reject("no open card at that message")) }
         return Ok("Card withdrawn.")
       }
@@ -69,7 +73,7 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
           Some(card.to_json())
         }
       }
-      let msg = station_store::NewMessage::{thread:num,ts:None,author_kind:"agent",author:key,agent_identity:Some(identity),text:Some(text),attachments:None,quotes:None,declared:optional(state),client:None,card:card,options:None,proposal:None,at:clock_now_ms(w)}
+      let msg = station_store::NewMessage::{thread:num,ts:None,author_kind:"agent",author:key,agent_identity:Some(identity),text:Some(text),attachments:None,quotes:None,declared:optional(state),client:None,card:card,options:None,proposal:None,at:now_ms}
       let (n,_) = station_store::insert_message_in_tx(t,msg)?
       thread = tid
       number = sql_db::int64_to_json(n)
@@ -79,9 +83,23 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
       let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
       let target = match about {
         Some(ts) => {
-          let found = t.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
-          if found.is_none() { return Err(reject("about must name a message in your conversation")) }
-          found
+          let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
+          match found {
+            None => return Err(reject("about must be the ts of a message in your conversation"))
+            Some(r) => {
+              if kind == "need_human" {
+                let auth_ok = text_column(r,"author_kind") == "agent" && text_column(r,"author") == key
+                let latest_text = match t.first("SELECT text FROM merged WHERE thread=?1 AND n=?2",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n")])? {
+                  Some(m) => text_column(m,"text").trim()
+                  None => ""
+                }
+                if !auth_ok || latest_text == "" {
+                  return Err(reject("about must point to your visible question"))
+                }
+              }
+              Some(r)
+            }
+          }
         }
         None if !post && kind=="need_human" => t.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 ORDER BY e.at DESC,e.n DESC LIMIT 1",[sender])?
         _ => None

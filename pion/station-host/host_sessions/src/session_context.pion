@@ -2,6 +2,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_drivers"
 
@@ -83,6 +84,48 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   if count <= LONG_CHAT { return Some(note) }
   let long = "This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + (if threads.length() == 0 { "" } else { " (chat_history for " + list + ", older pages with before)" }) + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
   Some(note + "\n\n" + long)
+}
+
+// `afresh.ts` `startsAfresh`: decides via O(1) `runtime_session_source` point-lookup whether a resumed session must
+// start afresh because its recorded runtime or profile changed.
+fn starts_afresh_for(
+  db : sql_db::Db,
+  key : String,
+  runtime_session_id : String,
+  target_runtime : String,
+  target_profile : String,
+  was_profile : Option[String],
+) -> Option[String] {
+  let k = base_codec::json_str(key)
+  let src = match readops_core::runtime_session_source(db, k, runtime_session_id) {
+    Ok(s) => s
+    Err(_) => None
+  }
+  let runtime_changed = match src {
+    Some(s) => s.runtime != target_runtime
+    None => false
+  }
+  let ran_on : Option[String] = match db.first("SELECT profile FROM runtime_sessions WHERE session_key = ?1 AND id = ?2", [k, base_codec::json_str(runtime_session_id)]) {
+    Ok(Some(r)) => match r.get("profile") { Some(base_codec::Json::Str(p)) => Some(p); _ => None }
+    _ => None
+  }
+  let from_profile = match ran_on { Some(p) => Some(p); None => was_profile }
+  let profile_changed = match from_profile {
+    Some(p) => p != target_profile
+    None => false
+  }
+  if !runtime_changed && !profile_changed { return None }
+  let none : Array[(Int64, String)] = []
+  let told = match threads_told_of(db, key) { Ok(t) => t; Err(_) => (none, false) }
+  let threads = told_addresses(told)
+  let list = threads.join(", ")
+  Some(
+    "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " +
+    key +
+    " (the latest entries first; older ones with before)" +
+    (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) +
+    ".",
+  )
 }
 
 // A prompt line (runner.pion `user_line`) with `note` before what it says (actor.ts `promptFor`).
