@@ -42,6 +42,22 @@ MOUNTS: list[dict[str, Any]] = [
         "evidence": ("pion/station-host/host_sessions/src/member_reads.pion", ['if ask.method != "GET" && !changed { return None }', 'reader_serve::route_read("/admin/api" + path']),
     },
     {
+        "fn": "presets_route",
+        "file": "pion/station-host/host_sessions/src/presets_routes.pion",
+        "prefix": "",
+        "methods": None,
+        "strip": "",
+        "evidence": ("pion/station-host/host_sessions/src/members.pion", ['if path == "/presets" || path.starts_with("/presets/")', "presets_route(at,owner.data,ask.method,path"]),
+    },
+    {
+        "fn": "projects_route",
+        "file": "pion/station-host/host_sessions/src/projects_routes.pion",
+        "prefix": "",
+        "methods": None,
+        "strip": "",
+        "evidence": ("pion/station-host/host_sessions/src/members.pion", ['(path.starts_with("/threads/") && path.ends_with("/classification"))', "projects_route(db,remoting.events,at.home,ws,ask.method,path"]),
+    },
+    {
         "fn": "changed_read",
         "file": "pion/station/packages/reader_serve/src/proto.pion",
         "prefix": "",

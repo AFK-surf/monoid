@@ -387,7 +387,7 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   }
   if has_classification(args) { return classified_here(w,db,owner,cloud,workspace,caller,args) }
   let now = clock_now_ms(w)
-  let (target,out,led) = configure_here(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { load_presets_list(w,owner.data) },profile_picker(w,owner.data,field(cloud,"workspace")))?
+  let (target,out,led) = configure_here(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker(w,owner.data,field(cloud,"workspace")))?
   match led {
     Some(was) => remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
     None => ()
