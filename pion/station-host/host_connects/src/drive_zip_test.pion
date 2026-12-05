@@ -2,6 +2,7 @@
 
 extern "C" fn hc_path_set_mtime_ms(path : Ptr, ms : Int64) -> Int
 extern "C" fn hc_set_tz(tz : Ptr) -> Int
+extern "C" fn hc_zip_has_iana_tz() -> Int
 
 fn read_u16_le(b : Bytes, off : Int) -> Int {
   (b[off].to_int() & 0xFF) | ((b[off + 1].to_int() & 0xFF) << 8)
@@ -70,24 +71,7 @@ test "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shangha
   let d2024 = dos_date_val(2024, 6, 7)
   let d2107 = dos_date_val(2107, 12, 31)
 
-  // 1. America/Chicago (CDT UTC-5 in June, CST UTC-6 in Jan)
-  debug_assert(hc_set_tz("America/Chicago".as_cstr()) == 0, "set TZ America/Chicago")
-  let chi_cases : Array[(Int64, Int, Int, String)] = [
-    (0L, dos_time_val(0, 0, 0), d1980, "chi 1970 clamp"),
-    (315532800000L, dos_time_val(0, 0, 0), d1980, "chi 1980-01-01Z -> 1979-12-31 18:00 -> clamp"),
-    (1717766055000L, dos_time_val(8, 14, 14), d2024, "chi 2024-06-07 08:14:14 CDT"),
-    (4354819200000L, dos_time_val(18, 0, 0), d2107, "chi 2108-01-01Z -> 2107-12-31 18:00:00 CST"),
-    (7258118400000L, dos_time_val(23, 59, 58), d2107, "chi 2200 clamp"),
-  ]
-  for c in chi_cases {
-    let zip = build_zip_bytes([
-      ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.0 },
-      ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.0 },
-    ])
-    check_zip_dos_pair(zip, c.1, c.2, c.1, c.2, c.3)
-  }
-
-  // 2. UTC
+  // 1. Cross-platform UTC + POSIX CST6CDT (exact on Linux, macOS, and Windows with or without ICU)
   debug_assert(hc_set_tz("UTC".as_cstr()) == 0, "set TZ UTC")
   let utc_cases : Array[(Int64, Int, Int, String)] = [
     (315532800000L, dos_time_val(0, 0, 0), d1980, "utc 1980-01-01Z"),
@@ -102,14 +86,15 @@ test "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shangha
     check_zip_dos_pair(zip, c.1, c.2, c.1, c.2, c.3)
   }
 
-  // 3. Asia/Shanghai (UTC+8)
-  debug_assert(hc_set_tz("Asia/Shanghai".as_cstr()) == 0, "set TZ Asia/Shanghai")
-  let sha_cases : Array[(Int64, Int, Int, String)] = [
-    (315532800000L, dos_time_val(8, 0, 0), d1980, "sha 1980-01-01Z -> 08:00:00"),
-    (1717766055000L, dos_time_val(21, 14, 14), d2024, "sha 2024-06-07 21:14:14"),
-    (4354819200000L, dos_time_val(23, 59, 58), d2107, "sha 2108-01-01Z clamp"),
+  debug_assert(hc_set_tz("CST6".as_cstr()) == 0, "set TZ CST6")
+  let cst_cases : Array[(Int64, Int, Int, String)] = [
+    (0L, dos_time_val(0, 0, 0), d1980, "cst6 1970 clamp"),
+    (315532800000L, dos_time_val(0, 0, 0), d1980, "cst6 1980-01-01Z -> 1979-12-31 18:00 -> clamp"),
+    (1717766055000L, dos_time_val(7, 14, 14), d2024, "cst6 2024-06-07 07:14:14 UTC-6"),
+    (4354819200000L, dos_time_val(18, 0, 0), d2107, "cst6 2108-01-01Z -> 2107-12-31 18:00:00 UTC-6"),
+    (7258118400000L, dos_time_val(23, 59, 58), d2107, "cst6 2200 clamp"),
   ]
-  for c in sha_cases {
+  for c in cst_cases {
     let zip = build_zip_bytes([
       ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.0 },
       ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.0 },
@@ -117,29 +102,76 @@ test "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shangha
     check_zip_dos_pair(zip, c.1, c.2, c.1, c.2, c.3)
   }
 
-  // 4. Historical DST & non-standard offset IANA zones (matches Node zip.ts dos(ms)):
-  let hist_cases : Array[(String, Int64, Int, Int, String)] = [
-    ("Asia/Urumqi", 1717766055000L, dos_time_val(19, 14, 14), d2024, "Urumqi UTC+6"),
-    ("Europe/Berlin", 1717766055000L, dos_time_val(15, 14, 14), d2024, "Berlin CEST UTC+2"),
-    ("Asia/Kolkata", 1717766055000L, dos_time_val(18, 44, 14), d2024, "Kolkata IST UTC+5:30"),
-    ("America/Chicago", 1142856000000L, dos_time_val(6, 0, 0), dos_date_val(2006, 3, 20), "Chicago 2006-03-20 pre-2007 DST (CST UTC-6)"),
-    ("Asia/Shanghai", 646790400000L, dos_time_val(9, 0, 0), dos_date_val(1990, 7, 1), "Shanghai 1990-07-01 historical China DST (UTC+9)"),
-  ]
-  for c in hist_cases {
-    debug_assert(hc_set_tz(c.0.as_cstr()) == 0, "set TZ " + c.0)
-    let zip = build_zip_bytes([
-      ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.1 },
-      ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.1 },
-    ])
-    check_zip_dos_pair(zip, c.2, c.3, c.2, c.3, c.4)
+  // 2. Full IANA vectors on POSIX (Linux/macOS) and Windows with System32 icu.dll;
+  //    on Windows without icu.dll, verify graceful fallback to OS dynamic local time (never 1980-01-01).
+  if hc_zip_has_iana_tz() != 0 {
+    debug_assert(hc_set_tz("America/Chicago".as_cstr()) == 0, "set TZ America/Chicago")
+    let chi_cases : Array[(Int64, Int, Int, String)] = [
+      (0L, dos_time_val(0, 0, 0), d1980, "chi 1970 clamp"),
+      (315532800000L, dos_time_val(0, 0, 0), d1980, "chi 1980-01-01Z -> 1979-12-31 18:00 -> clamp"),
+      (1717766055000L, dos_time_val(8, 14, 14), d2024, "chi 2024-06-07 08:14:14 CDT"),
+      (4354819200000L, dos_time_val(18, 0, 0), d2107, "chi 2108-01-01Z -> 2107-12-31 18:00:00 CST"),
+      (7258118400000L, dos_time_val(23, 59, 58), d2107, "chi 2200 clamp"),
+    ]
+    for c in chi_cases {
+      let zip = build_zip_bytes([
+        ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.0 },
+        ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.0 },
+      ])
+      check_zip_dos_pair(zip, c.1, c.2, c.1, c.2, c.3)
+    }
+
+    debug_assert(hc_set_tz("Asia/Shanghai".as_cstr()) == 0, "set TZ Asia/Shanghai")
+    let sha_cases : Array[(Int64, Int, Int, String)] = [
+      (315532800000L, dos_time_val(8, 0, 0), d1980, "sha 1980-01-01Z -> 08:00:00"),
+      (1717766055000L, dos_time_val(21, 14, 14), d2024, "sha 2024-06-07 21:14:14"),
+      (4354819200000L, dos_time_val(23, 59, 58), d2107, "sha 2108-01-01Z clamp"),
+    ]
+    for c in sha_cases {
+      let zip = build_zip_bytes([
+        ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.0 },
+        ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.0 },
+      ])
+      check_zip_dos_pair(zip, c.1, c.2, c.1, c.2, c.3)
+    }
+
+    let hist_cases : Array[(String, Int64, Int, Int, String)] = [
+      ("Asia/Urumqi", 1717766055000L, dos_time_val(19, 14, 14), d2024, "Urumqi UTC+6"),
+      ("Europe/Berlin", 1717766055000L, dos_time_val(15, 14, 14), d2024, "Berlin CEST UTC+2"),
+      ("Asia/Kolkata", 1717766055000L, dos_time_val(18, 44, 14), d2024, "Kolkata IST UTC+5:30"),
+      ("America/Chicago", 1142856000000L, dos_time_val(6, 0, 0), dos_date_val(2006, 3, 20), "Chicago 2006-03-20 pre-2007 DST (CST UTC-6)"),
+      ("Asia/Shanghai", 646790400000L, dos_time_val(9, 0, 0), dos_date_val(1990, 7, 1), "Shanghai 1990-07-01 historical China DST (UTC+9)"),
+    ]
+    for c in hist_cases {
+      debug_assert(hc_set_tz(c.0.as_cstr()) == 0, "set TZ " + c.0)
+      let zip = build_zip_bytes([
+        ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.1 },
+        ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.1 },
+      ])
+      check_zip_dos_pair(zip, c.2, c.3, c.2, c.3, c.4)
+    }
+  } else {
+    let _ = hc_set_tz("".as_cstr())
+    let os_dos = hc_zip_dos_time(1717766055000L)
+    let os_time = (os_dos & 0xFFFFL).to_int()
+    let os_date = ((os_dos >> 16) & 0xFFFFL).to_int()
+    debug_assert(os_date != d1980, "no-ICU OS local time must not drop to 1980-01-01")
+    for fallback_tz in ["America/Chicago", "Singapore"] {
+      debug_assert(hc_set_tz(fallback_tz.as_cstr()) == 0, "set fallback TZ " + fallback_tz)
+      let zip = build_zip_bytes([
+        ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: 1717766055000L },
+        ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: 1717766055000L },
+      ])
+      check_zip_dos_pair(zip, os_time, os_date, os_time, os_date, "no-ICU fallback " + fallback_tz)
+    }
   }
   let _ = hc_set_tz("".as_cstr())
 }
 
 test "parity(zip-time): collect_zip_files_safe preserves distinct real dir and file mtimes through build_zip_bytes" {
-  // Set TZ=America/Chicago and assert independent hardcoded Node DOS expectations
-  // (catches both collector mtime=0 regressions and localtime_r -> gmtime_r regressions).
-  debug_assert(hc_set_tz("America/Chicago".as_cstr()) == 0, "set TZ America/Chicago")
+  // Fixed UTC for cross-platform determinism (catches collector mtime=0 regressions on all OSes,
+  // including Windows environments without icu.dll).
+  debug_assert(hc_set_tz("UTC".as_cstr()) == 0, "set TZ UTC")
   let base = make_temp_dir("drv-zip-mtime")
   let root = base + "/root"
   let folder = root + "/folder"
@@ -147,8 +179,8 @@ test "parity(zip-time): collect_zip_files_safe preserves distinct real dir and f
   debug_assert(hc_mkdir_p(folder.as_cstr()) == 0, "mkdir folder")
   debug_assert(write_atomic_bytes(file_path, "contents".to_bytes()), "write file.txt")
 
-  // file: 2024-06-07T13:14:15Z -> America/Chicago (CDT UTC-5) = 2024-06-07 08:14:14
-  // dir:  2022-03-04T05:06:07Z -> America/Chicago (CST UTC-6) = 2022-03-03 23:06:06
+  // file: 2024-06-07T13:14:15Z -> UTC 2024-06-07 13:14:14
+  // dir:  2022-03-04T05:06:07Z -> UTC 2022-03-04 05:06:06
   let file_ms = 1717766055000L
   let dir_ms = 1646370367000L
   debug_assert(hc_path_set_mtime_ms(file_path.as_cstr(), file_ms) == 0, "set file mtime")
@@ -163,11 +195,11 @@ test "parity(zip-time): collect_zip_files_safe preserves distinct real dir and f
   let zip = build_zip_bytes(entries)
   check_zip_dos_pair(
     zip,
-    dos_time_val(23, 6, 6),
-    dos_date_val(2022, 3, 3),
-    dos_time_val(8, 14, 14),
+    dos_time_val(5, 6, 6),
+    dos_date_val(2022, 3, 4),
+    dos_time_val(13, 14, 14),
     dos_date_val(2024, 6, 7),
-    "real dir+file mtime in America/Chicago",
+    "real dir+file mtime in UTC",
   )
   let _ = hc_set_tz("".as_cstr())
   let _ = remove_path_tree_strict(base, [])

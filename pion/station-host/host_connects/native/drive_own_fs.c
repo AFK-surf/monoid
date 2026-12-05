@@ -100,6 +100,19 @@ static int hc_win_icu_local(const char *tz, int64_t ms, int *y, int *mo, int *d,
   return status <= 0;
 }
 
+static int hc_win_is_crt_posix_tz(const char *tz) {
+  int n = 0;
+  while ((tz[n] >= 'A' && tz[n] <= 'Z') || (tz[n] >= 'a' && tz[n] <= 'z')) n++;
+  if (n < 3) return 0;
+  if (tz[n] == '+' || tz[n] == '-') n++;
+  return tz[n] >= '0' && tz[n] <= '9';
+}
+
+int hc_zip_has_iana_tz(void) {
+  InitOnceExecuteOnce(&hc_icu_once, hc_icu_init_cb, NULL, NULL);
+  return (hc_p_canon && hc_p_open && hc_p_set && hc_p_get && hc_p_close) ? 1 : 0;
+}
+
 // Local DOS date/time honoring OS dynamic timezone when TZ is unset, or System32 icu.dll -> CRT POSIX TZ ->
 // OS dynamic timezone fallback when TZ is set, clamped to 1980-01-01 00:00:00 .. 2107-12-31 23:59:58 (zip.ts `dos`).
 int64_t hc_zip_dos_time(int64_t ms) {
@@ -128,7 +141,7 @@ int64_t hc_zip_dos_time(int64_t ms) {
     resolved = 1;
   } else {
     resolved = hc_win_icu_local(tz, ms, &year, &mon, &day, &hour, &min, &sec);
-    if (!resolved && strchr(tz, '/') == NULL) {
+    if (!resolved && hc_win_is_crt_posix_tz(tz)) {
       _tzset();
       __time64_t t = (__time64_t)sec_utc;
       struct tm tm;
@@ -277,6 +290,8 @@ char *hc_trash_date(long long ms) {
   snprintf(out, 32, "%04d-%02d-%02dT%02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
   return out;
 }
+
+int hc_zip_has_iana_tz(void) { return 1; }
 
 // Local DOS date/time packed as (dos_date << 16) | dos_time, clamped to 1980-01-01..2107-12-31 23:59:58 (zip.ts `dos`).
 int64_t hc_zip_dos_time(int64_t ms) {
