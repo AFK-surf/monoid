@@ -238,11 +238,12 @@ pub fn player_let_go(key : String) -> Unit {
 ///|
 /// The file played as `key` about to move to the node that draws it next (a page sent to a window of its own, or taken
 /// back from one): its player goes on there as it is, playing or paused, where it is, never closed and opened again as
-/// the node that drew it goes (player_opened). Not taken by a frame's end, and no node drawing it then: let go of.
+/// the node that drew it goes (player_opened, which takes the move). No time is waited on it: the node it goes to is made
+/// in a frame of its own, another window's, which may end before or after this one's; a move that goes nowhere is called
+/// off (player_moves_cancel).
 pub fn player_moves(key : String) -> Unit {
   guard mbt_compat::ordered_map_get_mapkey(playings, key) is Some(_) else { return }
   player_moving.set(key, true)
-  ui::after_drawn_frame(fn() { player_moved(key) })
 }
 
 ///|
@@ -252,8 +253,8 @@ pub fn player_is_moving(key : String) -> Bool {
 }
 
 ///|
-/// A move of `key`'s player over (a frame drawn since): let go of where no node draws it.
-fn player_moved(key : String) -> Unit {
+/// A move of `key`'s player called off (the window it was to go to never opened): let go of where no node draws it.
+pub fn player_moves_cancel(key : String) -> Unit {
   guard mbt_compat::ordered_map_contains_mapkey(player_moving, key) else { return }
   player_moving.remove(key)
   match mbt_compat::ordered_map_get_mapkey(playings, key) {

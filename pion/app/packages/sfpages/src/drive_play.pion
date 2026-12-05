@@ -73,15 +73,8 @@ pub fn drive_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page)
   match p {
     .DriveRead(at) => sfbase::drive_reader_node(v, src, at, fn() { drive_window_back(p) }, back_label=label)
     .DrivePlay(at) =>
-    sfbase::drive_player_node(v, src, at, fn() { drive_window_back(p) }, fn(other) {
-      // (the next played in its place here; the first window's page of it, on top there, the same one too)
-      let was = sfbase::lone_page.v
-      let next = sfbase::Page::DrivePlay(other)
-      sfbase::lone_page_replace(next)
-      if was is Some(w) && sfbase::app.nav.top() == w {
-        sfbase::app.nav.replace(next)
-      }
-    }, back_label=label)
+    // (the next played in its place here, the first window's page of it the same one: sfbase's window_here_replace)
+    sfbase::drive_player_node(v, src, at, fn() { drive_window_back(p) }, fn(other) { sfbase::window_here_replace(.DrivePlay(other)) |> ignore }, back_label=label)
     _ => ()
   }
 }
