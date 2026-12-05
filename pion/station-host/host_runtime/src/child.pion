@@ -23,9 +23,12 @@ pub fn ChildTree::close(self : ChildTree) -> Unit { host_tree_close(self.tree) }
 
 // On macOS (XNU), `kill(-pgid, SIGKILL)` against a process group whose leader has
 // already exited (zombie) and has no live signalable members returns `EPERM`
-// ("Operation not permitted") rather than `ESRCH`. Only on macOS, after `child_wait`
-// has reaped the leader AND `kill(-pgid, 0)` confirms `ESRCH` (entire process group
-// is empty), may that zombie-pgrp `EPERM` be ignored without overwriting `result`.
+// ("Operation not permitted") rather than `ESRCH`, and `kill(-pgid, 0)` can still
+// return `EPERM` briefly after `waitpid` until XNU finishes removing the emptied
+// pgrp. Only on macOS, after `child_wait` has reaped the leader AND
+// `host_macos_pgrp_is_empty` confirms the process group has no remaining members
+// (`ESRCH` or `proc_listpgrppids == 0`), may that zombie-pgrp `EPERM` be ignored
+// without overwriting `result`.
 fn is_exited_pgrp_eperm(err : String) -> Bool {
   err.contains("Operation not permitted") || err.contains("EPERM")
 }

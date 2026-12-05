@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
@@ -26,6 +27,17 @@ int64_t contract_pair(void) {
   return ((int64_t)pair[0] << 32) | (unsigned)pair[1];
 }
 int contract_fin(int fd) { return shutdown(fd, SHUT_WR); }
+
+// macOS XNU AF_UNIX SOCK_STREAM blocking recv() can miss a concurrent peer
+// shutdown(SHUT_WR) wakeup; wait for readability via poll(2) before recv().
+int contract_wait_read(int fd) {
+  struct pollfd p = { .fd = fd, .events = POLLIN };
+  int rc;
+  do {
+    rc = poll(&p, 1, -1);
+  } while (rc < 0 && errno == EINTR);
+  return (rc > 0 && (p.revents & POLLNVAL) == 0) ? 0 : -1;
+}
 
 int contract_inherit(int fd) { return fcntl(fd, F_SETFD, 0); }
 int contract_peer_eof(int fd) {

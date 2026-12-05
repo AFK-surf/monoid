@@ -194,6 +194,9 @@ int host_macos_pgrp_is_empty(int pgid) {
 #else
 #include <errno.h>
 #include <fcntl.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 #include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -256,9 +259,6 @@ int host_keep_from_children(int fd) {
     return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
 }
 
-// Returns 1 ONLY on macOS when process group `pgid` has no remaining members
-// (`kill(-pgid, 0) == -1 && errno == ESRCH`). Returns 0 on non-macOS platforms
-// or whenever any member remains / signaling fails with a non-ESRCH error.
 /* (Windows' Job Object above) The child's process group, SIGKILLed: what it started is in it. */
 int64_t host_tree_open(void *proc, int pid) {
     (void)proc;
@@ -274,10 +274,22 @@ void host_tree_close(int64_t tree) {
     (void)tree;
 }
 
+// Returns 1 ONLY on macOS when process group `pgid` has no remaining members:
+// either `kill(-pgid, 0)` already reports `ESRCH`, or it reports `EPERM` while
+// `proc_listpgrppids` confirms zero live members (XNU can keep an emptied pgrp
+// hashed briefly after `waitpid` reaps the leader and still answer `EPERM`).
+// Returns 0 on non-macOS platforms, for live foreign pgrps (e.g. pgid 1), or
+// whenever any member remains or the probe fails.
 int host_macos_pgrp_is_empty(int pgid) {
 #ifdef __APPLE__
-    if (pgid <= 0) return 0;
-    if (kill(-pgid, 0) != 0 && errno == ESRCH) return 1;
+    if (pgid <= 1) return 0;
+    if (kill(-pgid, 0) != 0) {
+        if (errno == ESRCH) return 1;
+        if (errno == EPERM) {
+            pid_t member = 0;
+            return proc_listpgrppids((pid_t)pgid, &member, (int)sizeof(member)) == 0 ? 1 : 0;
+        }
+    }
     return 0;
 #else
     (void)pgid;

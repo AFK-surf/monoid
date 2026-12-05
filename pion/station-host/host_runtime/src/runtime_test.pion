@@ -31,6 +31,12 @@ test "finish_child ignores macOS zombie-pgrp EPERM only when group is empty, pre
   // 5. Wait failure is still surfaced even when kill returned EPERM.
   let r5 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Err("waitpid failed: No child processes"), true)
   debug_assert(r5 == Err("waitpid failed: No child processes"), "wait error must be preserved")
+
+  // 6. Invalid or live foreign process groups (pgid <= 0 or launchd/init pgid 1)
+  // must never report empty on any platform.
+  debug_assert(host_macos_pgrp_is_empty(0) == 0, "pgid 0 must not report empty")
+  debug_assert(host_macos_pgrp_is_empty(-1) == 0, "negative pgid must not report empty")
+  debug_assert(host_macos_pgrp_is_empty(1) == 0, "live pgid 1 must not report empty")
 }
 
 test "git_shell: Git's sh as Node's posixShell finds it on Windows" {
