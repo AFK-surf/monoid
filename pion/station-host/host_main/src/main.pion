@@ -336,6 +336,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
+      // Open the foreground stores before the background counter takes the SQLite writer lock.
+      spawn(owners, fn() -> Unit { host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
