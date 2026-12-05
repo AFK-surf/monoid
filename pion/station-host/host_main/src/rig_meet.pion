@@ -94,41 +94,40 @@ fn announce_rig_from_cloud(w : World, data : String, devices : host_devices::Dev
 
 fn RigTell::retry(self : RigTell, now : Int64) -> Bool {
   self.answer = None
-  if now >= self.until { return false }
-  self.due = now + self.delay
+  let next_due = now + self.delay
+  if now >= self.until || next_due >= self.until { return false }
+  self.due = next_due
   let next = self.delay * 2L
   self.delay = if next > RIG_TELL_AGAIN_MAX_MS { RIG_TELL_AGAIN_MAX_MS } else { next }
   true
 }
 
+fn RigTell::mark_dirty(self : RigTell, now : Int64) -> Unit {
+  if self.answer.is_some() {
+    self.dirty = true
+    self.until = now + RIG_TELL_AGAIN_FOR_MS
+  } else {
+    self.delay = RIG_TELL_AGAIN_MS
+    self.due = now
+    self.until = now + RIG_TELL_AGAIN_FOR_MS
+  }
+}
+
 fn RigTell::on_reply(self : RigTell, reply : Option[host_mesh::PeerReply], now : Int64) -> Bool {
   self.answer = None
   match reply {
-    Some(r) if r.result.is_ok() => {
-      if self.dirty {
-        self.dirty = false
-        self.delay = RIG_TELL_AGAIN_MS
-        self.due = now
-        self.until = now + RIG_TELL_AGAIN_FOR_MS
-        true
-      } else {
-        false
-      }
-    }
-    Some(r) if !r.unreached => {
-      // Explicit peer refusal (1:1 with Node `error instanceof Refused`): stop retrying immediately.
-      if self.dirty {
-        self.dirty = false
-        self.delay = RIG_TELL_AGAIN_MS
-        self.due = now
-        self.until = now + RIG_TELL_AGAIN_FOR_MS
-        true
-      } else {
-        false
-      }
-    }
-    Some(_) => self.retry(now)
     None => false
+    Some(r) => {
+      if self.dirty {
+        self.dirty = false
+        self.delay = RIG_TELL_AGAIN_MS
+        self.due = now
+        self.until = now + RIG_TELL_AGAIN_FOR_MS
+        return true
+      }
+      // Explicit peer refusal (`!unreached`, 1:1 with Node `error instanceof Refused`) stops immediately.
+      if r.result.is_ok() || !r.unreached { false } else { self.retry(now) }
+    }
   }
 }
 
@@ -161,14 +160,7 @@ fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesSe
         for peer in peers {
           let key = ws+"\u{0}"+peer
           match pending.get(key) {
-            Some(tell) => {
-              if tell.answer.is_some() { tell.dirty = true }
-              else {
-                tell.delay = RIG_TELL_AGAIN_MS
-                tell.due = now
-                tell.until = now + RIG_TELL_AGAIN_FOR_MS
-              }
-            }
+            Some(tell) => tell.mark_dirty(now)
             None => pending.set(key,RigTell::new(ws,peer,None,now))
           }
         }
@@ -185,6 +177,9 @@ fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesSe
         Some(answer) => match answer.try_recv() {
           Ok(got) => if !tell.on_reply(got,now) { let _ = pending.remove(key) }
           Err(_) => ()
+        }
+        None if now >= tell.until => {
+          let _ = pending.remove(key)
         }
         None if now >= tell.due => {
           match rig_snapshot(devices,tell.workspace,self_id,"rig.changed") {

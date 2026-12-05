@@ -236,7 +236,15 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
         next += 1L
         let answer = exporter_ask(w, worker, message, next, stopping=Some(stopping))
         // (one that failed is started again at the next ask, as runner.ts `ProgramRunner` does)
-        if answer.is_err() { let _ = close_exporter_child(w, worker, pid); alive = None }
+        if answer.is_err() {
+          let close_res = close_exporter_child(w, worker, pid)
+          alive = None
+          if stopping.load() != 0 {
+            closed = close_res
+            let _ = reply.send(answer)
+            break
+          }
+        }
         let _ = reply.send(answer)
       }
       Some(cmd) => {

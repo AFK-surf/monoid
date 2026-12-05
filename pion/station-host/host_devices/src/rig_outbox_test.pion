@@ -165,6 +165,13 @@ test "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.j
     chain: None,
   }
   debug_assert(store.create_rig_request(pending).is_ok(), "create pending rig_request")
+  // P1-1: Reconstruct `RigReqHostState` (simulating restart hydration from SQLite) and verify
+  // the local pending request is NOT misrouted into remote `RigRequests`.
+  let rig_reqs_restarted = build_host_rig_requests(store, fn() -> Int64 { now_ms }, [0L])
+  debug_assert(rig_reqs_restarted.reqs.get("rigreq-mixed-1").is_none(), "P1-1: local pending request must not hydrate into remote RigRequests")
+
+  // P1-2: SQLite conditional update failure MUST NOT write `rig/grants.json` or emit `rig.changed`.
+  debug_assert(store.db.exec("CREATE TRIGGER fail_rig_req_upd BEFORE UPDATE ON rig_requests BEGIN SELECT RAISE(ABORT, 'rig_requests update blocked'); END;").is_ok(), "create fail_rig_req_upd trigger")
   let sg_val = match base_codec::json_parse(grant_json) { Ok(v) => v; Err(e) => panic(e) }
   let dec = rig_use_proto::StationUseDecision::{
     request_id: "rigreq-mixed-1",
@@ -178,14 +185,76 @@ test "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.j
     chain_json: Some(chain_json),
   }
   let cfg = DevicesConfig::{ db_path: "/tmp/p1-4c-unused/stillfail.db", home_workspace: "ws-mixed", self_pid: 1 }
+  let reply_fail : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, rig_reqs_restarted, rig_mod, event_subs, now_ms, now_secs, dec, "user-lin", reply_fail)
+  match reply_fail.recv() {
+    Some(Err(_)) => ()
+    other => panic("P1-2: expected Err when SQLite update fails")
+  }
+  debug_assert(!grants_buf[0].contains("rigreq-mixed-1"), "P1-2: grants.json must not contain uncommitted grant")
+  debug_assert(ev_q.drain().length() == 0, "P1-2: no rig.changed emitted when SQLite update fails")
+  match rigs.get(rig_map_key("ws-mixed", rig_id)) {
+    Some(r) => debug_assert(r.verified_grants.get("rigreq-mixed-1").is_none(), "P1-2: in-memory grant rolled back")
+    None => panic("missing rig")
+  }
+  debug_assert(store.db.exec("DROP TRIGGER fail_rig_req_upd;").is_ok(), "drop fail_rig_req_upd trigger")
+
+  // P1-3: Denied request carrying a newer `device.remove` chain3 MUST persist merged chain3 to `rig/grants.json`.
+  let chain3_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"id\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"label\":\"Lin Device\"}},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"alg\":\"Ed25519\",\"sig\":\"21e1042f8237f983afd7908c49104be1bfd57200c6779e1bfb293f5a3eafd300d46d7e3592b619c6cb2c892dbb9897fbdb07ecd18b806914533638004da68c0c\"}},{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":1,\"prev\":\"d1cc09f921474491e58a19f853db7f3bc6e6a857bb251d57d7667c66bbc84283\",\"at\":1700000100,\"kind\":\"device\",\"body\":{\"key\":\"ed25519:22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6\",\"id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"label\":\"Lin Tablet\"},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"alg\":\"Ed25519\",\"sig\":\"2367d79c2a74bacacdbd9d0d60f1b456f25d2557ac6ba18bf0fe92d1130a3aaccc2d665caca9d26541875cafbc242b35b96c08c722c604afc62d9851c35cae0d\"}},{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":2,\"prev\":\"26231f9cbc14ef34bb1514da8dd3ce07089398db6d700ed7d0e4b45c00325235\",\"at\":1700000200,\"kind\":\"device.remove\",\"body\":{\"key\":\"ed25519:22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6\"},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"alg\":\"Ed25519\",\"sig\":\"ad62c6d7b8ebb19ce58ba29b66af0ea7e47b25a3fe67fe89a264b4b0c01259e12392fe21a3f5ce3064e32fa739168d41c3289fb0b6f5bbe16944dc4202624607\"}}]"
+  let pending_deny = rig_use_proto::StationUseRecord::{
+    id: "rigreq-mixed-deny",
+    ws: "ws-mixed",
+    session: "sess-mixed-deny",
+    chat: Some("CHAT/mixed-deny"),
+    station: Some(peer_st),
+    rig: rig_id,
+    rig_name: Some("Mixed Rig"),
+    owner: "user-lin",
+    owner_email: Some("lin@example.com"),
+    reason: "deny test",
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: 3600L }),
+    status: rig_use_proto::UseStatus::Pending,
+    at: 1700000300L,
+    exp: Some(1700003900L),
+    until: None,
+    delivered: Some(false),
+    device: None,
+    why: None,
+    signed: None,
+    chain: None,
+  }
+  debug_assert(store.create_rig_request(pending_deny).is_ok(), "create pending deny rig_request")
+  let dec_deny = rig_use_proto::StationUseDecision::{
+    request_id: "rigreq-mixed-deny",
+    workspace: "ws-mixed",
+    approve: false,
+    exp: None,
+    thread: None,
+    card_n: None,
+    viewer: "user-lin",
+    signed_grant: None,
+    chain_json: Some(chain3_json),
+  }
+  let reply_deny : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, rig_reqs_restarted, rig_mod, event_subs, now_ms, now_secs, dec_deny, "user-lin", reply_deny)
+  match reply_deny.recv() {
+    Some(Ok(body)) => debug_assert(body.contains("\"status\":\"denied\""), "deny succeeded: " + body)
+    Some(Err(e)) => panic("P1-3: expected Ok denied, got Err: " + e)
+    None => panic("P1-3: expected Ok denied, got None")
+  }
+  debug_assert(grants_buf[0].contains("device.remove"), "P1-3: denied request with newer chain3 must persist device.remove into rig/grants.json")
+
+  // Now approve the restarted pending `rigreq-mixed-1` carrying the older 1-entry `chain_json`:
+  // MUST succeed AND preserve the full merged `chain3` (`device.remove`) in `rig/grants.json`!
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  handle_decide_station_use(cfg, store, rigs, rig_reqs, rig_mod, event_subs, now_ms, now_secs, dec, "user-lin", reply)
+  handle_decide_station_use(cfg, store, rigs, rig_reqs_restarted, rig_mod, event_subs, now_ms, now_secs, dec, "user-lin", reply)
   match reply.recv() {
     Some(Ok(body)) => debug_assert(body.contains("\"status\":\"granted\""), "decide granted: " + body)
     Some(Err(e)) => panic("expected Ok granted, got Err: " + e)
     None => panic("expected Ok granted, got None")
   }
   debug_assert(grants_buf[0].contains("rigreq-mixed-1") && grants_buf[0].contains("ws-mixed"), "rig/grants.json must persist approved grant")
+  debug_assert(grants_buf[0].contains("device.remove"), "P1-3: approval with shorter prefix chain must keep merged chain3 in rig/grants.json")
   let desc_str = form::json_stringify(rig_mod.described("ws-mixed"))
   debug_assert(desc_str.contains("rigreq-mixed-1"), "rig.describe must immediately reflect approved grant: " + desc_str)
   let evs = ev_q.drain()
@@ -194,5 +263,6 @@ test "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.j
     if ev.name == "rig.changed" && ev.workspace == "ws-mixed" { saw_changed = true }
   }
   debug_assert(saw_changed, "local decide must emit rig.changed event to notify workspace peers")
+  let _ = rig_reqs
   store.close()
 }

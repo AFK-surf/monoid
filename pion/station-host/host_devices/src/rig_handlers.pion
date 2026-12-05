@@ -285,9 +285,9 @@ fn handle_decide_station_use(
   owner : String,
   reply : Channel[Result[String, String]],
 ) -> Unit {
-  if rig_reqs.reqs.get(dec.request_id).is_some() {
-    handle_decide_via_rig_reqs(store, rig_reqs, dec, owner, reply)
-    return
+  match rig_reqs.reqs.get(dec.request_id) {
+    Some(r) if !rigs.contains(rig_map_key(r.ws, r.rig)) => { handle_decide_via_rig_reqs(store, rig_reqs, dec, owner, reply); return }
+    _ => ()
   }
   let existing = match store.get_rig_request(dec.request_id) {
     Ok(Some(r)) => r
@@ -321,7 +321,13 @@ fn handle_decide_station_use(
             base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
           }
           match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
-            Ok(vc) => auth_keys = vc.keys
+            Ok(vc) => {
+              auth_keys = vc.keys
+              match sync_person_chain_to_rig_grants(cfg, rigs, rig_mod, rig, existing.ws, vc.to_json_array()) {
+                Ok(_) => ()
+                Err(e) => { let _ = reply.send(Err(e)); return }
+              }
+            }
             Err(e) => { let _ = reply.send(Err(e)); return }
           }
         }
@@ -338,6 +344,7 @@ fn handle_decide_station_use(
     }
     None => { if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return } }
   }
+  let mut approved_sync : Option[(RigState, String, base_codec::Json)] = None
   if dec.approve {
     // P0: MUST verify owner's cryptographic signature against the authoritative chain keys before authorizing!
     let sg_json = match dec.signed_grant {
@@ -348,10 +355,7 @@ fn handle_decide_station_use(
       Ok(s) => s
       Err(e) => { let _ = reply.send(Err("invalid signed grant: " + e)); return }
     }
-    if sg.body.request != existing.id {
-      let _ = reply.send(Err("signed grant request id mismatch"))
-      return
-    }
+    if sg.body.request != existing.id { let _ = reply.send(Err("signed grant request id mismatch")); return }
     // (signed for this request and nothing else: its person, workspace, rig, chat and device)
     if sg.body.sub != owner || sg.body.ws != existing.ws || sg.body.rig != existing.rig || sg.body.session != existing.session || sg.body.device != existing.device {
       let _ = reply.send(Err("signed for something else than this request"))
@@ -365,25 +369,11 @@ fn handle_decide_station_use(
           Ok(_) => ()
         }
         match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
-          Err(e) => {
-            let _ = rig.verified_grants.remove(existing.id)
-            let _ = reply.send(Err(e))
-            return
-          }
-          Ok(_) => ()
-        }
-        match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, existing, peer_station, sg_json, dec.chain_json, now_ms) {
-          Err(e) => {
-            let _ = rig.verified_grants.remove(existing.id)
-            let _ = reply.send(Err(e))
-            return
-          }
-          Ok(_) => ()
+          Err(e) => { let _ = rig.verified_grants.remove(existing.id); let _ = reply.send(Err(e)); return }
+          Ok(_) => approved_sync = Some((rig, peer_station, sg_json))
         }
       }
-      None => {
-        if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
-      }
+      None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
     }
   }
   let updated = rig_use_proto::StationUseRecord::{
@@ -413,14 +403,15 @@ fn handle_decide_station_use(
     _ => None
   }
   match store.decide_rig_request_atomic(updated, card) {
-    Ok(_) => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
-    Err(e) => {
-      if dec.approve {
-        match rigs.get(rig_map_key(existing.ws, existing.rig)) {
-          Some(rig) => { let _ = rig.verified_grants.remove(existing.id) }
-          None => ()
-        }
+    Ok(_) => match approved_sync {
+      Some((rig, peer_station, sg_json)) => match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, existing, peer_station, sg_json, now_ms) {
+        Ok(_) => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
+        Err(e) => { let _ = rig.verified_grants.remove(existing.id); let _ = reply.send(Err(e)) }
       }
+      None => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
+    }
+    Err(e) => {
+      match approved_sync { Some((rig, _, _)) => { let _ = rig.verified_grants.remove(existing.id) }; None => () }
       let _ = reply.send(Err(e))
     }
   }

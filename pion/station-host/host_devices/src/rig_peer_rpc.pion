@@ -33,6 +33,28 @@ fn parse_chain_form_array(raw : String) -> Option[Array[form::Json]] {
   }
 }
 
+fn sync_person_chain_to_rig_grants(
+  cfg : DevicesConfig,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  rig : RigState,
+  workspace : String,
+  merged_chain_json : String,
+) -> Result[Unit, String] {
+  match find_rig_for_workspace(rigs, workspace) {
+    Some(primary) if primary.rig_id != rig.rig_id => return Ok(())
+    _ => ()
+  }
+  if rig_mod.grants.load_failed {
+    let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+    let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
+  }
+  match rig_mod.grants.take_chain(workspace, parse_chain_form_array(merged_chain_json)) {
+    Ok(_) => Ok(())
+    Err(refusal) => Err(refusal.message)
+  }
+}
+
 fn sync_local_decide_to_rig_grants(
   cfg : DevicesConfig,
   store : DevicesStore,
@@ -43,7 +65,6 @@ fn sync_local_decide_to_rig_grants(
   existing : rig_use_proto::StationUseRecord,
   peer_station : String,
   sg_json : base_codec::Json,
-  chain_json_opt : Option[String],
   now_ms : Int64,
 ) -> Result[Unit, String] {
   match find_rig_for_workspace(rigs, existing.ws) {
@@ -54,12 +75,10 @@ fn sync_local_decide_to_rig_grants(
     let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
     let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
   }
-  let chain_form : Option[Array[form::Json]] = match chain_json_opt {
-    Some(cj) => parse_chain_form_array(cj)
-    None => match query_person_chain_raw(store.db, rig.person) {
-      Ok(Some(cj)) => parse_chain_form_array(cj)
-      _ => None
-    }
+  // Always pass the authoritative merged chain from SQLite rather than raw request payload.
+  let chain_form : Option[Array[form::Json]] = match query_person_chain_raw(store.db, rig.person) {
+    Ok(Some(cj)) => parse_chain_form_array(cj)
+    _ => None
   }
   match rig_mod.grants.grant(existing.ws, peer_station, host_base_to_form(sg_json), chain_form) {
     Ok(_) => Ok(())
