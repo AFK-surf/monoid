@@ -194,6 +194,45 @@ fn acp_clear_calls(calls : Array[String]) -> Unit {
   }
 }
 
+/// Record a foreground tool call as open, without duplicating an existing entry.
+pub fn AcpTurnGuard::on_tool_call_start(self : AcpTurnGuard, id : String) -> Unit {
+  if id != "" && !station_common::str_array_contains(self.open_calls, id) {
+    self.open_calls.push(id)
+  }
+}
+
+/// Remove a completed or failed tool call from the foreground open-calls list.
+pub fn AcpTurnGuard::on_tool_call_end(self : AcpTurnGuard, id : String) -> Unit {
+  if id == "" {
+    return
+  }
+  let kept : Array[String] = []
+  for i in 0..<self.open_calls.length() {
+    if self.open_calls[i] != id {
+      kept.push(self.open_calls[i])
+    }
+  }
+  acp_clear_calls(self.open_calls)
+  for i in 0..<kept.length() {
+    self.open_calls.push(kept[i])
+  }
+}
+
+/// Drop foreground calls matching `prefix` (`"call:"` for the main session, or `"sub:<child>:call:"`
+/// for a subagent) once that session resumes thinking, text, or a superseded steering prompt.
+pub fn AcpTurnGuard::background_open_calls(self : AcpTurnGuard, prefix : String) -> Unit {
+  let kept : Array[String] = []
+  for i in 0..<self.open_calls.length() {
+    if !station_common::str_has_prefix(self.open_calls[i], prefix) {
+      kept.push(self.open_calls[i])
+    }
+  }
+  acp_clear_calls(self.open_calls)
+  for i in 0..<kept.length() {
+    self.open_calls.push(kept[i])
+  }
+}
+
 /// Re-arm or disarm the ACP stall deadline based on current turn state.
 pub fn AcpTurnGuard::arm_stall(self : AcpTurnGuard, now_ms : Int64) -> Option[Int64] {
   self.stall_deadline_at = None
