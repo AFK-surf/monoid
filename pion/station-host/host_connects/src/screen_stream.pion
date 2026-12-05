@@ -138,17 +138,15 @@ fn ScreenPacer::note_video(self : ScreenPacer, video : ScreenVideo) -> Unit {
 }
 
 pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
-  run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(base_codec::json_obj([])),ms,words,None)
+  run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(base_codec::json_obj([])),ms,words,ScreenLinkStats::new(None))
 }
 
-fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, paths : Option[host_mesh::MemberScreenPaths]) -> Result[Unit,String] {
+fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats) -> Result[Unit,String] {
   let input = ScreenInput::new()
   let version = views.version()
   let driving = screen_control(view)
-  let stats = ScreenLinkStats::new(paths)
   stats.request(screen_clock_ms())
-  let start_rate = if options.bitrate > 0 { pace_min(PACE_START_RATE,options.bitrate.to_double()) } else { PACE_START_RATE }
-  let pace = ScreenPacer::new(start_rate,if options.peek { 2 } else { options.fps })
+  let pace = stats.pacer(options)
   screen_video_pace(pace,first.config,options)
   pace.note_video(first)
   link.write(w,screen_state(views,pipe,view)+screen_packet(1,first.config)+screen_packet(2,first.payload))?
@@ -343,7 +341,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     started = true
     let view = if preview { None } else { Some(views.join(pipe.screen,reader,allowed,taken,hc_wall_ms())) }
     let ms = if preview { 500 } else if options.fps > 0 { 1000/options.fps } else { 67 }
-    let run = run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,paths)
+    let run = run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,ScreenLinkStats::new(paths))
     if let Some(v) = view { views.leave(v.id) }
     run
   }

@@ -214,6 +214,8 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     return screen_failure(link,w,404,"This screen is no longer on this station")
   }
   let mut started = false
+  let stats = ScreenLinkStats::new(paths)
+  let start_rate = stats.start_browser(video,screen_clock_ms())
   let views = connects.screen_views
   let id = "browser:"+key
   let viewer = if peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
@@ -229,11 +231,11 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
       Ok(())
     }
     let pace = if peek { 500 } else if video.fps > 0 { 1000/browser_encoder_fps(video) } else { 67 }
-    run_screen_stream(w,link,views,viewer,ScreenCapture::{..capture,input},first,video,pace,host_upkeep::config_lang(w,data),paths)
+    run_screen_stream(w,link,views,viewer,ScreenCapture::{..capture,input},first,video,pace,host_upkeep::config_lang(w,data),stats)
   }
   let use = fn(capture : ScreenCapture) -> Result[Unit,String] {
     if h264 {
-      let encoded = browser_h264(w,link.stop,data,assets,video,capture,serve)
+      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve)
       if started || !jpeg || encoded.is_ok() { return encoded }
     }
     serve(capture)

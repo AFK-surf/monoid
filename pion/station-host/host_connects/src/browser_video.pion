@@ -3,11 +3,11 @@ import "host_runtime"
 import "station_common"
 import "station_sys"
 
-fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   if station_sys::os_name() == "darwin" {
     if let Some(helper) = DesktopHelper::new(w,data,assets) {
       let mut encoded = false
-      let native = browser_helper_encoder(w,stop,helper,options,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
+      let native = browser_helper_encoder(w,stop,helper,options,start_rate,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
         let first = wrapped.first_picture()?
         encoded = true
         let next = fn(first_frame : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
@@ -18,7 +18,7 @@ fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, asse
       if encoded { return native }
     }
   }
-  let ffmpeg = BrowserFfmpeg::{options,child:None,target_rate:browser_encoder_rate(options),active_rate:0,width:0,height:0,config:"",origin:0L,last:0L}
+  let ffmpeg = BrowserFfmpeg::new(options,start_rate)
   let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
     match (capture.next)(first,force)? {
       Some(jpeg) => Ok(Some(ffmpeg.encode(w,stop,jpeg,force)?))
@@ -31,10 +31,10 @@ fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, asse
   result
 }
 
-fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   helper.ensure(w,stop)?
   let fields = [input_word("op","frames.encode"),input_word("token",helper_token(helper.data)?),input_word("codec","h264"),
-    input_int("bitrate",browser_encoder_rate(options)),input_int("fps",browser_encoder_fps(options))]
+    input_int("bitrate",start_rate),input_int("fps",browser_encoder_fps(options))]
   with_mac_helper_frames(w,stop,helper,options,"h264",fields,Helper,fn(encoder : DesktopFrames) -> Result[Unit,String] {
     let info = encoder.record(clock_monotonic_us()+3000000L)?
     match info {

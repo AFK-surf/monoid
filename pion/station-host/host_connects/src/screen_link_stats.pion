@@ -9,13 +9,14 @@ struct ScreenLinkStats {
   mut reply : Option[Channel[String]]
   mut asked : Double
   mut initial : Bool
+  mut browser_rate : Option[Int]
   mut prior : Option[ScreenLinkPath]
   mut seen : Array[ScreenLossSample]
   mut told : Double
 }
 
 fn ScreenLinkStats::new(source : Option[host_mesh::MemberScreenPaths]) -> ScreenLinkStats {
-  ScreenLinkStats::{source,reply:None,asked:PACE_NEVER,initial:true,prior:None,seen:[],told:-1.0}
+  ScreenLinkStats::{source,reply:None,asked:PACE_NEVER,initial:true,browser_rate:None,prior:None,seen:[],told:-1.0}
 }
 
 fn ScreenLinkStats::request(self : ScreenLinkStats, now : Double) -> Unit {
@@ -54,12 +55,46 @@ fn screen_start_rate(rows : Array[base_codec::Json], bitrate : Int) -> Double {
   if bitrate > 0 { pace_min(initial,bitrate.to_double()) } else { initial }
 }
 
+fn screen_paths_from_reply(json : String) -> Array[base_codec::Json] {
+  match base_codec::json_parse(json) {
+    Ok(Arr(rows)) => rows
+    Ok(value) => match base_codec::json_get(value,"paths") { Some(Arr(rows)) => rows; _ => [] }
+    Err(_) => []
+  }
+}
+
+fn ScreenLinkStats::start_browser(self : ScreenLinkStats, options : DesktopVideoOptions, now : Double) -> Int {
+  self.request(now)
+  let mut rows : Array[base_codec::Json] = []
+  if !options.peek {
+    if let Some(reply) = self.reply {
+      // timer: allow the mesh front to return its local counters without holding up the view if it stalls.
+      if let Ok(Some(json)) = reply.recv_timeout(200L) {
+        self.reply = None
+        rows = screen_paths_from_reply(json)
+        let _ = self.loss_share(rows,now)
+      }
+    }
+  }
+  let rate = if options.peek { PACE_START_RATE } else { screen_start_rate(rows,options.bitrate) }
+  self.browser_rate = Some(rate.to_int())
+  self.initial = false
+  rate.to_int()
+}
+
+fn ScreenLinkStats::pacer(self : ScreenLinkStats, options : DesktopVideoOptions) -> ScreenPacer {
+  let rate = match self.browser_rate {
+    Some(rate) => rate.to_double()
+    None => screen_start_rate([],options.bitrate)
+  }
+  ScreenPacer::new(rate,if options.peek { 2 } else { options.fps })
+}
+
 fn ScreenLinkStats::take(self : ScreenLinkStats, pace : ScreenPacer, options : DesktopVideoOptions, now : Double) -> String {
   let reply = match self.reply { Some(reply) => reply; None => return "" }
   let json = match reply.try_recv() { Ok(Some(data)) => data; _ => return "" }
   self.reply = None
-  let sample = match base_codec::json_parse(json) { Ok(value) => value; Err(_) => return "" }
-  let rows = match sample { Arr(rows) => rows; _ => match base_codec::json_get(sample,"paths") { Some(Arr(rows)) => rows; _ => [] } }
+  let rows = screen_paths_from_reply(json)
   if self.initial && rows.length() != 0 {
     self.initial = false
     if pace.first_ack.is_none() && !options.peek { pace.rate = pace_min(pace.ceiling,screen_start_rate(rows,options.bitrate)) }

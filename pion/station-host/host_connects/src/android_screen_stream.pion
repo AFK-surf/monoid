@@ -204,7 +204,7 @@ fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, link : 
     screen_reply(link,w,datagrams)?
     started = true
     let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
-    let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,paths)
+    let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,ScreenLinkStats::new(paths))
     if let Some(v) = view { views.leave(v.id) }
     result
   })

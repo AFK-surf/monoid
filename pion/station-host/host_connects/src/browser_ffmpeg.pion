@@ -25,8 +25,8 @@ fn BrowserFfmpeg::close(self : BrowserFfmpeg, w : World) -> Unit {
   self.config = ""
 }
 
-fn browser_encoder_rate(options : DesktopVideoOptions) -> Int {
-  if options.bitrate == 0 { 4000000 } else { browser_target_rate(options.bitrate) }
+fn BrowserFfmpeg::new(options : DesktopVideoOptions, start_rate : Int) -> BrowserFfmpeg {
+  BrowserFfmpeg::{options,child:None,target_rate:start_rate,active_rate:0,width:0,height:0,config:"",origin:0L,last:0L}
 }
 
 fn browser_target_rate(rate : Int) -> Int {

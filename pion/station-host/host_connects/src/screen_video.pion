@@ -52,10 +52,10 @@ fn desktop_video_options(doc : base_codec::Json) -> DesktopVideoOptions {
   }
   let peek = station_common::json_bool_field(doc,"peek").unwrap_or(false)
   let fps = station_common::json_int_field(doc,"fps").unwrap_or(0)
-  let rate = station_common::json_int_field(doc,"bitrate").unwrap_or(0)
+  let rate = member_num(doc,"bitrate").unwrap_or(0.0)
   let quality = tab_string(doc,"quality")
   DesktopVideoOptions::{codecs,peek,width:desktop_side(doc,"maxWidth",1920),height:desktop_side(doc,"maxHeight",1080),
-    fps:if !peek && [15,30,60,90,120].contains(fps) { fps } else { 0 },bitrate:if !peek && rate >= 1000000 && rate <= 100000000 { rate } else { 0 },quality,
+    fps:if !peek && [15,30,60,90,120].contains(fps) { fps } else { 0 },bitrate:if !peek && rate >= 1000000.0 && rate <= 100000000.0 { (rate+0.5).to_int() } else { 0 },quality,
     gamut:station_common::json_str_field(doc,"gamut") == Some("p3"),chroma:!peek && station_common::json_bool_field(doc,"chroma444").unwrap_or(false),
     audio:!peek && station_common::json_bool_field(doc,"audio").unwrap_or(false),opus:station_common::json_bool_field(doc,"opus").unwrap_or(false),
     private_clip:station_common::json_bool_field(doc,"privateClip").unwrap_or(false),
