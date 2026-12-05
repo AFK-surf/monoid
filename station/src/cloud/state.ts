@@ -11,6 +11,7 @@ import { readJsonFile } from "../ops/json-file.ts";
 import { log } from "../ops/log.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
@@ -432,6 +433,9 @@ export function readState(data: string): CloudState | null {
   if (!existsSync(statePath(data))) return null;
   const raw = readJsonFile(statePath(data));
   const state: CloudState = { ...raw, relay_urls: raw.relay_urls ?? [], peers: raw.peers ?? [], revocations: raw.revocations ?? [] };
+  const hub = cloudHubOf(raw.hub);
+  if (hub !== null) state.hub = hub;
+  else delete state.hub;
   if (typeof raw.workspace_emoji === "string" && raw.workspace_emoji !== "") state.workspace_emoji = raw.workspace_emoji;
   else delete state.workspace_emoji;
   if (typeof raw.workspace_icon === "string" && raw.workspace_icon !== "") state.workspace_icon = raw.workspace_icon;
@@ -538,6 +542,7 @@ function stateText(s: CloudState): string {
   if (s.rig_pending !== undefined && Object.keys(s.rig_pending).length > 0) out.rig_pending = s.rig_pending;
   if (s.rig_due !== undefined && s.rig_due.length > 0) out.rig_due = s.rig_due;
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
+  if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
   return JSON.stringify(out, null, 2);
 }
 
@@ -736,7 +741,7 @@ export class Cloud {
       this.planePeers = null;
       this.planeGateways = undefined;
     }
-    if (tell || lockChanged || JSON.stringify(next) !== JSON.stringify(this.state)) {
+    if (tell || lockChanged || !isDeepStrictEqual(next, this.state)) {
       this.state = next;
       setStationCloud(next?.origin);
       this.tell();
