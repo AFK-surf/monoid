@@ -364,3 +364,113 @@ test "b6e3 features [4]: live ClientCore prefs subscription reflects experimenta
     "experimental cleared when last switch turned off: " + get_off,
   )
 }
+
+test "b6e3 R4 P1-1: new:<clientKey> alias survives real listing & chat-shared carrying clientKey in both arrival orders, bounded FIFO 256, and lifecycle clear" {
+  // Order A (Astra R3 #3 exact repro): `POST /sessions` answers first -> `apply_snapshot` / `chat-shared` with `clientKey` reconciles `pending` -> `new:<key>` still resolves!
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-mk-r4a") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+  let pend_key = "new:mk-1"
+
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/sessions") == 1, "POST /sessions in flight")
+
+  let pre_row = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_peek = b6e3_mk_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_jobs = b6e3_mk_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  b6e3_mk_must(pre_row.contains("null") && pre_peek.contains("null") && pre_jobs.contains("\"jobs\":[]"), "initial pre-made subscriptions")
+
+  st.answer("POST", "/sessions", 200, "{\"key\":\"c-made-77\",\"thread\":{\"id\":77}}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(core.resolve_made_pending_session(station_addr, pend_key) == Some(("c-made-77", 77)), "made before listing")
+  let _ = core.drain_pending_wire_events()
+
+  let row = b6e3_mk_parse("[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}]")
+  match core.events.apply_snapshot(row) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  b6e3_mk_must(sim.chats.get(station_addr + ":0:c-made-77").is_some(), "confirmed row persisted")
+  b6e3_mk_must(core.local_outbox.pending_of(pend_key).is_none(), "pending row removed after real listing")
+  b6e3_mk_must(core.resolve_made_pending_session(station_addr, pend_key) == Some(("c-made-77", 77)), "alias preserved after real listing")
+
+  // Existing subscription `id: 1` (`chatRow`) & `id: 2` (`chatPeek`) pushed `Confirmed row` on the SAME IDs!
+  let pushed_a = core.drain_pending_wire_events()
+  let mut got_sub1 = false
+  let mut got_sub2 = false
+  for ev in pushed_a {
+    if ev.0.contains("\"id\":1,") && ev.0.contains("Confirmed row") { got_sub1 = true }
+    if ev.0.contains("\"id\":2,") && ev.0.contains("Confirmed row") { got_sub2 = true }
+  }
+  b6e3_mk_must(got_sub1 && got_sub2, "existing new:mk-1 subscriptions converged on real listing")
+
+  // New subscriptions on `new:mk-1` ALSO resolve identically to `c-made-77`!
+  let named = b6e3_mk_wire(core, "{\"id\":91,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let real = b6e3_mk_wire(core, "{\"id\":92,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"c-made-77\"}}")
+  b6e3_mk_must(named.contains("Confirmed row") && real.contains("Confirmed row"), "alias " + named + " by id " + real)
+
+  // Order B: `chat-shared` SSE carrying `clientKey` arrives BEFORE `POST /sessions` HTTP 200!
+  let pend_key2 = "new:mk-sse-first"
+  match core.local_outbox.ask_new_chat(rt, pend_key2, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 2L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat 2 failed: " + e)
+  }
+  let _ = rt.run_ready()
+  let pre_b = b6e3_mk_wire(core, "{\"id\":201,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key2 + "\"}}")
+  b6e3_mk_must(pre_b.contains("null"), "initial null before SSE")
+  let _ = core.drain_pending_wire_events()
+
+  // `chat-shared` SSE arrives FIRST while `POST /sessions` is still in flight!
+  let shared_sse = "{\"id\":\"c-made-88\",\"session\":\"c-made-88\",\"thread\":88,\"title\":\"SSE First Row\",\"clientKey\":\"new:mk-sse-first\",\"said\":{}}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("sse-mk2"), name: "chat-shared", data: shared_sse }])
+  b6e3_mk_must(core.local_outbox.pending_of(pend_key2).is_none(), "pending row reconciled by chat-shared SSE")
+  b6e3_mk_must(core.resolve_made_pending_session(station_addr, pend_key2) == Some(("c-made-88", 88)), "alias recorded from chat-shared SSE before HTTP 200")
+  let pushed_b = core.drain_pending_wire_events()
+  let mut got_sub201 = false
+  for ev in pushed_b {
+    if ev.0.contains("\"id\":201,") && ev.0.contains("SSE First Row") { got_sub201 = true }
+  }
+  b6e3_mk_must(got_sub201, "chatRow id 201 converged immediately on chat-shared SSE")
+
+  // Now `POST /sessions` HTTP 200 arrives later: must NOT re-insert into SQLite `pending` and must keep alias intact!
+  st.answer("POST", "/sessions", 200, "{\"key\":\"c-made-88\",\"thread\":{\"id\":88}}")
+  let _ = rt.run_ready()
+  let db_pend_rows = match store::list_all_pending(core.db) {
+    sql::SqlResult::Ok(rs) => rs.length()
+    sql::SqlResult::Err(_) => -1
+  }
+  b6e3_mk_must(
+    core.local_outbox.pending_of(pend_key2).is_none() &&
+    db_pend_rows == 0 &&
+    core.resolve_made_pending_session(station_addr, pend_key2) == Some(("c-made-88", 88)),
+    "late POST /sessions 200 did not resurrect pending row and kept alias",
+  )
+
+  // Bounded 256 FIFO eviction & lifecycle clear (`stop()` / `clear_account_scoped_runtime_state()`):
+  for idx in 0..<260 {
+    core.local_outbox.record_resolved_pending(station_addr, "new:cap-" + idx.to_string(), "c-cap-" + idx.to_string(), 1000 + idx)
+  }
+  b6e3_mk_must(core.resolve_made_pending_session(station_addr, "new:cap-0").is_none(), "FIFO evicted oldest past 256")
+  b6e3_mk_must(core.resolve_made_pending_session(station_addr, "new:cap-259") == Some(("c-cap-259", 1259)), "newest retained")
+  core.clear_account_scoped_runtime_state()
+  b6e3_mk_must(core.resolve_made_pending_session(station_addr, "new:cap-259").is_none(), "cleared on account reset")
+}

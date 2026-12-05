@@ -216,6 +216,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
+      if !refresh_stations && !refresh_jobs {
+        emit_topic_refresh(sess, "fleet")
+      }
     }
     if refresh_pending_made {
       emit_topic_refresh(sess, "chatRow")

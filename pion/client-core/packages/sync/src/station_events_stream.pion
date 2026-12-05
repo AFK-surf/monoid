@@ -589,6 +589,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
       }
       self.take_rows_told(unlisted[0])
+      if changed_chats.length() > 0 {
+        match self.woke.on_chats_changed {
+          Some(cb) => cb(self.station, changed_chats)
+          None => ()
+        }
+      }
       let mut overview_written = false
       for i in 0..<pending_events.length() {
         match pending_events[i] {

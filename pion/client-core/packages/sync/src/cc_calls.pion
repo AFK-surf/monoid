@@ -217,8 +217,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_form_call(call_name) {
     return self.call_form(id, call_name, params)
   }
-  if call_name.starts_with("login.") ||
-  (call_name.starts_with("profile.") && call_name != "profile.fusion") {
+  if is_credential_changing_op(call_name) && call_name != "signin.fill" {
     return self.call_direct_profile_login_op(req, id, call_name, params)
   }
   if is_projects_call(call_name) {
@@ -301,15 +300,13 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
 /// transport, and a station write is queued in the local outbox at once (Rule 5). `None` when it names none,
 /// else `Some` of what is answered at once (`Some(None)`: answered later, through `emit_wire_out`).
 fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
-  let op_probe = {
-    let enriched = match base_codec::json_get(params, "station") {
-      Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
-      _ => j_set_field(params, "station", base_codec::json_str(self.station))
-    }
-    // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
-    let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
-    ops_request(call_name, with_lang)
+  let enriched = match base_codec::json_get(params, "station") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
+    _ => j_set_field(params, "station", base_codec::json_str(self.station))
   }
+  // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
+  let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
+  let op_probe = ops_request(call_name, with_lang)
   match op_probe {
     OpResult::Invalid(msg) =>
     return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg })))
@@ -325,6 +322,15 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
           if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
             return Some(self.call_station_read(id, call_name, req, st_target))
+          }
+          if is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
+            self.choose_perform_k(call_name, with_lang, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              match r {
+                Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+                Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+              }
+            })
+            return Some(None)
           }
         }
       }

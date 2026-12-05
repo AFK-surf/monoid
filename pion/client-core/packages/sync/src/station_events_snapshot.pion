@@ -663,6 +663,12 @@ pub fn StationEvents::apply_snapshot(
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
       }
       self.take_rows_told(first[0])
+      if changed_chats.length() > 0 {
+        match self.woke.on_chats_changed {
+          Some(cb) => cb(self.station, changed_chats)
+          None => ()
+        }
+      }
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
         self.outbox.tell(CoreEvent::EntryAdded(self.station, th, entry, ck))

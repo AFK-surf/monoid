@@ -98,6 +98,8 @@ pub struct LocalOutbox {
   in_flight_pending : Map[String, Bool]
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
+  resolved_pending : Map[String, (String, Int)]
+  resolved_pending_order : Array[String]
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
@@ -168,6 +170,8 @@ pub fn LocalOutbox::new(
     in_flight_pending: Map::new(),
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
+    resolved_pending: Map::new(),
+    resolved_pending_order: [],
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
     uploads_k: fn(
@@ -203,6 +207,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_threads.clear()
   self.in_flight_pending.clear()
   self.in_flight_overlays.clear()
+  self.clear_resolved_pending()
   let eks = self.station_epochs.keys()
   for i in 0..<eks.length() {
     self.station_epochs.set(eks[i], self.station_epoch(eks[i]) + 1L)
@@ -281,6 +286,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   }
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
   self.station_transports.remove(station)
+  self.clear_resolved_pending_station(station)
   let kept_msgs : Array[OutboxMessage] = []
   for i in 0..<self.queued_messages.length() {
     if self.queued_messages[i].station != station {
@@ -436,7 +442,14 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
     }
     if !dup {
       match base_codec::json_parse(pr.json) {
-        base_codec::JsonParseResult::Ok(pj) => self.queued_pending.push(pending_op_of_row(pr.station, pr.key, pj))
+        base_codec::JsonParseResult::Ok(pj) => {
+          let op = pending_op_of_row(pr.station, pr.key, pj)
+          match op.made {
+            Some((ms, mth)) => self.record_resolved_pending(pr.station, pr.key, ms, mth)
+            None => ()
+          }
+          self.queued_pending.push(op)
+        }
         base_codec::JsonParseResult::Err(_) => ()
       }
     }
@@ -744,6 +757,7 @@ pub fn LocalOutbox::reconcile_pending_chat_in_burst(
   station : Option[String] = None,
 ) -> Unit {
   let st = resolve_station(self.station, station)
+  self.record_resolved_from_burst(b, st, chat_id, client_key)
   match self.remove_queued_pending(st, client_key) {
     Some(_) => {
       let _ = b.run(sql_pending_delete(), params=[base_codec::json_str(client_key), base_codec::json_str(st)])

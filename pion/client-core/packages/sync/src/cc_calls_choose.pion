@@ -164,6 +164,10 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
               }
               None => ()
             }
+            if req.effect is OpEffect::Connect(_) || req.effect is OpEffect::Slack {
+              self.slack_apps_again(canon)
+              self.outbox.tell(CoreEvent::OverlayApplied(canon, "", "slackApp"))
+            }
             self.station_overview_again(canon)
           }
           _ => ()

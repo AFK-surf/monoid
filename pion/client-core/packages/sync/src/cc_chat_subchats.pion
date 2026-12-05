@@ -30,16 +30,17 @@ fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Op
   match sess {
     Some(key) => if key.starts_with("new:") {
       match self.local_outbox.pending_of(key) {
-        Some(op) => match op.made {
-          Some((made, made_th)) => if op.station == st {
-            sess = Some(made)
-            if th.is_none() {
-              th = Some(made_th)
-            }
-          } else {
-            return None
+        Some(op) => if self.membership.canonicalize(op.station, fallback_ws=self.workspace) != self.membership.canonicalize(st, fallback_ws=self.workspace) {
+          return None
+        }
+        None => ()
+      }
+      match self.resolve_made_pending_session(st, key) {
+        Some((made, made_th)) => {
+          sess = Some(made)
+          if th.is_none() && made_th > 0 {
+            th = Some(made_th)
           }
-          None => return None
         }
         None => return None
       }
@@ -355,13 +356,8 @@ fn ClientCore::evaluate_chat_feedback_topic(self : ClientCore, id : Int64, topic
   let st = topic_text(topic, "station")
   let mut session = topic_text(topic, "session")
   if session.starts_with("new:") {
-    match self.local_outbox.pending_of(session) {
-      Some(op) => if op.station == st {
-        match op.made {
-          Some((made, _)) => session = made
-          None => ()
-        }
-      }
+    match self.resolve_made_pending_session(st, session) {
+      Some((made, _)) => session = made
       None => ()
     }
   }

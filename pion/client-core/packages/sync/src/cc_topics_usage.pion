@@ -635,39 +635,53 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
       if !self.can_read_station(st) {
         return Some(protocol::CoreEvent::Waiting(id))
       }
-      let op = match self.local_outbox.pending_of(key) {
-        Some(o) =>
-        if self.membership.canonicalize(o.station, fallback_ws=self.workspace) == self.membership.canonicalize(st, fallback_ws=self.workspace) {
-          o
-        } else {
-          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
-        }
-        None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
-      }
-      match op.made {
-        Some((made_sess, made_th)) => {
-          th_opt = Some(made_th)
-          sess_opt = Some(made_sess)
-        }
-        None => {
-          if !self.can_read_station_key(st, "chats:" + st) {
-            self.ensure_confirmed_station_refresh(st, "chats:" + st)
-            return Some(protocol::CoreEvent::Waiting(id))
+      match self.local_outbox.pending_of(key) {
+        Some(o) => {
+          if self.membership.canonicalize(o.station, fallback_ws=self.workspace) != self.membership.canonicalize(st, fallback_ws=self.workspace) {
+            return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
           }
-          match views::project_chat_jobs(
-            self.db,
-            st,
-            -1,
-            [],
-            self.rt.now(),
-            summary=summary_flag,
-            session=Some(key),
-            authoritative_jobs=true,
-            lang=self.lang,
-          ) {
-            sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
-            sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+          match o.made {
+            Some((made_sess, made_th)) => {
+              th_opt = Some(made_th)
+              sess_opt = Some(made_sess)
+            }
+            None => {
+              match self.resolve_made_pending_session(st, key) {
+                Some((made_sess, made_th)) => {
+                  if made_th > 0 { th_opt = Some(made_th) }
+                  sess_opt = Some(made_sess)
+                }
+                None => {
+                  if !self.can_read_station_key(st, "chats:" + st) {
+                    self.ensure_confirmed_station_refresh(st, "chats:" + st)
+                    return Some(protocol::CoreEvent::Waiting(id))
+                  }
+                  match views::project_chat_jobs(
+                    self.db,
+                    st,
+                    -1,
+                    [],
+                    self.rt.now(),
+                    summary=summary_flag,
+                    session=Some(key),
+                    authoritative_jobs=true,
+                    lang=self.lang,
+                  ) {
+                    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+                    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+                  }
+                }
+              }
+            }
           }
+        }
+        None =>
+        match self.resolve_made_pending_session(st, key) {
+          Some((made_sess, made_th)) => {
+            if made_th > 0 { th_opt = Some(made_th) }
+            sess_opt = Some(made_sess)
+          }
+          None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
         }
       }
     }
@@ -984,13 +998,10 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
     }
   }
   match earliest {
-    None =>
-    if self.station_usage.long_jobs_armed_at != 0L {
-      self.station_usage.long_jobs_armed_at = 0L
-      self.station_usage.long_jobs_wake_gen += 1L
-    }
+    None => ()
     Some(target) => {
-      if armed_still_valid && self.station_usage.long_jobs_armed_at > 0L && self.station_usage.long_jobs_armed_at <= target {
+      if (armed_still_valid && self.station_usage.long_jobs_armed_at > 0L && self.station_usage.long_jobs_armed_at <= target) ||
+      (self.station_usage.long_jobs_armed_at == target && target > now_ms) {
         return
       }
       self.station_usage.long_jobs_armed_at = target

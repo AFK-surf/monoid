@@ -6,9 +6,126 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
+import "store"
 
 /// The prefix of a chat asked for here (`views/local.ts` `PENDING_PREFIX`).
 let PENDING_PREFIX : String = "new:"
+let MAX_RESOLVED_PENDING : Int = 256
+
+fn resolved_pending_key(station : String, client_key : String) -> String {
+  station + "\n" + client_key
+}
+
+/// Record bounded `new:<clientKey> -> (made_session, made_thread)` alias so `new:<clientKey>` subscriptions and calls
+/// continue resolving after `reconcile_pending_chat_in_burst` removes the pending row (`views/local.ts:370,393`).
+pub fn LocalOutbox::record_resolved_pending(
+  self : LocalOutbox,
+  station : String,
+  client_key : String,
+  session : String,
+  thread : Int,
+) -> Unit {
+  if !client_key.starts_with(PENDING_PREFIX) || station.length() == 0 || session.length() == 0 {
+    return
+  }
+  let k = resolved_pending_key(station, client_key)
+  if self.resolved_pending.get(k).is_none() {
+    while self.resolved_pending_order.length() >= MAX_RESOLVED_PENDING {
+      let oldest = self.resolved_pending_order[0]
+      self.resolved_pending.remove(oldest)
+      let trimmed : Array[String] = []
+      for i in 1..<self.resolved_pending_order.length() {
+        trimmed.push(self.resolved_pending_order[i])
+      }
+      self.resolved_pending_order.clear()
+      for i in 0..<trimmed.length() {
+        self.resolved_pending_order.push(trimmed[i])
+      }
+    }
+    self.resolved_pending_order.push(k)
+  }
+  self.resolved_pending.set(k, (session, thread))
+}
+
+pub fn LocalOutbox::resolved_made(self : LocalOutbox, station : String, client_key : String) -> Option[(String, Int)] {
+  self.resolved_pending.get(resolved_pending_key(station, client_key))
+}
+
+pub fn LocalOutbox::clear_resolved_pending(self : LocalOutbox) -> Unit {
+  self.resolved_pending.clear()
+  self.resolved_pending_order.clear()
+}
+
+fn LocalOutbox::clear_resolved_pending_station(self : LocalOutbox, station : String) -> Unit {
+  let pref = station + "\n"
+  let kept : Array[String] = []
+  for i in 0..<self.resolved_pending_order.length() {
+    let k = self.resolved_pending_order[i]
+    if k.starts_with(pref) {
+      self.resolved_pending.remove(k)
+    } else {
+      kept.push(k)
+    }
+  }
+  self.resolved_pending_order.clear()
+  for i in 0..<kept.length() {
+    self.resolved_pending_order.push(kept[i])
+  }
+}
+
+fn LocalOutbox::record_resolved_from_burst(
+  self : LocalOutbox,
+  b : sql::Burst,
+  st : String,
+  chat_id : String,
+  client_key : String,
+) -> Unit {
+  if !client_key.starts_with(PENDING_PREFIX) || chat_id.length() == 0 {
+    return
+  }
+  match self.pending_of(client_key) {
+    Some(op) =>
+    if op.station == st {
+      match op.made {
+        Some((ms, mth)) => {
+          self.record_resolved_pending(st, client_key, ms, mth)
+          return
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let rec_opt = match store::get_chat_by_key(b.db, st, 0, chat_id) {
+    sql::SqlResult::Ok(Some(r)) => Some(r)
+    _ =>
+    match store::get_chat_by_key(b.db, st, 1, chat_id) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      _ => None
+    }
+  }
+  match rec_opt {
+    Some(rec) => {
+      let mut eff_sess = chat_id
+      let mut th = 0
+      match base_codec::json_parse(rec.json) {
+        base_codec::JsonParseResult::Ok(j) => {
+          let s_f = j_str(j, "session")
+          if s_f.length() > 0 {
+            eff_sess = s_f
+          }
+          match j_opt_int64(j, "thread") {
+            Some(v) => th = v.to_int()
+            None => ()
+          }
+        }
+        base_codec::JsonParseResult::Err(_) => ()
+      }
+      self.record_resolved_pending(st, client_key, eff_sess, th)
+    }
+    None => ()
+  }
+}
 
 /// A pending row as it was kept: a chat asked for by `chat.create` (`{ station, ask, createdAt, queue, failed, made,
 /// listed, making }`, `views/local.ts` `Pending`), or a title-only one (`{ clientKey, title, at }`).
@@ -126,7 +243,7 @@ pub fn LocalOutbox::ask_new_chat(
   now : Int64,
   station : String,
 ) -> Result[Unit, String] {
-  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() {
+  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.resolved_made(station, key).is_some() {
     return Err("newChat.create: a key already used")
   }
   let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, making: true, queue: [] }
@@ -179,7 +296,11 @@ pub fn LocalOutbox::pending_thread(self : LocalOutbox, station : String, key : S
         None => Some(None)
       }
     }
-    None => None
+    None =>
+    match self.resolved_made(station, key) {
+      Some((_, th)) if th > 0 => Some(Some(th))
+      _ => None
+    }
   }
 }
 
@@ -355,12 +476,14 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
   }
   match (session, thread) {
     (Some(s), Some(th)) => {
+      self.record_resolved_pending(op.station, op.client_key, s, th)
       op.made = Some((s, th))
       op.failed = None
       op.making = false
+      let still_pending = self.pending_of(op.client_key).is_some()
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
-      } else {
+      } else if still_pending {
         let _ = self.keep_pending(op)
       }
       self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_made"))
@@ -602,14 +725,18 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {
-        let _ = self.keep_pending(op)
+        if self.pending_of(op.client_key).is_some() {
+          let _ = self.keep_pending(op)
+        }
         return
       }
       sql::SqlResult::Ok(_) => ()
     }
   }
   op.queue = []
-  let _ = self.keep_pending(op)
+  if self.pending_of(op.client_key).is_some() {
+    let _ = self.keep_pending(op)
+  }
 }
 
 // ── a message not gone yet: sent again, or taken back ──
@@ -720,8 +847,19 @@ pub let OUTBOX_STORAGE : String = "storage: "
 /// (`views/local.ts:3`: `changing` only holds chat optimistic mutations).
 pub fn is_credential_changing_op(op_kind : String) -> Bool {
   op_kind.starts_with("login.") ||
-  op_kind.starts_with("profile.") ||
-  op_kind == "signin.fill"
+  (op_kind.starts_with("profile.") && op_kind != "profile.fusion") ||
+  op_kind == "signin.fill" ||
+  op_kind == "slack.installed" ||
+  op_kind == "slack.addConfigToken" ||
+  op_kind == "slack.configToken" ||
+  op_kind == "slack.verify" ||
+  op_kind == "feishu.putSecret" ||
+  op_kind == "feishu.setSecret" ||
+  op_kind == "feishu.verify" ||
+  op_kind == "feishu.createConnect" ||
+  op_kind == "comma.createConnect" ||
+  op_kind == "group.createConnect" ||
+  op_kind == "copies.testS3"
 }
 
 pub fn is_credential_changing_path(path : String) -> Bool {
@@ -730,7 +868,17 @@ pub fn is_credential_changing_path(path : String) -> Bool {
   path == "/profiles" ||
   path.starts_with("/profiles/") ||
   path == "/signin/fill" ||
-  (path.starts_with("/signin/") && path.ends_with("/fill"))
+  (path.starts_with("/signin/") && path.ends_with("/fill")) ||
+  (path.starts_with("/browser/sign-ins/") && (path.ends_with("/fill") || path.ends_with("/fill-for"))) ||
+  path == "/slack/installs" ||
+  path == "/slack/config-tokens" ||
+  path == "/slack/verify" ||
+  path == "/feishu/verify" ||
+  path == "/feishu/connects" ||
+  (path.starts_with("/feishu/connects/") && path.ends_with("/secret")) ||
+  path == "/comma/connects" ||
+  path == "/group/connects" ||
+  path == "/copies/s3/test"
 }
 
 pub fn is_credential_changing_body(body : Option[base_codec::Json]) -> Bool {
@@ -738,7 +886,7 @@ pub fn is_credential_changing_body(body : Option[base_codec::Json]) -> Bool {
     Some(base_codec::Json::Obj(fs)) => {
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
-        if k == "token" || k == "code" || k == "password" || k == "apiKey" || k == "secret" {
+        if k == "token" || k == "refreshToken" || k == "appToken" || k == "botToken" || k == "code" || k == "password" || k == "apiKey" || k == "secret" || k == "appSecret" || k == "accessKeyId" || k == "secretAccessKey" || k == "encryptionKey" {
           return true
         }
         if (k == "access" || k == "login") && (v is base_codec::Json::Obj(_)) {

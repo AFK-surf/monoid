@@ -309,4 +309,17 @@ test "runtime: new:<clientKey> subscriptions converge on same IDs 61..63 when pe
     base_codec::json_stringify(emitted_view(63L)).contains("j-late"),
     "ChatsChanged after pending_made automatically converged original IDs 61..63 to non-null values: " + emitted_text(),
   )
+
+  // Step 3 (R4 P1-1 & P2-1): Reconciling `pending` (`record_resolved_pending` + removing `pending_of`) and emitting `ChatsChanged`
+  // STILL resolves `new:<clientKey>` AND refreshes open `fleet` subscription in `drain_and_emit`!
+  sess.core.local_outbox.record_resolved_pending(station, key, "c-late-77", 77)
+  let burst = sql::Burst::new(sess.db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    sess.core.local_outbox.reconcile_pending_chat_in_burst(b, "c-late-77", key, station=Some(station))
+    sql::SqlResult::Ok(())
+  })
+  dc_must(sess.core.local_outbox.pending_of(key).is_none() && sess.core.resolve_made_pending_session(station, key) == Some(("c-late-77", 77)), "resolved_pending survives reconcile in runtime")
+  send(h, sess, "{\"id\":71,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(base_codec::json_stringify(emitted_view(71L)).contains("Late Shared Row"), "new:<clientKey> subscription resolves after pending row removed")
 }

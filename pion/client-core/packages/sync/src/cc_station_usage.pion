@@ -103,13 +103,9 @@ pub fn ClientCore::arm_station_updates_stale_wake(self : ClientCore) -> Unit {
     }
   }
   match earliest {
-    None =>
-    if self.station_usage.updates_armed_at != 0L {
-      self.station_usage.updates_armed_at = 0L
-      self.station_usage.updates_wake_gen += 1L
-    }
+    None => ()
     Some(target) => {
-      if self.station_usage.updates_armed_at == target {
+      if self.station_usage.updates_armed_at == target && target > now {
         return
       }
       self.station_usage.updates_armed_at = target
@@ -148,14 +144,24 @@ fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlo
   }
 }
 
-fn ClientCore::usage_active_slot(self : ClientCore, st : String, req_id : Int64, epoch : Int64, gen : Int) -> Option[StationUsageSyncSlot] {
+fn ClientCore::claim_usage_slot_for_reply(
+  self : ClientCore,
+  st : String,
+  req_id : Int64,
+  epoch : Int64,
+  gen : Int,
+) -> Option[StationUsageSyncSlot] {
+  let s = match self.station_usage.slots.get(st) {
+    Some(slot) => if slot.inflight_req_id == req_id { slot } else { return None }
+    None => return None
+  }
   if self.account_epoch != epoch || self.station_gen(st) != gen {
+    s.inflight_req_id = 0L
+    s.current = false
+    s.from_state = -1L
     return None
   }
-  match self.station_usage.slots.get(st) {
-    Some(s) => if s.inflight_req_id == req_id { Some(s) } else { None }
-    None => None
-  }
+  Some(s)
 }
 
 /// Active 4xx refusal recorded on `st` in its current `authGen`, if any (`sync.ts:2219` `link.errors`).
@@ -231,7 +237,7 @@ fn ClientCore::handle_station_usage_failure(
   gen : Int,
   status_opt : Option[(Int, base_codec::Json)],
 ) -> Unit {
-  let cur_slot = match self.usage_active_slot(st, req_id, epoch, gen) {
+  let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
     Some(s) => s
     None => return
   }
@@ -259,21 +265,24 @@ fn ClientCore::handle_station_usage_failure(
   let rgen = self.station_usage.retry_gen
   // timer: transient `/usage` failure exponential backoff (`sync.ts:2224`)
   self.rt.after_with(delay, fn() -> Unit {
-    if self.station_usage.retry_gen != rgen {
-      match self.station_usage.slots.get(st) {
-        Some(s) => if s.inflight_req_id == req_id { s.inflight_req_id = 0L }
-        None => ()
+    let owned = match self.station_usage.slots.get(st) {
+      Some(s) =>
+      if s.inflight_req_id == req_id {
+        s.inflight_req_id = 0L
+        true
+      } else {
+        false
       }
+      None => false
+    }
+    if !owned {
       return
     }
-    match self.usage_active_slot(st, req_id, epoch, gen) {
-      Some(s) => {
-        s.inflight_req_id = 0L
-        if self.usage_in_use_for_station(st) {
-          self.fetch_station_usage(st)
-        }
-      }
-      None => ()
+    if self.station_usage.retry_gen == rgen &&
+    self.account_epoch == epoch &&
+    self.station_gen(st) == gen &&
+    self.usage_in_use_for_station(st) {
+      self.fetch_station_usage(st)
     }
   }, false, "usage:retry:" + st)
 }
@@ -370,14 +379,15 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
     let (part_day, part_from) = usage_day_of(changed, offset)
     let path = "/usage?from=" + part_from.to_string() + "&tz=" + offset.to_string()
     let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
-      let cur_slot = match self.usage_active_slot(st, req_id, epoch, gen) {
+      let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
         Some(s) => s
         None => return
       }
       match got {
         StationGot::Answered(status, answer) =>
         if status >= 200 && status < 300 {
-          if !present::cj_is_obj(answer) {
+          let valid_part = present::cj_is_obj(answer) && (base_codec::json_get(answer, "rows") is Some(base_codec::Json::Arr(_)))
+          if !valid_part {
             self.handle_station_usage_failure(st, req_id, epoch, gen, None)
             return
           }
@@ -424,14 +434,16 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
   remote_from.to_string() +
   "&allowPartial=1"
   let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
-    let cur_slot = match self.usage_active_slot(st, req_id, epoch, gen) {
+    let cur_slot = match self.claim_usage_slot_for_reply(st, req_id, epoch, gen) {
       Some(s) => s
       None => return
     }
     match got {
       StationGot::Answered(status, answer) =>
       if status >= 200 && status < 300 {
-        if !present::cj_is_obj(answer) {
+        let valid_whole = present::cj_is_obj(answer) &&
+        ((base_codec::json_get(answer, "rows") is Some(base_codec::Json::Arr(_))) || present::cj_true(answer, "detailsPreparing"))
+        if !valid_whole {
           self.handle_station_usage_failure(st, req_id, epoch, gen, None)
           return
         }

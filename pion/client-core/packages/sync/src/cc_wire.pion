@@ -52,12 +52,8 @@ pub fn ClientCore::refresh_chat_row_topics_for(
             break
           }
           if key.starts_with("new:") {
-            match self.local_outbox.pending_of(key) {
-              Some(op) =>
-              match op.made {
-                Some((made_sess, _)) => if made_sess == cid { hit = true; break }
-                None => { hit = true; break }
-              }
+            match self.resolve_made_pending_session(eff_st, key) {
+              Some((made_sess, _)) => if made_sess == cid { hit = true; break }
               None => { hit = true; break }
             }
           }
