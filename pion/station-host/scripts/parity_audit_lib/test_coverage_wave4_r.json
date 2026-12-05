@@ -63,7 +63,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": ["In-place v12 -> v13 migration adding entries.card and entries_login_cards on old-store-before-cards.sql (Pion station_store intentionally refuses non-empty v12 DBs so Node migrates archived threads first)"],
-      "notes": "Verified fail-closed v12 refusal on real v12 fixture schema (asserting exact 'schema version 12' error, user_version=12, untouched data) and v13 entries_login_cards partial index (pragma_index_list.partial=1 + WHERE predicate)."
+      "notes": "Verified fail-closed v12 refusal on 5-table v12 pre-cards fixture (asserting v12-specific 'archive migration to version 13' error, user_version=12, untouched data) and v13 entries_login_cards partial index (pragma_index_list.partial=1 + WHERE predicate)."
     },
     {
       "ts_file": "station/test/store-compat.test.ts",
@@ -195,7 +195,7 @@
       ],
       "bugs_fixed": ["pion/station-main/packages/station_tools/src/schemas.pion: synced stale chat_post to/send/withdraw/title descriptions with station/src/tools/chat.ts, reducing chat_post inputSchema from 4,553 bytes (> 4,500 ceiling) to 4,466 bytes"],
       "missing_assertions": ["Static source scan verifying every TS tool factory / parts.tools() call is included in stationTools()"],
-      "notes": "All byte ceilings (TOTAL<=67000, CORE_TOTAL<=14200, HEAVIEST<=5000, SCHEMA<=4500), uniqueness, CORE membership, and recursive schema type/anyOf/oneOf checks enforced on Pion's 54-tool catalog; caught and fixed real chat_post schema bloat."
+      "notes": "All byte ceilings (TOTAL<=67000, CORE_TOTAL<=14200, HEAVIEST<=5000, SCHEMA<=4500), uniqueness, CORE membership, and recursive schema type/anyOf/oneOf checks enforced on Pion's 60-tool catalog; caught and fixed real chat_post schema bloat."
     },
     {
       "ts_file": "station/test/traces.test.ts",
@@ -555,12 +555,12 @@
       "ts_file": "station/test/zip-time.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): build_zip_bytes clamps pre-1980 and post-2107 DOS timestamps in both headers"},
+        {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shanghai) DOS timestamps match Node"},
         {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): collect_zip_files_safe preserves distinct real dir and file mtimes through build_zip_bytes"}
       ],
-      "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time (POSIX localtime_r, Win32 SystemTimeToTzSpecificLocalTime, 1980..2107, 2s steps) from entry mtime_ms in both local and central directory headers"],
-      "missing_assertions": ["Explicit 3-timezone TZ sweep (America/Chicago, UTC, Asia/Shanghai) verifying DST/UTC-midnight local boundary clamping on Windows CI"],
-      "notes": "Fixed real production ZIP timestamp bug and verified pre-1980/post-2107 clamping plus real filesystem dir+file mtime collection through collect_zip_files_safe -> build_zip_bytes without relying on trash_date."
+      "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time honoring process TZ (POSIX localtime_r, Win32 TZ-aware SystemTimeToTzSpecificLocalTime, 1980..2107, 2s steps) from entry mtime_ms in both local and central directory headers"],
+      "missing_assertions": ["Native Windows CI execution verifying TZ=America/Chicago/UTC/Asia/Shanghai and full zipFolder helper/streaming deflate behavior"],
+      "notes": "Fixed real production ZIP timestamp bug and verified hardcoded 3-timezone Node expectations plus real filesystem distinct dir+file mtime collection through collect_zip_files_safe -> build_zip_bytes without relying on trash_date."
     }
   ]
 }

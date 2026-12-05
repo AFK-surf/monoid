@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <windows.h>
 
 int hc_path_write_atomic(const char *path, const char *data, int32_t len);
@@ -23,7 +25,47 @@ long long hc_uid(void) { return -1; }
 int hc_trash_kind(void) { return 0; }
 char *hc_trash_date(long long ms) { (void)ms; return NULL; }
 
-// Local DOS date/time via Win32 OS timezone (handles IANA/DST without UCRT TZ 3-letter mangling),
+// Map common IANA TZ names to Win32 TIME_ZONE_INFORMATION so process TZ works on Windows/Wine
+// without UCRT's 3-letter TZ parser mangling names like "America/Chicago" into "Ame"+0+"ric".
+static int hc_win_tzi_for_iana(const char *tz, TIME_ZONE_INFORMATION *tzi) {
+  memset(tzi, 0, sizeof(*tzi));
+  if (strcmp(tz, "UTC") == 0 || strcmp(tz, "GMT") == 0 || strcmp(tz, "Etc/UTC") == 0 ||
+      strcmp(tz, "Etc/GMT") == 0 || strcmp(tz, "Z") == 0) {
+    tzi->Bias = 0;
+    return 1;
+  }
+  if (strcmp(tz, "Asia/Shanghai") == 0 || strcmp(tz, "Asia/Chongqing") == 0 ||
+      strcmp(tz, "Asia/Harbin") == 0 || strcmp(tz, "Asia/Urumqi") == 0 ||
+      strcmp(tz, "Asia/Hong_Kong") == 0 || strcmp(tz, "Asia/Taipei") == 0 ||
+      strcmp(tz, "Asia/Singapore") == 0 || strcmp(tz, "PRC") == 0) {
+    tzi->Bias = -480;
+    return 1;
+  }
+  if (strcmp(tz, "Asia/Tokyo") == 0 || strcmp(tz, "Asia/Seoul") == 0) {
+    tzi->Bias = -540;
+    return 1;
+  }
+  // US DST (2007+ rule): 2nd Sunday of March 02:00 -> 1st Sunday of November 02:00.
+  int us_bias = 0;
+  if (strcmp(tz, "America/New_York") == 0) us_bias = 300;
+  else if (strcmp(tz, "America/Chicago") == 0) us_bias = 360;
+  else if (strcmp(tz, "America/Denver") == 0) us_bias = 420;
+  else if (strcmp(tz, "America/Los_Angeles") == 0) us_bias = 480;
+  if (us_bias != 0) {
+    tzi->Bias = us_bias;
+    tzi->StandardDate.wMonth = 11;
+    tzi->StandardDate.wDay = 1;
+    tzi->StandardDate.wHour = 2;
+    tzi->DaylightDate.wMonth = 3;
+    tzi->DaylightDate.wDay = 2;
+    tzi->DaylightDate.wHour = 2;
+    tzi->DaylightBias = -60;
+    return 1;
+  }
+  return 0;
+}
+
+// Local DOS date/time honoring process TZ (IANA / UTC / POSIX) or OS timezone when TZ is unset,
 // clamped to 1980-01-01 00:00:00 .. 2107-12-31 23:59:58 in 2-second steps (zip.ts `dos`).
 int64_t hc_zip_dos_time(int64_t ms) {
   const int64_t MIN_DOS = ((int64_t)0x0021 << 16) | 0x0000;
@@ -36,16 +78,41 @@ int64_t hc_zip_dos_time(int64_t ms) {
   ft.dwHighDateTime = (DWORD)(ticks >> 32);
   SYSTEMTIME utc_st, loc_st;
   if (!FileTimeToSystemTime(&ft, &utc_st)) return MIN_DOS;
-  if (!SystemTimeToTzSpecificLocalTime(NULL, &utc_st, &loc_st)) return MIN_DOS;
-  int year = (int)loc_st.wYear;
+
+  const char *tz = getenv("TZ");
+  int year, mon, day, hour, min, sec;
+  if (!tz || tz[0] == '\0') {
+    if (!SystemTimeToTzSpecificLocalTime(NULL, &utc_st, &loc_st)) return MIN_DOS;
+    year = (int)loc_st.wYear; mon = (int)loc_st.wMonth; day = (int)loc_st.wDay;
+    hour = (int)loc_st.wHour; min = (int)loc_st.wMinute; sec = (int)loc_st.wSecond;
+  } else {
+    TIME_ZONE_INFORMATION tzi;
+    if (hc_win_tzi_for_iana(tz, &tzi)) {
+      if (!SystemTimeToTzSpecificLocalTime(&tzi, &utc_st, &loc_st)) return MIN_DOS;
+      year = (int)loc_st.wYear; mon = (int)loc_st.wMonth; day = (int)loc_st.wDay;
+      hour = (int)loc_st.wHour; min = (int)loc_st.wMinute; sec = (int)loc_st.wSecond;
+    } else {
+      _tzset();
+      __time64_t t = (__time64_t)(ms / 1000LL);
+      struct tm tm;
+      if (_localtime64_s(&tm, &t) != 0) return MIN_DOS;
+      year = tm.tm_year + 1900; mon = tm.tm_mon + 1; day = tm.tm_mday;
+      hour = tm.tm_hour; min = tm.tm_min; sec = tm.tm_sec;
+    }
+  }
   if (year < 1980) return MIN_DOS;
   if (year > 2107) return MAX_DOS;
-  int sec = (int)loc_st.wSecond;
   if (sec < 0) sec = 0;
   if (sec > 59) sec = 59;
-  uint32_t dos_time = ((uint32_t)loc_st.wHour << 11) | ((uint32_t)loc_st.wMinute << 5) | (uint32_t)(sec / 2);
-  uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)loc_st.wMonth << 5) | (uint32_t)loc_st.wDay;
+  uint32_t dos_time = ((uint32_t)hour << 11) | ((uint32_t)min << 5) | (uint32_t)(sec / 2);
+  uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)mon << 5) | (uint32_t)day;
   return ((int64_t)dos_date << 16) | (int64_t)dos_time;
+}
+
+int hc_set_tz(const char *tz) {
+  int rc = _putenv_s("TZ", (tz && tz[0] != '\0') ? tz : "");
+  _tzset();
+  return rc;
 }
 
 int hc_path_set_mtime_ms(const char *path, int64_t ms) {
@@ -188,6 +255,12 @@ int64_t hc_zip_dos_time(int64_t ms) {
   uint32_t dos_time = ((uint32_t)tm.tm_hour << 11) | ((uint32_t)tm.tm_min << 5) | (uint32_t)(sec / 2);
   uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)(tm.tm_mon + 1) << 5) | (uint32_t)tm.tm_mday;
   return ((int64_t)dos_date << 16) | (int64_t)dos_time;
+}
+
+int hc_set_tz(const char *tz) {
+  int rc = (tz && tz[0] != '\0') ? setenv("TZ", tz, 1) : unsetenv("TZ");
+  tzset();
+  return rc;
 }
 
 int hc_path_set_mtime_ms(const char *path, int64_t ms) {

@@ -24,8 +24,8 @@ fn wr_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> S
 }
 
 test "parity(store-before-cards-upgrade): v12 fixture DB refused with version error and data untouched; fresh v13 has partial entries_login_cards" {
-  // 1. Real v12 pre-cards fixture schema (matching old-store-before-cards.sql: threads, sessions,
-  // entries without `card`, turns with profile/person/thread) + data row + user_version = 12.
+  // 1. 5-table v12 pre-cards fixture schema (sessions, threads, thread_sessions, entries without
+  // `card`, turns with profile/person/thread) + data row + user_version = 12.
   let old = match sql_db::Db::create(":memory:") {
     Ok(d) => d
     Err(e) => panic(e.message)
@@ -44,8 +44,9 @@ test "parity(store-before-cards-upgrade): v12 fixture DB refused with version er
     Ok(_) => panic("v12 database must be rejected by init_schema")
     Err(e) => {
       wr_assert(
-        e.message.contains("schema version 12"),
-        "expected explicit schema version 12 refusal, got: " + e.message,
+        e.message.contains("schema version 12") &&
+        e.message.contains("archive migration to version 13"),
+        "expected v12-specific archive migration refusal, got: " + e.message,
       )
     }
   }
