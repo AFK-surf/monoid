@@ -396,6 +396,55 @@ fn pair_personal_allowed(y : PairTry, met_wss : Option[Array[String]]) -> Bool {
   }
 }
 
+fn pair_met_ordinary_wss(m : PairMet) -> Array[String] {
+  if m.workspaces.length() > 0 {
+    return m.workspaces
+  }
+  let out : Array[String] = []
+  match base_codec::json_get(m.hello, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for item in xs {
+        match item {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => match pair_jstr(item, "ws") {
+            Some(ws) => out.push(ws)
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn pair_json_has_obj_key(root : base_codec::Json, field : String, key : String) -> Bool {
+  match base_codec::json_get(root, field) {
+    Some(certs) => match base_codec::json_get(certs, key) {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn pair_conn_has_box_cert(y : PairTry, met : Option[PairMet], ws : String) -> Bool {
+  let in_hello = match met {
+    Some(m) => pair_json_has_obj_key(m.hello, "boxCerts", ws)
+    None => false
+  }
+  if in_hello {
+    return true
+  }
+  match y.personal {
+    Some(p) => match p.later {
+      Some(later) => pair_json_has_obj_key(later, "boxCerts", ws)
+      None => false
+    }
+    None => false
+  }
+}
+
 fn pair_negotiated_places(y : PairTry, results : Array[(PairMet, PairTried)]) -> Array[String] {
   let places : Array[String] = []
   for i in 0..<y.workspaces.length() {
@@ -404,7 +453,7 @@ fn pair_negotiated_places(y : PairTry, results : Array[(PairMet, PairTried)]) ->
       let mut ok = false
       for j in 0..<results.length() {
         let (m, _) = results[j]
-        if m.confirmed && (m.workspaces.length() == 0 || m.workspaces.contains(ws)) {
+        if m.confirmed && pair_met_ordinary_wss(m).contains(ws) {
           ok = true
         }
       }
@@ -420,9 +469,13 @@ fn pair_negotiated_places(y : PairTry, results : Array[(PairMet, PairTried)]) ->
 /// returning `(sanitized_json, effective_workspaces)`.
 fn pair_sanitize_approved(
   y : PairTry,
-  met_wss : Option[Array[String]],
+  met : Option[PairMet],
   a : base_codec::Json,
 ) -> (base_codec::Json, Array[String]) {
+  let met_wss = match met {
+    Some(m) => Some(m.workspaces)
+    None => None
+  }
   let personal_ok = pair_personal_allowed(y, met_wss)
   let person = lock::person_ws(y.sub)
   let ws_allowed = fn(s : String) -> Bool {
@@ -432,8 +485,8 @@ fn pair_sanitize_approved(
         if !y.workspaces.contains(s) {
           return false
         }
-        match met_wss {
-          Some(wss) => wss.length() == 0 || wss.contains(s)
+        match met {
+          Some(m) => pair_met_ordinary_wss(m).contains(s)
           None => true
         }
       }
@@ -479,10 +532,13 @@ fn pair_sanitize_approved(
         } else if k == "vaults" {
           match v {
             base_codec::Json::Arr(vs) => if y.adopt.is_none() {
+              let personal_vault_ok = personal_ok && inn.contains(person)
               let kept_vs : Array[base_codec::Json] = []
               for item in vs {
                 match pair_jstr(item, "ws") {
-                  Some(ws) => if ws_allowed(ws) { kept_vs.push(item) }
+                  Some(ws) => if ws_allowed(ws) || (personal_vault_ok && pair_conn_has_box_cert(y, met, ws)) {
+                    kept_vs.push(item)
+                  }
                   None => ()
                 }
               }

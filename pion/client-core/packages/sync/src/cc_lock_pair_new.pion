@@ -1038,7 +1038,7 @@ fn ClientCore::pair_try_one_k(
               None => None
             }
             if t == Some("approved") {
-              let (sanitized, inn) = pair_sanitize_approved(y, Some(m.workspaces), pair_or_null(a))
+              let (sanitized, inn) = pair_sanitize_approved(y, Some(m), pair_or_null(a))
               if inn.length() > 0 {
                 k(PairTried::Approved(sanitized))
               } else {
@@ -1128,7 +1128,7 @@ fn ClientCore::pair_conclude_k(
   }
   let mut approved : Option[base_codec::Json] = None
   let mut by : Option[String] = None
-  let mut approved_met_wss : Option[Array[String]] = None
+  let mut approved_met : Option[PairMet] = None
   let mut left = 0
   let mut retry_error : Option[String] = None
   let ends : Array[protocol::CoreError] = []
@@ -1139,7 +1139,7 @@ fn ClientCore::pair_conclude_k(
       PairTried::Approved(a) => {
         approved = Some(a)
         by = Some(m.id)
-        approved_met_wss = Some(m.workspaces)
+        approved_met = Some(m)
       }
       PairTried::Left(l, e) => {
         if l > left {
@@ -1167,8 +1167,9 @@ fn ClientCore::pair_conclude_k(
     }
     match found {
       Some(a) => {
-        let met_wss = if kept { None } else { approved_met_wss }
-        let (a, inn) = pair_sanitize_approved(y, met_wss, a)
+        let met = if kept { None } else { approved_met }
+        let met_wss = match met { Some(m) => Some(m.workspaces); None => None }
+        let (a, inn) = pair_sanitize_approved(y, met, a)
         let wss : Array[String] = []
         for i in 0..<inn.length() {
           if !inn[i].starts_with("person:") {
