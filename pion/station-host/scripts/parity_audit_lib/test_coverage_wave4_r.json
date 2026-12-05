@@ -475,11 +475,13 @@
     },
     {
       "ts_file": "station/test/x11-desktop-lifecycle.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Repeated X11 views closing capture processes and releasing pending reads cleanly"],
-      "notes": "Requires Linux X11 desktop capture lifecycle harness."
+      "status": "partial",
+      "pion_tests": [
+        {"file": "pion/station-host/tests/e2e/x11-screen-lifecycle.test.ts", "test": "repeated X11 JPEG and H.264 views release their readers and end when the display disappears"}
+      ],
+      "bugs_fixed": ["The native X11 helper treated a closed X server as an empty event queue and left the viewer waiting for its next frame."],
+      "missing_assertions": ["Direct backend close called a second time"],
+      "notes": "The integration opens 20 views per codec over the member door. It checks pending reads, capture process cleanup, RSS growth, termination of both codecs on X server exit, and refusal to open a new capture."
     },
     {
       "ts_file": "station/test/x11-desktop-real.test.ts",

@@ -217,6 +217,10 @@ fn require_security_lock_owner(
   if sub == "" {
     return Err(Refused(403, "the chat starter is not a verified member of this workspace's security lock"))
   }
+  Ok((st, sub, locked_member_devices(st,sub)))
+}
+
+fn locked_member_devices(st : lock::LockState, sub : String) -> Array[String] {
   let devs : Array[String] = []
   for d in st.devices.keys() {
     match st.devices.get(d) {
@@ -230,7 +234,7 @@ fn require_security_lock_owner(
       devs.push(dev.id)
     }
   }
-  Ok((st, sub, devs))
+  devs
 }
 
 fn resolve_encrypted_vault_id(tx : sql_db::Db, ws : String, wanted : String, owner_sub : String) -> Result[String, GrantError] {

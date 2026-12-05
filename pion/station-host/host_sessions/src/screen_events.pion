@@ -29,7 +29,7 @@ fn ScreenSnapshot::run(self : ScreenSnapshot, w : World) -> Unit {
   let rows : Array[ScreenProjection] = []
   if let Ok(db) = sql_db::Db::attach(self.data+"/stillfail.db") {
     if let Ok(live) = self.connects.agent_browser_screens() {
-      let simulators = host_connects::simulator_screens(w,host_runtime::CancelToken::new())
+      let simulators = self.connects.simulator_listing(w,host_runtime::CancelToken::new())
       let snapshots : Map[String,String] = Map::new()
       for audience in self.viewers {
         let viewer = audience.viewer
