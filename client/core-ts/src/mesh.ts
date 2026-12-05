@@ -264,6 +264,8 @@ export type LinkNet = {
   packets: { path: string; sent: number; lost: number } | null;
   /// Where the station said it is on its LAN (`ip:port`); none from a station that said none.
   lan?: string[];
+  /// Live P2P (iroh) link reading when primary traffic goes via a Hub; absent otherwise or before P2P connects.
+  p2p?: LinkNet | null;
 };
 
 /// One dial attempt of the latest round to a peer (`Mesh.diag`).

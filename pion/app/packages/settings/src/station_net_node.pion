@@ -92,6 +92,10 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
     } }
   }
   let has = fn(key : String) { net_field(n(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+  let p2p = fn() { net_field(n(), "p2p") }
+  let p2p_has = fn(key : String) { net_field(p2p(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+  let p2p_long_now = signals::computed(fn(_) { net_path_long(net_text(p2p(), "path")) })
+  let p2p_long = fn() { p2p_long_now.get() }
   // (each look's words: plain, cut short where the line is, a figure by its level, a speed)
   let words = fn(p : view::View, said : () -> String) {
     match look {
@@ -127,6 +131,20 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
       _ => level_figure_node(p, fn() { net_field(n(), key) }, loc="src/sfapp/settings/station_net_node.mbt:119:12-119:62@stillfail") |> ignore
     }
   }
+  let p2p_figure = fn(p : view::View, key : String) {
+    match look {
+      .Peek =>
+      net_peek_words(p, fn() { net_text(net_field(p2p(), key), "text") }, fn() {
+        let t = sf::theme()
+        match net_text(net_field(p2p(), key), "level") {
+          "red" => t.p.red
+          "amber" => t.p.warn_ink
+          _ => t.p.text
+        }
+      }, weight=500, tabular=true)
+      _ => level_figure_node(p, fn() { net_field(p2p(), key) }) |> ignore
+    }
+  }
   let speed = fn(p : view::View, key : String) {
     match look {
       .Peek => net_peek_words(p, fn() { net_text(n(), key) }, fn() { sf::theme().p.text }, weight=500, tabular=true, loc="src/sfapp/settings/station_net_node.mbt:124:15-124:116@stillfail")
@@ -134,29 +152,53 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
     }
   }
   parent.box(made_for=loc, fn(row) {
-    sf::style_node(row, fn() { net_row }, loc="src/sfapp/settings/station_net_node.mbt:129:5-129:42@stillfail")
+    sf::style_node(row, fn() {
+      if has("p2p") {
+        net_row.then(ui::style(align=.AStart))
+      } else {
+        net_row
+      }
+    }, loc="src/sfapp/settings/station_net_node.mbt:129:5-129:42@stillfail")
     row.wraps(.Is(Some(net_lines)), loc="src/sfapp/settings/station_net_node.mbt:130:5-130:35@stillfail") |> ignore
-    row.box(fn(left) {
-      sf::style_node(left, fn() { net_left }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:132:7-132:59@stillfail")
-      left.box(fn(l) {
-        sf::style_node(l, fn() { if long_path() { net_path_cut } else { net_path } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:134:9-134:99@stillfail")
-        words_cut(l, fn() { net_text(n(), "path") }, long_path)
-        l.show(fn() { has("loss") }, fn(x) { figure(x, "loss") }, loc="src/sfapp/settings/station_net_node.mbt:136:9-136:66@stillfail")
-      }, loc="src/sfapp/settings/station_net_node.mbt:133:7-137:9@stillfail")
+    row.box(fn(left_col) {
+      sf::style_node(left_col, fn() { ui::css("w=Cut gap=S0_5") }, in_row=true)
+      left_col.box(fn(left) {
+        sf::style_node(left, fn() { net_left }, loc="src/sfapp/settings/station_net_node.mbt:132:7-132:59@stillfail")
+        left.box(fn(l) {
+          sf::style_node(l, fn() { if long_path() { net_path_cut } else { net_path } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:134:9-134:99@stillfail")
+          words_cut(l, fn() { net_text(n(), "path") }, long_path)
+          l.show(fn() { has("loss") }, fn(x) { figure(x, "loss") }, loc="src/sfapp/settings/station_net_node.mbt:136:9-136:66@stillfail")
+        }, loc="src/sfapp/settings/station_net_node.mbt:133:7-137:9@stillfail")
+        |> ignore
+        left.show(fn() { has("rtt") }, fn(x) {
+          sf::style_node(x, fn() { if rtt_cut() { net_rtt } else { net_way } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:140:9-140:91@stillfail")
+          words(x, fn() { "·" })
+          words_cut(x, fn() { sf::t("android-settings.stations.rtt") }, rtt_cut)
+          figure(x, "rtt")
+        }, loc="src/sfapp/settings/station_net_node.mbt:139:7-144:9@stillfail")
+        // (where it leaves: said by the station, of no length it promises, so cut short where the line has not the room)
+        left.show(fn() { egress() != "" }, fn(x) {
+          sf::style_node(x, fn() { net_egress }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:147:9-147:60@stillfail")
+          words(x, fn() { "·" })
+          words_cut(x, egress, fn() { true })
+        }, loc="src/sfapp/settings/station_net_node.mbt:146:7-150:9@stillfail")
+      }, loc="src/sfapp/settings/station_net_node.mbt:131:5-151:7@stillfail")
       |> ignore
-      left.show(fn() { has("rtt") }, fn(x) {
-        sf::style_node(x, fn() { if rtt_cut() { net_rtt } else { net_way } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:140:9-140:91@stillfail")
-        words(x, fn() { "·" })
-        words_cut(x, fn() { sf::t("android-settings.stations.rtt") }, rtt_cut)
-        figure(x, "rtt")
-      }, loc="src/sfapp/settings/station_net_node.mbt:139:7-144:9@stillfail")
-      // (where it leaves: said by the station, of no length it promises, so cut short where the line has not the room)
-      left.show(fn() { egress() != "" }, fn(x) {
-        sf::style_node(x, fn() { net_egress }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:147:9-147:60@stillfail")
-        words(x, fn() { "·" })
-        words_cut(x, egress, fn() { true })
-      }, loc="src/sfapp/settings/station_net_node.mbt:146:7-150:9@stillfail")
-    }, loc="src/sfapp/settings/station_net_node.mbt:131:5-151:7@stillfail")
+      left_col.show(fn() { has("p2p") }, fn(p2p_row) {
+        sf::style_node(p2p_row, fn() { net_left })
+        p2p_row.box(fn(l) {
+          sf::style_node(l, fn() { if p2p_long() { net_path_cut } else { net_path } }, in_row=true)
+          words_cut(l, fn() { "P2P " + net_text(p2p(), "path") }, p2p_long)
+          l.show(fn() { p2p_has("loss") }, fn(x) { p2p_figure(x, "loss") })
+        })
+        |> ignore
+        p2p_row.show(fn() { p2p_has("rtt") }, fn(x) {
+          sf::style_node(x, fn() { net_way }, in_row=true)
+          words(x, fn() { "·" })
+          p2p_figure(x, "rtt")
+        })
+      })
+    })
     |> ignore
     row.box(fn(right) {
       sf::style_node(right, fn() { net_right }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:154:7-154:61@stillfail")
@@ -183,45 +225,75 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[mbt_compat:
 /// `net` says one (no made-up one).
 fn net_page_line(parent : view::View, net : () -> Option[mbt_compat::MbtJson], egress : () -> String, loc~ : String = "") -> Unit {
   let has = fn(key : String) { net_field(net(), key) is Some(mbt_compat::MbtJson::Object(_)) }
+  let p2p = fn() { net_field(net(), "p2p") }
+  let p2p_has = fn(key : String) { net_field(p2p(), key) is Some(mbt_compat::MbtJson::Object(_)) }
   // (worked out once of how it goes, told only as it comes out otherwise, as station_net_line_node's)
   let long_now = signals::computed(fn(_) { net_path_long(net_text(net(), "path")) }, loc="src/sfapp/settings/station_net_node.mbt:179:18-179:85@stillfail")
   let long_path = fn() { long_now.get() }
   let short_path = fn() { !long_path() }
   let rtt_cut = fn() { short_path() && egress() == "" }
+  let p2p_long_now = signals::computed(fn(_) { net_path_long(net_text(p2p(), "path")) })
+  let p2p_long = fn() { p2p_long_now.get() }
   parent.box(made_for=loc, fn(r) {
-    sf::style_node(r, fn() { net_page_row }, loc="src/sfapp/settings/station_net_node.mbt:184:5-184:45@stillfail")
+    sf::style_node(r, fn() {
+      if has("p2p") {
+        net_page_row.then(ui::style(align=.AStart))
+      } else {
+        net_page_row
+      }
+    }, loc="src/sfapp/settings/station_net_node.mbt:184:5-184:45@stillfail")
     r.wraps(.Is(Some(net_page_lines)), loc="src/sfapp/settings/station_net_node.mbt:185:5-185:38@stillfail") |> ignore
-    r.box(fn(part) {
-      sf::style_node(part, fn() { net_left }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:187:7-187:59@stillfail")
-      part.box(fn(l) {
-        sf::style_node(l, fn() { if long_path() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:189:9-189:112@stillfail")
-        net_words_cut_by(l, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="src/sfapp/settings/station_net_node.mbt:190:9-190:98@stillfail")
-        l.show(fn() { has("loss") }, fn(f) {
-          level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.mbt:192:11-192:98@stillfail") |> ignore
-        }, loc="src/sfapp/settings/station_net_node.mbt:191:9-193:11@stillfail")
-      }, loc="src/sfapp/settings/station_net_node.mbt:188:7-194:9@stillfail")
+    r.box(fn(part_col) {
+      sf::style_node(part_col, fn() { ui::css("w=Cut gap=S1") }, in_row=true)
+      part_col.box(fn(part) {
+        sf::style_node(part, fn() { net_left }, loc="src/sfapp/settings/station_net_node.mbt:187:7-187:59@stillfail")
+        part.box(fn(l) {
+          sf::style_node(l, fn() { if long_path() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:189:9-189:112@stillfail")
+          net_words_cut_by(l, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="src/sfapp/settings/station_net_node.mbt:190:9-190:98@stillfail")
+          l.show(fn() { has("loss") }, fn(f) {
+            level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.mbt:192:11-192:98@stillfail") |> ignore
+          }, loc="src/sfapp/settings/station_net_node.mbt:191:9-193:11@stillfail")
+        }, loc="src/sfapp/settings/station_net_node.mbt:188:7-194:9@stillfail")
+        |> ignore
+        part.show(fn() { has("rtt") }, fn(x) {
+          sf::style_node(x, fn() { if rtt_cut() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:197:9-197:110@stillfail")
+          sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.mbt:198:9-198:65@stillfail") |> ignore
+          let parts = fn() {
+            let words = sf::t("web-pages.stations.latency", args=[("latency", "\u{0}")])
+            mbt_compat::arr_to_array(mbt_compat::arr_map(words.split("\u{0}"), fn(p) { p }))
+          }
+          net_words_cut_by(x, fn() { mbt_compat::arr_get(parts(), 0).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="src/sfapp/settings/station_net_node.mbt:203:9-203:101@stillfail")
+          level_figure_node(x, fn() { net_field(net(), "rtt") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.mbt:204:9-204:95@stillfail") |> ignore
+          // (the words after it, where the language says some: an empty one would leave a gap before where it leaves)
+          x.show(fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") != "" }, fn(y) {
+            net_words_cut_by(y, fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="src/sfapp/settings/station_net_node.mbt:207:11-207:103@stillfail")
+          }, loc="src/sfapp/settings/station_net_node.mbt:206:9-208:11@stillfail")
+        }, loc="src/sfapp/settings/station_net_node.mbt:196:7-209:9@stillfail")
+        part.show(fn() { egress() != "" }, fn(x) {
+          // (cut short where the line has not the room, its round trip kept whole: station_net_line_node's)
+          sf::style_node(x, fn() { net_page_cut_box }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:212:9-212:66@stillfail")
+          sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.mbt:213:9-213:65@stillfail") |> ignore
+          net_words_cut_by(x, egress, fn() { net_page_words }, fn() { true }, loc="src/sfapp/settings/station_net_node.mbt:214:9-214:76@stillfail")
+        }, loc="src/sfapp/settings/station_net_node.mbt:210:7-215:9@stillfail")
+      }, loc="src/sfapp/settings/station_net_node.mbt:186:5-216:7@stillfail")
       |> ignore
-      part.show(fn() { has("rtt") }, fn(x) {
-        sf::style_node(x, fn() { if rtt_cut() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:197:9-197:110@stillfail")
-        sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.mbt:198:9-198:65@stillfail") |> ignore
-        let parts = fn() {
-          let words = sf::t("web-pages.stations.latency", args=[("latency", "\u{0}")])
-          mbt_compat::arr_to_array(mbt_compat::arr_map(words.split("\u{0}"), fn(p) { p }))
-        }
-        net_words_cut_by(x, fn() { mbt_compat::arr_get(parts(), 0).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="src/sfapp/settings/station_net_node.mbt:203:9-203:101@stillfail")
-        level_figure_node(x, fn() { net_field(net(), "rtt") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.mbt:204:9-204:95@stillfail") |> ignore
-        // (the words after it, where the language says some: an empty one would leave a gap before where it leaves)
-        x.show(fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") != "" }, fn(y) {
-          net_words_cut_by(y, fn() { mbt_compat::arr_get(parts(), 1).unwrap_or("") }, fn() { net_page_words }, rtt_cut, loc="src/sfapp/settings/station_net_node.mbt:207:11-207:103@stillfail")
-        }, loc="src/sfapp/settings/station_net_node.mbt:206:9-208:11@stillfail")
-      }, loc="src/sfapp/settings/station_net_node.mbt:196:7-209:9@stillfail")
-      part.show(fn() { egress() != "" }, fn(x) {
-        // (cut short where the line has not the room, its round trip kept whole: station_net_line_node's)
-        sf::style_node(x, fn() { net_page_cut_box }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:212:9-212:66@stillfail")
-        sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.mbt:213:9-213:65@stillfail") |> ignore
-        net_words_cut_by(x, egress, fn() { net_page_words }, fn() { true }, loc="src/sfapp/settings/station_net_node.mbt:214:9-214:76@stillfail")
-      }, loc="src/sfapp/settings/station_net_node.mbt:210:7-215:9@stillfail")
-    }, loc="src/sfapp/settings/station_net_node.mbt:186:5-216:7@stillfail")
+      part_col.show(fn() { has("p2p") }, fn(p2p_row) {
+        sf::style_node(p2p_row, fn() { net_left })
+        p2p_row.box(fn(l) {
+          sf::style_node(l, fn() { if p2p_long() { net_page_cut_box } else { net_page_line_box } }, in_row=true)
+          net_words_cut_by(l, fn() { "P2P " + net_text(p2p(), "path") }, fn() { net_page_words }, p2p_long)
+          l.show(fn() { p2p_has("loss") }, fn(f) {
+            level_figure_node(f, fn() { net_field(p2p(), "loss") }, style=fn() { net_page_figure }) |> ignore
+          })
+        })
+        |> ignore
+        p2p_row.show(fn() { p2p_has("rtt") }, fn(x) {
+          sf::style_node(x, fn() { net_page_line_box }, in_row=true)
+          sf::words_node(x, fn() { "·" }, fn() { net_page_words }) |> ignore
+          level_figure_node(x, fn() { net_field(p2p(), "rtt") }, style=fn() { net_page_figure }) |> ignore
+        })
+      })
+    })
     |> ignore
     r.box(fn(rates) {
       sf::style_node(rates, fn() { net_right }, in_row=true, loc="src/sfapp/settings/station_net_node.mbt:219:7-219:61@stillfail")

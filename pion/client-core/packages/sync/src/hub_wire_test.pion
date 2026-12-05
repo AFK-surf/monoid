@@ -630,3 +630,59 @@ test "hub wire accepts plaintext only on a parsed loopback host" {
     hub_must(!hub_url_allowed(url), "refuses " + url)
   }
 }
+
+test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_p2p" {
+  let h = FakeHub::new()
+  let mut p2p_reading : Option[base_codec::Json] = None
+  let mut warm_calls = 0
+  let warm_done : Array[(effect::Exit[Unit]) -> Unit] = []
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    mesh_net=Some(fn() -> Option[base_codec::Json] { p2p_reading }),
+    mesh_warm_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      warm_calls += 1
+      warm_done.push(k)
+    }),
+  )
+  // Before Hub connects, way/net delegate to mesh.
+  hub_must(wrapped.way() == Some((Some("direct"), None)), "pre-hub way delegates")
+  hub_must(wrapped.net().is_none(), "pre-hub net is none")
+  // Open Hub link via a request on h.station (same pool/workspace/station).
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.welcome()
+  // Hub is now active: way is hub + host, net reports hub without p2p.
+  match wrapped.way() {
+    Some((Some("hub"), Some("hub.example.com"))) => ()
+    _ => panic("expected hub way")
+  }
+  let hub_only = match wrapped.net() {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("expected hub net")
+  }
+  hub_must(hub_only.contains("\"path\":\"hub\"") && hub_only.contains("\"relay\":\"hub.example.com\"") && !hub_only.contains("\"p2p\""),
+    "hub net before p2p: " + hub_only)
+  // warm_p2p deduplicates concurrent calls.
+  wrapped.warm_p2p()
+  wrapped.warm_p2p()
+  h.drain()
+  hub_must(warm_calls == 1 && warm_done.length() == 1, "warm_p2p runs once while in flight")
+  p2p_reading = Some(hub_test_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":21.0,\"rxBytes\":100,\"txBytes\":50,\"packets\":null,\"today\":[4096,2048]}"))
+  (warm_done[0])(effect::Exit::Succeeded(()))
+  h.drain()
+  // Once P2P is up, net() carries p2p and inherits today; warm_p2p becomes a no-op.
+  let with_p2p = match wrapped.net() {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("expected hub+p2p net")
+  }
+  hub_must(with_p2p.contains("\"path\":\"hub\"") && with_p2p.contains("\"p2p\":{") && with_p2p.contains("\"rttMs\":21") && with_p2p.contains("\"today\":[4096,2048]"),
+    "hub+p2p net: " + with_p2p)
+  wrapped.warm_p2p()
+  h.drain()
+  hub_must(warm_calls == 1, "warm_p2p skips when p2p already present")
+  h.stop()
+}

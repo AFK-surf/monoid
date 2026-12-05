@@ -346,6 +346,12 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
         self.way_sample_later(st, turn)
       }
     }
+    if self.p2p_warm_wanted(st) {
+      match self.station_cards.p2p_warmers.get(st) {
+        Some(warm) => warm()
+        None => ()
+      }
+    }
     if self.net_wanted(st) {
       self.station_cards.net_shown.set(st, true)
     } else {

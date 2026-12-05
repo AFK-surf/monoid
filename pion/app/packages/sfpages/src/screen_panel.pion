@@ -79,13 +79,18 @@ fn screen_os(src : sfbase::Source, station : String) -> String {
 
 ///|
 /// This device's connection to the screen's station (the `stationNet` view: its way, round trip and packets lost), while
-/// the view is live; None before it is, or before the core has one open.
+/// the view is live; None before it is, or before the core has one open. Remote screens always travel over P2P (iroh),
+/// so when a station's primary `stationNet` is Hub and carries a live `p2p` reading, prefer `p2p`.
 fn screen_net(s : ScreenSess) -> Option[mbt_compat::MbtJson] {
   if s.phase() != "live" {
     return Option::None
   }
   match s.src.topic("stationNet", ({ let __mbt_pairs_81_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_81_35) })).get().value {
-    v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => v
+    v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) =>
+    match settings::field(v, "p2p") {
+      p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => p
+      _ => v
+    }
     _ => Option::None
   }
 }

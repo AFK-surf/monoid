@@ -23,6 +23,10 @@ pub struct HubWrappedStation {
   mesh_transport : StationTransport
   mesh_streams : StationStreams
   mesh_events : StationEventStream
+  mesh_way : Option[() -> Option[(Option[String], Option[String])]]
+  mesh_net : Option[() -> Option[base_codec::Json]]
+  mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
+  mut warming_p2p : Bool
 }
 
 pub fn HubWrappedStation::new(
@@ -34,11 +38,81 @@ pub fn HubWrappedStation::new(
   mesh_transport : StationTransport,
   mesh_streams : StationStreams,
   mesh_events : StationEventStream,
+  mesh_way : Option[() -> Option[(Option[String], Option[String])]] = None,
+  mesh_net : Option[() -> Option[base_codec::Json]] = None,
+  mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
 ) -> HubWrappedStation {
   HubWrappedStation::{
     pool: pool, workspace: workspace, station: station, eligible: eligible,
     get_credential_k: get_credential_k, mesh_transport: mesh_transport,
     mesh_streams: mesh_streams, mesh_events: mesh_events,
+    mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
+    warming_p2p: false,
+  }
+}
+
+fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[SharedHubLink] {
+  if !self.eligible() {
+    return None
+  }
+  match self.pool.active_link(self.workspace) {
+    Some(link) if link.welcomed && !link.closed && link.online.get(self.workspace + "/" + self.station) == Some(true) => Some(link)
+    _ => None
+  }
+}
+
+pub fn HubWrappedStation::way(self : HubWrappedStation) -> Option[(Option[String], Option[String])] {
+  match self.active_hub_link() {
+    Some(link) => Some((Some("hub"), if link.host != "" { Some(link.host) } else { None }))
+    None => match self.mesh_way {
+      Some(f) => f()
+      None => None
+    }
+  }
+}
+
+pub fn HubWrappedStation::net(self : HubWrappedStation) -> Option[base_codec::Json] {
+  let inner = match self.mesh_net {
+    Some(f) => f()
+    None => None
+  }
+  match self.active_hub_link() {
+    Some(link) => {
+      let today = match inner {
+        Some(p2p) => match base_codec::json_get(p2p, "today") {
+          Some(v) => v
+          None => base_codec::json_null()
+        }
+        None => base_codec::json_null()
+      }
+      Some(link.net_fields(today, inner))
+    }
+    None => inner
+  }
+}
+
+pub fn HubWrappedStation::warm_p2p(self : HubWrappedStation) -> Unit {
+  if self.warming_p2p || self.active_hub_link().is_none() {
+    return
+  }
+  let has_p2p = match self.mesh_net {
+    Some(f) => f().is_some()
+    None => false
+  }
+  if has_p2p {
+    return
+  }
+  match self.mesh_warm_k {
+    Some(warm_k) => {
+      self.warming_p2p = true
+      let _ = self.pool.sh.rt.fork_quiet_named("hub-warm-p2p", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        warm_k(fn(_ : effect::Exit[Unit]) -> Unit {
+          self.warming_p2p = false
+          k(effect::Exit::Succeeded(()))
+        })
+      })
+    }
+    None => ()
   }
 }
 

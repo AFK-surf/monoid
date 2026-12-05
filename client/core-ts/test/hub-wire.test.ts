@@ -549,3 +549,81 @@ test("streams-v1 fixed-byte wire vectors match the Pion codec", () => {
     assert.equal(decodeHubStream(Buffer.from(hex, "hex")), null);
   }
 });
+
+test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (t) => {
+  const f = fixture(t);
+  let p2pNet: import("../src/mesh.ts").LinkNet | null = null;
+  let warmStarts = 0;
+  const releaseWarm = Deferred.makeUnsafe<void>();
+  const inner: StationWire = {
+    request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }),
+    net: () => p2pNet,
+    warmP2p: () => Effect.gen(function* () {
+      warmStarts++;
+      yield* Deferred.await(releaseWarm);
+      p2pNet = {
+        path: "direct", relay: null, rttMs: 24, rxBytes: 100, txBytes: 50,
+        packets: { path: "direct", sent: 120, lost: 2 },
+        measured: { measuring: false, relays: [["direct", 24]], moved: null },
+        today: [1024, 512], lan: ["192.168.1.9:9000"],
+      };
+    }),
+  };
+  const runner = new Runner();
+  let mono = 100;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => (mono += 15),
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => f.hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (socket) => Effect.sync(() => socket.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+  } as unknown as Host;
+  const wire = new HubStationWire(inner, {
+    host, runner, hubFor: () => ({ url: URL, fallback: false }), pqKey: makeClientHubPqKey(new Uint8Array(32)),
+    credential: () => f.issue(),
+  });
+  t.after(() => { wire.closeAll(); runner.shutdown(); });
+
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    // Open the Hub link via a normal request.
+    const reply = yield* wire.request(ST, head("/chats?shared=1"), EMPTY_HUB_BODY);
+    assert.equal(reply.via, "hub");
+    // Before P2P connects, net() reports Hub alone without p2p.
+    const hubOnly = wire.net(ST);
+    assert.ok(hubOnly);
+    assert.equal(hubOnly.path, "hub");
+    assert.equal(hubOnly.p2p, undefined);
+    // Concurrent warmP2p calls deduplicate while the first is in flight.
+    const w1 = yield* Effect.forkScoped(wire.warmP2p(ST));
+    const w2 = yield* Effect.forkScoped(wire.warmP2p(ST));
+    yield* Effect.yieldNow;
+    assert.equal(warmStarts, 1);
+    yield* Deferred.succeed(releaseWarm, undefined);
+    yield* Fiber.join(w1);
+    yield* Fiber.join(w2);
+    // Once P2P is up, net() carries p2p alongside Hub and inherits measured/today/lan.
+    const both = wire.net(ST);
+    assert.ok(both);
+    assert.equal(both.path, "hub");
+    assert.equal(both.p2p?.path, "direct");
+    assert.equal(both.p2p?.rttMs, 24);
+    assert.deepEqual(both.today, [1024, 512]);
+    assert.deepEqual(both.lan, ["192.168.1.9:9000"]);
+    assert.equal(both.measured?.relays[0]?.[1], 24);
+    // Once P2P is already up, warmP2p is a no-op.
+    yield* wire.warmP2p(ST);
+    assert.equal(warmStarts, 1);
+  })));
+});

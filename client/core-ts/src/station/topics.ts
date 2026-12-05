@@ -236,7 +236,20 @@ export class StationTopics implements Owner {
     // A folder of the drive: kept as it is on the station's disk while shown.
     if (topic.topic === "drive") this.#samplers.set(topicKey(topic), this.#core.runner.fork(this.#sync.driveWatch(station, topic.root as string, topic.path as string)));
     // What still.fail uses of the station's machine: told as the station looks, while shown.
-    if (topic.topic === "stationResources") this.#samplers.set(topicKey(topic), this.#core.runner.fork(this.#sync.resourcesWatch(station)));
+    // On a station's detail page (the sole caller of `stationResources`), warm P2P on demand when routed via Hub so P2P
+    // latency for remote desktop / terminal is visible without dialing all stations from the stations list.
+    if (topic.topic === "stationResources") {
+      const link = this.#sync.link(station);
+      const warm = link && this.#sync.wire.warmP2p ? Effect.ignore(this.#sync.wire.warmP2p(link.addr)) : Effect.void;
+      this.#samplers.set(
+        topicKey(topic),
+        this.#core.runner.fork(
+          Effect.scoped(
+            Effect.andThen(Effect.forkScoped(warm), this.#sync.resourcesWatch(station)),
+          ),
+        ),
+      );
+    }
     this.resume(topic);
     // A job's log: what it is now read once; from then on the station says how it grows, on its stream.
     if (topic.topic === "jobLog") this.#sync.readLog(station, topic.job as string, topic.lines as number);
@@ -1293,13 +1306,31 @@ export class StationTopics implements Owner {
         value = was;
       } else {
         const since = last !== null && reading.rxBytes >= last[1].rxBytes && reading.txBytes >= last[1].txBytes ? last : null;
+        const p2pDelta = reading.p2p && since !== null ? packetsSince(since[1].p2p?.packets ?? null, reading.p2p.packets) : null;
         if (since) {
           const secs = Math.max((now - since[0]) / 1000, 0.001);
-          samples.push({ at: Math.round(now), rttMs: reading.rttMs, rxBps: Math.round((reading.rxBytes - since[1].rxBytes) / secs), txBps: Math.round((reading.txBytes - since[1].txBytes) / secs), ...packetsSince(since[1].packets, reading.packets) });
+          samples.push({
+            at: Math.round(now),
+            rttMs: reading.rttMs,
+            rxBps: Math.round((reading.rxBytes - since[1].rxBytes) / secs),
+            txBps: Math.round((reading.txBytes - since[1].txBytes) / secs),
+            ...packetsSince(since[1].packets, reading.packets),
+            ...(p2pDelta ? { p2pSent: p2pDelta.sent, p2pLost: p2pDelta.lost } : {}),
+          });
         } else samples = [];
         while (samples.length > NET_KEPT) samples.shift();
         const measured = reading.measured ? { measuring: reading.measured.measuring, relays: reading.measured.relays.map(([relay, ms]) => ({ relay, rttMs: ms })), moved: reading.measured.moved } : null;
-        value = { path: reading.path, relay: reading.relay, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples: [...samples], measured, todayRxBytes: reading.today?.[0] ?? null, todayTxBytes: reading.today?.[1] ?? null, lan: reading.lan ?? [] };
+        let p2p: Record<string, unknown> | undefined;
+        if (reading.p2p) {
+          let p2pSent = 0;
+          let p2pLost = 0;
+          for (const s of samples) {
+            p2pSent += typeof get(s, "p2pSent") === "number" ? (get(s, "p2pSent") as number) : 0;
+            p2pLost += typeof get(s, "p2pLost") === "number" ? (get(s, "p2pLost") as number) : 0;
+          }
+          p2p = { path: reading.p2p.path, relay: reading.p2p.relay, rttMs: reading.p2p.rttMs, sent: p2pSent, lost: p2pLost };
+        }
+        value = { path: reading.path, relay: reading.relay, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples: [...samples], measured, todayRxBytes: reading.today?.[0] ?? null, todayTxBytes: reading.today?.[1] ?? null, lan: reading.lan ?? [], ...(p2p !== undefined ? { p2p } : {}) };
         last = [now, reading];
       }
       if (!this.#sampled.has(station) || !equal(was, value)) {

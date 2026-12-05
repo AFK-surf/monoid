@@ -1578,13 +1578,28 @@ export function net(raw: J, relayName: (host: string) => string | null): J {
   const daily = typeof r.todayRxBytes === "number";
   const [rx, tx] = daily ? [num("todayRxBytes"), num("todayTxBytes")] : [num("rxBytes"), num("txBytes")];
   // Over a minute of a quiet link a lost packet or two is most of what there is to count: shown once enough went.
-  const loss =
-    sent >= 100 && lost / sent >= 0.01
+  const lossOf = (s: number, l: number) =>
+    s >= 100 && l / s >= 0.01
       ? (() => {
-          const pct = (lost / sent) * 100;
+          const pct = (l / s) * 100;
           return { text: t("core-views.present.net.loss", { percent: format.fixed1(pct) }), level: pct >= 10 ? "red" : "amber" };
         })()
       : null;
+  const loss = lossOf(sent, lost);
+  const p2pRaw = r.p2p;
+  const p2p = isObject(p2pRaw)
+    ? (() => {
+        const p2pReached = reached(p2pRaw, relayName);
+        const p2pSent = typeof p2pRaw.sent === "number" ? p2pRaw.sent : 0;
+        const p2pLost = typeof p2pRaw.lost === "number" ? p2pRaw.lost : 0;
+        return {
+          path: p2pReached.path,
+          via: p2pReached.via,
+          rtt: typeof p2pRaw.rttMs === "number" ? figure(p2pRaw.rttMs) : null,
+          loss: lossOf(p2pSent, p2pLost),
+        };
+      })()
+    : null;
   return {
     path,
     via,
@@ -1600,6 +1615,7 @@ export function net(raw: J, relayName: (host: string) => string | null): J {
     loss,
     measured,
     lan: (arr(r.lan) ?? []).filter((a: J) => typeof a === "string"),
+    ...(p2p !== null ? { p2p } : {}),
   };
 }
 

@@ -284,9 +284,11 @@ fn runtime_attach_mesh_station(
     event_stream=Some(wrapped.event_stream()),
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
-  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
+  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { wrapped.way() })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
-  sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { ctrl.net() })
+  sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { wrapped.net() })
+  // (warm P2P on Hub-routed stations when their single-station detail page opens)
+  sess.core.set_station_p2p_warmer(target_st, fn() -> Unit { wrapped.warm_p2p() })
   // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
   sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.measure_k(k) })
   sess.core.host_wants_again_all()

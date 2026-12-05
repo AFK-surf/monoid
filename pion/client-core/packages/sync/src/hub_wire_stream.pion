@@ -49,6 +49,7 @@ fn SharedHubLink::send_binary_k(
     }
     match hub_encode(frame) {
       Some(data) => {
+        self.tx_bytes += data.length().to_int64()
         // An interrupted sender cannot release the write turn before shell has enqueued its frame.
         effect::uninterruptible_k(fn(taken : (effect::Exit[Unit]) -> Unit) -> Unit {
           self.sh.ws_send_bytes_k(self.handle, data, taken)

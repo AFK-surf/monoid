@@ -707,6 +707,48 @@ test "丢包率's words: to a tenth, its level by the share; the most of the sta
 }
 
 ///|
+test "remote desktop on a Hub station prefers stationNet.p2p for bars, figures, and diagnostics" {
+  let hub_with_p2p = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
+    ("via", mbt_compat::MbtJson::String("hub")),
+    ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+    ("p2p", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("path", mbt_compat::MbtJson::String("直连")),
+      ("via", mbt_compat::MbtJson::String("direct")),
+      ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("23 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+    ]))),
+  ]))
+  let r = screen_rig(net=hub_with_p2p)
+  r.live()
+  r.t.draw()
+  // Bars and link level reflect P2P ("ok", 3 bars), not Hub ("amber", 2 bars).
+  if link_now(r) != ("ok", 3) {
+    panic("expected P2P ok/3 bars, not Hub amber")
+  }
+  open_figures(r)
+  if r.t.find("23 ms") is Option::None || r.t.find("直连") is Option::None {
+    panic("expected P2P RTT and path in remote desktop figures")
+  }
+  if r.t.find("801 ms") is Some(_) {
+    panic("Hub RTT should not override P2P RTT in remote desktop figures")
+  }
+  if r.t.audit() != [] {
+    panic("audit failed on Hub+P2P remote desktop figures")
+  }
+  r.tap_label(tr("web-pages.screen.stat.copy"))
+  r.t.draw()
+  let said = match mbt_compat::mbt_json_parse(r.t.clipboard()) {
+    Ok(v) => v
+    Err(_) => halt::saying("not JSON", loc="screen_panel_wbtest.p2p:copy")
+  }
+  if settings::text(Some(said), "rtt") != "23 ms" {
+    panic("expected copied diagnostic RTT to be P2P 23 ms")
+  }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
 test "断开 in 控制中心 closes the screen" {
   let r = screen_rig()
   r.live()

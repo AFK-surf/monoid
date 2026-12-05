@@ -213,6 +213,35 @@ test "chat pages R2: a read of all of a chat that failed is asked again; a page 
   scd_must(core.chat_page_reads.wholes.length() == 0, "let go of with its last page")
 }
 
+test "stationNet: Hub reading with live P2P carries P2P RTT and packet loss; warmer runs only on station detail" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let mut warmed = 0
+  core.set_station_p2p_warmer(station, fn() -> Unit { warmed += 1 })
+  let readings : Array[base_codec::Json] = [
+    scd_json("{\"path\":\"hub\",\"relay\":\"hub.monoid.build\",\"rttMs\":801.0,\"rxBytes\":1000,\"txBytes\":500,\"packets\":null,\"today\":[5000,60],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":23.0,\"rxBytes\":100,\"txBytes\":50,\"packets\":{\"path\":\"direct\",\"sent\":0,\"lost\":0}}}"),
+  ]
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(readings[readings.length() - 1]) })
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("hub"), Some("hub.monoid.build"))) })
+  // Subscribing to stationNet alone (as stations list does) must not warm P2P.
+  let _ = scd_sub(core, 1, "stationNet", "")
+  scd_must(warmed == 0, "stationNet alone does not warm p2p")
+  core.way_sample(station)
+  let v1 = scd_sub(core, 2, "stationNet", "")
+  scd_must(v1.contains("\"path\":\"Hub hub.monoid.build\"") && v1.contains("\"p2p\":{") && v1.contains("\"path\":\"直连\"") && v1.contains("\"text\":\"23 ms\""),
+    "first hub+p2p reading: " + v1)
+  readings.push(scd_json("{\"path\":\"hub\",\"relay\":\"hub.monoid.build\",\"rttMs\":790.0,\"rxBytes\":3048,\"txBytes\":500,\"packets\":null,\"today\":[7048,60],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":25.0,\"rxBytes\":200,\"txBytes\":80,\"packets\":{\"path\":\"direct\",\"sent\":200,\"lost\":10}}}"))
+  rt.advance(2000)
+  let v2 = scd_sub(core, 3, "stationNet", "")
+  scd_must(v2.contains("\"p2p\":{") && v2.contains("\"text\":\"25 ms\"") && v2.contains("5.0%"),
+    "second reading carries p2p packet loss: " + v2)
+  // Opening station detail (`station` topic) triggers the P2P warmer.
+  let _ = scd_sub(core, 4, "station", ",\"scope\":\"" + OPS_WS + "\"")
+  scd_must(warmed >= 1, "station detail warms p2p")
+}
+
 test "station.preview R2: a call cancelled says nothing more and counts nothing of what lands after; its stop let go of" {
   let rt = effect::Runtime::new()
   let st = HeldStation::new()

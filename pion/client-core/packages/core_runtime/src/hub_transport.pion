@@ -91,5 +91,8 @@ fn wrap_hub_station(
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
     })
-  }, mesh_transport, ctrl.streams(), ctrl.event_stream())
+  }, mesh_transport, ctrl.streams(), ctrl.event_stream(),
+  mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { ctrl.way() }),
+  mesh_net=Some(fn() -> Option[base_codec::Json] { ctrl.net() }),
+  mesh_warm_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.warm_p2p_k(k) }))
 }

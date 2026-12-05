@@ -187,6 +187,39 @@ test("a_connection_is_said_in_words_and_only_what_is_off_is_coloured", () => {
   shown = p.net({ path: null, rttMs: 1500, rxBytes: 0, txBytes: 0, samples: [] }, unnamed);
   assert.deepEqual([shown.path, shown.via, shown.down], ["正在选择线路", "choosing", "—"]);
   assert.deepEqual(shown.rtt, { text: "1.5 s", level: "red" });
+  assert.equal("p2p" in shown, false);
+
+  // Hub primary connection with a live P2P (iroh) link beside it: both paths, RTTs and P2P loss are shaped.
+  const hubWithP2p: J = {
+    path: "hub",
+    relay: "hub.monoid.build",
+    rttMs: 801,
+    rxBytes: 1000,
+    txBytes: 500,
+    samples: [sample(801, 0, 0)],
+    p2p: { path: "direct", relay: null, rttMs: 23.4, sent: 200, lost: 4 },
+  };
+  const hubShown = p.net(hubWithP2p, named);
+  assert.equal(hubShown.path, "Hub hub.monoid.build");
+  assert.equal(hubShown.via, "direct");
+  assert.deepEqual(hubShown.rtt, { text: "801 ms", level: "amber" });
+  assert.deepEqual(hubShown.p2p, {
+    path: "直连",
+    via: "direct",
+    rtt: { text: "23 ms", level: "ok" },
+    loss: { text: "丢包 2.0%", level: "amber" },
+  });
+  const hubRelayP2p = p.net({
+    ...hubWithP2p,
+    p2p: { path: "relay", relay: "relay.still.fail", rttMs: 1460, sent: 150, lost: 18 },
+  }, named);
+  assert.deepEqual(hubRelayP2p.p2p, {
+    path: "北京中继",
+    via: "relay",
+    rtt: { text: "1.5 s", level: "red" },
+    loss: { text: "丢包 12.0%", level: "red" },
+  });
+  assert.equal((conform("StationNet", hubShown) as J).ok.p2p.rtt.text, "23 ms");
 });
 
 test("a_rows_people_are_said_in_words_who_started_it_first", () => {
