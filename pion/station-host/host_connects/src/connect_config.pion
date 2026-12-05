@@ -82,16 +82,17 @@ pub fn connect_workspace(item : base_codec::Json) -> String {
   if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
 }
 
-pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
+pub fn read_connects_config_path(data : String, include_empty_id : Bool = false) -> Array[LiveConnectConfig] {
   let out : Array[LiveConnectConfig] = []
   let text = match read_file_bytes(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return out }
   let cfg = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return out }
   let arr = match base_codec::json_get(cfg, "connects") { Some(Arr(xs)) => xs; _ => return out }
   for item in arr {
+    let has_str_id = match base_codec::json_get(item, "id") { Some(Str(_)) => true; _ => false }
     let id = j_str(item, "id").trim()
     // (one that says no kind, or one this station does not know, is Slack's: config.ts `connectsOf`)
     let kind = match http::ascii_lower(j_str(item, "kind").trim()) { "feishu" => "feishu"; "comma" => "comma"; "group" => "group"; "weixin" => "weixin"; _ => "slack" }
-    if id == "" { continue }
+    if !has_str_id || (!include_empty_id && id == "") { continue }
     let name = j_str(item, "name").trim()
     let connect_ws = connect_workspace(item)
     let enabled = j_bool(item, "enabled", true)
@@ -199,8 +200,8 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
   out
 }
 
-pub fn read_connects_config(_w : World, data : String) -> Array[LiveConnectConfig] {
-  read_connects_config_path(data)
+pub fn read_connects_config(_w : World, data : String, include_empty_id : Bool = false) -> Array[LiveConnectConfig] {
+  read_connects_config_path(data, include_empty_id=include_empty_id)
 }
 
 // Pure config patch transform for `host_upkeep::update_config` (no direct config.json I/O here).
@@ -549,7 +550,7 @@ pub fn build_connects_overview(
     }
   }
   let out : Array[base_codec::Json] = []
-  for cfg in read_connects_config(w, data) {
+  for cfg in read_connects_config(w, data, include_empty_id=true) {
     let cstate = if !cfg.enabled {
       "disabled"
     } else {

@@ -85,7 +85,7 @@ struct ConnectsDoor {
   regs : Registrations
   weixin_regs : WeixinRegistrations
   groups : host_connects::GroupBridge
-  asks : Map[Int64,(ConnectsAsker,ConnectsCall)]
+  asks : Map[Int64,(ConnectsAsker,ConnectsCall,Bool)]
   relay_claims : Map[String,(String,String)]
   mut next : Int64
 }
@@ -127,19 +127,42 @@ fn asker_of(w : World, data : String, call : ConnectsCall) -> Asker {
 }
 
 // A member's request of the connects (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
+fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pending : PendingOverviews) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(ask.method,path) { return None }
   let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:""}
-  Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask)))
+  Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask),pending))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
-fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending) -> Unit {
+fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews) -> Unit {
   if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
   let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:""}
-  match self.take(w,db,owner,viewer,call,ByStation(done)) { Some(r) => { let _ = done.send(r) }; None => () }
+  match self.take(w,db,owner,viewer,call,ByStation(done),pending) { Some(r) => { let _ = done.send(r) }; None => () }
+}
+
+/// Exact predicate of pool-dispatched connects routes whose 200 response actually assembles an overview.
+/// Independent validation/metadata routes (`/slack/verify`, `/feishu/verify`, `/slack/apps`, `/slack/installs`,
+/// `/connects/:id/slack-app`, `/threads/:id/relay`) do not return an overview.
+fn connects_returns_overview(method : String, parts : Array[String]) -> Bool {
+  let n = parts.length()
+  match (method, n) {
+    ("POST", 1) => parts[0] == "connects"
+    ("PUT", 2) => parts[0] == "connects"
+    ("POST", 2) => (parts[0] == "slack" && parts[1] == "config-tokens")
+    || (parts[0] == "feishu" && (parts[1] == "connects" || parts[1] == "registrations"))
+    || (parts[0] == "weixin" && (parts[1] == "connects" || parts[1] == "registrations"))
+    || (parts[0] == "comma" && parts[1] == "connects")
+    || (parts[0] == "group" && parts[1] == "connects")
+    ("POST", 3) => parts[0] == "connects" && parts[2] == "move"
+    ("POST", 4) => parts[0] == "weixin" && parts[1] == "registrations" && parts[3] == "verify"
+    ("DELETE", 3) => (parts[0] == "slack" && (parts[1] == "apps" || parts[1] == "config-tokens"))
+    || (parts[0] == "feishu" && parts[1] == "registrations")
+    || (parts[0] == "weixin" && parts[1] == "registrations")
+    ("PUT", 4) => parts[0] == "feishu" && parts[1] == "connects" && parts[3] == "secret"
+    _ => false
+  }
 }
 
 // An enabled Hub is consulted from the wait pool when a local Slack or Feishu socket would start.
@@ -158,7 +181,7 @@ fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json,
 }
 
 // Answered here at once where it writes the store alone or nothing at all; else handed to the pool.
-fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, call : ConnectsCall, asker : ConnectsAsker) -> Option[host_http::Reply] {
+fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, call : ConnectsCall, asker : ConnectsAsker, pending : PendingOverviews) -> Option[host_http::Reply] {
   let parts : Array[String] = []
   for p in call.path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
@@ -171,20 +194,22 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     let cid = seg(parts[1])
     if !(input is Obj(_)) { return Some(said_error(400,"invalid JSON")) }
     if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
+    match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let mut existing = base_codec::json_null()
     for c in connects_of(cfg) { if field(c,"id") == cid { existing = c; break } }
-    if existing is Null { return self.on_pool(call,asker) }
+    if existing is Null { return self.on_pool(db,pending,call,asker,true) }
     if self.hub_enable_entry(existing,input) {
-      return self.on_pool(ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker)
+      return self.on_pool(db,pending,ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker,true)
     }
     match apply_connect_edit(w,db,owner,self.data,asker_words,cid,input,existing) {
       Err(r) => return Some(said_error(r.status,r.words))
-      Ok(_) => return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
+      Ok(_) => return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
     }
   }
   if call.method == "DELETE" && n == 2 && parts[0] == "connects" {
     let cid = seg(parts[1])
     if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: delete it once it is there")) }
+    match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     match remove_connect(w,self.data,asker_words,cid) {
       Err(r) => return Some(said_error(r.status,r.words))
       Ok(_) => {
@@ -192,7 +217,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)
         let _ = owner.group_bridge.begin_disconnect(cid)
-        return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
+        return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
       }
     }
   }
@@ -204,13 +229,14 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   }
   // ("这是我" / "不是我" on a Slack user's name: taken at the viewer's word)
   if (call.method == "PUT" || call.method == "DELETE") && n == 3 && parts[0] == "me" && parts[1] == "slack" {
+    match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let user = seg(parts[2])
     let res = if call.method == "PUT" {
       db.run("INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",[base_codec::json_str(viewer.email),base_codec::json_str(user),sql_db::int64_to_json(clock_now_ms(w))])
     } else {
       db.run("DELETE FROM identities WHERE viewer = ?1 AND slack_user = ?2",[base_codec::json_str(viewer.email),base_codec::json_str(user)])
     }
-    return match res { Ok(_) => self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",clear_binding:"",relay:None}); Err(e) => Some(said_error(500,e.message)) }
+    return match res { Ok(_) => self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",clear_binding:"",relay:None}); Err(e) => Some(said_error(500,e.message)) }
   }
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "session" {
     return match bind_single(w,db,owner,self.data,seg(parts[1]),field(input,"session"),field(input,"title"),viewer.email) {
@@ -219,35 +245,71 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     }
   }
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "reconnect" {
-    return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{\"ok\":true}",overview:"",changed:false,reconnect:seg(parts[1]),clear_binding:"",relay:None})
+    return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{\"ok\":true}",overview:"",changed:false,reconnect:seg(parts[1]),clear_binding:"",relay:None})
+  }
+  // Pre-write admission check ONLY for routes whose success response actually assembles an overview
+  // (prevents 503-after-write duplicate creation on retry without blocking `/slack/verify`, `/feishu/verify`, etc.).
+  let is_overview_write = connects_returns_overview(call.method, parts)
+  if is_overview_write {
+    match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
   }
   // (what asks Slack, Feishu or another station: on the pool, its asker kept here by a token; a path none answers is
   // refused there)
-  self.on_pool(call,asker)
+  self.on_pool(db,pending,call,asker,is_overview_write)
 }
 
-fn ConnectsDoor::on_pool(self : ConnectsDoor, call : ConnectsCall, asker : ConnectsAsker) -> Option[host_http::Reply] {
+fn ConnectsDoor::on_pool(self : ConnectsDoor, db : sql_db::Db, pending : PendingOverviews, call : ConnectsCall, asker : ConnectsAsker, reserve_overview : Bool) -> Option[host_http::Reply] {
+  let mut reserved = false
+  if reserve_overview {
+    match asker {
+      ByMember(a) if session_counts_meta_status(db) is NotReady => {
+        pending.reserve_token(a.token())
+        reserved = true
+      }
+      _ => ()
+    }
+  }
   self.next = self.next + 1L
-  self.asks.set(self.next,(asker,call))
+  self.asks.set(self.next,(asker,call,reserved))
   let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:self.next}
   if self.pool.submit(ConnectsAsked(job)) { return None }
+  if reserved { match asker { ByMember(a) => { let _ = pending.finish_reserved(a.token()) }; _ => () } }
   let _ = self.asks.remove(self.next)
   Some(said_error(503,"the station is busy; try again shortly"))
 }
 
 // Answered as a pool's job is (`done`): at once, here.
-fn ConnectsDoor::later(self : ConnectsDoor, call : ConnectsCall, asker : ConnectsAsker, done : ConnectsDone) -> Option[host_http::Reply] {
+// Reserves an overview slot immediately when `done.overview != ""` and session counts are `NotReady`,
+// preventing concurrent writes from passing `admit_write` before `ConnectsDoor::done` parks this reply.
+fn ConnectsDoor::later(self : ConnectsDoor, db : sql_db::Db, pending : PendingOverviews, call : ConnectsCall, asker : ConnectsAsker, done : ConnectsDone) -> Option[host_http::Reply] {
+  let mut reserved = false
+  if done.overview != "" {
+    match asker {
+      ByMember(a) if session_counts_meta_status(db) is NotReady => {
+        pending.reserve_token(a.token())
+        reserved = true
+      }
+      _ => ()
+    }
+  }
   self.next = self.next + 1L
-  self.asks.set(self.next,(asker,call))
+  self.asks.set(self.next,(asker,call,reserved))
   // (its own mailbox, from its own thread: never waited on)
-  if self.box.try_send(Request::ConnectsDone(ConnectsDone::{..done,token:self.next})) { wake(); None } else { let _ = self.asks.remove(self.next); Some(said_error(503,"the station is stopping")) }
+  if self.box.try_send(Request::ConnectsDone(ConnectsDone::{..done,token:self.next})) {
+    wake()
+    None
+  } else {
+    if reserved { match asker { ByMember(a) => { let _ = pending.finish_reserved(a.token()) }; _ => () } }
+    let _ = self.asks.remove(self.next)
+    Some(said_error(503,"the station is stopping"))
+  }
 }
 
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
-fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit) -> Bool {
+fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit, pending : PendingOverviews) -> Bool {
   let kept = self.asks.get(done.token)
   let done = match kept {
-    Some((_,call)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,db,owner,call) {
+    Some((_,call,_)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,db,owner,call) {
       Ok(_) => ConnectsDone::{..done,changed:true}
       Err(r) => ConnectsDone::{..done,status:r.status,body:base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(r.words))])),overview:""}
     }
@@ -263,7 +325,8 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     owner.group_bridge.reconcile_connects()
   }
   if done.changed || done.overview != "" { publish() }
-  let (asker,call) = match kept { Some(a) => { let _ = self.asks.remove(done.token); a }; None => return false }
+  let (asker,call,reserved) = match kept { Some(a) => { let _ = self.asks.remove(done.token); a }; None => return false }
+  let live = if reserved { match asker { ByMember(a) => pending.finish_reserved(a.token()); _ => true } } else { true }
   let viewer = if call.local { None } else { Some(call.viewer) }
   match done.relay {
     Some(r) => {
@@ -274,14 +337,23 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     }
     None => ()
   }
-  let body = if done.status != 200 || done.overview == "" { done.body } else if done.overview == "*" { base_codec::json_stringify(overview_for(viewer)) } else {
-    let fs = match base_codec::json_parse(done.body) { Ok(Obj(f)) => f; _ => [] }
-    base_codec::json_obj_set(fs,done.overview,overview_for(viewer))
-    base_codec::json_stringify(base_codec::json_obj(fs))
+  if done.status == 200 && done.overview != "" {
+    let kind = if done.overview == "*" { PendingOverviewKind::Direct } else { PendingOverviewKind::MergeField(done.body, done.overview) }
+    match asker {
+      ByMember(ask) => pending.answer_or_detach(ask, kind, overview_for(viewer), live)
+      ByStation(p) => {
+        match overview_for(viewer) {
+          Ready(ov) => { let _ = p.send(reply(200, format_overview_body(kind, ov))) }
+          Err(e) => { let _ = p.send(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))) }
+          NotReady => { let _ = p.send(reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("session counts backfill in progress"))])))) }
+        }
+      }
+    }
+    return false
   }
   match asker {
-    ByMember(a) if call.path.ends_with("/hub/prepare") => a.answer_headers(done.status,[("content-type","application/json"),("cache-control","no-store")],body)
-    _ => asker.answer(done.status,body)
+    ByMember(a) if call.path.ends_with("/hub/prepare") => a.answer_headers(done.status,[("content-type","application/json"),("cache-control","no-store")],done.body)
+    _ => asker.answer(done.status,done.body)
   }
   false
 }

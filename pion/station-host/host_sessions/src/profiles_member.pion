@@ -141,6 +141,8 @@ struct ProfileDoor {
   tokens : TokenQuotas
   // The members whose requests wait on a job, by the token the job names them by.
   asks : Map[Int64,host_mesh::MemberAsk]
+  // Parked member read/write requests waiting for `session_counts` backfill to complete.
+  pending_overviews : PendingOverviews
   mut next : Int64
   // When the allowances are next asked again (0: at the first look).
   mut next_round : Int64
@@ -208,12 +210,24 @@ fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::StatusUpdated(id)) }; None => () }
 }
 
+// Drop any parked overview request immediately when its member disconnects (`MemberNote::Gone`).
+fn ProfileDoor::gone(self : ProfileDoor, member_token : Int64) -> Unit {
+  self.pending_overviews.gone(member_token)
+}
+
+fn ProfileDoor::answer_overview(self : ProfileDoor, ask : host_mesh::MemberAsk, kind : PendingOverviewKind, ov : OverviewBuild) -> Unit {
+  self.pending_overviews.answer_or_park(ask, kind, ov)
+}
+
 // A member's request of the profiles (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}, pool : Option[WaitPool] = None, machine_logins : Option[host_upkeep::MachineLogins] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Option[Option[host_http::Reply]] {
+fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild, publish : () -> Unit = fn() -> Unit {}, pool : Option[WaitPool] = None, machine_logins : Option[host_upkeep::MachineLogins] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
-  if ask.method == "GET" && path == "/overview" { return Some(Some(reply(200,base_codec::json_stringify(overview())))) }
+  if ask.method == "GET" && path == "/overview" {
+    self.answer_overview(ask, Direct, overview())
+    return Some(None)
+  }
   if ask.method == "POST" && path.starts_with("/skills/") && path.ends_with("/share") { return self.skill_share(w,ask,path) }
   if let Some(id) = machine_login_browser_id(ask.method,path) { return Some(self.machine_login_page(w,id,ask)) }
   if path == "/logins" || path.starts_with("/logins/") {
@@ -418,14 +432,18 @@ fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String,
 }
 
 // What a job came to, kept and answered: whether the overview changed.
-fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json) -> Bool {
-  let overview = fn(ask : Option[host_mesh::MemberAsk]) -> base_codec::Json { overview_for(match ask { Some(a) => Some(a.viewer); None => None }) }
+fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild) -> Bool {
+  let overview = fn(ask : Option[host_mesh::MemberAsk]) -> OverviewBuild { overview_for(match ask { Some(a) => Some(a.viewer); None => None }) }
   match done {
     LoginPageOpened(token,id,generation,screen,nothing) => {
       if id.starts_with("machine:") { self.machine_page_opened(id.slice(8,id.length()),generation,token,screen,nothing); false }
       else { self.page_opened(id,generation,token,screen,nothing) }
     }
     Refused(token,status,words) => { answer_refused(self.asker(token),status,words); false }
+    SessionCountsReady(_, err) => {
+      self.pending_overviews.drain(overview_for, err)
+      err == ""
+    }
     Made(token,trial,login) => {
       let ask = self.asker(token)
       match self.made(w,trial) {
@@ -434,7 +452,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
             let caller_ws = match ask { Some(a) => Some(a.viewer.workspace); None => None }
             let _ = self.logins.drop_login(login,workspace=caller_ws)
           }
-          answer_json(ask,base_codec::json_obj([("id",base_codec::json_str(id)),("overview",overview(ask))]))
+          match ask { Some(a) => self.answer_overview(a, WithField("id", id), overview_for(Some(a.viewer))); None => () }
           self.after_sign_in(w,id)
           true
         }
@@ -448,7 +466,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       keep_quota(w,db,id,base_codec::json_obj([("state",base_codec::json_str("unsupported")),("windows",base_codec::json_arr([])),
         ("detail",base_codec::json_str(host_upkeep::config_lang(w,self.data).tr("station.quota.claudeTokenUnsupported",[]))),("checkedAt",sql_db::int64_to_json(clock_now_ms(w)))]))
       self.status_moved(id)
-      answer_json(ask,base_codec::json_obj([("id",base_codec::json_str(id)),("overview",overview(ask))]))
+      match ask { Some(a) => self.answer_overview(a, WithField("id", id), overview_for(Some(a.viewer))); None => () }
       self.after_sign_in(w,id)
       true
     }
@@ -529,7 +547,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         Err(e) => { io_eprintln(w,"profiles: the host of copy " + id + " did not say what it knows of its account: " + e); answer_refused(ask,502,e); false }
       }
     }
-    Shared(token,_) => { let ask = self.asker(token); answer_json(ask,overview(ask)); true }
+    Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }
   }
 }

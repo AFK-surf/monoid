@@ -1,5 +1,6 @@
 import "host_mesh"
 import "host_runtime"
+import "host_sessions"
 import "host_vault"
 import "host_upkeep"
 import "host_devices"
@@ -23,6 +24,9 @@ fn with_actors(w : World, data : String, app : String, id : String, stop : host_
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let mut dev_handle : Option[host_devices::DevicesService] = None
   scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      host_sessions::run_session_counts_worker(w, path, stop)
+    })
     spawn(s,fn() -> Unit {
       match host_mesh::run_mesh_actor(w,cfg,mesh,ready) { Err(e) => io_eprintln(w,e); Ok(_) => () }
     })

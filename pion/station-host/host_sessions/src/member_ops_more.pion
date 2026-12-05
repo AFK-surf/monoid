@@ -41,22 +41,22 @@ fn answer_sse_once(ask : host_mesh::MemberAsk, event_name : String, rep : host_h
 }
 
 // PUT /archiving (accounts/index.ts `putArchiving`): workspace managers only; returns updated overview.
-fn put_archiving(w : World, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, changed : () -> Unit) -> host_http::Reply {
+fn put_archiving(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild, changed : () -> Unit, pending : PendingOverviews) -> Option[host_http::Reply] {
   let words = member_words(w, owner.data, ask.headers)
-  if !ask.viewer.manages() { return said(403, words.tr("station.archiving.managersOnly", [])) }
-  let body = match input_of(ask.body) { Some(b) => b; None => return said(400, "invalid JSON") }
+  if !ask.viewer.manages() { return Some(said(403, words.tr("station.archiving.managersOnly", []))) }
+  let body = match input_of(ask.body) { Some(b) => b; None => return Some(said(400, "invalid JSON")) }
   let valid_days = fn(v : Option[base_codec::Json]) -> Option[Double] {
     match v { Some(Num(d, _)) if d == d && d >= 0.0 && d <= 365.0 => Some(d); _ => None }
   }
   let (days, slack_days, reviewed) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays")), base_codec::json_get(body, "reviewed")) {
     (Some(d), Some(sd), Some(Bool(rev))) => (d, sd, rev)
-    _ => return said(400, words.tr("station.archiving.badSettings", []))
+    _ => return Some(said(400, words.tr("station.archiving.badSettings", [])))
   }
-  saved_view(w, owner, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+  saved_view(w, db, owner, ask, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
     base_codec::json_obj_set(fields, "autoArchiveDays", base_codec::json_num(days))
     base_codec::json_obj_set(fields, "slackArchiveDays", base_codec::json_num(slack_days))
     base_codec::json_obj_set(fields, "autoArchiveReviewed", base_codec::json_bool(reviewed))
-  }, overview, changed)
+  }, overview, changed, pending)
 }
 
 // GET /usage (api/routes/usage.ts `usageRoutes`): reads `usage` readop with cursor & history range checks.
