@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import _regex_context, _regex_end, blank_comments, read_text, rel, walk_files
+from .common import _regex_context, _regex_end, blank_comments, match_close, read_text, rel, walk_files
 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
@@ -251,7 +251,23 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                                 continue
                             buf.append(clean[k])
                             k += 1
-                        names.add("".join(buf))
+                        # Reject Node `test("name", { skip: true | "..." | todo: true | "..." }, fn)`.
+                        skipped = False
+                        m = k + 1
+                        while m < n and clean[m] in " \t\r\n":
+                            m += 1
+                        if m < n and clean[m] == ",":
+                            m += 1
+                            while m < n and clean[m] in " \t\r\n":
+                                m += 1
+                            if m < n and clean[m] == "{":
+                                opts = clean[m:match_close(clean, m, ts=True)]
+                                for om in re.finditer(r"""\b(?:skip|todo)\s*:\s*([^\s,}]+)""", opts):
+                                    if om.group(1) not in ("false", "undefined", "null", "0", '""', "''"):
+                                        skipped = True
+                                        break
+                        if not skipped:
+                            names.add("".join(buf))
                         i = k + 1
             continue
         i += 1

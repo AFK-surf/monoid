@@ -309,7 +309,27 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         led_skip.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": skip_suite.name}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_skip])["errors"]),
                "ledger rejects test.skip()/test.todo() non-runnable cases", failures)
-        n += 19
+        opts_suite = tmp / "opts_suite.test.mjs"
+        opts_suite.write_text(
+            'import {test} from "node:test";\n'
+            'test("ok", {skip: false}, () => {});\n'
+            'test("sk", {skip: true}, () => {});\n'
+            'test("td", {todo: true});\n',
+            encoding="utf-8",
+        )
+        led_opts_ok = tmp / "test_coverage_opts_ok.json"
+        led_opts_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "ok"}]}]), encoding="utf-8")
+        led_opts_sk = tmp / "test_coverage_opts_sk.json"
+        led_opts_sk.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "sk"}]}]), encoding="utf-8")
+        led_opts_td = tmp / "test_coverage_opts_td.json"
+        led_opts_td.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "td"}]}]), encoding="utf-8")
+        _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_ok])["errors"],
+               "ledger accepts test(..., {skip: false}, fn)", failures)
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_sk])["errors"]),
+               "ledger rejects test(..., {skip: true}, fn)", failures)
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_td])["errors"]),
+               "ledger rejects test(..., {todo: true})", failures)
+        n += 22
     return n
 
 
