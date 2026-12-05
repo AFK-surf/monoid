@@ -15,7 +15,7 @@ import { Fibers, wall } from "../ops/fibers.ts";
 import { Said, stationLang, tr, type Lang } from "../ops/i18n.ts";
 import { code, type NoticeArg } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
-import { groupAlive } from "./process.ts";
+import { groupAlive, signalGroup } from "../ops/group.ts";
 import { machineProxy } from "./profiles.ts";
 import { platform } from "../platform/index.ts";
 import { RunnerConnection, leave, listeningSoon, liveRunners, startRunner, type RunnerInfo } from "./runner.ts";
@@ -1013,9 +1013,7 @@ function attached(info: RunnerInfo): ServerProcess {
     alive,
     kill: async (signal) => {
       if ((await alive()) !== "yes") return;
-      try {
-        process.kill(-info.pgid, signal === "TERM" ? "SIGTERM" : "SIGKILL");
-      } catch {}
+      signalGroup(info.pgid, signal === "TERM" ? "SIGTERM" : "SIGKILL");
     },
     sleep: wall.sleep,
     errors: () => errors,

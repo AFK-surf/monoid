@@ -1,13 +1,14 @@
 // Agents under runners (src/agents/runner.ts) with the real runner binary (STILLFAIL_RUNNER or native/runner's build):
 // lines in order, taken up again after a detach exactly where acknowledged, stdin, the exit after all output.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { ackedOffset, endRunner, findRunner, outFile } from "../src/agents/process.ts";
+import { ackedOffset, endRunner, findRunner, groupAlive as processGroupAlive, outFile } from "../src/agents/process.ts";
+import { groupAlive as opsGroupAlive } from "../src/ops/group.ts";
 import { RunnerConnection, liveRunners, runnersDir, startRunner } from "../src/agents/runner.ts";
 import { platform } from "../src/platform/index.ts";
 import { existingRunners } from "./runners-kept.ts";
@@ -225,4 +226,85 @@ test("long data dir (>104 bytes) + 32-hex key starts, hands over, and cleans up 
   c2.done();
   await until(() => existingRunners(data).length === 0);
   assert.equal(existsSync(info.socket), false, "short socket file removed on runner exit");
+});
+
+test("agents/process groupAlive delegates to platform-aware ops/group", () => {
+  assert.equal(processGroupAlive, opsGroupAlive);
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid!;
+  assert.equal(processGroupAlive(gone), false);
+});
+
+test("endRunner escalates TERM to KILL when exit has not arrived even if groupAlive(pgid) is false, and skips KILL after clean exit", async (t) => {
+  const runCase = async (name: string, exitOnTerm: boolean) => {
+    const data = tempDir(join(tmpdir(), `${name}-`));
+    const dir = runnersDir(data);
+    mkdirSync(dir, { recursive: true });
+    const sockPath = process.platform === "win32" ? `\\\\.\\pipe\\${basename(data)}` : join(dir, `${name}.sock`);
+    const gonePgid = spawnSync(process.execPath, ["-e", ""]).pid!;
+    assert.equal(processGroupAlive(gonePgid), false, "precondition: pgid is not alive");
+
+    const runnerProc = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
+    const runnerExited = new Promise<void>((resolve) => runnerProc.once("exit", () => resolve()));
+    t.after(async () => {
+      try { runnerProc.kill("SIGKILL"); } catch {}
+      await runnerExited;
+    });
+    assert.ok(runnerProc.pid !== undefined);
+
+    const ops: string[] = [];
+    const termSeen = Promise.withResolvers<void>();
+    const server = createServer((conn) => {
+      let carry = "";
+      conn.on("data", (chunk) => {
+        carry += chunk.toString("utf8");
+        for (let i = carry.indexOf("\n"); i >= 0; i = carry.indexOf("\n")) {
+          const msg = JSON.parse(carry.slice(0, i)) as { op: string; signal?: string };
+          carry = carry.slice(i + 1);
+          if (msg.op === "signal") {
+            ops.push(`signal:${msg.signal}`);
+            if (msg.signal === "TERM") {
+              termSeen.resolve();
+              if (exitOnTerm) conn.write(JSON.stringify({ op: "exit", code: 0, signal: null }) + "\n");
+            } else if (msg.signal === "KILL") {
+              conn.write(JSON.stringify({ op: "exit", code: null, signal: "KILL" }) + "\n");
+            }
+          } else if (msg.op === "done") {
+            ops.push("done");
+            conn.end();
+            try { runnerProc.kill("SIGKILL"); } catch {}
+          }
+        }
+      });
+      conn.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    t.after(() => { server.close(); });
+
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify({
+      id: name,
+      runner: runnerProc.pid,
+      pid: gonePgid,
+      pgid: gonePgid,
+      startedAt: Date.now(),
+      program: process.execPath,
+      args: [],
+      socket: sockPath,
+    }));
+
+    const pendingKills: Array<() => void> = [];
+    const fakeSleep = (ms: number): Promise<void> => {
+      if (ms === 10) return new Promise<void>((r) => setTimeout(r, 10));
+      if (ms === 2000) return exitOnTerm ? new Promise<void>((r) => pendingKills.push(r)) : termSeen.promise;
+      return new Promise<void>((r) => pendingKills.push(r));
+    };
+    t.after(() => { for (const r of pendingKills) r(); });
+
+    const ended = await endRunner(data, name, `test-${name}`, undefined, { termGraceMs: 2000, killWaitMs: 1000, sleep: fakeSleep });
+    assert.equal(ended, true);
+    await runnerExited;
+    return ops;
+  };
+
+  assert.deepEqual(await runCase("esc-kill", false), ["signal:TERM", "signal:KILL", "done"]);
+  assert.deepEqual(await runCase("esc-clean", true), ["signal:TERM", "done"]);
 });
