@@ -4163,5 +4163,444 @@ test("password.connect rolls back previous config and credentials when persisten
   core.close();
 });
 
+test("queued password.setSettings for A does not apply to B when B finishes connecting", async () => {
+  const emailA = "alice@example.com";
+  const passA = "alice-master-pw";
+  const kdfA = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkA = deriveMasterKey(passA, emailA, kdfA);
+  const hashA = deriveMasterPasswordHash(mkA, passA);
+  const rawKeyA = new Uint8Array(64).fill(0x91);
+  const protKeyA = encryptEncString(rawKeyA, stretchMasterKey(mkA), new Uint8Array(16).fill(0xa1));
+
+  const emailB = "bob@example.com";
+  const passB = "bob-master-pw";
+  const kdfB = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkB = deriveMasterKey(passB, emailB, kdfB);
+  const hashB = deriveMasterPasswordHash(mkB, passB);
+  const rawKeyB = new Uint8Array(64).fill(0x92);
+  const protKeyB = encryptEncString(rawKeyB, stretchMasterKey(mkB), new Uint8Array(16).fill(0xa2));
+
+  let onSyncB: (() => Promise<void>) | null = null;
+  const secureStore = new Map<string, Uint8Array>();
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw-a.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdfA));
+    if (req.url.startsWith("https://bw-a.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hashA))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-a", refresh_token: "rt-a", expires_in: 3600, Key: protKeyA, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-a.test/api/sync")) {
+      return Promise.resolve(jsonResponse(200, { profile: { email: emailA, key: protKeyA }, folders: [], ciphers: [] }));
+    }
+    if (req.url.startsWith("https://bw-b.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdfB));
+    if (req.url.startsWith("https://bw-b.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hashB))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-b", refresh_token: "rt-b", expires_in: 3600, Key: protKeyB, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-b.test/api/sync")) {
+      return (async () => {
+        if (onSyncB) await onSyncB();
+        return jsonResponse(200, { profile: { email: emailB, key: protKeyB }, folders: [], ciphers: [] });
+      })();
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  await host.settle();
+
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+  const connA = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-a.test",
+    authMode: "password",
+    email: emailA,
+    masterPassword: passA,
+    unlockMethod: "password",
+    folderName: "VaultA",
+  });
+  assert.equal(connA.error, undefined, JSON.stringify(connA.error));
+
+  let releaseSyncB!: () => void;
+  const syncBHeld = new Promise<void>((r) => {
+    releaseSyncB = r;
+  });
+  let syncBStarted!: () => void;
+  const waitSyncBStart = new Promise<void>((r) => {
+    syncBStarted = r;
+  });
+  onSyncB = async () => {
+    onSyncB = null;
+    syncBStarted();
+    await syncBHeld;
+  };
+
+  call(core, ui, 3, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-b.test",
+    authMode: "password",
+    email: emailB,
+    masterPassword: passB,
+    unlockMethod: "password",
+    folderName: "VaultB",
+  });
+  await waitSyncBStart;
+
+  // Queue both a folder-only change and an unlock-method change while B's first sync is running
+  call(core, ui, 4, "password.setSettings", { workspace: "ws", folderName: "FromA" });
+  call(core, ui, 5, "password.setSettings", { workspace: "ws", unlockMethod: "biometric" });
+  await host.settle();
+
+  releaseSyncB();
+  await host.settle();
+
+  const take = (id: number) => {
+    const idx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === id && ("ok" in (m as object) || "error" in (m as object)));
+    assert.ok(idx >= 0, `expected reply for call ${id}`);
+    return host.emitted.splice(idx, 1)[0]![1] as { ok?: Record<string, unknown>; error?: { code: string } };
+  };
+  const connB = take(3);
+  assert.equal(connB.error, undefined, JSON.stringify(connB.error));
+  assert.equal(take(4).error?.code, "password_locked", "queued folder change for A must not apply to B");
+  assert.equal(take(5).error?.code, "password_locked", "queued unlock-method change for A must not apply to B");
+
+  const stB = await askCall(host, core, ui, 6, "password.state", { workspace: "ws" });
+  assert.equal(stB.ok?.serverUrl, "https://bw-b.test");
+  assert.equal(stB.ok?.email, emailB);
+  assert.equal(stB.ok?.folderName, "VaultB");
+  assert.equal(stB.ok?.unlockMethod, "password");
+  assert.equal(secureStore.has("pw-bw-user-key"), false, "no biometric key written for B");
+
+  core.close();
+});
+
+test("password.setSettings removes newly written unlock key when config write fails or lock races", async () => {
+  const email = "carol@example.com";
+  const pass = "carol-master-pw";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const mk = deriveMasterKey(pass, email, kdf);
+  const hash = deriveMasterPasswordHash(mk, pass);
+  const rawKey = new Uint8Array(64).fill(0x93);
+  const protKey = encryptEncString(rawKey, stretchMasterKey(mk), new Uint8Array(16).fill(0xa3));
+
+  const secureStore = new Map<string, Uint8Array>();
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw-set.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw-set.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hash))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-c", refresh_token: "rt-c", expires_in: 3600, Key: protKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-set.test/api/sync")) {
+      return Promise.resolve(jsonResponse(200, { profile: { email, key: protKey }, folders: [], ciphers: [] }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  await host.settle();
+
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+  const conn = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-set.test",
+    authMode: "password",
+    email,
+    masterPassword: pass,
+    unlockMethod: "password",
+  });
+  assert.equal(conn.error, undefined, JSON.stringify(conn.error));
+
+  // 1) Refused config write during password -> biometric cleans up pw-bw-user-key
+  let failConfigWrite = true;
+  const origStorageSet = host.storageSet.bind(host);
+  host.storageSet = (key: string, value: Uint8Array) => {
+    if (failConfigWrite && key === "pw-bw-config") {
+      return Effect.fail(new HostError("simulated config write failure"));
+    }
+    return origStorageSet(key, value);
+  };
+
+  const failBio = await askCall(host, core, ui, 3, "password.setSettings", { workspace: "ws", unlockMethod: "biometric" });
+  assert.ok(failBio.error, "setSettings should fail when config write fails");
+  assert.equal(secureStore.has("pw-bw-user-key"), false, "newly written biometric key must be cleaned up");
+  const st1 = await askCall(host, core, ui, 4, "password.state", { workspace: "ws" });
+  assert.equal(st1.ok?.unlockMethod, "password");
+
+  // 2) Refused config write during password -> pin cleans up pw-bw-pin-key
+  const failPin = await askCall(host, core, ui, 5, "password.setSettings", { workspace: "ws", unlockMethod: "pin", pin: "2468" });
+  assert.ok(failPin.error, "setSettings should fail when config write fails");
+  assert.equal(secureStore.has("pw-bw-pin-key"), false, "newly written PIN key must be cleaned up");
+  failConfigWrite = false;
+
+  // 3) Lock racing while biometric key write is in flight aborts before config write and deletes pw-bw-user-key
+  let releaseBioSet!: () => void;
+  const bioSetHeld = new Promise<void>((r) => {
+    releaseBioSet = r;
+  });
+  let bioSetStarted!: () => void;
+  const waitBioSetStart = new Promise<void>((r) => {
+    bioSetStarted = r;
+  });
+  const origSecureSet = host.secureSet!.bind(host);
+  let holdNextBio = true;
+  host.secureSet = (key: string, val: Uint8Array, opts: { user: boolean }) => {
+    if (holdNextBio && key === "pw-bw-user-key") {
+      holdNextBio = false;
+      return Effect.promise(async () => {
+        secureStore.set(key, new Uint8Array(val));
+        bioSetStarted();
+        await bioSetHeld;
+      });
+    }
+    return origSecureSet(key, val, opts);
+  };
+
+  call(core, ui, 6, "password.setSettings", { workspace: "ws", unlockMethod: "biometric" });
+  await waitBioSetStart;
+  await askCall(host, core, ui, 7, "password.lock", { workspace: "ws" });
+  releaseBioSet();
+  await host.settle();
+
+  const bioIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 6 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(bioIdx >= 0);
+  const bioReply = host.emitted.splice(bioIdx, 1)[0]![1] as { error?: { code: string } };
+  assert.equal(bioReply.error?.code, "password_locked");
+  assert.equal(secureStore.has("pw-bw-user-key"), false, "key slot written before lock must be deleted");
+  const st2 = await askCall(host, core, ui, 8, "password.state", { workspace: "ws" });
+  assert.equal(st2.ok?.unlockMethod, "password");
+
+  core.close();
+});
+
+test("cold-start password.connect and password.unlock abort when signOut or lock happens during initial config read", async () => {
+  const email = "dave@example.com";
+  const pass = "dave-master-pw";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const mk = deriveMasterKey(pass, email, kdf);
+  const hash = deriveMasterPasswordHash(mk, pass);
+  const rawKey = new Uint8Array(64).fill(0x94);
+  const protKey = encryptEncString(rawKey, stretchMasterKey(mk), new Uint8Array(16).fill(0xa4));
+
+  // Sub-case 1: cold-start unlock + lock during first storageGet("pw-bw-config")
+  {
+    const secureStore = new Map<string, Uint8Array>();
+    secureStore.set("pw-bw-creds", utf8(JSON.stringify({ authMode: "password", refreshToken: "rt-d" })));
+    let bwCalls = 0;
+    let releaseConfigGet!: () => void;
+    const configGetHeld = new Promise<void>((r) => {
+      releaseConfigGet = r;
+    });
+    let callConfigGetStarted!: () => void;
+    const waitCallConfigGetStart = new Promise<void>((r) => {
+      callConfigGetStarted = r;
+    });
+    let holdingConfigGet = true;
+    let watchNextConfigGet = false;
+
+    const { host, core } = await started(
+      {
+        "GET /passwords/requests": { requests: [] },
+      },
+      0,
+      undefined,
+      ({ host: h }) => {
+        h.appKeys = true;
+        h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+        h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+        h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+        h.secureAsk = () => Effect.void;
+        // Pre-seed enabled + config before Core.create forks startup loadConfig, and hold storageGet("pw-bw-config")
+        // so m.loaded remains false until the test releases it.
+        const origGet = h.storageGet.bind(h);
+        const seeded = new Map<string, Uint8Array>([
+          ["pw-bw-enabled", utf8("1")],
+          [
+            "pw-bw-config",
+            utf8(
+              JSON.stringify({
+                v: 1,
+                provider: "bitwarden",
+                serverUrl: "https://bw-cold.test",
+                email,
+                authMode: "password",
+                deviceId: "00".repeat(16),
+                kdf,
+                protectedKey: protKey,
+                unlockMethod: "password",
+                timeoutMinutes: 15,
+              }),
+            ),
+          ],
+        ]);
+        h.storageGet = (key: string) => {
+          if (holdingConfigGet && key === "pw-bw-config") {
+            const signal = watchNextConfigGet;
+            if (signal) watchNextConfigGet = false;
+            return Effect.promise(async () => {
+              if (signal) callConfigGetStarted();
+              await configGetHeld;
+              return seeded.get(key) ?? null;
+            });
+          }
+          if (seeded.has(key)) return Effect.sync(() => seeded.get(key) ?? null);
+          return origGet(key);
+        };
+      },
+    );
+
+    stationLater(host, (req) => {
+      if (req.url.startsWith("https://bw-cold.test/")) {
+        bwCalls += 1;
+        return Promise.resolve(jsonResponse(200, {}));
+      }
+      return undefined;
+    });
+
+    const ui = core.connect();
+    await host.settle();
+
+    watchNextConfigGet = true;
+    call(core, ui, 1, "password.unlock", { workspace: "ws", masterPassword: pass });
+    await waitCallConfigGetStart;
+
+    // Lock lands while the cold-start config read is still in flight
+    const lockRes = await askCall(host, core, ui, 2, "password.lock", { workspace: "ws" });
+    assert.equal(lockRes.error, undefined, JSON.stringify(lockRes.error));
+
+    holdingConfigGet = false;
+    releaseConfigGet();
+    await host.settle();
+
+    const unlockIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 1 && ("ok" in (m as object) || "error" in (m as object)));
+    assert.ok(unlockIdx >= 0);
+    const unlockReply = host.emitted.splice(unlockIdx, 1)[0]![1] as { error?: { code: string } };
+    assert.equal(unlockReply.error?.code, "password_locked", "cold-start unlock must abort after lock during config read");
+    assert.equal(bwCalls, 0, "aborted cold-start unlock must not talk to Bitwarden");
+
+    const st = await askCall(host, core, ui, 3, "password.state", { workspace: "ws" });
+    assert.equal(st.ok?.unlocked, false);
+    core.close();
+  }
+
+  // Sub-case 2: cold-start connect + signOut during first storageGet("pw-bw-config")
+  {
+    const secureStore = new Map<string, Uint8Array>();
+    let bwCalls = 0;
+    let releaseConfigGet!: () => void;
+    const configGetHeld = new Promise<void>((r) => {
+      releaseConfigGet = r;
+    });
+    let callConfigGetStarted!: () => void;
+    const waitCallConfigGetStart = new Promise<void>((r) => {
+      callConfigGetStarted = r;
+    });
+    let holdingConfigGet = true;
+    let watchNextConfigGet = false;
+
+    const { host, core } = await started(
+      {
+        "GET /passwords/requests": { requests: [] },
+      },
+      0,
+      undefined,
+      ({ host: h }) => {
+        h.appKeys = true;
+        h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+        h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+        h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+        h.secureAsk = () => Effect.void;
+        const origGet = h.storageGet.bind(h);
+        h.storageGet = (key: string) => {
+          if (holdingConfigGet && key === "pw-bw-config") {
+            const signal = watchNextConfigGet;
+            if (signal) watchNextConfigGet = false;
+            return Effect.promise(async () => {
+              if (signal) callConfigGetStarted();
+              await configGetHeld;
+            }).pipe(Effect.andThen(origGet(key)));
+          }
+          return origGet(key);
+        };
+      },
+    );
+
+    stationLater(host, (req) => {
+      if (req.url.includes("/v1/auth/logout")) {
+        return Promise.resolve(jsonResponse(200, { ok: true }));
+      }
+      if (req.url.startsWith("https://bw-cold.test/")) {
+        bwCalls += 1;
+        return Promise.resolve(jsonResponse(200, { access_token: "tok-d", refresh_token: "rt-d", expires_in: 3600, Key: protKey, Kdf: 0, KdfIterations: 5000 }));
+      }
+      return undefined;
+    });
+
+    const ui = core.connect();
+    await host.settle();
+
+    watchNextConfigGet = true;
+    call(core, ui, 1, "password.connect", {
+      workspace: "ws",
+      serverUrl: "https://bw-cold.test",
+      authMode: "password",
+      email,
+      masterPassword: pass,
+      unlockMethod: "password",
+    });
+    await waitCallConfigGetStart;
+
+    const signOutRes = await askCall(host, core, ui, 2, "auth.signOut", { account: "s1" });
+    assert.equal(signOutRes.error, undefined, JSON.stringify(signOutRes.error));
+
+    holdingConfigGet = false;
+    releaseConfigGet();
+    await host.settle();
+
+    const connIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 1 && ("ok" in (m as object) || "error" in (m as object)));
+    assert.ok(connIdx >= 0);
+    const connReply = host.emitted.splice(connIdx, 1)[0]![1] as { error?: { code: string } };
+    assert.equal(connReply.error?.code, "auth_stale", "cold-start connect must abort after signOut during config read");
+    assert.equal(bwCalls, 0, "aborted cold-start connect must not talk to Bitwarden");
+
+    const st = await askCall(host, core, ui, 3, "password.state", { workspace: "ws" });
+    assert.equal(st.ok?.connected, false);
+    assert.equal(st.ok?.unlocked, false);
+    assert.equal(hash.length > 0, true);
+    core.close();
+  }
+});
+
 
 

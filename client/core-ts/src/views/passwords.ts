@@ -145,6 +145,8 @@ type MemState = {
   lastSyncAt: number;
   unlockUntil: number;
   lockGen: number;
+  accountEpoch: number;
+  connectionEpoch: number;
   unlockEpoch: number;
   /// Bumped only by explicit lock/disable/disconnect/sign-out (not by a preceding connect committing), so a queued
   /// `connect` still supersedes an earlier `connect` while being cancelled by any lock/sign-out.
@@ -188,6 +190,8 @@ function mem(inner: Inner): MemState {
       lastSyncAt: 0,
       unlockUntil: 0,
       lockGen: 0,
+      accountEpoch: 0,
+      connectionEpoch: 0,
       unlockEpoch: 0,
       cancelEpoch: 0,
       stateTurn: Semaphore.makeUnsafe(1),
@@ -360,6 +364,7 @@ function clearUnlockedMemory(inner: Inner, opts?: { cancelQueued?: boolean }): v
 function clearUnlockedOnAccountChange(inner: Inner): void {
   const m = mems.get(inner);
   if (!m) return;
+  m.accountEpoch += 1;
   clearUnlockedMemory(inner);
   m.requests.clear();
   m.history.clear();
@@ -471,24 +476,64 @@ function randomHex(inner: Inner, bytes: number): string {
   return hex(b);
 }
 
+type CallEntry = {
+  readonly accountEpoch: number;
+  readonly authGlobalGen: number;
+  readonly unlockEpoch: number;
+  readonly cancelEpoch: number;
+  readonly connectionEpoch: number;
+  readonly hadLoaded: boolean;
+  readonly serverUrl: string | null;
+  readonly email: string | null;
+};
+
+function captureEntry(inner: Inner): CallEntry {
+  const m = mem(inner);
+  return {
+    accountEpoch: m.accountEpoch,
+    authGlobalGen: inner.store.authGen.globalGen,
+    unlockEpoch: m.unlockEpoch,
+    cancelEpoch: m.cancelEpoch,
+    connectionEpoch: m.connectionEpoch,
+    hadLoaded: m.loaded,
+    serverUrl: m.config?.serverUrl ?? null,
+    email: m.config?.email ?? null,
+  };
+}
+
+function checkAccountFence(inner: Inner, entry: CallEntry): Effect.Effect<void, CoreError> {
+  return Effect.suspend(() => {
+    const m = mem(inner);
+    if (m.accountEpoch !== entry.accountEpoch || inner.store.authGen.globalGen !== entry.authGlobalGen) {
+      return fail("auth_stale", t("core-misc.auth.stale"));
+    }
+    return Effect.void;
+  });
+}
+
 function inStateTurn<A>(
   inner: Inner,
+  entry: CallEntry,
   effect: Effect.Effect<A, CoreError>,
   opts?: { fence?: "unlock" | "cancel" },
 ): Effect.Effect<A, CoreError> {
   return Effect.suspend(() => {
     const m = mem(inner);
-    const entryUnlock = m.unlockEpoch;
-    const entryCancel = m.cancelEpoch;
+    const checkTurnFence = (): Effect.Effect<void, CoreError> =>
+      Effect.gen(function* () {
+        yield* checkAccountFence(inner, entry);
+        if (opts?.fence === "unlock" && mem(inner).unlockEpoch !== entry.unlockEpoch) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        if (opts?.fence === "cancel" && mem(inner).cancelEpoch !== entry.cancelEpoch) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+      });
     return m.stateTurn.withPermits(1)(
       Effect.gen(function* () {
-        if (opts?.fence === "unlock" && mem(inner).unlockEpoch !== entryUnlock) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        if (opts?.fence === "cancel" && mem(inner).cancelEpoch !== entryCancel) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
+        yield* checkTurnFence();
         yield* loadConfig(inner);
+        yield* checkTurnFence();
         return yield* effect;
       }),
     );
@@ -1057,9 +1102,31 @@ function stationNameOf(inner: Inner, address: string): string {
 
 function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
-    yield* loadConfig(inner);
+    // Capture account, lock, and connection generations BEFORE the cold-start config read so a sign-out,
+    // lock, or replacement connect landing during that read fences this call (matches Pion `pw_fence`).
+    const entry = captureEntry(inner);
     const p = call.params;
     const ws = call.workspace;
+
+    // `lock` (and the immediate lock side of `disconnect` / `setEnabled(false)`) must not wait behind
+    // a cold-start `storageGet`, so it immediately advances unlock/cancel epochs for any racing call.
+    if (call.name === "lock") {
+      if (!nativeAvailable(inner)) {
+        return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
+      }
+      clearUnlockedMemory(inner);
+      notifyChanged(inner, null);
+      return { unlocked: false };
+    }
+    if (
+      nativeAvailable(inner) &&
+      (call.name === "disconnect" || (call.name === "setEnabled" && p.enabled !== true))
+    ) {
+      clearUnlockedMemory(inner);
+      notifyChanged(inner, null);
+    }
+
+    yield* loadConfig(inner);
 
     if (call.name === "state") {
       return passwordsView(inner, ws);
@@ -1068,6 +1135,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
     if (!nativeAvailable(inner)) {
       return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
     }
+
+    yield* checkAccountFence(inner, entry);
 
     switch (call.name) {
       case "setEnabled": {
@@ -1079,6 +1148,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
         return yield* inStateTurn(
           inner,
+          entry,
           Effect.gen(function* () {
             yield* Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8(enabled ? "1" : "0")), asCoreError);
             const m = mem(inner);
@@ -1087,6 +1157,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               clearUnlockedMemory(inner);
             }
             notifyChanged(inner, null);
+            yield* checkAccountFence(inner, entry);
             return passwordsView(inner, ws);
           }),
         );
@@ -1120,6 +1191,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         return yield* inStateTurn(
           inner,
+          entry,
           Effect.gen(function* () {
             const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
             // Lock and advance unlockEpoch before starting replacement I/O so any overlapping save/approve
@@ -1128,11 +1200,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             notifyChanged(inner, null);
             const connectEpoch = mem(inner).unlockEpoch;
             const checkConnectFence = (): Effect.Effect<void, CoreError> =>
-              Effect.suspend(() => {
+              Effect.gen(function* () {
+                yield* checkAccountFence(inner, entry);
                 if (mem(inner).unlockEpoch !== connectEpoch) {
-                  return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                  return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
                 }
-                return Effect.void;
               });
 
             const argon2 = inner.host.argon2id?.bind(inner.host);
@@ -1263,16 +1335,20 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             const m = mem(inner);
             if (m.unlockEpoch !== connectEpoch) {
               // Disk committed the new connection just as lock/sign-out fired: keep memory synced to disk, locked.
+              m.connectionEpoch += 1;
               m.config = config;
               m.loaded = true;
               m.enabled = true;
               m.pinLockedOut = false;
               notifyChanged(inner, null);
+              yield* checkAccountFence(inner, entry);
               return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
             }
 
             // Atomically publish account, token, key, items, and unlocked state together after sync + persistence.
-            // Advance unlockEpoch so any queued unlock from before/during this connect is fenced out.
+            // Advance connectionEpoch and unlockEpoch so any queued unlock/setSettings from before/during this
+            // connect is fenced out.
+            m.connectionEpoch += 1;
             m.unlockEpoch += 1;
             m.config = config;
             m.loaded = true;
@@ -1299,6 +1375,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       case "unlock": {
         return yield* inStateTurn(
           inner,
+          entry,
           Effect.gen(function* () {
             const m0 = mem(inner);
             if (!m0.enabled) {
@@ -1310,7 +1387,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             }
             const epoch = m0.unlockEpoch;
             const checkUnlockFence = (): Effect.Effect<void, CoreError> =>
-              Effect.suspend(() => {
+              Effect.gen(function* () {
+                yield* checkAccountFence(inner, entry);
                 const cur = mem(inner);
                 if (
                   cur.unlockEpoch !== epoch ||
@@ -1319,9 +1397,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
                   cur.config.serverUrl !== config.serverUrl ||
                   cur.config.email !== config.email
                 ) {
-                  return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                  return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
                 }
-                return Effect.void;
               });
 
             const masterPassword = typeof p.masterPassword === "string" && p.masterPassword !== "" ? p.masterPassword : null;
@@ -1434,15 +1511,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         );
       }
 
-      case "lock": {
-        clearUnlockedMemory(inner);
-        notifyChanged(inner, null);
-        return { unlocked: false };
-      }
-
       case "sync": {
         return yield* inStateTurn(
           inner,
+          entry,
           Effect.gen(function* () {
             const m = mem(inner);
             if (!m.enabled) {
@@ -1458,7 +1530,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             }
             const epoch = m.unlockEpoch;
             const checkSyncFence = (): Effect.Effect<void, CoreError> =>
-              Effect.suspend(() => {
+              Effect.gen(function* () {
+                yield* checkAccountFence(inner, entry);
                 const cur = mem(inner);
                 if (
                   cur.unlockEpoch !== epoch ||
@@ -1467,9 +1540,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
                   cur.config.serverUrl !== config.serverUrl ||
                   cur.config.email !== config.email
                 ) {
-                  return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                  return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
                 }
-                return Effect.void;
               });
             const urls = normalizeBitwardenUrls(config.serverUrl);
             const tok = yield* fetchAccessToken(inner, config, urls, checkSyncFence);
@@ -1501,15 +1573,34 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       case "setSettings": {
         return yield* inStateTurn(
           inner,
+          entry,
           Effect.gen(function* () {
+            const checkSettingsFence = (requireUnlocked: boolean): Effect.Effect<BitwardenConfig, CoreError> =>
+              Effect.gen(function* () {
+                yield* checkAccountFence(inner, entry);
+                const cur = mem(inner);
+                if (!cur.enabled) {
+                  return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+                }
+                const curConfig = cur.config;
+                if (!curConfig) {
+                  return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
+                }
+                if (
+                  cur.connectionEpoch !== entry.connectionEpoch ||
+                  (entry.hadLoaded &&
+                    (curConfig.serverUrl !== entry.serverUrl || curConfig.email !== entry.email))
+                ) {
+                  return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                }
+                if (requireUnlocked && (cur.unlockEpoch !== entry.unlockEpoch || !cur.unlocked || !cur.userKey)) {
+                  return yield* fail("password_locked", t("core-views.passwords.unlockBeforeChange"));
+                }
+                return curConfig;
+              });
+
+            const config = yield* checkSettingsFence(false);
             const m = mem(inner);
-            if (!m.enabled) {
-              return yield* fail("password_disabled", t("core-views.passwords.disabled"));
-            }
-            const config = m.config;
-            if (!config) {
-              return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
-            }
             const nextTimeout = typeof p.timeoutMinutes === "number" && Number.isFinite(p.timeoutMinutes)
               ? Math.max(1, Math.min(1440, Math.round(p.timeoutMinutes)))
               : config.timeoutMinutes;
@@ -1520,13 +1611,28 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               ? p.folderName.trim()
               : (config.folderName ?? "");
             const methodChanged = nextMethod !== config.unlockMethod;
+            const cleanupNewKeySlot = (): Effect.Effect<void> =>
+              Effect.gen(function* () {
+                if (!methodChanged || !inner.host.secureDelete) return;
+                if (nextMethod === "biometric") {
+                  yield* Effect.ignore(inner.host.secureDelete(BIO_USER_KEY));
+                } else if (nextMethod === "pin") {
+                  yield* Effect.ignore(inner.host.secureDelete(PIN_USER_KEY));
+                }
+              });
+
             if (methodChanged) {
-              const userKey = m.userKey;
-              if (!userKey) {
-                return yield* fail("password_locked", t("core-views.passwords.unlockBeforeChange"));
-              }
+              yield* checkSettingsFence(true);
+              const userKey = m.userKey!;
               yield* storeUserKeyOnly(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
             }
+
+            const preWriteFence = yield* Effect.result(checkSettingsFence(methodChanged));
+            if (preWriteFence._tag === "Failure") {
+              yield* cleanupNewKeySlot();
+              return yield* Effect.fail(preWriteFence.failure);
+            }
+
             const nextMatch = p.defaultMatch === undefined ? config.defaultMatch : uriMatchOf(p.defaultMatch);
             const nextConfig: BitwardenConfig = {
               ...config,
@@ -1537,7 +1643,12 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             else delete nextConfig.defaultMatch;
             if (nextFolderName !== "") nextConfig.folderName = nextFolderName;
             else delete nextConfig.folderName;
-            yield* saveConfig(inner, nextConfig);
+
+            const saveRes = yield* Effect.result(saveConfig(inner, nextConfig));
+            if (saveRes._tag === "Failure") {
+              yield* cleanupNewKeySlot();
+              return yield* Effect.fail(saveRes.failure);
+            }
             if (methodChanged) {
               m.pinLockedOut = false;
               yield* forgetOtherUnlockKeys(inner, nextMethod);
@@ -1555,6 +1666,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         notifyChanged(inner, null);
         return yield* inStateTurn(
           inner,
+          entry,
           Effect.gen(function* () {
             clearUnlockedMemory(inner);
             yield* Effect.ignore(inner.host.storageDelete(CONFIG_KEY));
@@ -1562,6 +1674,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             yield* Effect.ignore(inner.host.secureDelete!(BIO_USER_KEY));
             yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
             const m = mem(inner);
+            m.connectionEpoch += 1;
             m.config = null;
             m.pinLockedOut = false;
             m.loaded = true;
