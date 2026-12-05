@@ -19902,9 +19902,9 @@
   "part_c_http_routes": {
     "total_node_routes": 286,
     "api_routes_ts_count": 228,
-    "covered_count": 73,
+    "covered_count": 125,
     "stub_501_count": 5,
-    "missing_count": 208,
+    "missing_count": 156,
     "stub_501_routes": [
       {
         "method": "POST",
@@ -19913,6 +19913,12 @@
         "source": "station/src/api/routes/accounts.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/profiles/:id/check",
+            "file": "pion/station-host/host_main/src/admin_parts.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/profiles/:id/check",
@@ -19948,6 +19954,12 @@
           {
             "method": "POST",
             "path": "/logins/:id/code",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/logins/:id/code",
             "file": "pion/station-host/host_sessions/src/signin_admin.pion",
             "is_501": true
           }
@@ -19961,6 +19973,18 @@
         "source": "station/src/api/routes/transfers.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/drive/transfers",
+            "file": "pion/station-host/host_connects/src/actor.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/drive/transfers",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/drive/transfers",
@@ -19983,6 +20007,18 @@
         "source": "station/src/api/admin.ts",
         "group": "api/admin",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/screens/browser",
+            "file": "pion/station-host/host_connects/src/actor.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/screens/browser",
+            "file": "pion/station-host/host_main/src/admin_screens_browser.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/screens/browser",
@@ -20014,15 +20050,6 @@
       },
       {
         "method": "PUT",
-        "path": "/archiving",
-        "canonical": "PUT /archiving",
-        "source": "station/src/api/routes/accounts.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
         "path": "/auto-chats",
         "canonical": "PUT /auto-chats",
         "source": "station/src/api/routes/accounts.ts",
@@ -20034,15 +20061,6 @@
         "method": "PUT",
         "path": "/runtimes",
         "canonical": "PUT /runtimes",
-        "source": "station/src/api/routes/accounts.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/automatic-decisions/policy",
-        "canonical": "PUT /automatic-decisions/policy",
         "source": "station/src/api/routes/accounts.ts",
         "group": "api/routes",
         "pion_handlers": [],
@@ -20148,24 +20166,6 @@
         "status": "missing"
       },
       {
-        "method": "GET",
-        "path": "/board/drafts",
-        "canonical": "GET /board/drafts",
-        "source": "station/src/api/routes/board.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/board/drafts",
-        "canonical": "PUT /board/drafts",
-        "source": "station/src/api/routes/board.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
         "method": "POST",
         "path": "/board/files",
         "canonical": "POST /board/files",
@@ -20197,24 +20197,6 @@
         "path": "/comma/connects",
         "canonical": "POST /comma/connects",
         "source": "station/src/api/routes/comma.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/connects/:param",
-        "canonical": "PUT /connects/:_",
-        "source": "station/src/api/routes/connects.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "DELETE",
-        "path": "/connects/:param",
-        "canonical": "DELETE /connects/:_",
-        "source": "station/src/api/routes/connects.ts",
         "group": "api/routes",
         "pion_handlers": [],
         "status": "missing"
@@ -20419,15 +20401,6 @@
       },
       {
         "method": "DELETE",
-        "path": "/sessions/:param",
-        "canonical": "DELETE /sessions/:_",
-        "source": "station/src/api/routes/hub.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "DELETE",
         "path": "/sessions/:param/jobs",
         "canonical": "DELETE /sessions/:_/jobs",
         "source": "station/src/api/routes/hub.ts",
@@ -20457,15 +20430,6 @@
         "method": "POST",
         "path": "/sessions/:param/:param",
         "canonical": "POST /sessions/:_/:_",
-        "source": "station/src/api/routes/hub.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/jobs/:param/stop",
-        "canonical": "POST /jobs/:_/stop",
         "source": "station/src/api/routes/hub.ts",
         "group": "api/routes",
         "pion_handlers": [],
@@ -20512,42 +20476,6 @@
         "path": "/link-preview",
         "canonical": "GET /link-preview",
         "source": "station/src/api/routes/links.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/machine-logins",
-        "canonical": "GET /machine-logins",
-        "source": "station/src/api/routes/logins.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/machine-logins/:param",
-        "canonical": "GET /machine-logins/:_",
-        "source": "station/src/api/routes/logins.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "DELETE",
-        "path": "/machine-logins/:param",
-        "canonical": "DELETE /machine-logins/:_",
-        "source": "station/src/api/routes/logins.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/machine-logins/:param/answer",
-        "canonical": "POST /machine-logins/:_/answer",
-        "source": "station/src/api/routes/logins.ts",
         "group": "api/routes",
         "pion_handlers": [],
         "status": "missing"
@@ -20671,15 +20599,6 @@
       },
       {
         "method": "POST",
-        "path": "/station/restart",
-        "canonical": "POST /station/restart",
-        "source": "station/src/api/routes/network.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
         "path": "/station/cloud-origin",
         "canonical": "POST /station/cloud-origin",
         "source": "station/src/api/routes/network.ts",
@@ -20710,15 +20629,6 @@
         "path": "/preset-projects",
         "canonical": "PUT /preset-projects",
         "source": "station/src/api/routes/preset-projects.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/presets",
-        "canonical": "GET /presets",
-        "source": "station/src/api/routes/presets.ts",
         "group": "api/routes",
         "pion_handlers": [],
         "status": "missing"
@@ -20763,33 +20673,6 @@
         "method": "DELETE",
         "path": "/presets/clones/:param",
         "canonical": "DELETE /presets/clones/:_",
-        "source": "station/src/api/routes/presets.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/presets",
-        "canonical": "POST /presets",
-        "source": "station/src/api/routes/presets.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/presets/:param",
-        "canonical": "PUT /presets/:_",
-        "source": "station/src/api/routes/presets.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "DELETE",
-        "path": "/presets/:param",
-        "canonical": "DELETE /presets/:_",
         "source": "station/src/api/routes/presets.ts",
         "group": "api/routes",
         "pion_handlers": [],
@@ -20869,15 +20752,6 @@
       },
       {
         "method": "GET",
-        "path": "/search",
-        "canonical": "GET /search",
-        "source": "station/src/api/routes/search.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
         "path": "/skills",
         "canonical": "GET /skills",
         "source": "station/src/api/routes/sessions.ts",
@@ -20890,42 +20764,6 @@
         "path": "/threads/:param/:action",
         "canonical": "GET /threads/:_/:_",
         "source": "station/src/api/routes/sessions.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/browser/sign-ins/[^/]+/fill",
-        "canonical": "POST /browser/sign-ins/[^/]+/fill",
-        "source": "station/src/api/routes/signins.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/browser/sign-ins/[^/]+/fill-for",
-        "canonical": "POST /browser/sign-ins/[^/]+/fill-for",
-        "source": "station/src/api/routes/signins.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/browser/sign-ins/[^/]+/self",
-        "canonical": "POST /browser/sign-ins/[^/]+/self",
-        "source": "station/src/api/routes/signins.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/browser/sign-ins/[^/]+/deny",
-        "canonical": "POST /browser/sign-ins/[^/]+/deny",
-        "source": "station/src/api/routes/signins.ts",
         "group": "api/routes",
         "pion_handlers": [],
         "status": "missing"
@@ -21039,37 +20877,10 @@
         "status": "missing"
       },
       {
-        "method": "GET",
-        "path": "/stars",
-        "canonical": "GET /stars",
-        "source": "station/src/api/routes/stars.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/stars",
-        "canonical": "PUT /stars",
-        "source": "station/src/api/routes/stars.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
         "method": "PUT",
         "path": "/tools/access",
         "canonical": "PUT /tools/access",
         "source": "station/src/api/routes/tools.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/updates/check",
-        "canonical": "POST /updates/check",
-        "source": "station/src/api/routes/updates.ts",
         "group": "api/routes",
         "pion_handlers": [],
         "status": "missing"
@@ -21166,26 +20977,8 @@
       },
       {
         "method": "GET",
-        "path": "/usage",
-        "canonical": "GET /usage",
-        "source": "station/src/api/routes/usage.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
         "path": "/usage/workload",
         "canonical": "GET /usage/workload",
-        "source": "station/src/api/routes/usage.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/resources",
-        "canonical": "GET /resources",
         "source": "station/src/api/routes/usage.ts",
         "group": "api/routes",
         "pion_handlers": [],
@@ -21196,51 +20989,6 @@
         "path": "/resources/processes/:num/end",
         "canonical": "POST /resources/processes/:_/end",
         "source": "station/src/api/routes/usage.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/grants",
-        "canonical": "POST /vault/grants",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/denials",
-        "canonical": "POST /vault/denials",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/saves",
-        "canonical": "POST /vault/saves",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/described",
-        "canonical": "POST /vault/described",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/removed",
-        "canonical": "POST /vault/removed",
-        "source": "station/src/api/routes/vault-requests.ts",
         "group": "api/routes",
         "pion_handlers": [],
         "status": "missing"
@@ -21291,159 +21039,6 @@
         "status": "missing"
       },
       {
-        "method": "POST",
-        "path": "/vault/plain/grants",
-        "canonical": "POST /vault/plain/grants",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/plain/denials",
-        "canonical": "POST /vault/plain/denials",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/plain/described",
-        "canonical": "POST /vault/plain/described",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/plain/removed",
-        "canonical": "POST /vault/plain/removed",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/plain/saves",
-        "canonical": "POST /vault/plain/saves",
-        "source": "station/src/api/routes/vault-requests.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/vault/vaults",
-        "canonical": "GET /vault/vaults",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/vault/discover",
-        "canonical": "GET /vault/discover",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/vault/vaults/latest",
-        "canonical": "POST /vault/vaults/latest",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/vault/vaults",
-        "canonical": "PUT /vault/vaults",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/vault/items",
-        "canonical": "GET /vault/items",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/vault/items",
-        "canonical": "PUT /vault/items",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/vault/boxes",
-        "canonical": "GET /vault/boxes",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/vault/boxes",
-        "canonical": "PUT /vault/boxes",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/vault/asks",
-        "canonical": "GET /vault/asks",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/vault/asks",
-        "canonical": "PUT /vault/asks",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/vault/joins",
-        "canonical": "GET /vault/joins",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "PUT",
-        "path": "/vault/joins",
-        "canonical": "PUT /vault/joins",
-        "source": "station/src/api/routes/vault.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
         "method": "PUT",
         "path": "/vault/joins/dismiss",
         "canonical": "PUT /vault/joins/dismiss",
@@ -21471,24 +21066,6 @@
         "status": "missing"
       },
       {
-        "method": "GET",
-        "path": "/workspaces",
-        "canonical": "GET /workspaces",
-        "source": "station/src/api/routes/workspaces.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "POST",
-        "path": "/workspaces/join",
-        "canonical": "POST /workspaces/join",
-        "source": "station/src/api/routes/workspaces.ts",
-        "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
         "method": "PUT",
         "path": "/sessions/:param/xshare",
         "canonical": "PUT /sessions/:_/xshare",
@@ -21503,15 +21080,6 @@
         "canonical": "PUT /xshare/hosts",
         "source": "station/src/api/routes/xshare.ts",
         "group": "api/routes",
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "GET",
-        "path": "/screens",
-        "canonical": "GET /screens",
-        "source": "station/src/api/admin.ts",
-        "group": "api/admin",
         "pion_handlers": [],
         "status": "missing"
       },
@@ -21878,6 +21446,12 @@
           {
             "method": "POST",
             "path": "/profiles/machine",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/profiles/machine",
             "file": "pion/station-host/host_sessions/src/signin_admin.pion",
             "is_501": false
           }
@@ -21910,7 +21484,45 @@
           {
             "method": "POST",
             "path": "/logins",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/logins",
             "file": "pion/station-host/host_sessions/src/signin_admin.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/archiving",
+        "canonical": "PUT /archiving",
+        "source": "station/src/api/routes/accounts.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/archiving",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/automatic-decisions/policy",
+        "canonical": "PUT /automatic-decisions/policy",
+        "source": "station/src/api/routes/accounts.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/automatic-decisions/policy",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
             "is_501": false
           }
         ],
@@ -22006,6 +21618,12 @@
           {
             "method": "POST",
             "path": "/profiles/:id/share",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/profiles/:id/share",
             "file": "pion/station-host/host_sessions/src/profiles_member.pion",
             "is_501": false
           }
@@ -22022,7 +21640,45 @@
           {
             "method": "DELETE",
             "path": "/logins/:id",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/logins/:id",
             "file": "pion/station-host/host_sessions/src/signin_admin.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/board/drafts",
+        "canonical": "GET /board/drafts",
+        "source": "station/src/api/routes/board.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/board/drafts",
+            "file": "pion/station-host/host_sessions/src/member_records.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/board/drafts",
+        "canonical": "PUT /board/drafts",
+        "source": "station/src/api/routes/board.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/board/drafts",
+            "file": "pion/station-host/host_sessions/src/member_records.pion",
             "is_501": false
           }
         ],
@@ -22039,6 +21695,12 @@
             "method": "GET",
             "path": "/chats",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/chats",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
             "is_501": false
           }
         ],
@@ -22088,6 +21750,12 @@
             "path": "/threads/:id/entries",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/threads/:id/entries",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22109,6 +21777,38 @@
         "status": "covered"
       },
       {
+        "method": "PUT",
+        "path": "/connects/:param",
+        "canonical": "PUT /connects/:_",
+        "source": "station/src/api/routes/connects.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/connects/:id",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "DELETE",
+        "path": "/connects/:param",
+        "canonical": "DELETE /connects/:_",
+        "source": "station/src/api/routes/connects.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "DELETE",
+            "path": "/connects/:id",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
         "method": "POST",
         "path": "/retire",
         "canonical": "POST /retire",
@@ -22119,6 +21819,12 @@
             "method": "POST",
             "path": "/retire",
             "file": "pion/station-host/host_sessions/src/pool.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/retire",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
             "is_501": false
           },
           {
@@ -22146,6 +21852,12 @@
           {
             "method": "GET",
             "path": "/retire/preview",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/retire/preview",
             "file": "pion/station-host/host_sessions/src/move.pion",
             "is_501": false
           }
@@ -22159,6 +21871,12 @@
         "source": "station/src/api/routes/copies.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/copies/settings",
+            "file": "pion/station-host/host_main/src/copies_config.pion",
+            "is_501": false
+          },
           {
             "method": "GET",
             "path": "/copies/settings",
@@ -22184,6 +21902,12 @@
           {
             "method": "GET",
             "path": "/drive",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/drive",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22197,6 +21921,12 @@
         "source": "station/src/api/routes/drive.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/drive/roots",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "PUT",
             "path": "/drive/roots",
@@ -22216,6 +21946,12 @@
           {
             "method": "GET",
             "path": "/drive/folders",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/drive/folders",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22229,6 +21965,12 @@
         "source": "station/src/api/routes/drive.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/drive/list",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "GET",
             "path": "/drive/list",
@@ -22248,6 +21990,12 @@
           {
             "method": "GET",
             "path": "/drive/stat",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/drive/stat",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22264,6 +22012,12 @@
           {
             "method": "GET",
             "path": "/drive/read",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/drive/read",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22277,6 +22031,12 @@
         "source": "station/src/api/routes/drive.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/drive/upload",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "PUT",
             "path": "/drive/upload",
@@ -22302,6 +22062,12 @@
           {
             "method": "POST",
             "path": "/drive/mkdir",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/drive/mkdir",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22315,6 +22081,12 @@
         "source": "station/src/api/routes/drive.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/drive/rename",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/drive/rename",
@@ -22334,6 +22106,12 @@
           {
             "method": "POST",
             "path": "/drive/remove",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/drive/remove",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22347,6 +22125,12 @@
         "source": "station/src/api/routes/drive.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/drive/zip",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/drive/zip",
@@ -22368,6 +22152,12 @@
             "path": "/drive/watch",
             "file": "pion/station-host/host_main/src/admin_drive.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/drive/watch",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22379,6 +22169,12 @@
         "source": "station/src/api/routes/drive.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/drive/stage",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/drive/stage",
@@ -22400,6 +22196,18 @@
             "path": "/events",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/events",
+            "file": "pion/station-host/host_http/src/server.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/events",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22411,6 +22219,12 @@
         "source": "station/src/api/routes/hub.ts",
         "group": "api/routes",
         "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/sessions",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
           {
             "method": "POST",
             "path": "/sessions",
@@ -22436,6 +22250,12 @@
           {
             "method": "GET",
             "path": "/moved",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/moved",
             "file": "pion/station-host/host_sessions/src/move.pion",
             "is_501": false
           }
@@ -22453,6 +22273,12 @@
             "method": "POST",
             "path": "/uploads",
             "file": "pion/station-host/host_sessions/src/member_files.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/uploads",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
             "is_501": false
           },
           {
@@ -22487,6 +22313,38 @@
         "status": "covered"
       },
       {
+        "method": "DELETE",
+        "path": "/sessions/:param",
+        "canonical": "DELETE /sessions/:_",
+        "source": "station/src/api/routes/hub.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "DELETE",
+            "path": "/sessions/:key",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/jobs/:param/stop",
+        "canonical": "POST /jobs/:_/stop",
+        "source": "station/src/api/routes/hub.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/jobs/:id/stop",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
         "method": "POST",
         "path": "/threads/:param/messages",
         "canonical": "POST /threads/:_/messages",
@@ -22496,7 +22354,77 @@
           {
             "method": "POST",
             "path": "/threads/:id/messages",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/threads/:id/messages",
             "file": "pion/station-host/host_sessions/src/members.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/machine-logins",
+        "canonical": "GET /machine-logins",
+        "source": "station/src/api/routes/logins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/machine-logins",
+            "file": "pion/station-host/host_sessions/src/logins_tool.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/machine-logins/:param",
+        "canonical": "GET /machine-logins/:_",
+        "source": "station/src/api/routes/logins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/machine-logins/:id",
+            "file": "pion/station-host/host_sessions/src/logins_tool.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "DELETE",
+        "path": "/machine-logins/:param",
+        "canonical": "DELETE /machine-logins/:_",
+        "source": "station/src/api/routes/logins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "DELETE",
+            "path": "/machine-logins/:id",
+            "file": "pion/station-host/host_sessions/src/logins_tool.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/machine-logins/:param/answer",
+        "canonical": "POST /machine-logins/:_/answer",
+        "source": "station/src/api/routes/logins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/machine-logins/:id/answer",
+            "file": "pion/station-host/host_sessions/src/logins_tool.pion",
             "is_501": false
           }
         ],
@@ -22529,6 +22457,22 @@
             "method": "DELETE",
             "path": "/threads/:id/keep",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/station/restart",
+        "canonical": "POST /station/restart",
+        "source": "station/src/api/routes/network.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/station/restart",
+            "file": "pion/station-host/host_main/src/admin_handover.pion",
             "is_501": false
           }
         ],
@@ -22577,6 +22521,92 @@
             "method": "POST",
             "path": "/passwords/denials",
             "file": "pion/station-host/host_passwords/src/http.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/presets",
+        "canonical": "GET /presets",
+        "source": "station/src/api/routes/presets.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/presets",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/presets",
+        "canonical": "POST /presets",
+        "source": "station/src/api/routes/presets.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/presets",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/presets/:param",
+        "canonical": "PUT /presets/:_",
+        "source": "station/src/api/routes/presets.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/presets/:id",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "DELETE",
+        "path": "/presets/:param",
+        "canonical": "DELETE /presets/:_",
+        "source": "station/src/api/routes/presets.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "DELETE",
+            "path": "/presets/:id",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/search",
+        "canonical": "GET /search",
+        "source": "station/src/api/routes/search.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/search",
+            "file": "pion/station-host/host_main/src/admin_parts.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/search",
+            "file": "pion/station-host/host_main/src/admin_parts.pion",
             "is_501": false
           }
         ],
@@ -22642,6 +22672,12 @@
             "path": "/sessions/:key",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/sessions/:key",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22674,6 +22710,12 @@
             "path": "/jobs",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/jobs",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22689,6 +22731,108 @@
             "method": "GET",
             "path": "/jobs/:id",
             "file": "pion/station/packages/reader_serve/src/proto.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/jobs/:id",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/browser/sign-ins/:param/fill",
+        "canonical": "POST /browser/sign-ins/:_/fill",
+        "source": "station/src/api/routes/signins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/browser/sign-ins/:id/fill",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/browser/sign-ins/:param/fill-for",
+        "canonical": "POST /browser/sign-ins/:_/fill-for",
+        "source": "station/src/api/routes/signins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/browser/sign-ins/:id/fill-for",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/browser/sign-ins/:param/self",
+        "canonical": "POST /browser/sign-ins/:_/self",
+        "source": "station/src/api/routes/signins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/browser/sign-ins/:id/self",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/browser/sign-ins/:param/deny",
+        "canonical": "POST /browser/sign-ins/:_/deny",
+        "source": "station/src/api/routes/signins.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/browser/sign-ins/:id/deny",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/stars",
+        "canonical": "GET /stars",
+        "source": "station/src/api/routes/stars.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/stars",
+            "file": "pion/station-host/host_sessions/src/member_records.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/stars",
+        "canonical": "PUT /stars",
+        "source": "station/src/api/routes/stars.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/stars",
+            "file": "pion/station-host/host_sessions/src/member_records.pion",
             "is_501": false
           }
         ],
@@ -22720,6 +22864,12 @@
           {
             "method": "POST",
             "path": "/drive/grant",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/drive/grant",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -22736,6 +22886,12 @@
           {
             "method": "GET",
             "path": "/drive/transfers",
+            "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/drive/transfers",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           },
@@ -22743,6 +22899,22 @@
             "method": "GET",
             "path": "/drive/transfers",
             "file": "pion/station-host/host_main/src/admin_drive.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/updates/check",
+        "canonical": "POST /updates/check",
+        "source": "station/src/api/routes/updates.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/updates/check",
+            "file": "pion/station-host/host_main/src/update_cli.pion",
             "is_501": false
           }
         ],
@@ -22760,6 +22932,44 @@
             "path": "/host",
             "file": "pion/station-host/host_main/src/admin_ops.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/host",
+            "file": "pion/station-host/host_main/src/admin_ops.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/usage",
+        "canonical": "GET /usage",
+        "source": "station/src/api/routes/usage.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/usage",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/resources",
+        "canonical": "GET /resources",
+        "source": "station/src/api/routes/usage.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/resources",
+            "file": "pion/station-host/host_main/src/admin_ops.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22774,6 +22984,92 @@
           {
             "method": "GET",
             "path": "/vault/requests",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/vault/requests",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/grants",
+        "canonical": "POST /vault/grants",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/grants",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/denials",
+        "canonical": "POST /vault/denials",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/denials",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/saves",
+        "canonical": "POST /vault/saves",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/saves",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/described",
+        "canonical": "POST /vault/described",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/described",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/removed",
+        "canonical": "POST /vault/removed",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/removed",
             "file": "pion/station-host/host_vault/src/member_routes.pion",
             "is_501": false
           }
@@ -22808,6 +23104,356 @@
             "path": "/vault/plain",
             "file": "pion/station-host/host_vault/src/member_routes.pion",
             "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/vault/plain",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/plain/grants",
+        "canonical": "POST /vault/plain/grants",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/plain/grants",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/plain/denials",
+        "canonical": "POST /vault/plain/denials",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/plain/denials",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/plain/described",
+        "canonical": "POST /vault/plain/described",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/plain/described",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/plain/removed",
+        "canonical": "POST /vault/plain/removed",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/plain/removed",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/plain/saves",
+        "canonical": "POST /vault/plain/saves",
+        "source": "station/src/api/routes/vault-requests.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/plain/saves",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/vault/vaults",
+        "canonical": "GET /vault/vaults",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/vault/vaults",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/vault/discover",
+        "canonical": "GET /vault/discover",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/vault/discover",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/vault/vaults/latest",
+        "canonical": "POST /vault/vaults/latest",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/vault/vaults/latest",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/vault/vaults",
+        "canonical": "PUT /vault/vaults",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/vault/vaults",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/vault/items",
+        "canonical": "GET /vault/items",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/vault/items",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/vault/items",
+        "canonical": "PUT /vault/items",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/vault/items",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/vault/boxes",
+        "canonical": "GET /vault/boxes",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/vault/boxes",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/vault/boxes",
+        "canonical": "PUT /vault/boxes",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/vault/boxes",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/vault/asks",
+        "canonical": "GET /vault/asks",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/vault/asks",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/vault/asks",
+        "canonical": "PUT /vault/asks",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/vault/asks",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/vault/joins",
+        "canonical": "GET /vault/joins",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/vault/joins",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "PUT",
+        "path": "/vault/joins",
+        "canonical": "PUT /vault/joins",
+        "source": "station/src/api/routes/vault.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "PUT",
+            "path": "/vault/joins",
+            "file": "pion/station-host/host_vault/src/member_routes.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/workspaces",
+        "canonical": "GET /workspaces",
+        "source": "station/src/api/routes/workspaces.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/workspaces",
+            "file": "pion/station-host/host_mesh/src/member_lock.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/workspaces",
+            "file": "pion/station-host/host_mesh/src/member_lock.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "POST",
+        "path": "/workspaces/join",
+        "canonical": "POST /workspaces/join",
+        "source": "station/src/api/routes/workspaces.ts",
+        "group": "api/routes",
+        "pion_handlers": [
+          {
+            "method": "POST",
+            "path": "/workspaces/join",
+            "file": "pion/station-host/host_mesh/src/member_lock.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/workspaces/join",
+            "file": "pion/station-host/host_mesh/src/member_lock.pion",
+            "is_501": false
+          }
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "GET",
+        "path": "/screens",
+        "canonical": "GET /screens",
+        "source": "station/src/api/admin.ts",
+        "group": "api/admin",
+        "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/screens",
+            "file": "pion/station-host/host_connects/src/actor.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/screens",
+            "file": "pion/station-host/host_main/src/admin_screens_browser.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/screens",
+            "file": "pion/station-host/host_main/src/devices_connects.pion",
+            "is_501": false
           }
         ],
         "status": "covered"
@@ -22823,6 +23469,12 @@
             "method": "GET",
             "path": "/overview",
             "file": "pion/station-host/host_sessions/src/profiles_member.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/overview",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
             "is_501": false
           },
           {
@@ -22873,6 +23525,12 @@
         "source": "station/src/rigs/module.ts",
         "group": "module",
         "pion_handlers": [
+          {
+            "method": "GET",
+            "path": "/rigs",
+            "file": "pion/station-host/host_main/src/devices_connects.pion",
+            "is_501": false
+          },
           {
             "method": "GET",
             "path": "/rigs",
@@ -23020,6 +23678,12 @@
           {
             "method": "GET",
             "path": "/terminals",
+            "file": "pion/station-host/host_connects/src/actor.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/terminals",
             "file": "pion/station-host/host_sessions/src/members.pion",
             "is_501": false
           }
@@ -23058,6 +23722,12 @@
           {
             "method": "POST",
             "path": "/move",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/move",
             "file": "pion/station-host/host_sessions/src/move.pion",
             "is_501": false
           }
@@ -23075,6 +23745,12 @@
             "method": "POST",
             "path": "/move/back",
             "file": "pion/station-host/host_sessions/src/pool.pion",
+            "is_501": false
+          },
+          {
+            "method": "POST",
+            "path": "/move/back",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
             "is_501": false
           },
           {
@@ -23102,6 +23778,12 @@
           {
             "method": "GET",
             "path": "/move",
+            "file": "pion/station-host/host_sessions/src/routes.pion",
+            "is_501": false
+          },
+          {
+            "method": "GET",
+            "path": "/move",
             "file": "pion/station-host/host_sessions/src/move.pion",
             "is_501": false
           }
@@ -23112,10 +23794,10 @@
   },
   "part_d_peer_and_hub_rpcs": {
     "total_node_rpcs": 180,
-    "covered_count": 111,
-    "missing_count": 69,
+    "covered_count": 114,
+    "missing_count": 66,
     "missing_by_kind": {
-      "hub_protocol": 17,
+      "hub_protocol": 14,
       "peer_rpc": 52
     },
     "missing_rpcs": [
@@ -23174,15 +23856,6 @@
         "status": "missing"
       },
       {
-        "method": "inbox.ack",
-        "kind": "hub_protocol",
-        "sources": [
-          "station/src/mesh/hub-protocol.ts"
-        ],
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
         "method": "sleep.ok",
         "kind": "hub_protocol",
         "sources": [
@@ -23210,15 +23883,6 @@
         "status": "missing"
       },
       {
-        "method": "state.put",
-        "kind": "hub_protocol",
-        "sources": [
-          "station/src/mesh/hub-protocol.ts"
-        ],
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
         "method": "state.put.err",
         "kind": "hub_protocol",
         "sources": [
@@ -23230,15 +23894,6 @@
       },
       {
         "method": "state.put.ok",
-        "kind": "hub_protocol",
-        "sources": [
-          "station/src/mesh/hub-protocol.ts"
-        ],
-        "pion_handlers": [],
-        "status": "missing"
-      },
-      {
-        "method": "state.sync",
         "kind": "hub_protocol",
         "sources": [
           "station/src/mesh/hub-protocol.ts"
@@ -23811,6 +24466,17 @@
         "status": "covered"
       },
       {
+        "method": "inbox.ack",
+        "kind": "hub_protocol",
+        "sources": [
+          "station/src/mesh/hub-protocol.ts"
+        ],
+        "pion_handlers": [
+          "pion/station-host/host_mesh/src/hub_peer.pion"
+        ],
+        "status": "covered"
+      },
+      {
         "method": "inbox.msg",
         "kind": "hub_protocol",
         "sources": [
@@ -23828,6 +24494,28 @@
         "sources": [
           "station/src/mesh/hub-protocol.ts",
           "station/src/mesh/hub-client.ts"
+        ],
+        "pion_handlers": [
+          "pion/station-host/host_mesh/src/hub_peer.pion"
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "state.put",
+        "kind": "hub_protocol",
+        "sources": [
+          "station/src/mesh/hub-protocol.ts"
+        ],
+        "pion_handlers": [
+          "pion/station-host/host_mesh/src/hub_peer.pion"
+        ],
+        "status": "covered"
+      },
+      {
+        "method": "state.sync",
+        "kind": "hub_protocol",
+        "sources": [
+          "station/src/mesh/hub-protocol.ts"
         ],
         "pion_handlers": [
           "pion/station-host/host_mesh/src/hub_peer.pion"

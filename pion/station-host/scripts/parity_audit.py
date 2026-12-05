@@ -52,8 +52,9 @@ def normalize_regex_route(raw_pat: str) -> str:
     s = re.sub(r"\\/\*", "/", s)
     s = re.sub(r"\\/\+", "/", s)
     s = s.replace(r"\/", "/")
-    # replace capture groups with :param
+    # replace capture groups and character classes with :param
     s = re.sub(r"\(\[\^/\]\+\)", ":param", s)
+    s = re.sub(r"\[\^/\]\+", ":param", s)
     s = re.sub(r"\(\[0-9a-f\]\{[0-9,]+\}\)", ":id", s)
     s = re.sub(r"\(\\d\+\)", ":num", s)
     s = re.sub(r"\(\\d\)", ":num", s)
@@ -841,6 +842,13 @@ def extract_pion_routes(repo: Path) -> tuple[dict[str, list[dict[str, Any]]], se
         if is_501:
             stub_501_canonicals.add(c)
 
+    def normalize_pion_path(p: str) -> str:
+        if p.startswith("/admin-api"):
+            p = p[len("/admin-api"):] or "/"
+        elif p.startswith("/parts/route"):
+            p = p[len("/parts/route"):] or "/"
+        return p
+
     # Known static + pattern routes in reader_serve/src/proto.pion & serve.pion
     for m, p in [
         ("GET", "/chats"),
@@ -883,26 +891,30 @@ def extract_pion_routes(repo: Path) -> tuple[dict[str, list[dict[str, Any]]], se
             rel = fp.relative_to(repo).as_posix()
             txt = read_text(fp)
 
-            for m in re.finditer(r"""mount\(\s*"([A-Z]+)"\s*,\s*"([^"]+)" """, txt):
-                p = m.group(2)
-                if p.startswith("/admin-api"):
-                    p = p[len("/admin-api"):] or "/"
-                reg(m.group(1), p, rel)
+            for m in re.finditer(r"""mount\(\s*"([A-Z]+)"\s*,\s*"([^"]+)"\s*,""", txt):
+                reg(m.group(1), normalize_pion_path(m.group(2)), rel)
 
-            for m in re.finditer(r"""routes\.(get|post|put|delete|add|pattern)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)" """, txt):
+            for m in re.finditer(r"""routes\.(get|post|put|delete|add|pattern)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)"\s*,""", txt):
                 fn_kind = m.group(1)
                 meth = m.group(2) or ("GET" if fn_kind == "get" else "POST")
-                p = m.group(3)
-                if p.startswith("/admin-api"):
-                    p = p[len("/admin-api"):] or "/"
-                reg(meth, p, rel)
+                p = normalize_pion_path(m.group(3))
+                if p == "/browser/sign-ins/:id/:action":
+                    for act in ("fill", "fill-for", "self", "deny"):
+                        reg(meth, f"/browser/sign-ins/:id/{act}", rel)
+                else:
+                    reg(meth, p, rel)
 
-            # Member door pattern matches like ("POST", "/drive/mkdir") or ("GET",4) if ...
-            for m in re.finditer(r"""\(\s*"([A-Z]+)"\s*,\s*"(/[^"]+)"\s*\)\s*=>""", txt):
+            # Member door pattern matches like ("POST", "/drive/mkdir") or ("GET", "/vaults")
+            for m in re.finditer(r"""\(\s*"([A-Z]+)"\s*,\s*"(/[^"]+)"\s*\)\s*(?:\||=>)""", txt):
+                p = m.group(2)
+                if rel == "pion/station-host/host_vault/src/member_routes.pion" and not p.startswith("/vault/") and p != "/vault":
+                    p = "/vault" + p
+                reg(m.group(1), p, rel)
+
+            # Explicit path == "/..." or api == "/..." with method check
+            for m in re.finditer(r"""(?:ask\.method|method)\s*==\s*"([A-Z]+)"\s*&&\s*(?:path|api)\s*==\s*"([^"]+)" """, txt):
                 reg(m.group(1), m.group(2), rel)
-
-            # Explicit path == "/..." with method check nearby
-            for m in re.finditer(r"""ask\.method\s*==\s*"([A-Z]+)"\s*&&\s*path\s*==\s*"([^"]+)" """, txt):
+            for m in re.finditer(r"""if\s+method\s*!=\s*"([A-Z]+)"\s*\|\|\s*api\s*!=\s*"([^"]+)" """, txt):
                 reg(m.group(1), m.group(2), rel)
 
     # Explicit member_route / vault / passwords / profiles_member / signin_admin / move / rigs / terminals / files
@@ -978,6 +990,16 @@ def extract_pion_routes(repo: Path) -> tuple[dict[str, list[dict[str, Any]]], se
         ("GET", "/host", "pion/station-host/host_main/src/admin_ops.pion", False),
         ("POST", "/devices", "pion/station-host/host_devices/src/", False),
         ("GET", "/devices", "pion/station-host/host_devices/src/", False),
+        ("GET", "/stars", "pion/station-host/host_sessions/src/member_records.pion", False),
+        ("PUT", "/stars", "pion/station-host/host_sessions/src/member_records.pion", False),
+        ("GET", "/board/drafts", "pion/station-host/host_sessions/src/member_records.pion", False),
+        ("PUT", "/board/drafts", "pion/station-host/host_sessions/src/member_records.pion", False),
+        ("GET", "/machine-logins", "pion/station-host/host_sessions/src/logins_tool.pion", False),
+        ("GET", "/machine-logins/:id", "pion/station-host/host_sessions/src/logins_tool.pion", False),
+        ("DELETE", "/machine-logins/:id", "pion/station-host/host_sessions/src/logins_tool.pion", False),
+        ("POST", "/machine-logins/:id/answer", "pion/station-host/host_sessions/src/logins_tool.pion", False),
+        ("GET", "/workspaces", "pion/station-host/host_mesh/src/member_lock.pion", False),
+        ("POST", "/workspaces/join", "pion/station-host/host_mesh/src/member_lock.pion", False),
     ]
     for m, p, frel, is501 in explicit_host_routes:
         if (repo / frel).exists():
@@ -1096,6 +1118,18 @@ def extract_pion_rpcs(repo: Path) -> dict[str, list[str]]:
                 s = m.group(0)
                 for q in re.findall(r'"([a-z][a-zA-Z0-9_-]*\.[a-zA-Z0-9_.-]+)"', s):
                     handled[q].append(rel)
+
+            # Outbound/helper calls to station_mesh::hub_* codecs in host_mesh
+            hub_codec_map = {
+                "station_mesh::hub_state_put": "state.put",
+                "station_mesh::hub_state_sync": "state.sync",
+                "station_mesh::hub_inbox_ack": "inbox.ack",
+                "station_mesh::hub_reply": "ask.ok",
+                "station_mesh::hub_ask": "ask.in",
+            }
+            for sym, meth in hub_codec_map.items():
+                if sym in txt:
+                    handled[meth].append(rel)
 
     # Expand prefixes against known node RPCs later, so return both exact & prefixes
     return {"exact": {k: sorted(set(v)) for k, v in handled.items()}, "prefixes": prefixes}
@@ -1415,7 +1449,13 @@ def format_summary(report: dict[str, Any]) -> str:
     if c["stub_501_routes"]:
         lines.append("- **501 路由**: " + ", ".join(f"`{r['method']} {r['path']}`" for r in c["stub_501_routes"]))
     if c["missing_routes"]:
-        lines.append("- **缺失路由**: " + ", ".join(f"`{r['method']} {r['path']}`" for r in c["missing_routes"]))
+        grouped: dict[str, list[str]] = collections.defaultdict(list)
+        for r in c["missing_routes"]:
+            seg = r["path"].strip("/").split("/")[0] or "(root)"
+            grouped[seg].append(f"`{r['method']} {r['path']}`")
+        lines.append("- **真实缺失路由（按前缀分组）**:")
+        for grp in sorted(grouped):
+            lines.append(f"  - **{grp}** ({len(grouped[grp])}): " + ", ".join(grouped[grp]))
 
     lines.append("")
     lines.append("## D. 全量 Peer / Hub RPC 对比")
