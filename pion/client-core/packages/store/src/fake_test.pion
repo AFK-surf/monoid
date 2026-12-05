@@ -646,6 +646,15 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(j)]))
       None => ()
     }
+  } else if stmt == sql_pending_one() {
+    let pk_q = param_str(p, 0)
+    let st_q = param_str(p, 1)
+    for i in 0..<self.pending.length() {
+      let (pk, pst, pj) = self.pending[i]
+      if pk == pk_q && pst == st_q {
+        rows.push(base_codec::json_arr([base_codec::json_str(pk), base_codec::json_str(pst), base_codec::json_str(pj)]))
+      }
+    }
   } else if stmt == sql_pending_by_station() {
     let st = param_str(p, 0)
     for i in 0..<self.pending.length() {

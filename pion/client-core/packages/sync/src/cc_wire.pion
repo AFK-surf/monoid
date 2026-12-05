@@ -43,6 +43,11 @@ pub fn ClientCore::refresh_chat_row_topics_for(
       let eff_st = self.membership.canonicalize(if tst.length() > 0 { tst } else { self.station }, fallback_ws=self.workspace)
       let sess = topic_text(topic, "session")
       let key = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
+      let resolved_new : Option[Option[(String, Int)]] = if key.starts_with("new:") {
+        Some(self.resolve_made_pending_session(eff_st, key))
+      } else {
+        None
+      }
       for k in 0..<changed_keys.length() {
         let (cst, cid) = changed_keys[k]
         let canon_cst = self.membership.canonicalize(cst, fallback_ws=self.workspace)
@@ -51,11 +56,10 @@ pub fn ClientCore::refresh_chat_row_topics_for(
             hit = true
             break
           }
-          if key.starts_with("new:") {
-            match self.resolve_made_pending_session(eff_st, key) {
-              Some((made_sess, _)) => if made_sess == cid { hit = true; break }
-              None => { hit = true; break }
-            }
+          match resolved_new {
+            Some(Some((made_sess, _))) => if made_sess == cid { hit = true; break }
+            Some(None) => { hit = true; break }
+            None => ()
           }
         }
       }

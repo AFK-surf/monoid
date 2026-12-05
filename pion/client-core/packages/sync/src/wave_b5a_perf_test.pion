@@ -47,8 +47,9 @@ test "wave_b5a: apply_thread_entries quiet=true persists entries with 0 EntryAdd
   let sim_st = SimStation::new(rt)
   let ev = StationEvents::new("ws1", "ws1/st1", db, frame_outbox, sim_st.transport())
   let resolved_cks : Array[(Int, Int, String)] = []
-  ev.on_entry_client_key = fn(_b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
+  ev.on_entry_client_key = fn(_b : sql::Burst, th : Int, n : Int, ck : String) -> sql::SqlResult[Unit] {
     resolved_cks.push((th, n, ck))
+    sql::SqlResult::Ok(())
   }
   let entries : Array[base_codec::Json] = []
   for i in 1..<21 {

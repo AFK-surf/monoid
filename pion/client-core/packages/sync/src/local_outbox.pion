@@ -98,7 +98,9 @@ pub struct LocalOutbox {
   in_flight_pending : Map[String, Bool]
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
+  mut pending_load_failed : Bool
   staged_pending_reconciles : Array[StagedPendingReconcile]
+  staged_entry_reconciles : Array[(String, Int, String, Int)]
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
@@ -169,7 +171,9 @@ pub fn LocalOutbox::new(
     in_flight_pending: Map::new(),
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
+    pending_load_failed: true,
     staged_pending_reconciles: [],
+    staged_entry_reconciles: [],
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
     uploads_k: fn(
@@ -205,7 +209,9 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_threads.clear()
   self.in_flight_pending.clear()
   self.in_flight_overlays.clear()
+  self.pending_load_failed = true
   self.staged_pending_reconciles.clear()
+  self.staged_entry_reconciles.clear()
   let eks = self.station_epochs.keys()
   for i in 0..<eks.length() {
     self.station_epochs.set(eks[i], self.station_epoch(eks[i]) + 1L)
@@ -421,14 +427,19 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
 }
 
 fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
+  let mut pend_err = false
   let prows = match store::list_all_pending(self.db) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) =>
     match store::list_pending_for_station(self.db, self.station) {
       sql::SqlResult::Ok(rs) => rs
-      sql::SqlResult::Err(_) => []
+      sql::SqlResult::Err(_) => {
+        pend_err = true
+        []
+      }
     }
   }
+  self.pending_load_failed = pend_err
   for i in 0..<prows.length() {
     let pr = prows[i]
     let mut dup = false
@@ -510,7 +521,10 @@ pub fn LocalOutbox::load_from_db(self : LocalOutbox) -> sql::SqlResult[Int] {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) =>
     match store::list_outbox_for_station(self.db, self.station) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Err(e) => {
+        self.pending_load_failed = true
+        return sql::SqlResult::Err(e)
+      }
       sql::SqlResult::Ok(rs) => rs
     }
   }
@@ -720,7 +734,8 @@ fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
   (code, recovery)
 }
 
-/// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`.
+/// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`,
+/// filtering against the transaction's latest SQLite `outbox` JSON array and deferring `queued_messages` mutation until `COMMIT`.
 pub fn LocalOutbox::reconcile_entry_in_burst(
   self : LocalOutbox,
   b : sql::Burst,
@@ -728,18 +743,8 @@ pub fn LocalOutbox::reconcile_entry_in_burst(
   server_n : Int,
   client_key : String,
   station : Option[String] = None,
-) -> Unit {
-  let st = resolve_station(self.station, station)
-  if self.reconcile_staged_entry_in_burst(b, st, thread, server_n, client_key) {
-    return
-  }
-  match self.remove_queued_message(st, client_key) {
-    Some(_) => {
-      let _ = self.write_thread_outbox_in_burst(b, st, thread)
-      self.outbox.tell(CoreEvent::OutboxResolved(st, thread, client_key, server_n))
-    }
-    None => ()
-  }
+) -> sql::SqlResult[Unit] {
+  self.stage_entry_reconcile_in_burst(b, resolve_station(self.station, station), thread, server_n, client_key)
 }
 
 /// Reconcile an incoming server chat carrying an exact `client_key` inside the caller's `Burst`,
@@ -1017,11 +1022,15 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
                     if ack_key == msg.client_key {
                       // NEVER insert a synthetic half-baked `entry` row here; real entries arrive via SSE `thread` or fetch.
                       let burst = sql::Burst::new(self.db)
-                      let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                      match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
                         self.reconcile_entry_in_burst(b, msg.thread, server_n, msg.client_key, station=Some(msg.station))
-                        reconciled = true
-                        sql::SqlResult::Ok(())
-                      })
+                      }) {
+                        sql::SqlResult::Ok(_) => {
+                          self.commit_staged_pending(rt=Some(rt))
+                          reconciled = true
+                        }
+                        sql::SqlResult::Err(_) => self.rollback_staged_pending()
+                      }
                     }
                   }
                   None => ()

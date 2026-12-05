@@ -403,7 +403,10 @@ pub fn StationEvents::apply_thread_entries(
           match ck {
             Some(key) => {
               let cb = self.on_entry_client_key
-              cb(b, expected_thread, n, key)
+              match cb(b, expected_thread, n, key) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
             }
             None => ()
           }
@@ -417,8 +420,12 @@ pub fn StationEvents::apply_thread_entries(
     sql::SqlResult::Ok(count)
   })
   match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
+      sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(count) => {
+      self.burst_committed()
       self.dirty_threads.remove(expected_thread)
       if !quiet {
         for i in 0..<added_entries.length() {
@@ -582,7 +589,10 @@ pub fn StationEvents::apply_snapshot(
               match ck {
                 Some(key) => {
                   let cb = self.on_entry_client_key
-                  cb(b, th, n, key)
+                  match cb(b, th, n, key) {
+                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                    sql::SqlResult::Ok(_) => ()
+                  }
                 }
                 None => ()
               }

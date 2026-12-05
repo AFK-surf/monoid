@@ -13,6 +13,16 @@ fn invalid_params(message : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "invalid_params", message }
 }
 
+/// Canonicalize a station target on write calls so a bare station alias (`"st1"`) resolves once at entry
+/// to its enrolled `<workspace>/<station>` address across authorization, SQLite `outbox`/`pending` keys, and HTTP transport.
+fn ClientCore::canonical_write_station(self : ClientCore, raw_station : String) -> String {
+  if raw_station == self.station && !self.membership.is_ambiguous_bare_station(raw_station) {
+    raw_station
+  } else {
+    self.membership.canonicalize(raw_station, fallback_ws=self.workspace)
+  }
+}
+
 /// What a write to `station` is refused for (`views/calls.ts` `ready`, `core.ts` `protectedWrite`): its access gone,
 /// or its workspace's permissions being confirmed again.
 fn ClientCore::write_refused(self : ClientCore, station : String) -> Option[protocol::CoreError] {
@@ -72,10 +82,11 @@ fn ClientCore::message_key_made(self : ClientCore) -> String {
 /// `chat.create` (`core/calls.ts`: `station`, `runtime`, optional `model`, `effort`, `profile`, `profiles`): a chat
 /// asked for of its station, shown at once from what is known here; answers `{ key }`, its `new:` key.
 fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
+  let station = self.canonical_write_station(raw_station)
   let runtime = match proto_str(params, "runtime") {
     Some(r) => r
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "runtime")))
@@ -123,10 +134,11 @@ fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_cod
 /// yet, kept with it (`pendingQueue`) and sent, in order, once its station makes it, the chat asked for again where its
 /// asking had failed; a listed chat, its thread's outbox. Answers `{ id }` (and the thread's send's fields).
 fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
+  let station = self.canonical_write_station(raw_station)
   let session = match proto_str(params, "session") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
@@ -156,12 +168,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
-  let canon_st = self.membership.canonicalize(station, fallback_ws=self.workspace)
-  let pend_th = match self.local_outbox.pending_thread(station, session) {
-    Some(v) => Some(v)
-    None => if canon_st != station { self.local_outbox.pending_thread(canon_st, session) } else { None }
-  }
-  let thread = match pend_th {
+  let thread = match self.local_outbox.pending_thread(station, session) {
     Some(Some(th)) => th
     Some(None) => {
       let fields : Array[(String, base_codec::Json)] = [
@@ -244,10 +251,11 @@ fn outbox_refusal(lang : String, code : String) -> protocol::CoreError {
 /// `chat.retry` / `chat.discard` (`{ station, thread, id }`, or `{ station, session, id }` for a chat asked for here
 /// or not yet listed: `chatRetryIn`, `chatDiscardIn`).
 fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
+  let station = self.canonical_write_station(raw_station)
   let entry = match proto_str(params, "id") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "id")))
@@ -263,12 +271,7 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       Some(s) => s
       None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
     }
-    let canon_st = self.membership.canonicalize(station, fallback_ws=self.workspace)
-    let pend_th = match self.local_outbox.pending_thread(station, session) {
-      Some(v) => Some(v)
-      None => if canon_st != station { self.local_outbox.pending_thread(canon_st, session) } else { None }
-    }
-    match pend_th {
+    match self.local_outbox.pending_thread(station, session) {
       Some(Some(th)) => th
       Some(None) => {
         // (a chat asked for here and not made: asked for again; what waited for it is this device's alone, dropped
@@ -325,10 +328,11 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
 /// `decision.reply` (`core/calls.ts`: `station`, `thread`, `seq`, `text`, `attachments`, `quotes`): the card the chat's
 /// row asks at `seq` answered in words (`decisions.ts` `reply`), quoting its message, sent as a message.
 fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
+  let station = self.canonical_write_station(raw_station)
   let th = match proto_int(params, "thread") {
     Some(t) => t
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))

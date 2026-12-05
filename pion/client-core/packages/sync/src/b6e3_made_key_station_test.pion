@@ -595,3 +595,272 @@ test "b6e3 R5 P1-1..P1-2: Astra #1 op.queue atomic transfer to outbox, Sol Burst
     "late HTTP 503 did NOT write reconciled pending row back to SQLite pending: count=" + post_pend.to_string(),
   )
 }
+
+test "b6e3 R6 P1-1 & P2-2: failed startup pending load recovers via sql_pending_one on listing, and 100 unrelated listings issue 0 pending deletes" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r6-p1") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+  let pend_key = "new:mk-1"
+
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/sessions") == 1, "POST /sessions in flight")
+
+  // 1. Astra R5 #8 + Sol P2-2: 100 unrelated rows with clientKey when startup load succeeded -> 0 DELETE FROM pending & 0 sql_pending_one!
+  let other_rows : Array[String] = []
+  for i in 0..<100 {
+    let k = i.to_string()
+    other_rows.push("{\"id\":\"c-other-" + k + "\",\"session\":\"c-other-" + k + "\",\"thread\":" + (100 + i).to_string() + ",\"clientKey\":\"new:other-" + k + "\"}")
+  }
+  sim.ran.clear()
+  match core.events.apply_snapshot(b6e3_mk_parse("[" + other_rows.join(",") + "]")) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let mut deletes = 0
+  let mut one_reads = 0
+  for stmt in sim.ran {
+    if stmt == sql_pending_delete() { deletes += 1 }
+    if stmt == store::sql_pending_one() { one_reads += 1 }
+  }
+  b6e3_mk_must(
+    deletes == 0 && one_reads == 0,
+    "expected 0 DELETE FROM pending and 0 sql_pending_one for 100 unrelated clientKeys, got deletes=" + deletes.to_string() + " reads=" + one_reads.to_string(),
+  )
+
+  // 2. Astra R5 #6: Queue a message on `new:mk-1`, reopen while `SELECT key, station, json FROM pending` fails,
+  // then apply snapshot listing `c-made-77` (`clientKey: "new:mk-1"`): MUST read `sql_pending_one`, transfer `"first message"` to `outbox`, and delete `pending`!
+  let sent = bp_call(core, 81, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"text\":\"first message\"}")
+  b6e3_mk_must(sent.contains("\"ok\""), "wire response: " + sent)
+  core.stop()
+
+  sim.fail_sql_contains = "SELECT key, station, json FROM pending"
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  sim.fail_sql_contains = ""
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  reopened.set_online(true)
+  reopened.attach_station_transport(station_addr, st.transport())
+  b6e3_mk_must(
+    reopened.local_outbox.pending_of(pend_key).is_none() && sim.pending_rows.get(station_addr + ":" + pend_key).is_some(),
+    "durable pending row still present after failed startup read",
+  )
+
+  let row = b6e3_mk_parse("[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}]")
+  match reopened.events.apply_snapshot(row) {
+    sql::SqlResult::Err(e) => panic("reopened apply_snapshot failed: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  b6e3_mk_must(
+    sim.pending_rows.get(station_addr + ":" + pend_key).is_none() &&
+    sim.outbox_rows.get(station_addr + ":77").unwrap_or("").contains("first message") &&
+    reopened.local_outbox.pending_message_count() == 1,
+    "failed-restore fallback transferred durable pending queue to SQLite outbox & live queued_messages",
+  )
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/threads/77/messages") == 1, "reopened core dispatched transferred message to /threads/77/messages")
+}
+
+test "b6e3 R6 P1-2, Sol P2-1, Astra P2-2: bare station alias canonicalization, archived new:<key> write refusal, and hoisted cc_wire lookup" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r6-p2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+  let pend_key = "new:mk-1"
+
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  let row = b6e3_mk_parse("[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}]")
+  match core.events.apply_snapshot(row) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+
+  // 1. Astra R5 #7: Bare `"station":"st1"` on `chat.send`, `chat.retry`, and `chat.discard` writes to canonical `station_addr` outbox and dispatches HTTP!
+  let sent = bp_call(core, 91, "chat.send", "{\"station\":\"st1\",\"session\":\"" + pend_key + "\",\"text\":\"bare address\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(sent.contains("\"ok\"") && sent.contains("\"" + station_addr + "\""), "bare station canonicalized: " + sent)
+  b6e3_mk_must(
+    sim.outbox_rows.get("st1:77").is_none() &&
+    sim.outbox_rows.get(station_addr + ":77").is_some() &&
+    st.count("POST", "/threads/77/messages") == 1,
+    "bare station chat.send stored under enrolled station_addr and posted to /threads/77/messages",
+  )
+  let msg_id = match base_codec::json_parse(sent) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "ok") {
+      Some(ok_j) => j_str(ok_j, "id")
+      None => ""
+    }
+    _ => ""
+  }
+  st.answer("POST", "/threads/77/messages", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  let retried = bp_call(core, 92, "chat.retry", "{\"station\":\"st1\",\"session\":\"" + pend_key + "\",\"id\":\"" + msg_id + "\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(retried.contains("\"ok\"") && st.count("POST", "/threads/77/messages") == 2, "bare station chat.retry dispatched 2nd POST: " + retried)
+  st.answer("POST", "/threads/77/messages", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  let discarded = bp_call(core, 93, "chat.discard", "{\"station\":\"st1\",\"session\":\"" + pend_key + "\",\"id\":\"" + msg_id + "\"}")
+  b6e3_mk_must(
+    discarded.contains("\"ok\"") && sim.outbox_rows.get(station_addr + ":77").is_none() && core.local_outbox.pending_message_count() == 0,
+    "bare station chat.discard removed canonical outbox item: " + discarded,
+  )
+
+  // 2. Astra R5 #9: Hoisted `resolve_made_pending_session` in `cc_wire` runs <= 2 indexed `sql_chat_by_client_key` queries on 100 unrelated rows!
+  let _ = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let rows100 : Array[String] = []
+  for i in 0..<100 {
+    let k = i.to_string()
+    rows100.push("{\"id\":\"c-other-" + k + "\",\"session\":\"c-other-" + k + "\",\"thread\":" + (100 + i).to_string() + "}")
+  }
+  rows100.push("{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row v2\",\"clientKey\":\"new:mk-1\"}")
+  sim.ran.clear()
+  match core.events.apply_snapshot(b6e3_mk_parse("[" + rows100.join(",") + "]")) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let mut lookups = 0
+  for stmt in sim.ran {
+    if stmt == store::sql_chat_by_client_key() { lookups += 1 }
+  }
+  b6e3_mk_must(lookups <= 2, "expected <= 2 indexed sql_chat_by_client_key lookups for 101 changed rows, got " + lookups.to_string())
+
+  // 3. Sol P2-1: Archived `new:<key>` row still resolves on read topics (`resolve_made_pending_session` / `chatPeek` `active_only=false`),
+  // while `pending_thread` / `chat.send` refuses with `no_chat` (`active_only=true`, 1:1 with `chat-reads.ts:176`)!
+  let arch_json = "{\"id\":\"c-arch-99\",\"session\":\"c-arch-99\",\"thread\":99,\"title\":\"Archived Made Chat\",\"clientKey\":\"new:mk-arch\",\"archived\":true,\"archivedAt\":100,\"said\":{}}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("arch-1"), name: "chat-shared", data: arch_json }])
+  b6e3_mk_must(sim.chats.get(station_addr + ":1:c-arch-99").is_some(), "archived row stored with archived=1")
+  b6e3_mk_must(
+    core.resolve_made_pending_session(station_addr, "new:mk-arch") == Some(("c-arch-99", 99)) &&
+    core.local_outbox.pending_thread(station_addr, "new:mk-arch").is_none(),
+    "read path resolves archived clientKey while write pending_thread ignores archived row",
+  )
+  let arch_peek = b6e3_mk_wire(core, "{\"id\":95,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station_addr + "\",\"session\":\"new:mk-arch\"}}")
+  b6e3_mk_must(arch_peek.contains("Archived Made Chat"), "chatPeek read topic resolves archived clientKey: " + arch_peek)
+  let arch_send = bp_call(core, 96, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"new:mk-arch\",\"text\":\"should refuse\"}")
+  b6e3_mk_must(arch_send.contains("\"error\"") && arch_send.contains("invalid_params"), "write path refuses archived clientKey: " + arch_send)
+}
+
+test "b6e3 R6 P1-1 & Sol P2-1: outbox ack write failure rolls back Burst without live/durable split, and mixed-batch SSE preserves newly transferred message A while acking older B" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r6-ack") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // 1. Astra R5 #10: `chats` (`new:mk-1`) + `entries` (`idem`) in one snapshot while `DELETE FROM outbox` fails ->
+  // `apply_snapshot` MUST return `Err` and roll back SQLite + live memory together!
+  let pend_key = "new:mk-1"
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  let sent = bp_call(core, 81, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"text\":\"first message\"}")
+  b6e3_mk_must(sent.contains("\"ok\""), "wire response: " + sent)
+  let op = match core.local_outbox.pending_of(pend_key) { Some(v) => v; None => panic("missing pending") }
+  let idem = j_str(op.queue[0], "idem")
+  let snapshot = b6e3_mk_parse("{\"chats\":[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"clientKey\":\"new:mk-1\"}],\"entries\":[{\"thread\":77,\"n\":1,\"clientKey\":\"" + idem + "\"}]}")
+  sim.fail_sql_contains = "DELETE FROM outbox"
+  match core.events.apply_snapshot(snapshot) {
+    sql::SqlResult::Ok(_) => panic("expected apply_snapshot to fail when DELETE FROM outbox fails")
+    sql::SqlResult::Err(_) => ()
+  }
+  sim.fail_sql_contains = ""
+  b6e3_mk_must(
+    core.local_outbox.pending_of(pend_key).is_some() &&
+    core.local_outbox.pending_message_count() == 0 &&
+    sim.pending_rows.get(station_addr + ":" + pend_key).is_some() &&
+    sim.outbox_rows.get(station_addr + ":77").is_none(),
+    "failed ack DELETE rolled back whole snapshot Burst with zero durable/live divergence",
+  )
+  // Re-applying once disk error clears succeeds cleanly, leaving 0 pending and 0 outbox both live and after reopen!
+  match core.events.apply_snapshot(snapshot) {
+    sql::SqlResult::Err(e) => panic("retry apply_snapshot failed: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  b6e3_mk_must(
+    core.local_outbox.pending_of(pend_key).is_none() &&
+    core.local_outbox.pending_message_count() == 0 &&
+    sim.pending_rows.get(station_addr + ":" + pend_key).is_none() &&
+    sim.outbox_rows.get(station_addr + ":77").is_none(),
+    "retry snapshot settled both pending and acknowledged outbox cleanly",
+  )
+
+  // 2. Sol R5 mixed-batch SSE: Thread 88 already has older message B (`idem-old-b`) in `outbox`, AND `new:mk-mix` has message A (`"new msg A"`) in `pending.queue`.
+  // In a single SSE batch, `chat-shared` lists `c-made-88` (`thread: 88`, `clientKey: "new:mk-mix"`) AND `entry` acknowledges `idem-old-b`:
+  // Message B MUST be removed while newly transferred Message A MUST remain in BOTH SQLite `outbox` and `queued_messages`!
+  let send_b = bp_call(core, 82, "chat.send", "{\"station\":\"" + station_addr + "\",\"thread\":88,\"idem\":\"idem-old-b\",\"text\":\"older msg B\"}")
+  b6e3_mk_must(send_b.contains("\"ok\""), "send B ok: " + send_b)
+  let pend_mix = "new:mk-mix"
+  match core.local_outbox.ask_new_chat(rt, pend_mix, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 2L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat mix failed: " + e)
+  }
+  let send_a = bp_call(core, 83, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_mix + "\",\"text\":\"new msg A\"}")
+  b6e3_mk_must(send_a.contains("\"ok\""), "send A ok: " + send_a)
+  let sse_chat = "{\"id\":\"c-made-88\",\"session\":\"c-made-88\",\"thread\":88,\"title\":\"Mixed Batch\",\"clientKey\":\"new:mk-mix\",\"said\":{}}"
+  let sse_ack_b = "{\"id\":88,\"entries\":[{\"thread\":88,\"n\":5,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"older msg B\",\"clientKey\":\"idem-old-b\",\"at\":10}]}"
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: Some("m-1"), name: "chat-shared", data: sse_chat },
+    wire::Event::{ id: Some("m-2"), name: "thread", data: sse_ack_b },
+  ])
+  let ob88 = sim.outbox_rows.get(station_addr + ":88").unwrap_or("")
+  b6e3_mk_must(
+    ob88.contains("new msg A") &&
+    !ob88.contains("idem-old-b") &&
+    core.local_outbox.pending_message_count() == 1,
+    "mixed SSE batch preserved newly transferred message A in SQLite outbox while acknowledging older B: " + ob88,
+  )
+  core.stop()
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  b6e3_mk_must(reopened.local_outbox.pending_message_count() == 1, "reopened core reloads only unacknowledged message A")
+}

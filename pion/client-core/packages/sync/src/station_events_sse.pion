@@ -52,7 +52,10 @@ fn StationEvents::apply_sse_thread(
         match ck {
           Some(key) => {
             let cb = self.on_entry_client_key
-            cb(b, id, n, key)
+            match cb(b, id, n, key) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
           }
           None => ()
         }

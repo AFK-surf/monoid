@@ -48,7 +48,7 @@ fn ClientCore::wire_station_hooks(
   })
   sync.set_auth_tracker(self.auth)
   events.set_hooks(
-    fn(b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
+    fn(b : sql::Burst, th : Int, n : Int, ck : String) -> sql::SqlResult[Unit] {
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
     fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {
