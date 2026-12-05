@@ -19,16 +19,13 @@ struct SiteKeySocket {
   events : Array[base_codec::Json]
 }
 
-fn ChromeHost::site_authenticator(self : ChromeHost, w : World, children : Scope, tab : SigninTab) -> Unit {
-  if tab.context == "" || signin_origin(tab.url) == "" { return }
-  let existing = self.site_passkeys.get(tab.context)
+fn ChromeHost::site_authenticator(self : ChromeHost, w : World, children : Scope, ws : String, context : String) -> Unit {
+  let existing = self.site_passkeys.get(context)
   if let Some(auth) = existing {
     if auth.live.load() != 0 { return }
   }
   let auth = ChromeSiteAuthenticator::{stop:host_runtime::CancelToken::new(),live:AtomicInt::new(1),
     keys:match existing { Some(auth) => auth.keys; None => Mutex::new(Map::new()) }}
-  let context = tab.context
-  let ws = tab.ws
   let ready : Channel[Result[Unit,String]] = Channel::new(1)
   self.site_passkeys.set(context,auth)
   spawn(children,fn() -> Unit { run_site_keys(w,ws,context,auth,ready) })

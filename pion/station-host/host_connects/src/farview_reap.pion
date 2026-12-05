@@ -1,0 +1,34 @@
+import "base_codec"
+import "browser_proto"
+import "station_sys"
+
+extern "C" fn hc_end_inherited_farview(pid : Int, cwd : Ptr, exe : Ptr) -> Int
+
+fn BrowserManager::reap_inherited_farview(self : BrowserManager, w : World, session : String) -> Result[Unit,String] {
+  let root = "browser/farview/"+browser_chat_dir_name(session)
+  let owner = station_sys::read_file_under_nofollow_capped(self.data_dir,root+"/session",16384L)
+  if !(owner is Ok(bytes) && bytes.to_string().trim() == session) { return Ok(()) }
+  let config = chrome_browser_setting(self.data_dir)
+  let install = match farview_install(w,config,self.farview_bin) {
+    Some(known) => Some(known)
+    None => farview_install(w,base_codec::json_obj([]),self.farview_bin)
+  }
+  let exe = match install { Some(known) => known.host; None => return Ok(()) }
+  let dirs = [root]
+  let tabs = station_sys::read_dir_under_nofollow(self.data_dir,root+"/tabs").unwrap_or([])
+  for entry in tabs {
+    let (name,kind,_) = entry
+    if kind == "dir" { dirs.push(root+"/tabs/"+name) }
+  }
+  for relative in dirs {
+    if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data_dir,relative+"/host.json",16384L) {
+      if let Ok(host) = browser_proto::FarviewHostFile::from_json(raw.to_string().trim()) {
+        if host.pid > 1 {
+          let rc = hc_end_inherited_farview(host.pid,(self.data_dir+"/"+relative).as_cstr(),exe.as_cstr())
+          if rc != 0 { return Err("a Farview host left by the previous station did not exit") }
+        }
+      }
+    }
+  }
+  Ok(())
+}

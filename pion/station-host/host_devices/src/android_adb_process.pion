@@ -47,7 +47,7 @@ fn[T] with_android_adb(w : World, stop : host_runtime::CancelToken, data : Strin
   if station_sys::ensure_dir_mode_under_nofollow(data,"devices/adb-keys").is_err() { return Err(failed) }
   if station_sys::ensure_dir_mode_under_nofollow(data,"devices/adb-keys/.android").is_err() { return Err(failed) }
   let lock = lock_android_adb_keys(w,stop,data+"/devices/adb-keys/host.lock")?
-  let windows = station_sys::os_name() == "windows"
+  let windows = adb_windows(station_sys::os_name())
   let dir = if windows { "" } else {
     match make_private_adb_dir("tv") { Some(d) => d; None => { let _ = lock.unlock(); return Err(failed) } }
   }

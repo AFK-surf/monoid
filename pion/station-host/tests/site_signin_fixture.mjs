@@ -65,21 +65,22 @@ export function siteSigninPage(events, req, res) {
     });
     return true;
   }
-  if (req.url === "/site-signin-done") {
+  if (req.url === "/site-signin-done" || req.url === "/site-passkey-register") {
     const passkey = req.socket.encrypted ? `<script>
-(async () => {
+window.fixtureRegister = async () => {
   try {
     const credential = await navigator.credentials.create({ publicKey: {
       rp: { id: location.hostname, name: "Fixture" }, challenge: new Uint8Array(32).fill(5),
       user: { id: new Uint8Array([1,2,3]), name: "fixture@example.com", displayName: "Fixture" },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
-    } });
+    }, signal: AbortSignal.timeout(2500) });
     await fetch("/site-passkey", { method: "POST", body: credential.id });
   } catch (e) {
     await fetch("/site-passkey", { method: "POST", body: String(e) });
   }
-})();
+};
+${req.url === "/site-signin-done" ? "fixtureRegister();" : ""}
 </script>` : "";
     res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Signed in</title>" + passkey);
     return true;
@@ -268,6 +269,9 @@ export async function verifyExternalSignin({ member, other, origin, page, data, 
     db.prepare("INSERT INTO session_creators(session_key,email_lower,sub) VALUES (?,?,?) ON CONFLICT(session_key) DO UPDATE SET email_lower=excluded.email_lower").run(key, "lin@example.com", "user-lin");
     const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at,home) VALUES ('slack:T_FIXTURE','C_FIXTURE','1700000000.000001',?,?,?) RETURNING id").get(via, Date.now(), key).id;
     db.prepare("INSERT INTO thread_sessions (thread,session,connect,joined_at) VALUES (?,?,?,?)").run(thread, key, signInSlack.id, Date.now());
+    const newerThread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at,home) VALUES ('slack:T_FIXTURE','C_OTHER','1700000000.000002',?,?,?) RETURNING id").get(via, Date.now(), key).id;
+    db.prepare("INSERT INTO thread_sessions (thread,session,connect,joined_at) VALUES (?,?,?,?)").run(newerThread, key, signInSlack.id, Date.now() + 1);
+    db.prepare("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES (?,1,?,?),(?,1,?,?)").run(newerThread, key, Date.now(), thread, key, Date.now());
     const call = mcp(origin, token);
     const tab = await chromeTab(call, page + "/site-signin");
     const posted = once(events, "external-signin", { signal: AbortSignal.timeout(12000) });
@@ -276,7 +280,10 @@ export async function verifyExternalSignin({ member, other, origin, page, data, 
     assert.match(answer.content[0].text, /Asked lin@example.com/);
     assert.equal(message.get("channel"), "C_FIXTURE");
     assert.equal(message.get("thread_ts"), "1700000000.000001");
-    assert.match(message.get("text"), /Sign in in the still\.fail app/);
+    const pages = JSON.parse(await readFile(join(data, "mesh/cloud.json"), "utf8"));
+    const link = `${pages.origin}/w/${pages.workspace}/s/${pages.station}/screen/${encodeURIComponent("browser:" + tab)}`;
+    assert.match(message.get("text"), /Open this screen in still\.fail/);
+    assert.ok(message.get("text").includes(link), message.get("text"));
     assert.equal(message.has("blocks"), false);
     const row = await signinState(db, data, key, "pending");
     assert.equal(JSON.parse(row.body).external, true);
@@ -285,7 +292,24 @@ export async function verifyExternalSignin({ member, other, origin, page, data, 
   } finally { db.close(); }
 }
 
+async function verifyOrdinaryPasskeys(member, origin, page, data, events) {
+  const response = await adminCall(member, "POST", "/sessions", {}, Buffer.from(JSON.stringify({
+    runtime: "claude", profile: "local", title: "Passkey before sign-in",
+  })));
+  assert.equal(response.status, 200, response.body);
+  const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+  try {
+    const { token } = db.prepare("SELECT token FROM sessions WHERE key=?").get(JSON.parse(response.body).key);
+    const call = mcp(origin, token);
+    const registered = once(events, "site-passkey", { signal: AbortSignal.timeout(9000) });
+    const [[credential]] = await Promise.all([registered, chromeTab(call, page + "/site-passkey-register", "fixtureRegister()")]);
+    assert.match(credential, /^[A-Za-z0-9_-]{16,}$/, "a new Chrome chat can register a passkey before sign_in");
+    await verifySharedPasskey(member, db, origin, page, call, events, credential);
+  } finally { db.close(); }
+}
+
 export async function verifySiteSignin({ member, other, origin, page: httpPage, passkeyOrigin, data, events, farview }) {
+  if (passkeyOrigin) await verifyOrdinaryPasskeys(member, origin, passkeyOrigin, data, events);
   for (const engine of farview ? ["chrome", "farview"] : ["chrome"]) {
     const passkeyExpected = engine === "chrome" && !!passkeyOrigin;
     const page = passkeyExpected ? passkeyOrigin : httpPage;

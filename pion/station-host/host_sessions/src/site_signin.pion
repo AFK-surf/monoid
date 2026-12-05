@@ -100,7 +100,12 @@ fn signin_record_state(db : sql_db::Db, now : Int64, row : base_codec::Json, sta
   }
 }
 
-fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, empty : Bool) -> Result[Unit,String] {
+fn signin_thread(db : sql_db::Db, session : String) -> Result[Map[String,base_codec::Json],String] {
+  let found = db.first("SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' ORDER BY (SELECT d.rowid FROM deliveries d INDEXED BY deliveries_session WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1) DESC,m.joined_at DESC,m.rowid DESC LIMIT 1",[base_codec::json_str(session)])
+  match found { Ok(Some(target)) => Ok(target); Ok(None) => Err("This session has no chat to ask in."); Err(e) => Err(e.message) }
+}
+
+fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool) -> Result[Unit,String] {
   let id = field(row,"id")
   let session = field(row,"session")
   let email = field(row,"owner")
@@ -122,10 +127,6 @@ fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_co
   let card_raw = base_codec::json_stringify(card)
   let now = clock_now_ms(w)
   let posted = db.tx(fn(tx : sql_db::Db) -> Result[(Int64,base_codec::Json),sql_db::SqlError] {
-    let target = match tx.first("SELECT t.id,t.surface,t.channel,t.thread_ts FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",[base_codec::json_str(session)])? {
-      Some(target) => target
-      None => return Err(reject("This session has no chat to ask in."))
-    }
     let thread = row_id(target,"id")?
     if text_column(target,"surface") != "chat" { return Err(reject("Open the chat in the station to ask for a sign-in card.")) }
     if empty {
@@ -184,7 +185,10 @@ fn site_signin_change(w : World, db : sql_db::Db, owner : TurnOwner, row : base_
     return Ok("The card now gives "+field(row,"owner")+" tab "+field(row,"tab")+"'s screen, saying what is left. "+UNDECIDED)
   }
   if status != "left" && !signin_open_card(db,row).unwrap_or(false) {
-    if prop(args,"reask") is Bool(true) { site_signin_post(w,db,owner,row,true)? }
+    if prop(args,"reask") is Bool(true) {
+      let target = signin_thread(db,field(row,"session"))?
+      site_signin_post(w,db,owner,row,target,true)?
+    }
     else { return Ok("The sign-in to "+site+" ("+id+") is "+status+", but its card is no longer pending. If it is still needed, call sign_in with site and reask: true.") }
   }
   Ok(signin_waiting(row))
@@ -246,8 +250,12 @@ fn site_signin_found(w : World, db : sql_db::Db, owner : TurnOwner, value : Site
       ("at",base_codec::json_int64(clock_now_ms(w)/1000L)),("status",base_codec::json_str("pending")),
     ])
     let success = "Asked "+value.starter+" to sign in to "+value.site+" (sign-in "+id+") on tab "+value.page.target+". "+UNDECIDED
-    if signin_post_external(w,db,owner,value,row,success,stop,pool,plane)? { return Ok(None) }
-    site_signin_post(w,db,owner,row,false)?
+    let target = signin_thread(db,value.session)?
+    if text_column(target,"surface") != "chat" {
+      signin_post_external(w,db,owner,value,row,target,success,stop,pool,plane)?
+      return Ok(None)
+    }
+    site_signin_post(w,db,owner,row,target,false)?
     Ok(Some(success))
   }
   match run() {

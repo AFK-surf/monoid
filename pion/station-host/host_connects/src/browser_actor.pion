@@ -93,6 +93,7 @@ fn BrowserManager::archive_session(self : BrowserManager, w : World, session : S
   for key in self.sign_ins.keys() { if key.starts_with(session+"\n") { self.sign_ins.remove(key) } }
   let dir = browser_chat_dir_path(self.data_dir,session)
   if !fs_exists(w,dir) { return Ok(()) }
+  self.reap_inherited_farview(w,session)?
   let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["rm","-rf","--",dir],5000)?
   Ok(())
 }
@@ -133,7 +134,7 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
       let result = if browser_live_session(browser.data_dir,session) { browser.signin_tab(w,session,id,site) } else { Err("no such chat session") }
       let _ = reply.send(match result {
         Ok(tab) if tab.agent == 0 => {
-          if prepare { browser.chrome.site_authenticator(w,proc_scope,tab) }
+          if prepare { browser.chrome.site_authenticator(w,proc_scope,tab.ws,tab.context) }
           let keys = match browser.chrome.site_passkeys.get(tab.context) { Some(auth) => Some(auth.keys); None => None }
           Ok(SigninTab::{..tab,keys})
         }

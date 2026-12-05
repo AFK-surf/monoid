@@ -89,7 +89,7 @@ try {
   assert.match(await cli("status"), /0\.1\.0/);
   step("status answered on status.sock");
 
-  const admin = `http://127.0.0.1:${ports[0]}/admin-api`;
+  const admin = `http://127.0.0.1:${told.admin}/admin-api`;
   const overview = await fetch(admin + "/overview", { signal: AbortSignal.timeout(10000) });
   assert.equal(overview.status, 200);
   assert.deepEqual((await overview.json()).screenService, {

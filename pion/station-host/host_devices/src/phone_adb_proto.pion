@@ -295,28 +295,33 @@ fn path_is_file(p : String) -> Bool {
   sz >= 0L
 }
 
+fn adb_windows(os : String) -> Bool { os == "win32" }
+
+fn adb_path_binary(path : String, windows : Bool, exists : (String) -> Bool) -> Option[String] {
+  let binary = if windows { "adb.exe" } else { "adb" }
+  for dir in path.split(if windows { ";" } else { ":" }) {
+    let raw = dir.trim()
+    let folder = if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+      raw.slice(1,raw.length()-1)
+    } else { raw }
+    if folder != "" {
+      let file = folder+"/"+binary
+      if exists(file) { return Some(file) }
+    }
+  }
+  None
+}
+
 // Finds the station's `adb` binary (`STILLFAIL_ADB` override -> PATH -> Android SDK paths -> system paths),
 // matching Node `station/src/adb/link.ts:859`.
 pub fn find_adb_bin(w : World) -> Option[String] {
-  let windows = station_sys::os_name() == "windows"
+  let windows = adb_windows(station_sys::os_name())
   let name = if windows { "adb.exe" } else { "adb" }
   match env_get(w, "STILLFAIL_ADB") {
     Some(p) if p.trim() != "" && path_is_file(p.trim()) => return Some(p.trim())
     _ => ()
   }
-  match env_get(w, "PATH") {
-    Some(path_env) => {
-      for dir in path_env.split(if windows { ";" } else { ":" }) {
-        let raw = dir.trim()
-        let d = if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") { raw.slice(1,raw.length()-1) } else { raw }
-        if d != "" {
-          let cand = d + "/" + name
-          if path_is_file(cand) { return Some(cand) }
-        }
-      }
-    }
-    None => ()
-  }
+  if let Some(file) = adb_path_binary(env_get(w,"PATH").unwrap_or(""),windows,path_is_file) { return Some(file) }
   for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
     match env_get(w, env_key) {
       Some(root) if root.trim() != "" => {

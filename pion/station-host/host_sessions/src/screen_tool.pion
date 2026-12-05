@@ -38,6 +38,13 @@ fn screen_tool_view(screen : base_codec::Json, link : base_codec::Json) -> base_
   base_codec::json_obj(fields)
 }
 
+fn screen_link(pages : Option[base_codec::Json], id : String) -> Option[String] {
+  match pages {
+    Some(p) => Some(field(p,"origin")+"/w/"+field(p,"workspace")+"/s/"+field(p,"station")+"/screen/"+station_common::encode_uri_component(id))
+    None => None
+  }
+}
+
 fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connects : host_connects::ConnectsHandle, data : String, args : base_codec::Json) -> base_codec::Json {
   let action = field(args,"action").trim()
   let id = field(args,"id").trim()
@@ -67,8 +74,8 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
     for screen in screens {
       let key = field(screen,"id")
       if id != "" && key != id { continue }
-      let link = match pages {
-        Some(p) => base_codec::json_str(field(p,"origin")+"/w/"+field(p,"workspace")+"/s/"+field(p,"station")+"/screen/"+station_common::encode_uri_component(key))
+      let link = match screen_link(pages,key) {
+        Some(link) => base_codec::json_str(link)
         None => base_codec::json_null()
       }
       shown.push(screen_tool_view(screen,link))

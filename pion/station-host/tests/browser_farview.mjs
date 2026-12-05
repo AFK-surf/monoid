@@ -5,10 +5,11 @@ import { createReadStream } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { askTab } from "../../../station/src/browser/farview-agent.ts";
+import { FarviewTabs } from "../../../station/src/browser/farview.ts";
 
 const [binary, archive] = process.argv.slice(2);
 assert.ok(binary && archive, "pass the compiled station and the pinned Farview release for this platform");
@@ -110,15 +111,24 @@ async function call(origin, token, args) {
 
 async function gone(path) {
   const parent = path.slice(0, path.lastIndexOf("/"));
-  const events = watch(parent, { signal: AbortSignal.timeout(12000) });
+  const stop = new AbortController();
+  const events = watch(parent, { signal: AbortSignal.any([stop.signal, AbortSignal.timeout(12000)]) });
+  let next;
   try {
+    next = events.next();
     for (;;) {
       if (!await access(path).then(() => true, error => error.code !== "ENOENT")) return;
-      await events.next();
+      await next;
+      next = events.next();
     }
-  } finally { await events.return(); }
+  } finally {
+    stop.abort();
+    await next?.catch(() => {});
+    await events.return();
+  }
 }
 
+let leftByNode;
 try {
   let origin = await start();
   const { key, token: a } = await session(origin, "Farview A");
@@ -212,8 +222,47 @@ try {
   const otherPid = JSON.parse(await readFile(join(otherFolder, "tabs", "0", "host.json"), "utf8")).pid;
   process.kill(otherPid, 0);
   assert.match((await call(origin, b, { action: "status" })).content[0].text, /^Running/);
+
+  const oldChat = await session(origin, "Farview Node handover");
+  await stop();
+  const dir = dirname(dirname(agent));
+  const former = new FarviewTabs({
+    dir: join(data, "browser", "farview"),
+    config: () => ({ dir, host: join(dir, "bin", "host.exe"), agent, engine: "farview", sessions: [] }),
+  });
+  const oldTab = await former.open(oldChat.key, fixture + "/fixture");
+  const [, hash, tab] = /fv_([a-f0-9]{24})_(\d+)$/.exec(oldTab.id) ?? [];
+  assert.ok(hash && tab, oldTab.id);
+  const inheritedFolder = join(data, "browser", "farview", hash);
+  leftByNode = JSON.parse(await readFile(join(inheritedFolder, "tabs", tab, "host.json"), "utf8")).pid;
+  former.close();
+  process.kill(leftByNode, 0);
+  origin = await start();
+  const preserved = await call(origin, b, { engine: "farview" });
+  assert.equal(preserved.isError ?? false, false, preserved.content[0].text);
+  const otherMetadata = await readFile(join(otherFolder, "tabs", "0", "host.json"));
+  const unrelated = JSON.parse(otherMetadata).pid;
+  const stale = join(inheritedFolder, "tabs", "99");
+  await mkdir(stale);
+  await writeFile(join(stale, "host.json"), otherMetadata);
+  const archiveInherited = await fetch(origin + "/admin-api/sessions/" + encodeURIComponent(oldChat.key) + "/archive", { method: "POST" });
+  assert.equal(archiveInherited.status, 200, await archiveInherited.text());
+  await gone(inheritedFolder);
+  // The PID can still name a zombie until this Node parent reaps its child.
+  const processState = await runFile("ps", ["-o", "stat=", "-p", String(leftByNode)]).then(
+    ({ stdout }) => stdout.trim(),
+    error => { if (error.code === 1 && !error.stdout && !error.stderr) return ""; throw error; },
+  );
+  assert.ok(processState === "" || processState.startsWith("Z"), `inherited Farview is still running (${processState})`);
+  leftByNode = undefined;
+  process.kill(unrelated, 0);
+  assert.equal(await readFile(join(otherFolder, "session"), "utf8"), otherKey);
+
 } finally {
   server.close();
   await stop();
+  if (leftByNode) {
+    try { process.kill(leftByNode, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  }
   await rm(data, { force: true, recursive: true });
 }

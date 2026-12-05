@@ -35,13 +35,13 @@ net = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a38
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/proc" }
 
 [link.linux]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c"]
 libs = ["pthread", "util"]
 
 [link.macos]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c"]
 libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]

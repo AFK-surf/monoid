@@ -45,11 +45,18 @@ fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_
   Err("the browser's DevTools did not answer "+method)
 }
 
-fn ChromeHost::context(self : ChromeHost, w : World, p : ChromeProcess, session : String) -> Result[String,String] {
-  if let Some(id) = self.contexts.get(session) { return Ok(id) }
+fn ChromeHost::context(self : ChromeHost, w : World, s : Scope, p : ChromeProcess, session : String) -> Result[String,String] {
+  if let Some(id) = self.contexts.get(session) {
+    self.site_authenticator(w,s,p.ws,id)
+    return Ok(id)
+  }
   let result = chrome_cdp_call(w,p,"Target.createBrowserContext",base_codec::json_obj([("disposeOnDetach",base_codec::json_bool(false))]))?
   match station_common::json_str_field(result,"browserContextId") {
-    Some(id) if id != "" => { self.contexts.set(session,id); Ok(id) }
+    Some(id) if id != "" => {
+      self.contexts.set(session,id)
+      self.site_authenticator(w,s,p.ws,id)
+      Ok(id)
+    }
     _ => Err("Chrome did not create the chat's browser context")
   }
 }
@@ -95,7 +102,7 @@ pub struct ChromeProxyInfo {
 
 fn ChromeHost::proxy(self : ChromeHost, w : World, s : Scope, session : String) -> Result[ChromeProxyInfo,String] {
   let p = self.ensure(w,s)?
-  let context = self.context(w,p,session)?
+  let context = self.context(w,s,p,session)?
   let tabs : Array[String] = []
   for tab in chrome_tabs(w,p,context)? {
     if let Some(id) = station_common::json_str_field(tab,"targetId") { tabs.push(id) }

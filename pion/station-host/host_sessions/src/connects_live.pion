@@ -633,18 +633,19 @@ fn try_post_connect_async(
   done : host_http::Pending,
   plane : Option[host_mesh::PlaneInbox] = None,
   signin : Option[(String,String)] = None,
+  target : Option[Map[String,base_codec::Json]] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
   let sender = base_codec::json_str(session)
   // First check if `to` matches an existing non-'chat' thread for this session.
-  let existing = match db.first(
+  let existing = if target.is_some() { target } else { match db.first(
     "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect, s.model, s.effort, s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
     [sender, base_codec::json_str(to)],
   ) {
     Ok(r) => r
     Err(_) => None
-  }
+  } }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
   match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(w, db, session, row, field(args, "withdraw")))); _ => () }
