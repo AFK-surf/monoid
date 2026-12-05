@@ -1377,7 +1377,7 @@ export class WorkspaceConnects {
       c !== null && c.workspace === ws && (pusher !== undefined ? c.holder === pusher : c.holder === here || this.#full(ws, c.holder)));
     await this.#inDir(async () => {
       const here = this.d.here();
-      for (const c of this.directory.merge(claims)) {
+      for (const c of await this.directory.mergeDurable(claims)) {
         const id = localOf(c.known, here);
         if (this.entryOf(id) === undefined && !c.removed && c.holder !== here) this.remote.moved(id, c.holder);
       }
@@ -1476,9 +1476,11 @@ export class WorkspaceConnects {
     if (feishu) await this.d.feishuThreads?.pause?.(id);
     this.handing.delete(id);
     this.asking.delete(id);
-    await this.d.config.updateSoon((raw) => {
+    // (on disk before it is gone from memory: one not written is still here, let go again at the next merge)
+    const drop = (raw: Json) => {
       raw.connects = (Array.isArray(raw.connects) ? raw.connects : []).filter((c: Json) => c?.id !== id);
-    });
+    };
+    await (this.d.config.updateDurable !== undefined ? this.d.config.updateDurable(drop) : this.d.config.updateSoon(drop));
     this.#localIds?.delete(id);
     this.d.store.dropConnectThreads(id);
     if (this.moving.has(id)) await this.doneMoving(id);
@@ -1620,8 +1622,7 @@ export class WorkspaceConnects {
       // (on disk before anything hears of it: a write that fails starts no connection and claims nothing)
       await (this.d.config.updateDurable !== undefined ? this.d.config.updateDurable(put) : this.d.config.updateSoon(put));
       this.#localIds?.add(local);
-      this.directory.merge([claim]);
-      await this.directory.written();
+      await this.directory.mergeDurable([claim]);
       this.remote.moved(local, here);
       this.#tell([claim]);
       for (const p of this.d.stations(ws)) {

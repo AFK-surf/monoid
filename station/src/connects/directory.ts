@@ -141,9 +141,39 @@ export class ConnectDirectory {
     return won;
   }
 
+  #text(): string {
+    return JSON.stringify({ v: 1, claims: [...this.#claims.values()] }) + "\n";
+  }
+
   #changed(): void {
     this.version++;
-    this.#file.write(JSON.stringify({ v: 1, claims: [...this.#claims.values()] }) + "\n").catch((e) => log.warn("connects", "the connect directory was not written", { error: (e as Error).message }));
+    this.#file.write(this.#text()).catch((e) => log.warn("connects", "the connect directory was not written", { error: (e as Error).message }));
+  }
+
+  /// `merge`, kept only once on disk: a write that fails puts back what it changed in memory, the version as it was, and
+  /// throws, so the same claims merged again write it then (as feishu/threads.ts `importSnapshot` does).
+  async mergeDurable(cs: ConnectClaim[]): Promise<ConnectClaim[]> {
+    const before = new Map<string, ConnectClaim | undefined>();
+    const won: ConnectClaim[] = [];
+    for (const c of cs) {
+      const k = keyOf(c.workspace, c.known);
+      const had = this.#claims.get(k);
+      if (!this.#keep(c)) continue;
+      if (!before.has(k)) before.set(k, had);
+      won.push(c);
+    }
+    if (won.length === 0) return won;
+    try {
+      await this.#file.write(this.#text());
+    } catch (e) {
+      for (const [k, had] of before) {
+        if (had === undefined) this.#claims.delete(k);
+        else this.#claims.set(k, had);
+      }
+      throw e;
+    }
+    this.version++;
+    return won;
   }
 
   writing(): boolean {

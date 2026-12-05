@@ -3,7 +3,7 @@
 // quiet. Three stations here, H (the connect's, `cl`, added there), S and T, over a transport of the test's that can
 // stop a station or cut one off. The claim vectors are the Pion host's too (host_upkeep tests/contract connect_directory).
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -71,7 +71,8 @@ function workspace(): { h: Station; s: Station; t: Station; all: Station[]; clos
         home: () => "ws",
         stations: (ws) => (ws === "ws" ? roster : ws === "ws2" ? roster.filter((p) => p.id !== R) : []),
         names: () => null,
-        fenceMs: 50,
+        // (a station that answers is waited for whole; one cut off or down fails at once, as in the harness it does)
+        fenceMs: 60_000,
         probeMs: 50,
       });
     };
@@ -95,6 +96,8 @@ function workspace(): { h: Station; s: Station; t: Station; all: Station[]; clos
   const h = make(H);
   const s = make(S);
   const t = make(T);
+  live.length = 0;
+  live.push(h, s, t);
   h.rig.raw.connects = [{ id: "cl", slack: { ...SLACK }, bind: { runtime: "claude", model: "opus" } }];
   s.rig.raw.connects = [];
   t.rig.raw.connects = [];
@@ -115,8 +118,13 @@ const fenced = async (...ss: Station[]) => {
   for (const st of ss) await st.connects.fence?.();
 };
 /// Off-thread asks the stations made of each other (claims told, directories exchanged) settled.
+/// (rounds of the event loop and of the stations' own writes: a merge waits for its directory on disk)
+const live: Station[] = [];
 const quiet = async () => {
-  for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+  for (let round = 0; round < 6; round++) {
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+    await Promise.all(live.map((st) => st.connects.filesWritten().catch(() => {})));
+  }
 };
 
 // ── the order ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -639,5 +647,73 @@ test("a let-go cut short is done at the next exchange with the very same claim: 
   await h.connects.settleMoving();
   await quiet();
   assert.ok(!holds(h, "fl") && !h.connects.isMoving("fl"), "let go: " + log.join(","));
+  await close();
+});
+
+// ── review R4 ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// H moves `cl` to S, S's answer lost; S moves it on to T while H is down; H started again, cut off from no one.
+async function lostThenMovedOn(h: Station, s: Station): Promise<void> {
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    const a = await handle(ws, from, request);
+    if (request?.method === "connect.take") (h.cut.add(S).add(T), (() => { throw new Error("station unreachable"); })());
+    return a;
+  };
+  await assert.rejects(h.connects.move("cl", S, "ws"));
+  s.bus.handle = handle;
+  h.up = false;
+  await s.connects.move(`cl@${H}`, T, "ws");
+}
+
+test("a directory not written is not merged: the move stays under way; the same claim again, once it can be written, is on disk and settles it", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  await lostThenMovedOn(h, s);
+  // (connects-directory.json cannot be replaced: a directory with something in it stands there)
+  const file = join(h.rig.dir, "connects-directory.json");
+  rmSync(file, { force: true });
+  mkdirSync(join(file, "blocked"), { recursive: true });
+  h.restart();
+  h.cut.clear();
+  await h.connects.settleMoving();
+  await h.connects.settleMoving();
+  await quiet();
+  assert.ok(holds(h, "cl") && h.connects.isMoving("cl"), "kept stopped, its move under way");
+  rmSync(file, { recursive: true, force: true });
+  await h.connects.settleMoving();
+  await quiet();
+  assert.ok(!holds(h, "cl") && !h.connects.isMoving("cl"), "let go");
+  await h.connects.filesWritten();
+  assert.equal(new ConnectDirectory(h.rig.dir).get("ws", { id: "cl", origin: H })?.holder, T, "T's claim on disk");
+  await close();
+});
+
+test("a let-go whose config.json write fails leaves the entry in memory and the move under way, at every settling; once it can be written it is gone", { skip: process.getuid?.() === 0 ? "root writes into a read-only directory" : false }, async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  await lostThenMovedOn(h, s);
+  const dir = mkdtempSync(join(tmpdir(), "cfg-"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify(h.rig.raw));
+  h.restart();
+  const file = new ConfigFile(dir);
+  (h.connects as Json).d.config = file;
+  h.cut.clear();
+  chmodSync(dir, 0o500);
+  try {
+    await h.connects.settleMoving();
+    await h.connects.settleMoving();
+    await quiet();
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.ok(file.raw().connects.some((c: Json) => c?.id === "cl") && h.connects.isMoving("cl"), "kept in memory, its move under way");
+  assert.ok(new ConfigFile(dir).raw().connects.some((c: Json) => c?.id === "cl"), "on disk as it was");
+  await h.connects.settleMoving();
+  await quiet();
+  assert.ok(!file.raw().connects.some((c: Json) => c?.id === "cl") && !h.connects.isMoving("cl"), "let go");
+  assert.ok(!new ConfigFile(dir).raw().connects.some((c: Json) => c?.id === "cl"), "gone from disk");
   await close();
 });
