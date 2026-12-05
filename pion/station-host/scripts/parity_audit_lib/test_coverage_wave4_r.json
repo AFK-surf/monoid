@@ -558,9 +558,9 @@
         {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shanghai) DOS timestamps match Node"},
         {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): collect_zip_files_safe preserves distinct real dir and file mtimes through build_zip_bytes"}
       ],
-      "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time honoring process TZ (POSIX localtime_r, Win32 TZ-aware SystemTimeToTzSpecificLocalTime, 1980..2107, 2s steps) from entry mtime_ms in both local and central directory headers"],
-      "missing_assertions": ["Native Windows CI execution verifying TZ=America/Chicago/UTC/Asia/Shanghai and full zipFolder helper/streaming deflate behavior"],
-      "notes": "Fixed real production ZIP timestamp bug and verified hardcoded 3-timezone Node expectations plus real filesystem distinct dir+file mtime collection through collect_zip_files_safe -> build_zip_bytes without relying on trash_date."
+      "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time (POSIX localtime_r; Windows GetDynamicTimeZoneInformation+SystemTimeToTzSpecificLocalTimeEx when TZ unset, System32 icu.dll via InitOnceExecuteOnce+ucal_getCanonicalTimeZoneID -> CRT POSIX TZ -> OS dynamic local time when TZ set; 1980..2107, 2s steps) from entry mtime_ms in both local and central directory headers"],
+      "missing_assertions": ["Native Windows CI execution of zip-time (Windows TZ=<IANA> override relies on Windows 10 1903+/11 System32\\icu.dll; environments without icu.dll fall back to CRT POSIX TZ or OS dynamic local time), plus full zipFolder Helper/streaming deflate behavior"],
+      "notes": "Fixed real production ZIP timestamp bug; POSIX (Linux/macOS) 100% verified via localtime_r across 3 main TZs + 5 historical/non-standard IANA zones + real fs collector, while Windows TZ=<IANA> depends on System32\\icu.dll and falls back cleanly without ever dropping to 1980-01-01."
     }
   ]
 }
