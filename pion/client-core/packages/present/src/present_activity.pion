@@ -14,18 +14,25 @@ pub struct ActKnown {
   stations : Array[(String, String)]
   tasks : Array[(String, String)]
   agents : Array[(String, String)]
+  name_reads : Option[Array[(Bool, String, Option[String])]]
   agents_known : Bool
   chat_title : Option[(String) -> Option[String]]
 }
 
 /// What a brief knows: the stations and tasks alone.
 pub fn act_known(stations : Array[(String, String)], tasks : Array[(String, String)]) -> ActKnown {
-  ActKnown::{ stations, tasks, agents: [], agents_known: false, chat_title: None }
+  ActKnown::{ stations, tasks, name_reads: None, agents: [], agents_known: false, chat_title: None }
 }
 
 /// `known.agents?.get(k)`.
 fn act_agent(known : ActKnown, k : String) -> Option[String] {
-  if known.agents_known { act_lookup(known.agents, k) } else { None }
+  if known.agents_known { act_name(known, k, false) } else { None }
+}
+
+fn act_name(known : ActKnown, key : String, task : Bool) -> Option[String] {
+  let value = act_lookup(if task { known.tasks } else { known.agents }, key)
+  match known.name_reads { Some(reads) => reads.push((task, key, value)); None => () }
+  value
 }
 
 /// `known.chatTitle?.(link)`.
@@ -535,7 +542,7 @@ pub fn told(tool : String, input : String, known : ActKnown, lang : String) -> O
     let what = if what0.length() > 0 {
       what0
     } else {
-      match act_lookup(known.tasks, id + "/" + key) {
+      match act_name(known, id + "/" + key, true) {
         Some(w) => if w.length() > 0 { w } else { key }
         None => key
       }

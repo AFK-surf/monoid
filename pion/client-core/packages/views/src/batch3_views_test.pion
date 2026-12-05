@@ -158,7 +158,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
     let q = lower_ascii_ssv(b3_p_str(p, 1))
     let lim = b3_p_int(p, 2)
     for i in 0..<self.chats.length() {
-      if rows.length() >= lim {
+      if lim >= 0 && rows.length() >= lim {
         break
       }
       let c = self.chats[i]
@@ -180,7 +180,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
     let q = lower_ascii_ssv(b3_p_str(p, 0))
     let lim = b3_p_int(p, 1)
     for i in 0..<self.said.length() {
-      if rows.length() >= lim {
+      if lim >= 0 && rows.length() >= lim {
         break
       }
       let s = self.said[i]
@@ -217,23 +217,29 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         }
       }
     }
+  } else if stmt.starts_with("SELECT count(*) FROM chat WHERE station = ? AND archived = 1") {
+    let mut n = 0
+    for c in self.chats { if c.station == b3_p_str(p, 0) && c.archived == 1 { n += 1 } }
+    rows.push(base_codec::json_arr([base_codec::json_int(n)]))
   } else if stmt.contains("archived = 1") {
     let st = b3_p_str(p, 0)
     let lim = b3_p_int(p, 1)
     for i in 0..<self.chats.length() {
-      if rows.length() >= lim {
+      if lim >= 0 && rows.length() >= lim {
         break
       }
       let c = self.chats[i]
       if c.station == st && c.archived == 1 {
         let th_j = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
+        let doc = parse_json_or_null(c.json)
+        let arch = base_codec::json_get(doc, "archived").unwrap_or(base_codec::Json::Null)
+        let last = base_codec::json_get(doc, "last").unwrap_or(base_codec::Json::Null)
         rows.push(base_codec::json_arr([
-          base_codec::json_str(c.station),
-          base_codec::json_int(c.archived),
-          base_codec::json_str(c.id),
-          th_j,
-          base_codec::json_int64(c.last_active),
-          base_codec::json_str(c.json),
+          base_codec::json_str(c.id), th_j, base_codec::json_int64(j_opt_int64(arch, "at").unwrap_or(c.last_active)),
+          base_codec::json_get(doc, "session").unwrap_or(base_codec::Json::Null),
+          base_codec::json_get(doc, "title").unwrap_or(base_codec::Json::Null),
+          base_codec::json_get(last, "text").unwrap_or(base_codec::Json::Null),
+          base_codec::json_get(arch, "by").unwrap_or(base_codec::Json::Null),
         ]))
       }
     }

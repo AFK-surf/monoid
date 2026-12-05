@@ -2,10 +2,6 @@
 // and the triggers keeping them, as `client/core-ts/src/db/schema.ts` `CHAT_COLUMNS` and `ensureChatColumns` make them: the same
 // statements, so a database either core made is the other's without remaking anything.
 //
-// What only the TypeScript core says of a record (`state`, `watched`, through its `Derive`) is not said here: the columns
-// are made, and a row this core puts leaves `made` NULL, so the TypeScript core derives it again at its next open, as it
-// does a row an older core put.
-
 import "base_codec"
 import "sql"
 
@@ -164,9 +160,11 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_agent`, `chat_tag`, their indexes, `chat_project`, `chat_unread` and `chat_listed` (schema.ts `ensureChatColumns`:
 /// the chat list's counts read `chat_listed` alone).
 pub fn sql_chat_tag_ddl() -> String {
+  "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade() + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
@@ -212,8 +210,13 @@ pub fn sql_chat_agent_refill() -> String {
   "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'"
 }
 
-pub fn sql_chat_triggers_had() -> String {
-  "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'"
+fn chat_indexes_checked() -> Array[String] {
+  ["chat_unread","chat_tag_unread","chat_listed","chat_archive","chat_station_archive","chat_archived_at","chat_unmade"]
+}
+
+fn sql_chat_schema_had() -> String {
+  "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat') OR (type = 'index' AND name IN ('" +
+  chat_indexes_checked().join("','") + "'))"
 }
 
 /// Whether a `chat_listed` index's statement is the one the list's counts read (schema.ts `ensureChatColumns`): `led`,
@@ -304,7 +307,7 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     sql::SqlResult::Ok(rows) => column_names(rows)
   }
   let had : Map[String, String] = Map::new()
-  match db.all(sql_chat_triggers_had()) {
+  match db.all(sql_chat_schema_had()) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
@@ -330,21 +333,18 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
   let tag_ok = has_name(tag_cols, "unread")
   // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`:
   // made again, as schema.ts does)
-  let mut listed_old = false
-  let idx_ok = match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread', 'chat_listed', 'chat_archive', 'chat_archived_at')") {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        if sql::col_text(rows[i], 0) == "chat_listed" && !chat_listed_current(sql::col_text(rows[i], 1)) {
-          listed_old = true
-        }
-      }
-      rows.length() == 5 && !listed_old
-    }
-  }
+  let listed_old = match had.get("chat_listed") { Some(q) => !chat_listed_current(q); None => false }
+  let unmade_old = match had.get("chat_unmade") { Some(q) => !spaced(q).contains(sql_chat_unmade()); None => false }
+  let mut idx_ok = !listed_old && !unmade_old
+  for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   if missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok {
-    return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
+    match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+        return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
+      }
+    }
   }
   // A column made of the JSON added: rows put before it are derived once.
   let made_of_json = chat_columns("json")
@@ -370,6 +370,9 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
         sql::SqlResult::Ok(_) => ()
       }
     }
+    if unmade_old {
+      match b.exec("DROP INDEX chat_unmade") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
     if listed_old {
       match b.exec("DROP INDEX chat_listed") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -394,8 +397,12 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
         sql::SqlResult::Ok(_) => ()
       }
     }
-    let derived = if derive {
-      match b.run(sql_chat_columns_derive()) {
+    let needs_derive = match b.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows.length() != 0
+    }
+    let derived = if needs_derive {
+      match derive_chat_rows(b) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => n
       }
@@ -426,4 +433,32 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     }
     sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: refill })
   })
+}
+
+// SQLite derives its own columns in place. Only the stale rows' agents cross the host boundary.
+fn derive_chat_rows(b : sql::Burst) -> sql::SqlResult[Int] {
+  let changed = match b.run(sql_chat_columns_derive()) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
+  while true {
+    let rows = match b.all("SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT 256") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows
+    }
+    if rows.length() == 0 { break }
+    for row in rows {
+      let agents = match base_codec::json_parse(sql::col_text(row, 1)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+      let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
+      match b.run("UPDATE chat SET state = ?, watched = ?, made = 3 WHERE rowid = ?", params=[state, watched, row[0]]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(changed)
 }

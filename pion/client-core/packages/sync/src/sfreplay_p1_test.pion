@@ -114,7 +114,7 @@ fn sf_insert_chat(
       tone_j,
       base_codec::json_int(0),
       base_codec::json_int(0),
-      base_codec::json_str(json),
+      base_codec::json_str(json), base_codec::json_null(), base_codec::json_int(0),
     ],
   )
 }
