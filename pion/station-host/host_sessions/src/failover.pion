@@ -40,7 +40,14 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
     if id=="" || has_name(tried,id) || (listed.length()>0 && !has_name(listed,id)) { continue }
     let prof = match profile_config(w,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
     if !profile_allowed_in(entry,prof,ws,home) || !borrowed_serves(w,owner.data,id,ws,home) || (strict && !station_drivers::profile_serves_model(prof,model)) { continue }
-    if station_drivers::is_session_capped(prof,prof.max_concurrent_sessions,active.get(id).unwrap_or(0)) { continue }
+    let remote = owner.borrow.remote_active(w, owner.data, id)
+    let eff_cap = match (prof.max_concurrent_sessions, owner.borrow.remote_cap(w, owner.data, id)) {
+      (Some(a), Some(b)) => Some(if a < b { a } else { b })
+      (Some(a), None) => Some(a)
+      (None, Some(b)) => Some(b)
+      (None, None) => None
+    }
+    if station_drivers::is_session_capped(prof, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
     let health=candidate_health(db,id)
     match health.check {
       Some(check) if check.state=="login" || check.state=="failed" => continue
@@ -48,12 +55,14 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
       _ => ()
     }
     if station_drivers::quota_unavailable(health) || station_drivers::quota_used_max(health.quota,clock_now_ms(w))>=100 { continue }
-    match prof.max_concurrent_sessions { Some(maximum) => caps.set(id,maximum); None => () }
+    match eff_cap { Some(maximum) => caps.set(id,maximum); None => () }
     candidates.push(prof)
   }
   let signals=station_drivers::PoolSignals::{now_ms:clock_now_ms(w),health_fn:fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db,id) },
-    load_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },local_active_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },
-    remote_active_fn:fn(_ : String) -> Int { 0 },last_picked_fn:fn(_ : String) -> Int64 { 0L },max_sessions_fn:fn(id : String) -> Option[Int] { caps.get(id) }}
+    load_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) + owner.borrow.remote_active(w, owner.data, id) },
+    local_active_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },
+    remote_active_fn:fn(id : String) -> Int { owner.borrow.remote_active(w, owner.data, id) },
+    last_picked_fn:fn(_ : String) -> Int64 { 0L },max_sessions_fn:fn(id : String) -> Option[Int] { caps.get(id) }}
   station_drivers::pick_profile(candidates,model,signals,strict)
 }
 

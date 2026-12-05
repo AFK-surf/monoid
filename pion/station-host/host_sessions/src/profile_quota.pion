@@ -597,6 +597,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
 
   if kind == "anthropic-api" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now)) }
   if kind == "env" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.envUnsupported", [])), now)) }
+  if kind == "service" { return base_codec::json_obj(make_quota("unsupported", [], None, now)) }
 
   if kind == "subscription" {
     match runtime {
@@ -604,9 +605,12 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
       "devin" => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.devinUnsupported", [])), now))
       "agy" => return agy_quota_probe(w, stop, home, prop(profile, "directQuota") is Bool(true), words, now)
       "kiro" => return kiro_quota_probe(w, stop, home, profile, words, now)
+      "grok" => return grok_quota_probe(w, stop, home, words, now)
       "copilot" => {
-        let tok = match fs_read(w, home + "/copilot/github-token") { Ok(t) => t.trim(); Err(_) => field(prop(profile, "env"), "COPILOT_GITHUB_TOKEN").trim() }
-        if tok == "" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.profile.signedOut", [])), now)) }
+        let tok = match copilot_profile_token(w, home, profile) {
+          Some(t) => t
+          None => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.profile.signedOut", [])), now))
+        }
         let url = env_get(w, "STILLFAIL_COPILOT_USER_URL").unwrap_or("https://api.github.com/copilot_internal/user")
         match host_connects::http_request_cancel(w, stop, "GET", url, [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")], "", 15000) {
           Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
@@ -614,15 +618,34 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
             Err(_) => return base_codec::json_obj(make_quota("unsupported", [], None, now))
           }
           Ok((st, text, _)) => return quota_refused_saying("GitHub Copilot", st, text, words, now)
-          Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+          Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
         }
       }
       "claude" => {
         let cred_dir = if is_machine { env_get(w, "HOME").unwrap_or("") + "/.claude" } else { home }
-        let token = match disk_json(w, cred_dir + "/.credentials.json") { Ok(c) => field(prop(c, "claudeAiOauth"), "accessToken"); Err(_) => "" }
+        let cred_path = cred_dir + "/.credentials.json"
+        let creds = match disk_json(w, cred_path) { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+        let oauth = prop(creds, "claudeAiOauth")
+        let token = field(oauth, "accessToken")
         if token == "" { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)) }
-        let hdrs = [("authorization", "Bearer " + token), ("anthropic-beta", "oauth-2025-04-20")]
-        match host_connects::http_request_cancel(w, stop, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000) {
+        let ask_usage = fn(tok : String) {
+          let hdrs = [("authorization", "Bearer " + tok), ("anthropic-beta", "oauth-2025-04-20")]
+          host_connects::http_request_cancel(w, stop, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000)
+        }
+        let res1 = ask_usage(token)
+        let final_res = match res1 {
+          Ok((st, text, _)) if !quota_blocked(text) && claude_auth_status_code(st) && !(st == 403 && text.contains("oauth_scope_insufficient")) => {
+            let refresh_tok = field(oauth, "refreshToken")
+            if refresh_tok != "" {
+              match refresh_claude_oauth_token(w, stop, cred_path, creds, refresh_tok, now) {
+                Some(new_tok) => ask_usage(new_tok)
+                None => res1
+              }
+            } else { res1 }
+          }
+          _ => res1
+        }
+        match final_res {
           Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
             Ok(j) => return claude_usage_of(j, false, now)
             Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
@@ -636,7 +659,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
             }
             return quota_refused_saying("Anthropic ", st, text, words, now)
           }
-          Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+          Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
         }
       }
       "codex" => {
@@ -657,7 +680,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
             Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.chatgptNoWindows", [])), now))
           }
           Ok((st, text, _)) => return quota_refused_saying("ChatGPT ", st, text, words, now)
-          Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+          Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
         }
       }
       _ => ()
@@ -665,4 +688,75 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
   }
 
   base_codec::json_obj(make_quota("unsupported", [], None, now))
+}
+
+fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
+  let fs = make_quota("unavailable", [], Some(detail), now)
+  fs.push(("unanswered", base_codec::json_bool(true)))
+  base_codec::json_obj(fs)
+}
+
+fn refresh_claude_oauth_token(w : World, stop : host_runtime::CancelToken, cred_path : String, creds : base_codec::Json, refresh_tok : String, now : Int64) -> Option[String] {
+  let url = env_get(w, "STILLFAIL_CLAUDE_TOKEN_URL").unwrap_or("https://platform.claude.com/v1/oauth/token")
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("grant_type", base_codec::json_str("refresh_token")),
+    ("refresh_token", base_codec::json_str(refresh_tok)),
+    ("client_id", base_codec::json_str("9d1c250a-e61b-44d9-88ed-5944d1962f5e")),
+  ]))
+  let hdrs = [("content-type", "application/json"), ("accept", "application/json")]
+  match host_connects::http_request_cancel(w, stop, "POST", url, hdrs, body, 15000) {
+    Ok((st, resp, _)) if st >= 200 && st < 300 => match base_codec::json_parse(resp) {
+      Ok(j) => {
+        let new_access = field(j, "access_token")
+        if new_access == "" { return None }
+        let new_refresh = { let r = field(j, "refresh_token"); if r != "" { r } else { refresh_tok } }
+        let expires_in : Int64 = match prop(j, "expires_in") { Num(n, _) => (n * 1000.0).to_int64(); _ => 3600000L }
+        let oauth_fs : Array[(String, base_codec::Json)] = match prop(creds, "claudeAiOauth") { Obj(fs) => fs; _ => [] }
+        base_codec::json_obj_set(oauth_fs, "accessToken", base_codec::json_str(new_access))
+        base_codec::json_obj_set(oauth_fs, "refreshToken", base_codec::json_str(new_refresh))
+        base_codec::json_obj_set(oauth_fs, "expiresAt", base_codec::json_int64(now + expires_in))
+        let top_fs : Array[(String, base_codec::Json)] = match creds { Obj(fs) => fs; _ => [] }
+        base_codec::json_obj_set(top_fs, "claudeAiOauth", base_codec::json_obj(oauth_fs))
+        let _ = station_sys::write_file_atomic(cred_path, base_codec::json_stringify(base_codec::json_obj(top_fs)).to_bytes())
+        Some(new_access)
+      }
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let grok_home = home + "/grok"
+  if !fs_exists(w, grok_home + "/auth.json") {
+    return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.profile.signedOut", [])), now))
+  }
+  let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"_x.ai/billing\",\"params\":{}}\n"
+  let sh_cmd = "printf '%s' " + shell_quote_single(reqs) + " | GROK_HOME=" + shell_quote_single(grok_home) + " grok agent --no-leader stdio 2>/dev/null"
+  let env_map : Map[String, String] = Map::new()
+  env_map.set("GROK_HOME", grok_home)
+  match run_status_cmd(w, stop, ["/bin/sh", "-c", sh_cmd], env_map, [], home) {
+    Some((_, out, _)) => {
+      for line in out.split("\n") {
+        let t = line.trim()
+        if t == "" || !t.starts_with("{") { continue }
+        match base_codec::json_parse(t) {
+          Ok(j) => match prop(j, "id") {
+            Num(n, _) if n == 2.0 => match prop(j, "result") {
+              Obj(rf) => return grok_quota_of(base_codec::json_obj(rf), words, now)
+              _ => ()
+            }
+            _ => ()
+          }
+          Err(_) => ()
+        }
+      }
+      quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
+    }
+    None => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+  }
+}
+
+fn shell_quote_single(s : String) -> String {
+  "'" + s.replace("'", "'\\''") + "'"
 }

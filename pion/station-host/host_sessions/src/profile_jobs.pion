@@ -108,6 +108,16 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       self.told(Probed(self.ask,id,generation,info,kind,ticket))
     }
     AskHost(id,as_check) => {
+      // If `id` is a local (non-borrowed) hosted profile (e.g. triggered by host `share.quotaReset`), refresh its local quota.
+      if !as_check {
+        match config_profile(w,self.data,id) {
+          Some(p) if !is_borrowed(p) => {
+            self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,p))))
+            return
+          }
+          _ => ()
+        }
+      }
       let got : Result[String,String] = match self.share {
         Some(sh) => {
           let reply : Channel[Result[String,String]] = Channel::new(1)

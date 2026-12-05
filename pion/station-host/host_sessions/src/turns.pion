@@ -153,6 +153,7 @@ fn acknowledge(w : World, db : sql_db::Db, key : String, run : Running) -> Resul
 }
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
+  owner.borrow.reconcile_slots(owner)
   let rows = match db.all("WITH pending AS (SELECT session,thread,n,0 letter FROM deliveries WHERE delivered_at IS NULL UNION ALL SELECT session,thread,n,1 letter FROM letter_deliveries WHERE delivered_at IS NULL) SELECT s.*,p.letter,p.thread,p.n,t.channel,t.thread_ts,CASE p.letter WHEN 1 THEN l.text ELSE m.text END incoming FROM pending p JOIN sessions s ON s.key=p.session AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LEFT JOIN entries m ON p.letter=0 AND m.thread=p.thread AND m.n=p.n LEFT JOIN letters l ON p.letter=1 AND l.thread=p.thread AND l.n=p.n ORDER BY COALESCE(l.at,m.at),p.n",[]) {
     Ok(xs) => xs
     Err(err) => return Err(err.message)
@@ -171,7 +172,11 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row,"runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    if running.is_none() && owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) { continue }
+    let prof_id = text_column(row,"profile")
+    if running.is_none() {
+      if owner.borrow.waits_slot(w,owner,key,prof_id,false) { continue }
+      if owner.borrow.waits(w,owner,prof_id,rt,text_column(row,"ws")) { continue }
+    }
     let text = text_column(row,"incoming")
     let address = text_column(row,"channel") + "/" + text_column(row,"thread_ts")
     let message = "<message thread=\"" + address + "\">\n" + text + "\n</message>"
@@ -197,7 +202,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
       }
       None => match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
-        Err(err) => { owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data)? }
+        Err(err) => { owner.borrow.release_slot(key); owner.borrow.sync_local_active(owner); owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data)? }
         Ok(_) => {
           let tid_live = match thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           let trig_ts : Option[String] = match db.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [thread, sql_db::row_val(row, "n")]) {
@@ -217,10 +222,12 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
 
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
+  let profile_id = text_column(row,"profile")
+  owner.borrow.take_slot(key,profile_id)?
   let (spec,home,instructions) = match preplanned {
     Some(p) => p
     None => {
-      let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
+      let lent = owner.borrow.take(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"))?
       plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
     }
   }
@@ -228,7 +235,6 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  let profile_id = text_column(row,"profile")
   prior.push(profile_id)
   let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
   let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
@@ -241,6 +247,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
         match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
         // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
         owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
+        owner.borrow.sync_local_active(owner)
         return Ok(())
       }
       _ => ()
@@ -250,11 +257,13 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     let req = CodexTurn::{input:input,options:spec.mcp_config_json.unwrap_or("{}"),prompt:prompt,stop:stop}
     match start_codex(w,s,owner,profile_id,spec,req) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
     owner.active.set(key,run)
+    owner.borrow.sync_local_active(owner)
     return Ok(())
   }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
       owner.active.set(key,run)
+      owner.borrow.sync_local_active(owner)
       let box = owner.box
       spawn(s,fn() -> Unit {
         let done = match run_bridge_runtime(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
@@ -266,6 +275,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     _ => ()
   }
   owner.active.set(key,run)
+  owner.borrow.sync_local_active(owner)
   let box = owner.box
   spawn(s,fn() -> Unit {
     let done = match run_child(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }

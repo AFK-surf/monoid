@@ -16,3 +16,31 @@ test "copilot_door: bearer extraction and hop-by-hop header filtering" {
   debug_assert(copilot_hop_header("host") && copilot_hop_header("cookie") && copilot_hop_header("proxy-authorization") && copilot_hop_header("forwarded"), "hop headers stripped")
   debug_assert(!copilot_hop_header("content-type") && !copilot_hop_header("accept"), "safe headers kept")
 }
+
+test "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config" {
+  let root = "/tmp/stillfail-copilot-auth-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"station\":\"st-b\",\"workspace\":\"ws-home\",\"joined\":[\"ws-join\"]}".to_bytes()), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[{\"id\":\"cop-1\",\"runtime\":\"copilot\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"st-a\",\"workspaces\":[\"ws-home\"]}},{\"id\":\"cop-off\",\"runtime\":\"copilot\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"st-a\",\"workspaces\":[\"ws-home\"]}}]}".to_bytes()), "config.json")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, token TEXT, profile TEXT, runtime TEXT, ws TEXT, archived_at INTEGER)")
+  let _ = db.exec("INSERT INTO sessions VALUES ('s-ok','sec-1','cop-1','copilot','ws-home',NULL)")
+  let _ = db.exec("INSERT INTO sessions VALUES ('s-empty-prof','sec-2','','copilot','ws-home',NULL)")
+  let _ = db.exec("INSERT INTO sessions VALUES ('s-arch','sec-3','cop-1','copilot','ws-home',12345)")
+  let _ = db.exec("INSERT INTO sessions VALUES ('s-claude','sec-4','cop-1','claude','ws-home',NULL)")
+  let _ = db.exec("INSERT INTO sessions VALUES ('s-wrong-ws','sec-5','cop-1','copilot','ws-join',NULL)")
+  let _ = db.exec("INSERT INTO sessions VALUES ('s-off','sec-6','cop-off','copilot','ws-home',NULL)")
+  db.close()
+
+  debug_assert(copilot_session_secret(root, "s-ok", "cop-1") == Some("sec-1"), "valid borrowed copilot session authorized")
+  let tok = host_upkeep::copilot_door_token("sec-1", "cop-1")
+  debug_assert(extract_copilot_bearer("Bearer " + tok) == Some(tok), "HMAC door token parses as 64-hex bearer")
+  debug_assert(host_upkeep::constant_time_eq_ascii(tok, host_upkeep::copilot_door_token("sec-1", "cop-1")), "HMAC matches")
+  debug_assert(!host_upkeep::constant_time_eq_ascii(tok, host_upkeep::copilot_door_token("sec-other", "cop-1")), "rotated secret fails")
+  debug_assert(copilot_session_secret(root, "s-empty-prof", "cop-1").is_none(), "empty profile rejected")
+  debug_assert(copilot_session_secret(root, "s-arch", "cop-1").is_none(), "archived session rejected")
+  debug_assert(copilot_session_secret(root, "s-claude", "cop-1").is_none(), "non-copilot runtime rejected")
+  debug_assert(copilot_session_secret(root, "s-wrong-ws", "cop-1").is_none(), "unshared workspace rejected")
+  debug_assert(copilot_session_secret(root, "s-off", "cop-off").is_none(), "disabled profile rejected")
+  let _ = host_upkeep::remove_tree_under_root("/tmp", root)
+}

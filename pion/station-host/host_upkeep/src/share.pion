@@ -59,6 +59,10 @@ pub enum ShareMsg {
   StateJson(Channel[String])
   // Direct peer `share.status` ask for `/parts/peer/share.status`: peer, workspace, share id, reply (JSON text).
   StatusDirect(String,String,String,Channel[Result[String,String]])
+  // Local active session counts changed on this station: broadcast updated slot counts to peers.
+  LocalActiveChanged
+  // Background Copilot token exchange completed.
+  CopilotExchanged(Int64,Result[CopilotLease,String])
 }
 
 pub struct ShareHandle {
@@ -69,6 +73,10 @@ pub struct ShareHandle {
   roster_pending : AtomicInt
   seen : Mutex[Map[String,String]]
   agy : AgyRenewer
+  copilot_exchanger : CopilotExchanger
+  local_active : Mutex[Map[String,Int]]
+  slots_view : Mutex[Map[String,String]]
+  slot_freed : AtomicInt
 }
 
 // The workspaces' stations as the plane said last (index.ts `rosters`).
@@ -108,7 +116,7 @@ enum Asked {
   CopilotLeaseAsked(String,String,Channel[Result[CopilotLease,String]])
   CopilotInvalidated
   SlotPushed(String,String)
-  SlotClaimed(String,String,String,String,Channel[Result[String,String]])
+  SlotClaimed(Int64)
   SlotRenewed(String)
   SlotReleased
   QuotaResetSent(String,String)
@@ -149,8 +157,12 @@ struct Sharing {
   seen : Mutex[Map[String,String]]
   mut statuses : Option[Channel[String]]
   copilot_leases : CopilotLeases
+  copilot_exchanger : CopilotExchanger
   borrowed_copilot : BorrowedCopilotLeases
   slots : SlotBook
+  local_active : Mutex[Map[String,Int]]
+  slots_view : Mutex[Map[String,String]]
+  slot_freed : AtomicInt
 }
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[]} }
@@ -161,8 +173,8 @@ fn said_lang(w : World, data : String, zh : String, en : String) -> String {
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
   let input : Channel[ShareMsg] = Channel::new(256)
-  let h = ShareHandle::{input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new()}
+  let h = ShareHandle::{input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit {
@@ -180,6 +192,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
 
 pub fn ShareHandle::stop(self : ShareHandle) -> Unit {
   self.agy.stop()
+  self.copilot_exchanger.stop()
   self.roster_latch.close()
   self.peers.close()
   self.answers.close()
@@ -244,6 +257,8 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
         }
         let _ = reply.send(res)
       }
+      Ok(Some(LocalActiveChanged)) => self.local_active_changed(w)
+      Ok(Some(CopilotExchanged(tok,res))) => self.copilot_exchanged(w,tok,res)
     }
     let now = clock_now_ms(w)
     self.lends_due(w,now)
@@ -251,6 +266,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
+  for tok in self.copilot_leases.pending.keys() { self.copilot_leases.pending[tok].req.answer(Err("station stopping")) }
   for token in self.asks.keys() {
     match self.asks[token] {
       LendUp(_,_,_,_,_,to) => to.tell(Err("station stopping"))
@@ -260,7 +276,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")) }
       Status(reply) => { let _ = reply.send(Err("station stopping")) }
       CopilotLeaseAsked(_,_,reply) => { let _ = reply.send(Err("station stopping")) }
-      SlotClaimed(_,_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
+      SlotClaimed(tok) => match self.slots.pending_claims.get(tok) { Some(p) if !p.replied => { let _ = p.reply.send(Err("station stopping")) }; _ => () }
       _ => ()
     }
   }
@@ -537,50 +553,24 @@ fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[h
           let got = a.json()
           let epoch = jstr(got,"slotEpoch")
           if epoch != "" { self.slots.host_epoch.set(host,epoch) }
+          let mut any_opened = false
           match jget(got,"slots") {
             Obj(entries) => {
-              for kv in entries { let _ = self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap")) }
+              for kv in entries {
+                if self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap")) { any_opened = true }
+                self.sync_borrowed_view(kv.0)
+              }
             }
             _ => ()
           }
+          if any_opened { self.wake_slot_freed() }
         }
         Err(e) if e.contains("unknown share request") => self.slots.unsupported_hosts.set(host,true)
         Err(_) => ()
       }
       return
     }
-    SlotClaimed(host,share_id,profile_id,session,reply) => {
-      match result {
-        Ok(a) => {
-          let got = a.json()
-          let _ = self.slots.apply_borrowed_snapshot(share_id,jget(got,"otherActive"),jget(got,"cap"))
-          let epoch = jstr(got,"slotEpoch")
-          if epoch != "" { self.note_host_slot_epoch(host,epoch) }
-          if (jget(got,"ok") is Bool(false)) && jtrue(got,"capped") {
-            let _ = reply.send(Ok(base_codec::json_stringify(got)))
-          } else {
-            self.slots.borrowed_held.set(session,HeldSlot::{host:host,share_id:share_id,profile_id:profile_id})
-            if self.slots.next_renew_at < 0L { self.slots.next_renew_at = clock_now_ms(w) + SLOT_RENEW_MS }
-            let _ = reply.send(Ok("{\"ok\":true}"))
-          }
-        }
-        Err(e) if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED) => {
-          let _ = self.checked.remove(share_id)
-          self.pass(w)
-          let _ = reply.send(Err(e))
-        }
-        Err(e) if e.contains("unknown share request") => {
-          self.slots.unsupported_hosts.set(host,true)
-          let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
-        }
-        Err(_) => {
-          self.slots.borrowed_held.set(session,HeldSlot::{host:host,share_id:share_id,profile_id:profile_id})
-          if self.slots.next_renew_at < 0L { self.slots.next_renew_at = clock_now_ms(w) + SLOT_RENEW_MS }
-          let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
-        }
-      }
-      return
-    }
+    SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached); return }
     QuotaResetSent(id,key) => self.quota_reset_sent(w,id,key,result)
     MovedTold(id,peer) => match result { Ok(_) => self.moved_told(id,peer); Err(_) => self.pending = true }
     AutoTold(peer) => match result {
@@ -600,6 +590,8 @@ fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[h
     Version(id,host,gen) => match result {
       Ok(a) if self.current(id,host,gen) => {
         let now = a.json()
+        let epoch = jstr(now,"slotEpoch")
+        if epoch != "" { self.note_host_slot_epoch(host,epoch) }
         let had = self.state.borrowed[id]
         let moved = jstr(now,"moved")
         // (its host's own word that it went to another station: asked there)
@@ -680,6 +672,11 @@ fn Sharing::place(self : Sharing, w : World, id : String, host : String, got : b
   base_codec::json_obj_set(had,"allow",allow_of(jget(got,"allow")))
   base_codec::json_obj_set(had,"quotaRevision",num_or0(jget(got,"quotaRevision")))
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(false))
+  let epoch = jstr(got,"slotEpoch")
+  if epoch != "" { self.note_host_slot_epoch(host,epoch) }
+  let opened = self.slots.apply_borrowed_snapshot(id,jget(got,"otherActive"),jget(got,"hostCap"))
+  self.sync_borrowed_view(id)
+  if opened { self.wake_slot_freed() }
   self.checked.set(id,true)
   self.copy_placed(w,id)
 }

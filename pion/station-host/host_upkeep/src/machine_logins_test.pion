@@ -39,6 +39,6 @@ test "machine_logins: claude credentials detail, max_20x ultra normalization, an
   debug_assert(claude_plan_normalize("", "").is_none(), "empty plan -> None")
   debug_assert(parse_claude_creds_detail("{\"claudeAiOauth\":{}}").is_none(), "missing accessToken")
   debug_assert(CLAUDE_TOKEN_MARGIN_MS == 300000L, "5-minute margin")
-  debug_assert(MACHINE_RUNTIMES.length() == 8, "all 8 machine runtimes scanned")
-  debug_assert(runtime_cli_name("agy").0 == "agy" && runtime_cli_name("kiro").0 == "kiro-cli" && runtime_cli_name("cursor").0 == "cursor-agent", "cli names")
+  debug_assert(MACHINE_RUNTIMES.length() == 2 && MACHINE_RUNTIMES[0] == "claude" && MACHINE_RUNTIMES[1] == "codex", "Node machine.ts scans claude and codex only")
+  debug_assert(runtime_cli_name("claude").0 == "claude" && runtime_cli_name("codex").0 == "codex", "cli names")
 }

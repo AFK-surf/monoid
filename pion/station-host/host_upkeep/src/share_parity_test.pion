@@ -74,8 +74,8 @@ test "share parity: cross-station concurrency slots claim, cap, force, release, 
   let book = SlotBook::new()
   let now = 1700000000000L
   let p = share_json("{\"id\":\"sub-1\",\"maxConcurrentSessions\":2,\"newAccountProtection\":true,\"share\":{\"id\":\"sh-0123456789\",\"email\":\"lin@example.com\"}}")
-  debug_assert(resolve_account_key(p) == "account:lin@example.com", "account key from email")
-  debug_assert(resolve_account_cap(p) == Some(2), "cap 2")
+  debug_assert(resolve_account_key_disk(p) == "account:lin@example.com", "account key from email")
+  debug_assert(resolve_account_cap_disk("/nonexistent", p, book) == Some(2), "cap 2")
   debug_assert(resolve_account_protection(p, Some(2)), "protection on")
 
   book.hosted.set("peer-a\x00s1", HostedSlot::{ peer: "peer-a", session: "s1", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + SLOT_LEASE_MS })
@@ -95,11 +95,118 @@ test "share parity: cross-station concurrency slots claim, cap, force, release, 
   debug_assert(book.apply_borrowed_snapshot("sh-0123456789", base_codec::json_int(1), base_codec::json_null()), "cap cleared -> opened")
 }
 
+test "share parity: dual-station host local active + remote borrower slot cap E2E (new-account-cap)" {
+  let now = 1700000000000L
+  let root = "/tmp/stillfail-share-slots-e2e-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  let cfg = "{\"profiles\":[{\"id\":\"sub-1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/sub-1\",\"maxConcurrentSessions\":2,\"newAccountProtection\":true,\"share\":{\"id\":\"sh-0123456789\",\"allow\":null,\"email\":\"lin@example.com\"}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
+  let local_active : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  let slots_view : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let slot_freed = AtomicInt::new(0)
+  let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
+  let seen : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let h = ShareHandle::{ input: Channel::new(8), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(8), roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), seen: seen, agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, copilot_exchanger: c_ex, local_active: local_active, slots_view: slots_view, slot_freed: slot_freed }
+  let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: h.answers, state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-a\",\"st-b\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: h.agy, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: seen, statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: local_active, slots_view: slots_view, slot_freed: slot_freed }
+  let p = match profile_by_id_disk(root, "sub-1") { Some(v) => v; None => panic("profile missing") }
+  // Host has 1 local active session on sub-1 -> total cap is 2 (1 local + 1 remote allowed)
+  let la : Map[String, Int] = Map::new()
+  la.set("sub-1", 1)
+  h.set_local_active(la)
+  match sharing.handle_slot_claim_at(now, "st-a", "sh-0123456789", p, share_json("{\"session\":\"s1\"}")) {
+    Ok(v) => debug_assert((jget(v, "ok") is Bool(true)) && (jget(v, "otherActive") is Num(n, _) && n == 1.0), "peer-a claimed 2nd slot")
+    Err(e) => panic("expected claim ok: " + e)
+  }
+  // Now host(1) + peer-a(1) == 2 == cap -> peer-b must be capped!
+  match sharing.handle_slot_claim_at(now, "st-b", "sh-0123456789", p, share_json("{\"session\":\"s2\"}")) {
+    Ok(v) => debug_assert((jget(v, "ok") is Bool(false)) && jtrue(v, "capped") && (jget(v, "active") is Num(n, _) && n == 2.0), "peer-b capped at 2")
+    Err(e) => panic("expected capped response: " + e)
+  }
+  // Host finishes its local session -> peer-b can now claim
+  h.set_local_active(Map::new())
+  match sharing.handle_slot_claim_at(now, "st-b", "sh-0123456789", p, share_json("{\"session\":\"s2\"}")) {
+    Ok(v) => debug_assert(jget(v, "ok") is Bool(true), "peer-b claimed after host local freed")
+    Err(e) => panic("expected claim ok after release: " + e)
+  }
+  // peer-a releases its slot -> wake_slot_freed flips slot_freed flag
+  let rel = sharing.handle_slot_release_at("st-a", "sh-0123456789", share_json("{\"session\":\"s1\"}"))
+  debug_assert(jtrue(rel, "released") && h.take_slot_freed(), "slot released and wake_slot_freed triggered")
+  let _ = remove_tree_under_root("/tmp", root)
+}
+
+test "share parity: quotaReset deduplication, host local refresh trigger, and share.put/get symlink-safe E2E" {
+  let root = "/tmp/stillfail-share-put-e2e-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/agent/skills"), "mkdir root")
+  let st = empty_state()
+  st.hosted.set("sh-0123456789", [
+    ("version", base_codec::json_int(0)),
+    ("hash", base_codec::json_str("")),
+    ("kind", base_codec::json_str("profile")),
+    ("name", base_codec::json_str("Sub 1")),
+    ("allow", base_codec::json_null()),
+    ("told", base_codec::json_obj([])),
+  ])
+  let hosted_skill : Array[(String, base_codec::Json)] = [
+    ("version", base_codec::json_int(0)),
+    ("hash", base_codec::json_str("")),
+    ("kind", base_codec::json_str("skill")),
+    ("name", base_codec::json_str("demo-skill")),
+    ("allow", base_codec::json_null()),
+    ("told", base_codec::json_obj([])),
+  ]
+  st.hosted.set("sk-0123456789", hosted_skill)
+  let statuses : Channel[String] = Channel::new(4)
+  let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
+  let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(4), state: st, rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-peer\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: Mutex::new(Map::new()), statuses: Some(statuses), copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0) }
+  // 1. quotaReset: first key triggers host quota refresh via statuses channel; duplicate key is ignored
+  debug_assert(sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "first quotaReset accepted")
+  debug_assert(statuses.try_recv() == Ok(Some("sub-1")), "host quota refresh triggered on first key")
+  debug_assert(!sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "duplicate quotaReset deduplicated")
+  debug_assert(statuses.try_recv().is_err(), "duplicate key did not re-trigger refresh")
+  // 2. share.put clean edit + read_skill_dir symmetry + deleted file removal + conflict file
+  let b64_skill = base_codec::base64_encode("# v1".to_bytes())
+  let b64_extra = base_codec::base64_encode("extra".to_bytes())
+  match apply_skill_put_disk(root, "w1", "w1", "st-peer", hosted_skill, share_json("{\"base\":0,\"files\":{\"SKILL.md\":\"" + b64_skill + "\",\"extra.txt\":\"" + b64_extra + "\"}}")) {
+    Ok(v) => debug_assert((jget(v, "version") is Num(n, _) && n == 1.0) && !jtrue(v, "conflict"), "put1 clean v1")
+    Err(e) => panic("put1 failed: " + e)
+  }
+  match read_skill_dir(root + "/agent/skills/demo-skill") {
+    Ok((_, fs)) => debug_assert(fs.length() == 2, "read_skill_dir reads both files")
+    Err(e) => panic("read_skill_dir failed: " + e)
+  }
+  // Clean edit v2 omits extra.txt -> extra.txt must be deleted
+  let b64_v2 = base_codec::base64_encode("# v2".to_bytes())
+  debug_assert(apply_skill_put_disk(root, "w1", "w1", "st-peer", hosted_skill, share_json("{\"base\":1,\"files\":{\"SKILL.md\":\"" + b64_v2 + "\"}}")).is_ok(), "put2 deletes extra.txt")
+  debug_assert(stat(root + "/agent/skills/demo-skill/extra.txt").kind == 0, "omitted file deleted on clean edit")
+  // Stale base=0 creates conflict file without overwriting SKILL.md
+  let b64_conf = base_codec::base64_encode("# conflict".to_bytes())
+  match apply_skill_put_disk(root, "w1", "w1", "st-peer", hosted_skill, share_json("{\"base\":0,\"files\":{\"SKILL.md\":\"" + b64_conf + "\"}}")) {
+    Ok(v) => debug_assert(jtrue(v, "conflict"), "stale base marked conflict")
+    Err(e) => panic("conflict put failed: " + e)
+  }
+  match station_sys::read_file_strict(root + "/agent/skills/demo-skill/SKILL.md") {
+    Ok(b) => debug_assert(b.to_string() == "# v2", "conflict preserves SKILL.md")
+    Err(_) => panic("missing SKILL.md")
+  }
+  match station_sys::read_file_strict(root + "/agent/skills/demo-skill/SKILL.conflict-st-peer.md") {
+    Ok(b) => debug_assert(b.to_string() == "# conflict", "conflict file written")
+    Err(_) => panic("missing conflict file")
+  }
+  // Symlinked skill directory is rejected
+  let _ = remove_tree_under_root(root + "/agent/skills", root + "/agent/skills/demo-skill")
+  debug_assert(station_sys::mkdir_p(root + "/outside"), "mkdir outside")
+  debug_assert(station_sys::symlink(root + "/outside", root + "/agent/skills/demo-skill"), "symlink skill dir")
+  debug_assert(apply_skill_put_disk(root, "w1", "w1", "st-peer", hosted_skill, share_json("{\"base\":3,\"files\":{\"SKILL.md\":\"" + b64_v2 + "\"}}")).is_err(), "symlinked skill dir rejected")
+  let _ = remove_tree_under_root("/tmp", root)
+}
+
 test "share parity: share.put skill path guard, size cap and deterministic hashing" {
   debug_assert(skill_rel_path_ok("SKILL.md") && skill_rel_path_ok("refs/guide.md"), "valid skill paths")
   debug_assert(!skill_rel_path_ok("../escape.md") && !skill_rel_path_ok("/abs.md") && !skill_rel_path_ok("a\\b.md") && !skill_rel_path_ok(""), "invalid skill paths rejected")
-  let f1 = share_json("{\"b.md\":\"two\",\"SKILL.md\":\"# Hello\"}")
-  let f2 = share_json("{\"SKILL.md\":\"# Hello\",\"b.md\":\"two\"}")
+  let b1 = base_codec::base64_encode("# Hello".to_bytes())
+  let b2 = base_codec::base64_encode("two".to_bytes())
+  let f1 = share_json("{\"b.md\":\"" + b2 + "\",\"SKILL.md\":\"" + b1 + "\"}")
+  let f2 = share_json("{\"SKILL.md\":\"" + b1 + "\",\"b.md\":\"" + b2 + "\"}")
   match (validate_skill_files(f1), validate_skill_files(f2)) {
     (Ok(a), Ok(b)) => {
       debug_assert(a.length() == 2 && a[0].0 == "SKILL.md" && a[1].0 == "b.md", "sorted by path")
@@ -109,4 +216,29 @@ test "share parity: share.put skill path guard, size cap and deterministic hashi
   }
   debug_assert(validate_skill_files(share_json("{\"../bad\":\"x\"}")).is_err(), "traversal rejected")
   debug_assert(validate_skill_files(share_json("{\"SKILL.md\":123}")).is_err(), "non-string rejected")
+}
+
+test "share parity (PR #10298): slow host slotClaim falls back after 3s without marking unreachable and releases late orphan lease" {
+  let t0 = 1700000000000L
+  let plane = host_mesh::PlaneInbox::new()
+  let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
+  let sharing = Sharing::{ data: "", plane: plane, answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-b\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0) }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let tok = sharing.claim_borrowed_slot_at(t0, "sub-b", "st-host", "sh-slow-1", "s-slow", false, reply)
+  // Before 3 s: still waiting, no reply yet
+  sharing.expire_pending_claims_at(t0 + SLOT_CLAIM_WAIT_MS - 1L)
+  debug_assert(reply.try_recv().is_err(), "still waiting before 3s")
+  // At 3 s: falls back immediately under local cap, holds slot, does NOT mark host unsupported/unreachable
+  sharing.expire_pending_claims_at(t0 + SLOT_CLAIM_WAIT_MS + 10L)
+  debug_assert(reply.try_recv() == Ok(Some(Ok("{\"ok\":true,\"fallback\":true}"))), "fallback after 3s")
+  debug_assert(sharing.slots.borrowed_held.contains("s-slow"), "slot held while turn runs")
+  debug_assert(!sharing.slots.unsupported_hosts.contains("st-host"), "slow host not marked unsupported")
+  // Turn ends before late answer arrives -> releases local held slot
+  sharing.release_borrowed_slot("s-slow")
+  debug_assert(!sharing.slots.borrowed_held.contains("s-slow"), "released locally")
+  // Now late answer arrives from host -> must NOT re-hold slot and must queue share.slotRelease (next increments)
+  let next_before = sharing.next
+  sharing.finish_late_slot_claim_ok(t0 + 4000L, tok, share_json("{\"ok\":true,\"otherActive\":0,\"cap\":2,\"slotEpoch\":\"ep-1\"}"))
+  debug_assert(!sharing.slots.borrowed_held.contains("s-slow"), "late answer does not re-hold ended session")
+  debug_assert(sharing.next > next_before, "late answer sent share.slotRelease to clean orphan lease")
 }

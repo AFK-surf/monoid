@@ -511,18 +511,10 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
         }
       }
       "copilot" => {
-        let tok = match fs_read(w, home + "/copilot/github-token") {
-          Ok(t) => t.trim()
-          Err(_) => {
-            let env = prop(profile, "env")
-            let t1 = field(env, "COPILOT_GITHUB_TOKEN").trim()
-            if t1 != "" { t1 } else {
-              let t2 = field(env, "GH_TOKEN").trim()
-              if t2 != "" { t2 } else { field(env, "GITHUB_TOKEN").trim() }
-            }
-          }
+        let tok = match copilot_profile_token(w, home, profile) {
+          Some(t) => t
+          None => return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
         }
-        if tok == "" { return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None) }
         let hdrs = [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")]
         let url = env_get(w, "STILLFAIL_COPILOT_USER_URL").unwrap_or("https://api.github.com/copilot_internal/user")
         match host_connects::http_request_cancel(w, stop, "GET", url, hdrs, "", 15000) {
@@ -537,4 +529,16 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
   }
 
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
+}
+
+fn copilot_profile_token(w : World, home : String, profile : base_codec::Json) -> Option[String] {
+  let base = station_drivers::Profile::default(field(profile, "id"), Some(station_drivers::RuntimeKind::Copilot), home)
+  let env_arr : Array[(String, String)] = []
+  match prop(profile, "env") {
+    Obj(fields) => { for kv in fields { match kv.1 { Str(s) => env_arr.push((kv.0, s)); _ => () } } }
+    _ => ()
+  }
+  let p = station_drivers::Profile::{ ..base, access_key: field(prop(profile, "access"), "key"), env: env_arr }
+  let kept = match fs_read(w, home + "/copilot/github-token") { Ok(t) => Some(t); Err(_) => None }
+  station_drivers::resolve_copilot_token(p, kept)
 }

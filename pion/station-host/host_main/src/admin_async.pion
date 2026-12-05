@@ -36,7 +36,9 @@ enum AdminTask {
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
   CheckUpdates(String, host_http::Pending)
-  CopilotProxy(String, String, String, String, ImmArray[(String, String)], String, host_upkeep::ShareHandle, host_http::Pending)
+  AccountsState(host_http::Pending)
+  ShareState(Option[host_upkeep::ShareHandle], host_http::Pending)
+  ShareStatus(Option[host_upkeep::ShareHandle], String, String, String, host_http::Pending)
 }
 
 struct AdminPool {
@@ -130,7 +132,9 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
     CheckUpdates(_, d) => d
-    CopilotProxy(_, _, _, _, _, _, _, d) => d
+    AccountsState(d) => d
+    ShareState(_, d) => d
+    ShareStatus(_, _, _, _, d) => d
   }
   let _ = done.send(r)
 }
@@ -268,8 +272,14 @@ fn run_admin_task(
       }
       let _ = done.send(reply)
     }
-    CopilotProxy(method, key, profile, rest, hdrs_imm, body, share, done) => {
-      let _ = done.send(execute_copilot_proxy(w, data, stop, share, method, key, profile, rest, hdrs_imm.to_array(), body))
+    AccountsState(done) => {
+      let _ = done.send(accounts_state_reply(data))
+    }
+    ShareState(share, done) => {
+      let _ = done.send(share_state_reply(w, data, share))
+    }
+    ShareStatus(share, from_peer, from_ws, raw, done) => {
+      let _ = done.send(share_status_peer_reply(share, from_peer, from_ws, raw))
     }
   }
 }
