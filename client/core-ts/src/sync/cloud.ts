@@ -1652,6 +1652,8 @@ export class CloudSync {
       this.onRelayLoad(sub);
       this.onAdminSubList(sub, "audit");
       this.onAdminSubList(sub, "feedback/");
+      this.onAdminSubList(sub, "hub");
+      this.onAdminSubList(sub, "hub/load");
       const failed = yield* Effect.all(ADMIN_LISTS.map((list) => this.adminList(sub, list)), { concurrency: "unbounded" });
       if (failed.some((e) => e !== null && passing(e))) this.#adminAgain(sub);
       else this.#adminRetry.delete(sub);
@@ -2443,6 +2445,7 @@ export class CloudSync {
       if (named === null || named.includes("audit")) this.onAdminSubList(sub, "audit");
       if (named === null || named.includes("keys")) this.onAdminSubList(sub, "keys");
       if (named === null || named.includes("hub")) this.onAdminSubList(sub, "hub");
+      if (named === null || named.includes("hub/load")) this.onAdminSubList(sub, "hub/load");
       for (const list of lists) {
         core.scheduler.enqueue("cloud", `admin/${sub}/${list}`, Priority.shown, Effect.flatMap(this.adminList(sub, list), (e): Effect.Effect<void> => {
           if (e !== null && passing(e)) this.#adminAgain(sub);

@@ -92,3 +92,20 @@ export type Overview = {
   weeks: { count: number; label: string }[];
   todo: { text: string; hint: string; tone: string; list: List; filter: string }[];
 };
+
+export type HubLoadView = {
+  range: Range;
+  ranges: { id: Range; label: string }[];
+  empty: boolean;
+  numbers: Relay["numbers"];
+  charts: RelayChart[];
+  ticks: Relay["ticks"];
+  pods: {
+    id: string;
+    state: Relay["state"];
+    status: string;
+    nats: string;
+    seen: string;
+    numbers: { label: string; value: number }[];
+  }[];
+};

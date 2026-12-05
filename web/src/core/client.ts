@@ -56,6 +56,7 @@ export type Topic =
   | { topic: "adminOverview"; account: string }
   // still.fail's relays and the load on each over the last day or week (a cloud from before has none: a 404).
   | { topic: "adminRelays"; account: string; range?: "day" | "week" }
+  | { topic: "adminHubLoad"; account: string; range?: "day" | "week" }
   // Views: put together by the core from the topics above.
   | { topic: "chats"; scope: string; mine: boolean; watching?: boolean }
   // With `drive`: those with a drive, this machine's (`here`) first.

@@ -106,6 +106,7 @@ const NOT_MEASURED: Record<string, string> = {
   accounts: UNBOUNDED, workspaces: UNBOUNDED, loginSessions: UNBOUNDED, status: UNBOUNDED, connection: UNBOUNDED, draft: UNBOUNDED, composer: UNBOUNDED,
   notify: UNBOUNDED, prefs: UNBOUNDED, doing: UNBOUNDED, adbShare: UNBOUNDED, rigs: UNBOUNDED, downloads: UNBOUNDED, driveTransfers: UNBOUNDED, lockPrompts: UNBOUNDED,
   admin: "still.fail's operators' console, not the app's", adminList: "still.fail's operators' console, not the app's", adminItem: "still.fail's operators' console, not the app's",
+  adminHubLoad: "operator console only, one range with fixed chart buckets",
   adminOverview: "still.fail's operators' console, not the app's", adminRelays: "still.fail's operators' console, not the app's",
   screenCard: "eight fields of one screen (screens.ts screenCard)", terminalCard: "six fields of one terminal (terminals.ts terminalCard)", imageNear: "the two pictures beside one, at most (placed.ts near)",
   stationDiag: "fourteen fields of one offline station's local diagnostics, capped at 2 hops, 8 addresses and 12 ways (< 2 KB: views/views.ts stationDiagView)",

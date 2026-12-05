@@ -116,6 +116,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       updated_by TEXT NOT NULL DEFAULT ''
     );
   `);
+  const hubColumns = new Set(db.rows("PRAGMA table_info(hub_config)").map((r) => r.name));
+  for (const column of ["report_token_hash TEXT", "report_token_prefix TEXT", "report_token_at INTEGER"]) {
+    if (!hubColumns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE hub_config ADD COLUMN ${column}`);
+  }
   runMigrations.freePlan();
   runMigrations.stationMembers();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one

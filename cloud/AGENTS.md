@@ -42,6 +42,9 @@
   `GET /.well-known/monoid-hub-keys`, changes push live to station presence sockets (`state.hub`) and admin/member
   sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
   `POST /v1/hub/token`.
+  Hub pods send operational counters to `POST /v1/hub/load`. The Directory keeps the report credential hash.
+  RelayLoad keeps two samples per pod and eight days of minute history. UTC-day totals are kept separately so a
+  long gap within one day still counts toward that day without a rate. RelayLoad notifies connected admin consoles.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal

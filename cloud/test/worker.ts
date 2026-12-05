@@ -48,6 +48,21 @@ export class TelemetryLimiter extends ProductionTelemetryLimiter {
 }
 
 export class RelayLoad extends ProductionRelayLoad {
+  hubRows() {
+    const sql = this.ctx.storage.sql;
+    return {
+      pods: sql.exec("SELECT COUNT(*) AS n FROM hub_pods").one().n,
+      slots: sql.exec("SELECT COUNT(*) AS n FROM hub_slots").one().n,
+    };
+  }
+  hubAlarmAt() {
+    return this.ctx.storage.getAlarm();
+  }
+  async runHubAlarm() {
+    await this.ctx.storage.deleteAlarm();
+    await this.alarm();
+  }
+
   /** A day of the console's seeded relays' counters and what the probes found of them (dev.ts SEED=console). */
   seedLoad(own: string) {
     const sql = this.ctx.storage.sql;
