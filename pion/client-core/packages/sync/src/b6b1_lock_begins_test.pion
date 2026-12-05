@@ -1,0 +1,195 @@
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+import "views"
+
+fn b6b1_carried_admin(name : String, role : String = "admin") -> (ClientCore, MvStation, PlHost, LwCloud) {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let bob_base = lw_seed(29)
+  let fixture = mv_fixture(keys, [mv_st()])
+  let before = form_to_codec(fixture.chain[0])
+  let body = base_codec::json_get(before, "body").unwrap_or(base_codec::json_null())
+  let members = base_codec::json_arr([
+    b6b1_json_line("{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}"),
+    b6b1_json_line("{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"" + role + "\"}"),
+  ])
+  let devices = match base_codec::json_get(body, "devices") {
+    Some(base_codec::Json::Arr(xs)) => xs.copy()
+    _ => panic("fixture has no devices")
+  }
+  devices.push(base_codec::json_obj([
+    ("id", base_codec::json_str(lw_pub_hex(bob_base))),
+    ("sub", base_codec::json_str("u-bob")),
+    ("kind", base_codec::json_str("app")),
+    ("label", base_codec::json_str("Bob's app")),
+    ("sign_key", base_codec::json_str(ed25519_key_id(keys.a2_sign))),
+  ]))
+  let open = codec_to_form(with_field(form_to_codec(fixture.open), "cloud_keys", Some(form_to_codec(pt_cloud_keys(pt_keys())))))
+  let body = codec_to_form(with_field(with_field(body, "members", Some(members)), "devices", Some(base_codec::json_arr(devices))))
+  let g = lw_entry(keys.a1_sign, LW_WS, 0, None, 0.0, "genesis", body)
+  let moved = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 2.0, "moved", form::Json::Obj([("root", lw_s(fixture.root))]))
+  let said = lw_entry(keys.a1_sign, "person:u-alice", 1, Some(fixture.root), 1.0, "ws", form::Json::Obj([
+    ("t", lw_s(lock::ws_tag(LW_WS, fixture.root, native_lock_crypto()))),
+    ("h", lw_s(mv_body_hash(open))),
+  ]))
+  let db = mv_db(rt, name)
+  mh_records(db, MvFixture::{ chain: [g, moved], root_log: [fixture.root_log[0], said], open: open, root: fixture.root })
+  let station = MvStation::new(rt)
+  station.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  station.routes.set("POST /lock/person", (200, "{}"))
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, station.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-bob")
+  core.set_viewer("bob@example.com", sub="u-bob", role=role)
+  core.membership.set_role(LW_WS, role)
+  let _ = core.set_device_identity(lw_pub_hex(bob_base), Some(ed25519_key_id(keys.a2_sign)))
+  core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(keys.a2_sign, words)
+    Some(sig)
+  }))
+  let host = PlHost::new(lw_seed(802))
+  host.base_seed = Some(bob_base)
+  core.set_personal_host(host.host())
+  core.set_pair_random(pt_random(873))
+  core.set_on_person_lock_pinned(fn(_sub, _entries, done) -> Unit { done(true) })
+  let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"" + role + "\"}]}"
+  let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"last_seen\":0}],\"members\":[{\"sub\":\"u-dave\",\"email\":\"dave@example.com\",\"role\":\"member\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+  match core.apply_lock_chain([g, moved], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("workspace chain: " + e)
+  }
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  pt_settle(rt)
+  lw_must(mv_on(core) == "on", "the moved workspace is on")
+  (core, station, host, cloud)
+}
+
+test "b6b1 lock-admits: a carried admin must confirm no personal lock before showing a code" {
+  for variant in ["none", "failed", "existing"] {
+    let (trusted, station, host, _) = b6b1_carried_admin("b6b1-begins-" + variant)
+    let rt = trusted.rt
+    if variant == "failed" {
+      station.routes.set("GET /lock/person", (503, "{}"))
+    }
+    if variant == "existing" {
+      let own = lw_person_genesis(lw_seed(671), "u-bob")
+      station.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+    }
+    let (_, trusted_end, peer_line, trusted_line) = pt_link(rt, 1)
+    trusted.pair_serve(pm_peer(), trusted_line)
+    let workspace = base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pm_cred("u-dave", "dave@example.com"))),
+    ])
+    peer_line.send(pm_hello("app", workspace, "u-dave"))
+    pt_settle(rt)
+    if variant == "failed" && trusted_end.sent.length() == 0 {
+      rt.advance(5001)
+      pt_settle(rt)
+    }
+    lw_must(station.count("GET /lock/person") > 0, "an unsigned preview checks the approver's personal lock")
+    lw_must(trusted_end.sent.length() > 0, "approver answered " + variant)
+    let frame = b6b1_json_line(trusted_end.sent[0])
+    if variant == "none" {
+      lw_must(proto_str(frame, "t") == Some("code"), "no existing personal lock permits a code: " + trusted_end.sent[0])
+    } else if variant == "failed" {
+      lw_must(proto_str(frame, "error") == Some("retry"), "an unconfirmed read asks the new device to retry: " + trusted_end.sent[0])
+    } else {
+      lw_must(proto_str(frame, "error") == Some("not_here"), "another personal lock disallows this approver: " + trusted_end.sent[0])
+    }
+    lw_must(host.asked.length() == 0 && host.id.is_none(), "a preview neither makes a key nor asks the person")
+  }
+}
+
+test "b6b1 lock-admits: a carried admin starts their own lock and admits a newcomer with one ask" {
+  let (trusted, station, host, cloud) = b6b1_carried_admin("b6b1-carried-admin")
+  let rt = trusted.rt
+  let entrant = b6b1_moved_entrant(rt, "b6b1-carried-entrant", trusted.lock_kept_entries_for(LW_WS), sub="u-dave", email="dave@example.com")
+  let lines : Array[PtEnd] = []
+  entrant.set_pair_host(PairHost::new(
+    fn(_, k) -> Unit { k(Ok(pm_cred("u-dave", "dave@example.com"))) },
+    fn(id, _, k) -> Unit {
+      lw_must(id == trusted.device_id, "only the listed admin is dialled")
+      let (_, owner_line, peer_line, trusted_line) = pt_link(rt, 1)
+      lines.push(owner_line)
+      trusted.pair_serve(pm_peer(), trusted_line)
+      k(Ok(peer_line))
+    },
+  ))
+  b6b1_refusal(entrant, mv_st(), b6b1_first_device([base_codec::json_str(trusted.device_id)], false))
+  let _ = lw_call(entrant, 625, "lock.pair", b6b1_pair_args())
+  pt_settle(rt)
+  let code = pt_code(trusted)
+  lw_must(host.asked.length() == 0 && cloud.asked.length() == 0, "showing the code makes no lock changes")
+  let _ = lw_call(entrant, 626, "lock.pairCode", pt_code_param(LW_WS, code))
+  pt_settle(rt)
+  let mut writes = 0
+  while cloud.waiting() > 0 && writes < 6 {
+    let (_, method, path, body) = cloud.asked[writes]
+    lw_must(method == "POST" && path == PERSONAL_LOCK_PATH && body.contains("\"cas\":true"), "each edit uses personal cloud CAS: " + method + " " + path)
+    cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(rt)
+    writes += 1
+  }
+  lw_must(host.asked.length() == 1, "the first explicit act asks once: " + host.asked.length().to_string())
+  lw_must(trusted.personal_standing() == "member", "the actual log stands after approval")
+  let approved = match trusted.moved_force(LW_WS) {
+    Some((f, _)) => f.state.members.contains("u-dave")
+    None => false
+  }
+  lw_must(approved, "the newcomer is on the checked roster: " + lines[0].sent.join(" | "))
+  lw_must(station.count("POST /lock/person") > 0, "signed changes were sent to the station")
+  lw_must(host.seeds.length() == 0, "the approval releases its signing handle")
+}
+
+test "b6b1 lock-statements: only a station advertising rootout lets another owner remove the root person" {
+  let (core, station, host, cloud) = b6b1_carried_admin("b6b1-rootout", role="owner")
+  let rt = core.rt
+  let bob = lw_seed(802)
+  let person = lw_entry(bob, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-bob")),
+    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(bob))), ("id", lw_s(core.device_id)), ("label", lw_s("Bob's app"))])),
+  ]))
+  host.id = Some(ed25519_key_id(bob))
+  lw_must(core.load_person_lock_json(lw_codec([person]), "u-bob"), "the owner already stands on their personal log")
+  core.auth_store.register_account(views::StoredAccount::{
+    sub: "u-bob", email: "bob@example.com", name: "Bob", picture: "", access: "test-access", refresh: "test-refresh", access_expires: 0L,
+  })
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let arg = "{\"account\":\"u-bob\",\"workspace\":\"" + LW_WS + "\",\"member\":\"u-alice\"}"
+  let _ = lw_call(core, 627, "workspace.removeMember", arg)
+  pt_settle(rt)
+  lw_must(lw_err(lw_frame(lw_frames(core), 627)) == "forbidden", "the legacy capability returns the rules' refusal")
+  lw_must(host.asked.length() == 0 && cloud.asked.length() == 0 && ops.asked.length() == 0, "a station from before rootout permits no removal")
+  let chain = core.lock_kept_entries_for(LW_WS)
+  let reply = mv_lock_answer(chain, "[\"told\",\"heads\",\"logs\",\"bodies\",\"rootout\"]")
+  station.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(reply)))
+  station.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  let _ = lw_call(core, 628, "lock.state", b6b1_pair_args())
+  pt_settle(rt)
+  let direct = lw_call(core, 630, "workspace.removeMember", arg)
+  pt_settle(rt)
+  let mut i = 0
+  while cloud.waiting() > 0 && i < 6 {
+    cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(rt)
+    i += 1
+  }
+  let response = lw_frame(lw_frames(core), 630).unwrap_or(base_codec::json_null())
+  lw_must(host.asked.length() == 1, "another owner is asked once for the signed removal: " + direct.unwrap_or("async") + " " + base_codec::json_stringify(response) + " requests " + station.seen.join(" | "))
+  lw_must(ops.asked.length() == 1 && ops.asked[0].contains("/members/u-alice"), "the cloud roster operation follows the lock change")
+  ops.reply(Ok(base_codec::json_obj([])))
+  let (force, _) = match core.moved_force(LW_WS) {
+    Some(x) => x
+    None => panic("no moved state")
+  }
+  let root = mv_ftext(mv_fget(chain[1], "body"), "root").unwrap_or("")
+  let bodies = mv_pref(core, "lockBodies")
+  lw_must(!force.state.members.contains("u-alice") && force.state.members.contains("u-bob"), "the removal affects only the root's person")
+  lw_must(bodies.contains("\"member.remove\"") && bodies.contains("\"cancels\":[\"" + root + "\"]"), "the signed removal commits to the old root")
+}

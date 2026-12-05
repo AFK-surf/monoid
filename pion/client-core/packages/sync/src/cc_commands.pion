@@ -545,7 +545,7 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     online_stations: online_stations,
     pending: self.personal_pending_queue(if primary { self.lock_pending } else { views::LockPendingQueue::new() }, ws=Some(ws)),
   }
-  views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin)
+  self.project_lock_with_refusals(ws, effective, inp, corrupt)
 }
 
 /// Build current `views::NotifyStateInput` from live `ClientCore` notification preferences.

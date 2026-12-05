@@ -537,29 +537,8 @@ pub fn effective_state(
   }
   match st.moved {
     Some(root) => {
-      let s4 = lock::state4_moved(ws, chain, person_chains, bodies, now_secs, views_person_crypto())
-      let mut root_sub : Option[String] = None
-      let ps = s4.lock.persons.entries()
-      for i in 0..<ps.length() {
-        if ps[i].1 == root {
-          root_sub = Some(ps[i].0)
-          break
-        }
-      }
-      // (`client/core-ts/src/lock-moved.ts` `inForce`: a state the rules cannot make of what is kept is `waiting`,
-      // nobody listed; `views/lock.ts` `safeMode`: `off` out, `waiting` in, since it lets nobody in)
-      let on = if s4.on == "on" || s4.on == "off" { s4.on } else { "waiting" }
-      let safe = on != "off"
-      Ok(EffectiveLockState::{
-        ws: ws,
-        moved: true,
-        moved_root: Some(root),
-        on: on,
-        safe_mode: safe,
-        root_in: s4.root_in,
-        root_sub: root_sub,
-        state: s4.lock,
-      })
+      let moved = lock::moved_of(chain, views_person_crypto())
+      Ok(moved_effective_state(ws, root, moved, person_chains, bodies, now_secs))
     }
     None => {
       let safe = !st.disabled
@@ -574,6 +553,36 @@ pub fn effective_state(
         state: st,
       })
     }
+  }
+}
+
+/// The state in force from an already checked carried workspace roster and the current personal evidence.
+pub fn moved_effective_state(
+  ws : String,
+  root : String,
+  moved : lock::Moved,
+  person_chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  now_secs : Double,
+) -> EffectiveLockState {
+  let s4 = lock::state4_carried(ws, moved, person_chains, bodies, now_secs, views_person_crypto())
+  let mut root_sub : Option[String] = None
+  for person in s4.lock.persons.entries() {
+    if person.1 == root {
+      root_sub = Some(person.0)
+      break
+    }
+  }
+  let on = if s4.on == "on" || s4.on == "off" { s4.on } else { "waiting" }
+  EffectiveLockState::{
+    ws,
+    moved: true,
+    moved_root: Some(root),
+    on,
+    safe_mode: on != "off",
+    root_in: s4.root_in,
+    root_sub,
+    state: s4.lock,
   }
 }
 
@@ -979,6 +988,9 @@ pub fn project_safe_mode(
   lock_corrupt : Bool = false,
   lang : String = "zh",
   cloud_origin : String = "",
+  station_waiting : Bool = false,
+  station_left : Bool = false,
+  station_needs_app : Bool = false,
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1036,7 +1048,7 @@ pub fn project_safe_mode(
         me: SafeModeMe::{
           device: if inp.device_id.length() > 0 { Some(inp.device_id) } else { None },
           kind: inp.device_kind,
-          confirmed: true,
+          confirmed: !station_waiting,
           waiting: false,
           unsigned: false,
           out_text: None,
@@ -1062,7 +1074,9 @@ pub fn project_safe_mode(
     }
     Some(ef) => {
       let st = ef.state
-      let locked = ef.safe_mode
+      let locked = ef.safe_mode || station_left
+      let waiting_for_settings = station_waiting || (ef.on == "waiting" && !station_left)
+      let reopened = station_left && ef.on == "off"
       let is_member = st.members.contains(inp.viewer_sub)
       let mut dev_opt = st.devices.get(inp.device_id)
       let primary_matches_viewer = match dev_opt {
@@ -1082,11 +1096,13 @@ pub fn project_safe_mode(
         Some(d) => d.sub == inp.viewer_sub && (inp.personal_unbound || inp.personal_standing != "replaced")
         None => false
       }
-      let confirmed = if locked { admitted } else { true }
+      let confirmed = if locked { !waiting_for_settings && !reopened && admitted } else { !waiting_for_settings }
 
       // views/lock.ts `signs`: the lock names this device with the very key it keeps (none held: none signs)
       let names_key = match (dev_opt, inp.device_sign_key) { (Some(d), Some(sk)) => d.sign_key == Some(sk); _ => false }
-      let signs = if !locked {
+      let signs = if waiting_for_settings {
+        false
+      } else if !locked {
         is_app && names_key && !inp.signer_unsaid && (inp.personal_unbound || inp.personal_standing != "replaced")
       } else if !confirmed || !is_app {
         false
@@ -1131,7 +1147,7 @@ pub fn project_safe_mode(
       let mut forget_text : Option[String] = None
       let mut rebound_text : Option[String] = None
 
-      if locked && !confirmed {
+      if locked && !confirmed && !waiting_for_settings {
         // (where the workspace binds no person's own lock, a device not let in here waits as any does: `lock.ts`
         // `replaced` is a bound lock's (`own`) or a device trusted here)
         if inp.personal_standing == "replaced" && !inp.personal_unbound {
@@ -1144,11 +1160,13 @@ pub fn project_safe_mode(
           } else {
             i18n::tr(lang, "core-misc.lock.reboundMember")
           })
+        } else if station_left && station_needs_app {
+          needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
         } else if !is_member {
           // Out of the lock with who took them out and when unknown here (`lock.ts` `outText`): it waits, as one not
           // in the lock does, and asks by hand.
           waiting = true
-        } else if inp.device_kind == "web" && !viewer_has_app {
+        } else if !station_left && inp.device_kind == "web" && !viewer_has_app {
           needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
         } else if inp.no_device_answered && is_app {
           waiting = true
@@ -1273,14 +1291,14 @@ pub fn project_safe_mode(
           forget_text: forget_text,
           rebound_text: rebound_text,
         },
-        signers: signers_cnt,
-        protected_stations: station_keys.length(),
+        signers: if waiting_for_settings { 0 } else { signers_cnt },
+        protected_stations: if waiting_for_settings { 0 } else { station_keys.length() },
         pending_rows: pending_rows,
         pending_text: if pending_rows.length() > 0 { Some(i18n::tr(lang, "core-misc.lock.pending.header")) } else { None },
         root_text: root_text,
         on_again_text: on_again_text,
-        members_json: members_json,
-        stations_json: stations_json,
+        members_json: if waiting_for_settings { [] } else { members_json },
+        stations_json: if waiting_for_settings { [] } else { stations_json },
       }
     }
   }

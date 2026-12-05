@@ -62,7 +62,7 @@ struct PairAsking {
 }
 
 /// One connection of a new device's served (`serveTrusted`): where it got (`phase`: 0 waiting for the hello, 1 its
-/// code shown, 2 signing it in, 3 over), the tries, the MAC expected of the try under way, and what came while it was
+/// code shown, 2 signing it in, 3 over, 4 reading the approver's personal lock), the tries, the MAC expected of the try under way, and what came while it was
 /// signed in (`held`).
 struct PairServe {
   d : PairDuplex
@@ -404,6 +404,7 @@ fn ClientCore::pair_served(self : ClientCore, s : PairServe, m : Option[base_cod
   match s.phase {
     0 => self.pair_served_hello(s, m)
     1 => self.pair_served_code(s, m)
+    4 => self.pair_serve_over(s)
     // (what comes while it is signed in waits for its answer: taken after a try the person did not get through; a
     // device that says more than any exchange would meanwhile is let go)
     2 => if s.held.length() >= PAIR_HELD_MOST {
@@ -416,7 +417,7 @@ fn ClientCore::pair_served(self : ClientCore, s : PairServe, m : Option[base_cod
 }
 
 /// The new device's `hello`: what it asks checked; its code shown, or why not.
-fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[base_codec::Json]) -> Unit {
+fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[base_codec::Json], began_checked : Option[Bool] = None) -> Unit {
   let hello = match m {
     Some(h) => if pair_jstr(h, "t") == Some("hello") { h } else {
       self.pair_serve_over(s)
@@ -462,11 +463,29 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     None
   }
   let stale = if adopt.is_some() { [] } else { self.pair_locks_to_read(hello) }
-  let (places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
+  let (all_places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
+  let begins_personal = adopt.is_none() && personal.is_some() && self.personal_asked(hello).is_some() && self.personal_begins_for()
+  let sub = self.membership.effective_sub()
+  let places : Array[PairPlace] = []
+  let mut read_begin = begins_personal
+  for p in all_places {
+    if p.moved && self.personal_begins_here(p.ws) {
+      read_begin = true
+      if began_checked != Some(false) {
+        places.push(p)
+      }
+    } else {
+      places.push(p)
+    }
+  }
+  if read_begin && began_checked.is_none() {
+    self.pair_read_beginning_approver(s, hello, sub)
+    return
+  }
   // Into the person's own lock, where this device is on it: beside the workspaces that let it in where it asks into
   // both, only for the person those are asked for, so that one code never lets in two people's devices.
   // (a root's confirmation takes nothing else of its hello: no person's own lock beside it, `rawPersonal`)
-  let asked_personal = match if adopt.is_some() { None } else { self.personal_asked(hello) } {
+  let asked_personal = match if adopt.is_some() || (begins_personal && began_checked == Some(false)) { None } else { self.personal_asked(hello) } {
     Some((p, pw)) => match who {
       Some(w) => if places.length() == 0 || p.subs.contains(w.sub) { Some((p, pw)) } else { None }
       None => Some((p, pw))
@@ -492,9 +511,9 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
         }
       }
       // (where its chain moved, what may simply be behind here read again: the new device dials again, `movedRefreshNeeded`)
-      let moved_asked = asked_personal.is_none() && adopt.is_none() && self.pair_moved_refresh(hello, s.peer, s.me)
+      let moved_asked = asked_personal.is_none() && adopt.is_none() && self.pair_moved_refresh(hello, s.peer, s.me, began_checked.is_some())
       // (its keys not read yet as the app starts: it may well approve it in a moment, `signerLoading`)
-      if stale.length() > 0 || moved_asked || (self.pair.keys_loading && self.device_sign_key.is_none()) {
+      if (read_begin && began_checked == Some(false)) || stale.length() > 0 || moved_asked || (self.pair.keys_loading && self.device_sign_key.is_none()) {
         self.pair_serve_say(s, pair_no("retry", []))
       } else if off.length() > 0 {
         self.pair_serve_say(s, pair_no("off", []))

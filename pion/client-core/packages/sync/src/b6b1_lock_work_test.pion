@@ -1,0 +1,39 @@
+import "base_codec"
+import "form"
+import "lock"
+
+test "b6b1 lock-topic-work: an unchanged handover page does not step its workspace chain again" {
+  let (rt, core, _, _) = ho_world("b6b1-topic-handover", HAND_OVER_FROM + 10.0)
+  let first = core.hand_over_state(LW_WS)
+  lw_must(first.is_some(), "this is an actual handover page")
+  let count = lock::stepped_count()
+  let _ = core.hand_over_state(LW_WS)
+  rt.advance(3000)
+  let _ = core.hand_over_state(LW_WS)
+  let second = core.hand_over_state(LW_WS)
+  lw_must(lock::stepped_count() == count, "same checked input, no workspace rules run on any subsequent view")
+  lw_must(base_codec::json_stringify(first.unwrap_or(base_codec::json_null())) == base_codec::json_stringify(second.unwrap_or(base_codec::json_null())), "same handover answer")
+}
+
+test "b6b1 lock-moved-carried: growing the root log changes the public lock without stepping its carried chain" {
+  let core = pm_world("b6b1-carried-chain")
+  let own = core.person_lock_kept_entries()
+  let seed = lw_seed(501)
+  let head = lw_hash(codec_to_form(own[own.length() - 1]))
+  let sub = "u-alice"
+  let phone = lw_seed(713)
+  let device = lw_pub_hex(phone)
+  let addition = lw_entry(seed, lock::person_ws(sub), own.length(), Some(head), 3.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(phone))),
+    ("id", lw_s(device)),
+    ("label", lw_s("New phone")),
+    ("sign_key", lw_s(ed25519_key_id(phone))),
+  ]))
+  let chain = own.copy()
+  chain.push(form_to_codec(addition))
+  let before = lock::stepped_count()
+  lw_must(core.load_person_lock_json(base_codec::json_arr(chain), sub), "a signed new personal device is taken")
+  let _ = core.set_device_identity(device, Some(ed25519_key_id(phone)))
+  lw_must(core.safe_mode_view_for(LW_WS).me.confirmed, "the moved workspace recognizes the new device")
+  lw_must(lock::stepped_count() == before, "the workspace chain is not stepped when the personal log grows")
+}

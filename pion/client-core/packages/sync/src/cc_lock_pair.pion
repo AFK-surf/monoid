@@ -844,16 +844,9 @@ fn ClientCore::pair_look_again(
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
 fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  match self.held_lock_state(requested) {
-    Some(st) => if st.moved.is_some() {
-      k(Err(lock_moved_err()))
-      return
-    }
-    None => ()
-  }
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(base, k)
+    self.pair_begin_as_k(requested, base, k)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
@@ -881,7 +874,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
     match r {
-      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(id, k) } else { k(Err(no_key)) }
+      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k) } else { k(Err(no_key)) }
       Err(_) => k(Err(no_key))
     }
   })

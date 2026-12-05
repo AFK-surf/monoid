@@ -4,8 +4,7 @@
 // a member taken out (`member.remove`), a member's role (`member`), a station taken out (`station.remove`) signed and
 // committed (the cloud's CAS first, then the stations, `lock_append_k`) before the cloud is asked to change the roster;
 // people added signed in as the cloud's answer names them; an enrollment's commands given the lock's head to pin.
-// Only where this device signs that lock for an owner or an admin of it, the chain held, read whole and not moved
-// (`managed`); anything else fails closed (`lock_moved`, `lock_not_signer`), the cloud not asked.
+// An owner or admin signs on the checked workspace chain, or on their personal lock after handover.
 
 import "base_codec"
 import "effect"
@@ -97,7 +96,25 @@ fn ClientCore::roster_managed(self : ClientCore, sub : String, ws : String) -> R
     None => return Err(not_signer)
   }
   if st.moved.is_some() {
-    return Err(lock_moved_err())
+    let (force, _) = match self.moved_force(ws) {
+      Some(found) => found
+      None => return Err(lock_moved_err())
+    }
+    if force.on == "off" {
+      return Ok((st, self.membership.role_of(ws).unwrap_or("")))
+    }
+    let role = match force.state.members.get(sub) { Some(m) => m.role; None => "" }
+    if force.on != "on" || (role != "owner" && role != "admin") || !self.moved_says_here() {
+      return Err(lock_moved_err())
+    }
+    let bound = force.state.persons.get(sub).is_some() && force.state.persons.get(sub) == self.personal_root()
+    if !bound && self.moved_bind_needed(ws, sub).is_none() {
+      return Err(not_signer)
+    }
+    match moved_device_for(force.state, sub, self.device_id) {
+      Some(d) if d.sub == sub && d.kind == "app" && d.sign_key.is_some() => return Ok((force.state, role))
+      _ => return Err(not_signer)
+    }
   }
   match self.signer_role_in(st, sub) {
     Some(r) => if r == "owner" || r == "admin" { Ok((st, r)) } else { Err(not_signer) }

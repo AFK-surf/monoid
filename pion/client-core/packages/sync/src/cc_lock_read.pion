@@ -85,6 +85,11 @@ struct LockReadPart {
   stood : Map[String, Bool]
   // (the reads of each station's lock, numbered as they begin, `stoodReads`: only the latest begun stands as it ends)
   read_nos : Map[String, Int]
+  refusals : Map[String, LockStationRefusal]
+  refusal_revs : Map[String, Int64]
+  mut refusal_seq : Int64
+  mut moved_carried : Option[MovedCarried]
+  mut hand_over_view : Option[HandOverViewMemo]
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -113,7 +118,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new() }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, hand_over_view: None }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -395,6 +400,8 @@ fn ClientCore::lock_read_ask_k(
   let p = self.lock_read_part(ws)
   // (read again: it stands only once this read of it is whole and taken, `lock_station_read_stands`)
   let read_no = self.lock_read_begins(ws + "/" + id)
+  let refusal_rev = p.refusal_seq
+  let off_before = self.lock_off_head(ws)
   let may = Some(fn() -> Bool { self.lock_read_stands(f) })
   let after = match was.head {
     Some(h) => if was.off { -1 } else { h.seq }
@@ -427,6 +434,12 @@ fn ClientCore::lock_read_ask_k(
     let j = match mv_ok(said) {
       Some(j) => j
       None => {
+        match said {
+          StationSaid::Answered(409, raw) => if proto_str(raw, "error") == Some("left") || proto_str(raw, "code") == Some("lock_unconfirmed") || proto_str(raw, "code") == Some("lock_station") {
+            let _ = self.note_lock_station_refusal(ws, id, raw)
+          }
+          _ => ()
+        }
         if lock_said_transient(said) && !refused[0] {
           transient()
         }
@@ -506,7 +519,9 @@ fn ClientCore::lock_read_ask_k(
             } else {
               match self.keep_moved_given(mf, g.logs, g.bodies) {
                 Err(e) => given_err(id, e)
-                Ok(_) => ()
+                Ok(_) => if self.moved_read_stands(mf) {
+                  self.lock_read_admitted(ws, id, refusal_rev, off_before)
+                }
               }
             }
             then()
@@ -701,6 +716,8 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let was = self.lock_was(ws)
   let p = self.lock_read_part(ws)
   let ends = p.ends
+  let refusal_rev = p.refusal_seq
+  let off_before = self.lock_off_head(ws)
   // (what a station no longer the workspace's said of it let go of; nothing where who they are is not known)
   match self.try_lock_stations(ws) {
     Some(now_of) => {
@@ -767,6 +784,13 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
       // (each lock held: the person's own lock for them looked at, a turn after, `hold`'s `ownLockFor`; known only once
       // what was decided was read whole and kept, never by a read that failed in part)
       if out.got && self.lock_read_stands(f) {
+        if out.err.is_none() {
+          for a in served {
+            if a.complete && !a.receipt_only && a.given_later.is_none() {
+              self.lock_read_admitted(ws, a.id, refusal_rev, off_before)
+            }
+          }
+        }
         // (known only by a read decided whole; one that was not, or a head said and not held, knows nothing since)
         let decided = match self.lock_record_state(ws) {
           LockRecordState::Held => true

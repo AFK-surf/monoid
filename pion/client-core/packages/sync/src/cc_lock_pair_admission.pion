@@ -1,0 +1,220 @@
+// The new device's half of face-to-face admission after a workspace handover.
+import "base_codec"
+import "form"
+import "lock"
+import "i18n"
+import "protocol"
+
+struct PairCheckedAdmission {
+  workspace : String
+  mut later : Option[base_codec::Json]
+}
+
+fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Result[Option[String], protocol::CoreError]) -> Unit) -> Unit {
+  let moved : Array[String] = []
+  for ws in y.workspaces {
+    if self.moved_held(ws).is_some() {
+      moved.push(ws)
+    }
+  }
+  if self.device_kind != "app" || moved.length() == 0 {
+    k(Ok(None))
+    return
+  }
+  let fence = self.personal_begin_fence(self.personal_fence())
+  self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    if !self.pair_current(y) {
+      return
+    }
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
+    }
+    if self.personal_standing() != "none" {
+      k(Ok(None))
+      return
+    }
+    let read = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let mut all_carried = true
+    for ws in moved {
+      if !self.pair_carried_unbound(ws, y.sub, y.base) {
+        all_carried = false
+      }
+    }
+    if all_carried && y.hello.is_none() {
+      let host = match self.lock_writes.personal_host {
+        Some(h) => h
+        None => {
+          k(Err(self.personal_no_key_err()))
+          return
+        }
+      }
+      self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
+        match made {
+          Ok((key, opened)) => {
+            match opened {
+              Some(handle) => (host.release)(handle)
+              None => ()
+            }
+            k(Ok(Some(key)))
+          }
+          Err(e) => k(Err(self.personal_key_refused(e)))
+        }
+      })
+      return
+    }
+    if !self.personal_heard_none(true, read) {
+      k(Err(self.personal_not_known_none(read)))
+      return
+    }
+    let decided = match read {
+      Some(x) => x.no
+      None => self.lock_writes.personal.read.read_no
+    }
+    self.personal_begin_quietly_k(fence, true, read, fn(quiet : Result[Bool, protocol::CoreError]) -> Unit {
+      if !self.pair_current(y) {
+        return
+      }
+      match quiet {
+        Err(e) => k(Err(e))
+        Ok(began) => if began || self.personal_standing() == "member" {
+          k(Ok(None))
+        } else {
+          let reason = i18n::tr(self.lang, "core-misc.personal.reason.open")
+          self.personal_begin_with_k(fence, reason, decided, fn(r : Result[Int, protocol::CoreError]) -> Unit {
+            match r {
+              Ok(handle) => {
+                match self.lock_writes.personal_host {
+                  Some(host) => (host.release)(handle)
+                  None => ()
+                }
+                k(Ok(None))
+              }
+              Err(e) => k(Err(e))
+            }
+          })
+        }
+      }
+    })
+  })
+}
+
+fn ClientCore::pair_admission_log(self : ClientCore, y : PairTry) -> Option[base_codec::Json] {
+  if self.device_kind != "app" || self.personal_standing() != "member" {
+    return None
+  }
+  for ws in y.workspaces {
+    if self.moved_held(ws).is_some() {
+      let log = lock_entries_json(self.personal_pinned())
+      if base_codec::json_stringify(log).to_bytes().length() <= PAIR_CARRY_BYTES {
+        return Some(log)
+      }
+      return None
+    }
+  }
+  None
+}
+
+fn ClientCore::pair_checked_hello(
+  self : ClientCore,
+  y : PairTry,
+  checked : PairCheckedAdmission,
+  got : Map[String, String],
+  sign_key : Option[String],
+) -> Option[base_codec::Json] {
+  let ws = checked.workspace
+  let credential = match got.get(ws) { Some(c) => c; None => return None }
+  let log = match self.pair_admission_log(y) { Some(l) => l; None => return None }
+  let later = base_codec::json_obj([
+    ("credentials", base_codec::json_obj([(ws, base_codec::json_str(credential))])),
+    ("log", log),
+    ("label", base_codec::json_str(self.lock_device_name())),
+    ("build", base_codec::json_str(if self.device_build.length() > 0 { self.device_build } else { "0.1.0" })),
+    ("sign_key", match sign_key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
+  ])
+  let later = self.vault_hello_boxed(later, y.boxed, fn(asked : String) -> Bool { asked == ws })
+  if base_codec::json_stringify(later).to_bytes().length() > PAIR_MAX_HELLO_BYTES {
+    return None
+  }
+  checked.later = Some(later)
+  Some(base_codec::json_obj([
+    ("t", base_codec::json_str("hello")),
+    ("v", base_codec::json_int(1)),
+    ("workspaces", base_codec::json_arr([])),
+    ("fallbackWorkspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(ws)), ("sub", base_codec::json_str(y.sub))])])),
+    ("kind", base_codec::json_str("app")),
+    ("label", base_codec::json_str("")),
+    ("sign_key", base_codec::json_null()),
+  ]))
+}
+
+fn ClientCore::pair_checked_code(self : ClientCore, y : PairTry, checked : PairCheckedAdmission, answer : base_codec::Json, wss : Array[String]) -> Bool {
+  let supports = base_codec::json_get(answer, "admitCheck") is Some(base_codec::Json::Bool(true))
+  if !supports {
+    for e in y.last_ends {
+      if e.code == "pair_old_app" {
+        return false
+      }
+    }
+    y.last_ends.push(lock_err("pair_old_app", "the trusted device's app is too old for this request"))
+  }
+  supports && wss.length() == 1 && wss[0] == checked.workspace && self.can_read_workspace(checked.workspace)
+}
+
+/// A public, fixed key for the rules' dry run only. The returned entry never goes into a pin or a request.
+fn plan_person_genesis(sub : String, device : String, now : Double) -> Option[(String, String, form::Json)] {
+  if device.length() == 0 {
+    return None
+  }
+  let seed = Bytes::new(32)
+  for i in 0..<seed.length() {
+    seed[i] = 1 as Byte
+  }
+  let key = ed25519_key_id(seed)
+  let entry = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(lock::person_ws(sub))),
+    ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null),
+    ("at", form::Json::Num(now)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj([("key", form::Json::Str(key)), ("id", form::Json::Str(device)), ("label", form::Json::Str(""))])),
+    ])),
+  ])
+  match sign_lock_entry(seed, entry) {
+    Ok(signed) => Some((lock_entry_hash(signed, native_lock_crypto()), key, signed))
+    Err(_) => None
+  }
+}
+
+/// A carried approver may show a code only once the stations they reached confirm they have no personal log.
+fn ClientCore::pair_read_beginning_approver(self : ClientCore, serve : PairServe, hello : base_codec::Json, sub : String) -> Unit {
+  serve.phase = 4
+  let continue_with = fn(ok : Bool) -> Unit {
+    if serve.phase != 4 {
+      return
+    }
+    if serve.epoch != self.account_epoch || sub != self.membership.effective_sub() {
+      self.pair_serve_over(serve)
+      return
+    }
+    serve.phase = 0
+    self.pair_served_hello(serve, Some(hello), began_checked=Some(ok))
+  }
+  // timer: the deadline for a new device waiting for a code while the approver reads the stations.
+  self.pair_after(5000, "pair approver lock", fn() -> Unit { continue_with(false) })
+  self.personal_refresh_k(self.personal_fence(), None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    match r {
+      Ok(read) => continue_with(self.personal_heard_none(true, read))
+      Err(_) => continue_with(false)
+    }
+  })
+}

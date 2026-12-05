@@ -52,6 +52,7 @@ struct LockWrites {
   // the person's own lock: the host's key and stores for it, and the mounted account's state (`cc_personal.pion`)
   mut personal_host : Option[PersonalHost]
   mut personal : PersonalState
+  mut personal_pin_view : Option[PersonalPinView]
   // the one read of each workspace's lock of its stations (`cc_lock_read.pion`, `part(ws)`), the account's alone
   reads : Map[String, LockReadPart]
   // (how far the cloud's lock went as each workspace's view said it last, read for: `readSaid`'s `readAt`)
@@ -96,6 +97,7 @@ fn LockWrites::new() -> LockWrites {
     make_signer: None,
     personal_host: None,
     personal: PersonalState::new(),
+    personal_pin_view: None,
     reads: Map::new(),
     said_read: Map::new(),
     said_again: Map::new(),
@@ -128,6 +130,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
     None => ()
   }
   self.personal = PersonalState::new()
+  self.personal_pin_view = None
   // (the reads of the devices that came under the account before end with it: their answers given to nobody, kept nowhere)
   self.seen_reads.clear()
   self.seen_of.clear()

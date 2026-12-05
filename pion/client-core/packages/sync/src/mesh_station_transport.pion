@@ -777,7 +777,7 @@ pub fn MeshStationTransport::connect_k(
                       entries=carry.entries,
                       person=carry.person,
                     )
-                    ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("lock", claim)])))
+                    ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("admitCheck", base_codec::Json::Bool(true)), ("lock", claim)])))
                   }
                 }
               })
