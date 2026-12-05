@@ -288,7 +288,21 @@ test("a put goes to the second direct address, then through the machine's DNS, w
     const accounts = calls.filter(([, url]) => url!.endsWith("/client/v4/accounts")).map(([at]) => at);
     const uploads = calls.filter(([, url]) => url!.includes("/objects/")).map(([at]) => at);
     assert.deepEqual(accounts, ats, "the account asked at each address in turn");
-    assert.deepEqual(uploads, ats, "the upload made at each address in turn");
+    assert.deepEqual(uploads, [ats.at(-1)!], "the upload goes directly to the working route promoted by /accounts");
+
+    // When CLOUDFLARE_ACCOUNT_ID is already set (no /accounts probe), the upload itself still fails over across ats.
+    const presetCase = join(tmp, `preset_${down.replaceAll(" ", "_")}`), presetBucket = join(presetCase, "bucket"), presetLog = join(presetCase, "log");
+    mkdirSync(join(presetCase, "made/android"), { recursive: true });
+    mkdirSync(presetBucket);
+    writeFileSync(join(presetCase, "made/android/stillfail-beta-8300.apk"), "apk");
+    const presetRes = spawnSync("sh", [join(root, "scripts/release-put.sh"), "--files", join(presetCase, "made")], {
+      cwd: root, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+        STILLFAIL_DIRECT_DNS: "223.5.5.5", FAKE_BUCKET: presetBucket, FAKE_LOG: presetLog, FAKE_DOWN: down },
+    });
+    assert.equal(presetRes.status, 0, presetRes.stderr);
+    const presetUploads = readFileSync(presetLog, "utf8").trim().split("\n").map((line) => line.split(" ")).filter(([, url]) => url!.includes("/objects/")).map(([at]) => at);
+    assert.deepEqual(presetUploads, ats, "without /accounts probe, the upload fails over at each address in turn");
   }
 });
 
