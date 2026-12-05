@@ -54,7 +54,7 @@ test "archive-policy & archive_session: conversation archive/unarchive, password
   debug_assert(archived.home_threads.contains(10L), "home thread hidden")
   debug_assert(al_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE archived_at = 5000", []) == 2L, "2 sessions archived")
   debug_assert(al_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id = 10 AND hidden_at = 5000", []) == 1L, "thread hidden")
-  // Verify password_requests withdrawal & grant revocation occurred atomically inside archive_session.
+  // Verify archive_session post-conditions on password_requests (pending -> withdrawn with archivePendingNotify=1/decidedAt, granted -> revokedAt).
   debug_assert(
     al_count(
       db,
