@@ -100,7 +100,11 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   operation asked before the endpoint is bound waits for it, and one the endpoint refuses is asked again only with the
   roster's backoff, never at once (a loop of them once filled the plane's inbox before the station was ready); no peer
   is asked to exchange before the endpoint answered one of them (asked earlier, each says only that this station is not
-  on the mesh yet).
+  on the mesh yet). `src/member_leaf.pion` serves `GET/POST /mesh/leaf` and `GET /mesh/leaf/events` (leaf.ts) over
+  directory scope snapshots and `iroh.meshAttachLeaf`/`meshDetachLeaf` (forwarded by `front_link.pion`), advertising
+  `meshLeaf: true` in the member hello only while both the directory and native endpoint are available, rechecking
+  admission after native attachment with automatic `meshDetachLeaf` rollback on drift, and detaching active leases on
+  disconnect.
 - `src/rescue_plane.pion`, `rescue_dial.pion` are the station's side of the rescue: `describe`'s binding, the trust
   snapshot, the verified peers, and one-shot `stillfail/rescue/1` dials (`RescueTarget`, `RescueDial`), never a peer
   request's connection.

@@ -158,7 +158,17 @@ fn ClientCore::pair_carried_unbound(self : ClientCore, ws : String, sub : String
 }
 
 fn ClientCore::pair_ws_owner(self : ClientCore, ws : String) -> Option[String] {
-  self.workspace_owner(ws)
+  match self.workspace_owner(ws) {
+    Some(sub) => Some(sub)
+    None => {
+      let eff = self.membership.effective_sub()
+      if eff.length() > 0 && self.can_read_workspace(ws) && self.membership.role_of(ws).is_some() {
+        Some(eff)
+      } else {
+        None
+      }
+    }
+  }
 }
 
 fn ClientCore::personal_pinned_of_sub(self : ClientCore, sub : String) -> Array[form::Json] {

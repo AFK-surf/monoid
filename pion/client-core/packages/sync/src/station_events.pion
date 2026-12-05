@@ -124,10 +124,12 @@ pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(reply) => {
-              let status = if station_too_old(reply.headers, path) { 426 } else { reply.status }
+              let too_old = station_too_old(reply.headers, path)
+              let status = if too_old { 426 } else { reply.status }
               if status < 200 || status >= 300 {
                 reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                let msg = if too_old { "events stream status 426: station_too_old" } else { "events stream status " + status.to_string() }
+                k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
                 return
               }
               on_headers(reply.headers)
@@ -248,10 +250,12 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(reply) => {
               // (a station too old refused as one refusing this core is: `requests.ts` `stream`'s `stationTooOld`)
-              let status = if station_too_old(reply.headers, path) { 426 } else { reply.status }
+              let too_old = station_too_old(reply.headers, path)
+              let status = if too_old { 426 } else { reply.status }
               if status < 200 || status >= 300 {
                 reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                let msg = if too_old { "events stream status 426: station_too_old" } else { "events stream status " + status.to_string() }
+                k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
                 return
               }
               read_reply_chunks_k(reply, on_chunk, k)

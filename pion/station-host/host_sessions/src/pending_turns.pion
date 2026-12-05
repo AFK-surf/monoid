@@ -474,14 +474,15 @@ fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String
   }
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
   let batches = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
     start_legacy_edits_prep(w, s, db_path, stop, box)
   })?
   for batch in batches {
     let row = batch.session
     let key = text_column(row,"key")
-    if owner.rooms.held(key) || !cmft_ready(w,db,owner,key,clock_monotonic_us()/1000L) { continue }
+    match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
+    if owner.rooms.held(key) || owner.tiers.holds(key) || !cmft_ready(w,db,owner,key,clock_monotonic_us()/1000L) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion; after

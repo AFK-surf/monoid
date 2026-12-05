@@ -24,6 +24,8 @@ pub struct PersonalHost {
   key_id_k : ((Result[Option[String], String]) -> Unit) -> Unit
   make : (Option[String], (Result[(String, Option[Int]), String]) -> Unit) -> Unit
   unseal : (String, (Result[Int, String]) -> Unit) -> Unit
+  /// Like `unseal`, also reading `extra` sealed keys in the same biometric prompt (`secure.getMany`).
+  unseal_with : (String, Array[String], (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit
   sign : (Int, Bytes) -> Option[Bytes]
   release : (Int) -> Unit
   /// This device's base key's signature of `bytes` (the mesh's, `signBase`), None where it has none.
@@ -375,20 +377,40 @@ fn ClientCore::personal_main_key(self : ClientCore) -> Option[String] {
 /// `#secretKeyOf`): the pre-registration's (`personal-prereg-<hex sub>`) where its claimed key is the one on the
 /// chain and not this device's own key, else its own (`personal-signer`).
 fn ClientCore::personal_unseal_k(self : ClientCore, host : PersonalHost, reason : String, k : (Result[Int, String]) -> Unit) -> Unit {
+  self.personal_unseal_with_k(host, reason, [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
+    match r {
+      Ok((h, _)) => k(Ok(h))
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+/// Like `personal_unseal_k`, also reading `extra` sealed keys in the same biometric prompt (`#unsealWith`).
+fn ClientCore::personal_unseal_with_k(
+  self : ClientCore,
+  host : PersonalHost,
+  reason : String,
+  extra : Array[String],
+  k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit,
+) -> Unit {
   let active = self.personal_key()
   match self.lock_writes.personal.prereg {
     Some(p) => if p.claimed && active == Some(p.key) && self.personal_main_key() != Some(p.key) {
-      (host.prereg_unseal)(self.membership.effective_sub(), p.key, reason, [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
-        match r {
-          Ok((h, _)) => k(Ok(h))
-          Err(e) => k(Err(e))
-        }
-      })
+      (host.prereg_unseal)(self.membership.effective_sub(), p.key, reason, extra, k)
       return
     }
     None => ()
   }
-  (host.unseal)(reason, k)
+  if extra.length() == 0 {
+    (host.unseal)(reason, fn(r : Result[Int, String]) -> Unit {
+      match r {
+        Ok(h) => k(Ok((h, [])))
+        Err(e) => k(Err(e))
+      }
+    })
+    return
+  }
+  (host.unseal_with)(reason, extra, k)
 }
 
 /// Where this device stands on the mounted account's own lock (`standing`): `member`, `outside`, `replaced`, or `none`.

@@ -811,6 +811,7 @@ fn ClientCore::pair_serve_retry_or(
   wait_ask : Bool,
   done_len : Int,
   failed : Array[(String, protocol::CoreError)],
+  pre_box : Option[Bytes] = None,
 ) -> Bool {
   let mut retryable = wait_ask && done_len == 0 && failed.length() > 0
   let mut away = false
@@ -826,6 +827,7 @@ fn ClientCore::pair_serve_retry_or(
   if !retryable {
     return false
   }
+  vault_zero_opt(pre_box)
   s.beat += 1
   s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
   s.expect = None
@@ -911,13 +913,14 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
     })
     return
   }
-  self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)]) -> Unit {
+  self.pair_approve_personal_k(a, fn(pdone : Array[String], pfailed : Array[(String, protocol::CoreError)], pre_box : Option[Bytes]) -> Unit {
     self.pair_approve_moved_k(a, pdone, pfailed, fn() -> Unit { self.pair_approve_k(a, 0, pdone, pfailed, fn(done : Array[String], failed : Array[(String, protocol::CoreError)]) -> Unit {
       if s.phase == 3 {
+        vault_zero_opt(pre_box)
         s.beat += 1
         return
       }
-      if self.pair_serve_retry_or(s, a, wait_ask, done.length(), failed) {
+      if self.pair_serve_retry_or(s, a, wait_ask, done.length(), failed, pre_box=pre_box) {
         return
       }
       // (`asking` told on while the vaults are handed over, the person maybe asked again: the new device keeps waiting)
@@ -967,9 +970,10 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
         if done[i].starts_with("person:") { subs.push(done[i].slice(7, done[i].length())) } else { wss.push(done[i]) }
       }
       if a.kind == "app" && a.sign_key.is_some() && a.box_certs.is_some() && (subs.length() > 0 || wss.length() > 0) {
-        let read = if self.vault_needs_box_for_handover(a.device, subs, wss, a.box_certs) { Some(i18n::tr(self.lang, "core-misc.personal.reason.add")) } else { None }
-        self.vault_handover_for_approved_k(a.device, a.sign_key, subs, wss, a.box_certs, read, fn() -> Bool { s.phase != 3 && s.epoch == self.account_epoch }, say)
+        let read = if pre_box.is_none() && self.vault_needs_box_for_handover(a.device, subs, wss, a.box_certs) { Some(i18n::tr(self.lang, "core-misc.personal.reason.add")) } else { None }
+        self.vault_handover_for_approved_k(a.device, a.sign_key, subs, wss, a.box_certs, read, fn() -> Bool { s.phase != 3 && s.epoch == self.account_epoch }, say, pre_box=pre_box)
       } else {
+        vault_zero_opt(pre_box)
         say([])
       }
     }) })

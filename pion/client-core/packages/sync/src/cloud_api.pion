@@ -49,7 +49,37 @@ fn cloud_auth_headers(token : String, json_body : Bool = false, channel : Bool =
   headers
 }
 
-fn parse_cloud_http_error(status : Int, body : Bytes) -> CloudHttpError {
+fn parse_retry_after_ms(headers : Array[(String, String)]) -> Option[Int] {
+  for i in 0..<headers.length() {
+    let (k, v) = headers[i]
+    if k == "retry-after" || k == "Retry-After" || k == "RETRY-AFTER" {
+      let trimmed = v.trim()
+      if trimmed.length() > 0 {
+        let mut secs = 0
+        let mut ok = true
+        for j in 0..<trimmed.length() {
+          let c = trimmed[j]
+          if c >= 48 && c <= 57 {
+            secs = secs * 10 + (c - 48)
+            if secs > 86400 {
+              secs = 86400
+              break
+            }
+          } else {
+            ok = false
+            break
+          }
+        }
+        if ok && secs > 0 {
+          return Some(secs * 1000)
+        }
+      }
+    }
+  }
+  None
+}
+
+fn parse_cloud_http_error(status : Int, body : Bytes, headers : Array[(String, String)] = []) -> CloudHttpError {
   let text = bytes_to_str(body)
   let code = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) =>
@@ -60,7 +90,7 @@ fn parse_cloud_http_error(status : Int, body : Bytes) -> CloudHttpError {
     base_codec::JsonParseResult::Err(_) => "http_" + status.to_string()
   }
   let message = code + " (" + status.to_string() + ")"
-  CloudHttpError::{ status: status, code: code, message: message }
+  CloudHttpError::{ status: status, code: code, message: message, retry_after_ms: parse_retry_after_ms(headers) }
 }
 
 fn parse_cloud_error(status : Int, body : Bytes) -> String {
@@ -773,14 +803,14 @@ pub fn exchange_auth_code_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(resp) => {
         if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body))))
+          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
           return
         }
         let body_str = bytes_to_str(resp.body)
         let j = match base_codec::json_parse(body_str) {
           base_codec::JsonParseResult::Ok(v) => v
           base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "malformed auth token json: " + e })))
+            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "malformed auth token json: " + e, retry_after_ms: None })))
             return
           }
         }
@@ -803,19 +833,19 @@ pub fn exchange_auth_code_k(
         let expires_at = match j_opt_int64(j, "expires_at") {
           Some(v) => v
           None => {
-            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token missing expires_at" })))
+            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token missing expires_at", retry_after_ms: None })))
             return
           }
         }
         if access_token.length() == 0 || refresh_token.length() == 0 || subject.length() == 0 || email.length() == 0 {
-          k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token response missing required fields" })))
+          k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token response missing required fields", retry_after_ms: None })))
           return
         }
         let name = match base_codec::json_get(j, "name") {
           None | Some(base_codec::Json::Null) => ""
           Some(base_codec::Json::Str(s)) => s
           _ => {
-            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token name must be string" })))
+            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token name must be string", retry_after_ms: None })))
             return
           }
         }
@@ -1089,7 +1119,7 @@ pub fn fetch_me_structured_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(resp) => {
         if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body))))
+          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
           return
         }
         let body_str = bytes_to_str(resp.body)
@@ -1125,7 +1155,7 @@ pub fn fetch_workspace_structured_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(resp) => {
         if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body))))
+          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
           return
         }
         let body_str = bytes_to_str(resp.body)

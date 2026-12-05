@@ -5,6 +5,7 @@ import "host_runtime"
 import "sql_db"
 import "station_common"
 import "station_store"
+import "station_sys"
 
 // @json
 pub struct WorkspaceLimit {
@@ -131,29 +132,54 @@ pub struct FootprintAsk {
 pub struct WorkspaceWatch { data : String; gate : Mutex[Bool] }
 pub fn WorkspaceWatch::new(data : String) -> WorkspaceWatch { WorkspaceWatch::{data:data,gate:Mutex::new(false)} }
 
-fn read_limits(w : World, file : String) -> Result[Array[(String,base_codec::Json)],String] {
-  if !fs_exists(w,file) { return Ok([]) }
-  match base_codec::json_parse(fs_read(w,file)?) { Ok(Obj(fields)) => Ok(fields); _ => Err("invalid workspace limit file") }
+fn read_limits(_w : World, file : String) -> Result[Array[(String,base_codec::Json)],String] {
+  read_limits_sys(file)
+}
+
+fn read_limits_sys(file : String) -> Result[Array[(String,base_codec::Json)],String] {
+  if station_sys::lstat_raw(file) is None { return Ok([]) }
+  let raw = match station_sys::read_file_strict(file) { Ok(b) => b.to_string(); Err(_) => return Err("cannot read workspace limit file") }
+  match base_codec::json_parse(raw) { Ok(Obj(fields)) => Ok(fields); _ => Err("invalid workspace limit file") }
+}
+
+pub fn WorkspaceWatch::limit_bytes(self : WorkspaceWatch, session : String, station : String) -> Result[Int64, String] {
+  let key = if station == "" { "local" } else { station }
+  let file = self.data + "/workspace-limits/" + crypto::sha256_hex(session.to_bytes()) + ".json"
+  let fields = read_limits_sys(file)?
+  match base_codec::json_obj_get(fields, key) {
+    None => Ok(10737418240L)
+    Some(j) => Ok(WorkspaceLimit::from_json_value(j)?.bytes)
+  }
 }
 
 // Only report a measurement for a still-working session. A partial walk can
 // establish an excess but cannot establish recovery. Limits are shared with
 // Node, including limits for the same chat on other stations.
-pub fn WorkspaceWatch::consider(self : WorkspaceWatch, w : World, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
+pub fn WorkspaceWatch::consider(self : WorkspaceWatch, _w : World, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
+  self.consider_disk(session, workspace, now, working, notify)
+}
+
+pub fn WorkspaceWatch::consider_disk(self : WorkspaceWatch, session : String, workspace : String, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
   if !working(session) { return Ok(()) }
+  let limit_bytes = self.limit_bytes(session, "")?
+  let reading = footprint::answer(FootprintAsk::{path:workspace,stop_after:limit_bytes,max_entries:1000000,max_duration_ms:60000}.to_json(),"/")
+  let size = match station_common::json_int64_field(reading,"size") { Some(n) => n; None => return Err("cannot measure workspace " + workspace) }
+  let complete = station_common::json_bool_field(reading,"complete").unwrap_or(false)
+  self.consider_reading(session, "", workspace, size, complete, now, working, notify)
+}
+
+pub fn WorkspaceWatch::consider_reading(self : WorkspaceWatch, session : String, station : String, workspace : String, size : Int64, complete : Bool, now : Int64, working : (String) -> Bool, notify : (String,String,Int64,Int64,Bool) -> Result[Unit,String]) -> Result[Unit,String] {
+  if !working(session) { return Ok(()) }
+  let key = if station == "" { "local" } else { station }
   let dir = self.data + "/workspace-limits"
   let file = dir + "/" + crypto::sha256_hex(session.to_bytes()) + ".json"
-  let fields = read_limits(w,file)?
-  let previous = base_codec::json_obj_get(fields,"local")
+  let fields = read_limits_sys(file)?
+  let previous = base_codec::json_obj_get(fields,key)
   let default_limit = WorkspaceLimit::{bytes:10737418240L,over:false,told:None}
   let limit = match previous {
     None => default_limit
     Some(j) => WorkspaceLimit::from_json_value(j)?
   }
-  let reading = footprint::answer(FootprintAsk::{path:workspace,stop_after:limit.bytes,max_entries:1000000,max_duration_ms:60000}.to_json(),"/")
-  let size = match station_common::json_int64_field(reading,"size") { Some(n) => n; None => return Err("cannot measure workspace " + workspace) }
-  let complete = station_common::json_bool_field(reading,"complete").unwrap_or(false)
-  if !working(session) { return Ok(()) }
   let over = size > limit.bytes
   if !over && (!limit.over || !complete) { return Ok(()) }
   if over {
@@ -161,15 +187,15 @@ pub fn WorkspaceWatch::consider(self : WorkspaceWatch, w : World, session : Stri
     notify(session,workspace,size,limit.bytes,complete)?
   }
   let _ = self.gate.lock()
-  let result = self.record_measurement(w,file,dir,previous,limit,over,now)
+  let result = self.record_measurement(file,dir,key,previous,limit,over,now)
   self.gate.unlock()
   result
 }
 
-fn WorkspaceWatch::record_measurement(self : WorkspaceWatch,w : World,file : String,dir : String,previous : Option[base_codec::Json],limit : WorkspaceLimit,over : Bool,now : Int64) -> Result[Unit,String] {
-  let current = read_limits(w,file)?
-  if base_codec::json_stringify(base_codec::json_obj_get(current,"local").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(previous.unwrap_or(base_codec::json_null())) { return Ok(()) }
-  base_codec::json_obj_set(current,"local",WorkspaceLimit::{bytes:limit.bytes,over:over,told:if over { Some(now) } else { None }}.to_json_value())
-  if !fs_mkdir_p(w,dir) { return Err("cannot create workspace limits directory") }
+fn WorkspaceWatch::record_measurement(self : WorkspaceWatch,file : String,dir : String,key : String,previous : Option[base_codec::Json],limit : WorkspaceLimit,over : Bool,now : Int64) -> Result[Unit,String] {
+  let current = read_limits_sys(file)?
+  if base_codec::json_stringify(base_codec::json_obj_get(current,key).unwrap_or(base_codec::json_null())) != base_codec::json_stringify(previous.unwrap_or(base_codec::json_null())) { return Ok(()) }
+  base_codec::json_obj_set(current,key,WorkspaceLimit::{bytes:limit.bytes,over:over,told:if over { Some(now) } else { None }}.to_json_value())
+  if !station_sys::mkdir_p(dir) { return Err("cannot create workspace limits directory") }
   fs_write_atomic_bytes(file,base_codec::json_stringify(base_codec::json_obj(current)).to_bytes())
 }

@@ -65,12 +65,11 @@ fn next_signin_card(db : sql_db::Db, now : Int64, box : Option[host_runtime::Mai
   Ok(true)
 }
 
-fn site_signins_replay(w : World, db : sql_db::Db, now : Int64, box : host_runtime::Mailbox[Request], after : String) -> (Int64,String) {
+fn site_signins_replay(w : World, db : sql_db::Db, _now : Int64, box : host_runtime::Mailbox[Request], after : String) -> (Int64,String) {
   let (save_result, latest) = next_pending_signin_save(w,db,box,after)
-  let outcome = next_signin_card(db,now,Some(box))
-  match (save_result,outcome) {
-    (Err(_),_) | (_,Err(_)) => (250L,latest)
-    (Ok(false),Ok(false)) => (30000L,latest)
-    _ => (0L,latest)
+  match save_result {
+    Err(_) => (250L,latest)
+    Ok(false) => (30000L,latest)
+    Ok(true) => (0L,latest)
   }
 }

@@ -188,6 +188,9 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let mut best = owner.cmft.delay(now_mono_ms)
   let beat = cmft_turns_delay(owner, now_mono_ms)
   if beat >= 0L && (best < 0L || beat < best) { best = beat }
+  // (and sessions held for their tier until their deadline: model_tiers.pion)
+  let tier = owner.tiers.delay(now_mono_ms)
+  if tier >= 0L && (best < 0L || tier < best) { best = tier }
   for key in owner.waiting.keys() {
     if owner.rooms.held(key) { continue }
     let left = owner.waiting[key].due_mono_ms - now_mono_ms
@@ -227,6 +230,7 @@ fn defer_if_active_watch(db : sql_db::Db, owner : TurnOwner, key : String, last 
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let mut freed = owner.cmft.settle(w, now_mono_ms)
   if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }
+  if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
   if owner.waiting.length() == 0 { return }
   let due : Array[(String, WaitingTimer)] = []

@@ -5,7 +5,7 @@
 // reads them as one (read/tail.ts ChainTail).
 import { access, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { coldAfresh, coldWorth } from "../../../client/core-ts/src/cache-policy.ts";
+import { coldAfresh, coldWorth, thresholdFor } from "../../../client/core-ts/src/cache-policy.ts";
 import { LONG_CHAT, afresh, cleared, longChat, resumeLost, threadAddress } from "../agents/instructions.ts";
 import type { Profile } from "../agents/runtime.ts";
 import { cloneFile } from "../ops/clone.ts";
@@ -53,7 +53,9 @@ export function goesAfresh(hub: Hub, key: string, now: number): boolean {
   if (row?.runtimeSessionId == null) return false;
   const u = usageNow(hub.store, key);
   if (u?.lastCallAt === undefined || u.cacheMs === undefined || u.lastCallAt + u.cacheMs > now) return false;
-  const { afreshWhenCold, afreshAbove } = hub.config();
+  const { afreshWhenCold } = hub.config();
+  // (an Antigravity CLI chat past its hour whatever reading it again would cost: cache-policy.ts `thresholdFor`)
+  const afreshAbove = thresholdFor(row.runtime, u.cacheMs, hub.config().afreshAbove) as number;
   const threshold = afreshWhenCold || row.afresh === true ? afreshAbove : undefined;
   return coldWorth(u.contextTokens ?? 0, u.rereadCost, threshold, row.afresh, afreshWhenCold) && coldAfresh(row.afresh, afreshWhenCold, afreshAbove, u.rereadCost);
 }

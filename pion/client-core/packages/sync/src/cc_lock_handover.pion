@@ -493,9 +493,19 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
   }
 }
 
+/// Whether automatic lock handover (`moved_by_self`) is enabled; `E2E_HANDOVER=call` sets this to `false`.
+let g_hand_over_auto : Array[Bool] = [true]
+
+pub fn set_hand_over_auto(enabled : Bool) -> Unit {
+  g_hand_over_auto[0] = enabled
+}
+
 /// Whether this device hands `ws` over by itself now (`handingOver`): from HAND_OVER_FROM by this device's clock, the
 /// chain held not moved, this person the one to.
 fn ClientCore::hand_over_handing(self : ClientCore, ws : String) -> Bool {
+  if !g_hand_over_auto[0] {
+    return false
+  }
   let now = self.pair_now_secs()
   if now < HAND_OVER_FROM {
     return false
@@ -707,7 +717,7 @@ fn ClientCore::make_hand_over_topic_view(self : ClientCore, ws : String, now : D
 /// `movedBySelf` of `ws` (every workspace of the account's where `ws` is empty, the person's own lock moved), a turn
 /// after: only from HAND_OVER_FROM by this device's clock.
 fn ClientCore::moved_by_self_soon(self : ClientCore, ws : String) -> Unit {
-  if self.pair_now_secs() < HAND_OVER_FROM {
+  if !g_hand_over_auto[0] || self.pair_now_secs() < HAND_OVER_FROM {
     return
   }
   let wss = if ws.length() == 0 { self.personal_owned_workspaces() } else { [ws] }

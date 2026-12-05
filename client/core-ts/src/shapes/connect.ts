@@ -245,11 +245,25 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["hubCanManage", opt("bool"), { skipNone: true }],
     ["hubCanResume", opt("bool"), { skipNone: true }],
     ["runtimeChanges", "bool", { default: true, doc: "Its station lets its runtime change (one from before keeps it on the runtime it was made with)." }],
+    ["auto", opt("ConnectAuto"), { doc: "Its run chosen by how demanding a new conversation's first message is (station sessions/model-tiers.ts):\nabsent where its station takes none, or it has no decision model and none is on." }],
     ["sessions", vec("Session"), { doc: "Its latest dozen." }],
     ["bound", opt("Session"), { doc: "The one it delivers into (single-session)." }],
     ["running", "i64", { client: "I54" }],
     ["changes", vec("ModeChange"), { doc: "The ways it could be switched to: every session in one, one each, and one waiting for an @ or not." }],
   ], { doc: "One connect's page (the `connect` topic): its sessions, the one it delivers into, the ways it could change. Those\nit could deliver into instead are `connectCandidates`', which only its choice of a session reads." }),
+  ConnectAuto: struct([
+    ["models", vec("ConnectAutoModel"), { doc: "The decision models its station verified now, one of which the automatic run asks." }],
+    ["run", opt("ConnectAutoRun"), { doc: "Its own automatic run (`bind.auto`), each tier's model picked as `connect-tier:<id>:<tier>`." }],
+    ["worker", opt("ConnectAutoRun"), { doc: "A Comma connect's Workers' (`workerBind.auto`), each tier's as `connect-worker-tier:<id>:<tier>`." }],
+  ], { doc: "A connect's automatic run as its page shows it (ConnectView `auto`)." }),
+  ConnectAutoModel: struct([
+    ["id", "String"],
+    ["name", "String", { said: true }],
+  ]),
+  ConnectAutoRun: struct([
+    ["decisionModel", "String"],
+    ["decisionName", "String", { said: true, doc: "Its decision model as people call it." }],
+  ]),
   ConnectCandidates: struct([
     ["candidates", vec("ConnectCandidate"), { doc: "Its station's sessions of its runtime, the latest first." }],
   ], { doc: "What a single-session connect's choice of the session it delivers into lists (the `connectCandidates` topic,\nasked by its page while that choice can be opened, so it opens on them)." }),

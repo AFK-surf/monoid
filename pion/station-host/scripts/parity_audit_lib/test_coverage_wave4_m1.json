@@ -104,13 +104,17 @@
         {
           "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
           "test": "parity(agent-env): agent_env_view sorts keys and masks secrets; check_agent_env rejects multiline/NUL/tooMany"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
+          "test": "blackbox HTTP: agent-env (PUT /agent-env RBAC, masking, null delete, validation)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "NO_PROXY loopback exclusion, launcher front socket scrubbing from child env, HTTP CONNECT proxy routing for profile requests, and PUT /agent-env RBAC route test"
+        "NO_PROXY loopback exclusion, launcher front socket scrubbing from child env, and HTTP CONNECT proxy routing for profile requests"
       ],
-      "notes": "Core host_sessions/src/agent_env.pion parsing, secret detection/masking, view sorting, and validation ported and passing."
+      "notes": "Live PUT /agent-env RBAC, validation, null deletion, and config.json persistence verified on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",
@@ -204,13 +208,17 @@
         {
           "file": "pion/station-host/host_sessions/src/board_files_test.pion",
           "test": "a draft's file kept from the uploads, read, staged for a message, put aside when the draft goes and let go a day after"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+          "test": "blackbox HTTP: board-drafts (GET/PUT /board/drafts, multi-member isolation, deletion wins rev)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full HTTP route CRUD for board drafts, concurrent revision conflict checks, and multi-member draft isolation"
+        "POST /board/files EXDEV cross-device upload copy and /board/stage"
       ],
-      "notes": "host_sessions/src/board_files_test.pion covers upload-to-board move, workspace isolation, staging, and 24h retention cleanup."
+      "notes": "Live GET/PUT /board/drafts CRUD, per-viewer isolation, foreign-owner refusal, and deletion tombstone conflict resolution verified on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/brand.test.ts",

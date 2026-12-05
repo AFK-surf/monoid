@@ -162,6 +162,7 @@ enum Job {
   MachineAsked(MemberMachine)
   SessionPreview(SessionPreviewJob)
   NoticeReport(NoticeReportJob)
+  Tier(TierJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -408,6 +409,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ScreenTool(job)) => job.run(w)
           Some(SessionPreview(job)) => job.run(w)
           Some(NoticeReport(job)) => job.run(w)
+          Some(Tier(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -498,6 +500,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     ScreenTool(j) => answer(j.rid,Err("station stopping"),j.done)
     SessionPreview(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     NoticeReport(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    // (refused: its session goes on `medium`, let go as the station stops)
+    Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets })) }
   }
 }
 

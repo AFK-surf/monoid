@@ -275,6 +275,7 @@ fn ClientCore::commit_workspace_lock_k(
   chain : Array[form::Json],
   adding : Array[form::Json],
   k : (LockCommit) -> Unit,
+  extra_may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let ws = fence.ws
   let sub = fence.sub
@@ -309,6 +310,10 @@ fn ClientCore::commit_workspace_lock_k(
       }
       None => ()
     }
+    if !extra_may_send() {
+      pk(CloudLockStep::Refused(protocol::CoreError::{ code: "keep_interrupted", message: "" }, 0, base_codec::json_null()))
+      return
+    }
     let rem = remaining()
     if rem <= 0 {
       pk(CloudLockStep::Refused(self.cloud_silent(), 0, base_codec::json_null()))
@@ -321,7 +326,16 @@ fn ClientCore::commit_workspace_lock_k(
       arr.push(form_to_codec(entries[i]))
     }
     let body = base_codec::json_obj([("entries", base_codec::json_arr(arr)), ("cas", base_codec::json_bool(true))])
-    self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, fn() -> Bool { self.rt.now() < deadline && stale().is_none() }, pk)
+    self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, fn() -> Bool { self.rt.now() < deadline && stale().is_none() && extra_may_send() }, fn(step : CloudLockStep) -> Unit {
+      match step {
+        CloudLockStep::Refused(_, _, _) => if !extra_may_send() {
+          pk(CloudLockStep::Refused(protocol::CoreError::{ code: "keep_interrupted", message: "" }, 0, base_codec::json_null()))
+        } else {
+          pk(step)
+        }
+        _ => pk(step)
+      }
+    })
   }
   let read_cloud = fn(rk : (Option[Array[form::Json]]) -> Unit) -> Unit {
     if stale().is_some() {

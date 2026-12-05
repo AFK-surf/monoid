@@ -405,21 +405,8 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
         let last_raw = match ch.recv() { Some(s) => s; None => return Err(move_words(lang,"station.move.why.stopping",[])) }
         let last = match base_codec::json_parse(last_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
         let outcome = move_tool_outcome(last)
-        let say = match prop(last,"failed") {
-          Obj(_) => {
-            let f = prop(last,"failed")
-            let it = field(f,"item")
-            let err = field(f,"error")
-            "did not go: " + (if it != "" { it + ": " } else { "" }) + err
-          }
-          _ => match prop(last,"refused") {
-            Arr(rs) if rs.length() > 0 => "not moved: " + field(rs[0],"why")
-            _ => {
-              let verb = if action == "back" { "back here from " } else { "moved to " }
-              verb + to
-            }
-          }
-        }
+        let verb = if action == "back" { "back here from" } else { "moved to" }
+        let say = move_tool_outcome_words(last, verb, to)
         return Ok(base_codec::json_stringify(base_codec::json_obj([("outcome",outcome),("say",base_codec::json_str(say))])))
       }
       None => return Ok(base_codec::json_stringify(base_codec::json_obj([("underWay",base_codec::json_bool(true)),("say",base_codec::json_str("station_move " + action + " is under way: station_move status shows where each item stands, and its last says what came of it."))])))

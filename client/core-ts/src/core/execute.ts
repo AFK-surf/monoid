@@ -50,6 +50,8 @@ export const hooks: {
   signOutPreReg?: (inner: Inner, sub: string) => void;
   /// Block new pre-reg publishes before `DELETE /v1/me` and return a release callback if deletion fails.
   beforeDeleteAccountPreReg?: (inner: Inner, sub: string) => () => void;
+  /// Clear in-memory unlocked password-manager state when signed-in accounts change (views/passwords.ts).
+  accountsChangedPasswords?: (inner: Inner) => void;
 } = {};
 
 /// What a write to still.fail cloud changes of a workspace's roster, as its lock has one: a member out, a member's
@@ -201,7 +203,10 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       case "signOut":
         return Effect.as(
           Effect.andThen(
-            Effect.sync(() => void hooks.signOutPreReg?.(inner, call.account)),
+            Effect.sync(() => {
+              hooks.signOutPreReg?.(inner, call.account);
+              hooks.accountsChangedPasswords?.(inner);
+            }),
             inner.accounts.signOut(call.account),
           ),
           null,
@@ -218,6 +223,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
             return yield* Effect.fail(del.failure);
           }
           hooks.signOutPreReg?.(inner, call.account);
+          hooks.accountsChangedPasswords?.(inner);
           yield* inner.accounts.signOut(call.account);
           return null;
         });

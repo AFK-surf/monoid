@@ -496,6 +496,7 @@ fn apply_rig_downgrade_in_actor(
         Ok(keys)
       })
       let keys = match sql_res { Ok(ks) => ks; Err(e) => return Err(e.message) }
+      if ws == home_ws { enqueue_usage_maintenance() }
       for k in keys {
         match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
         stop_warm_runner_hard(owner, k, wait_chs)

@@ -686,7 +686,7 @@ fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Ru
     return
   }
   if self.stopped || effect::is_interrupted() {
-    self.set_state(ConnectionState::Disconnected("stopped"))
+    self.mark_stopped_if_not_paused()
     k(effect::Exit::Interrupted)
     return
   }
@@ -694,10 +694,16 @@ fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Ru
 }
 
 /// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!).
+fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
+  if !self.paused_for_admission {
+    self.set_state(ConnectionState::Disconnected("stopped"))
+  }
+}
+
 /// Double-checks `self.stopped || effect::is_interrupted()` before and after backoff sleep.
 fn StationEvents::schedule_reconnect_k(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   if self.stopped || effect::is_interrupted() {
-    self.set_state(ConnectionState::Disconnected("stopped"))
+    self.mark_stopped_if_not_paused()
     k(effect::Exit::Interrupted)
     return
   }
@@ -709,13 +715,13 @@ fn StationEvents::schedule_reconnect_k(self : StationEvents, rt : effect::Runtim
   self.set_state(ConnectionState::Reconnecting(delay))
   self.wait_or_wake_k(delay, fn(sex : effect::Exit[Bool]) -> Unit {
     if self.stopped || effect::is_interrupted() {
-      self.set_state(ConnectionState::Disconnected("stopped"))
+      self.mark_stopped_if_not_paused()
       k(effect::Exit::Interrupted)
       return
     }
     match sex {
       effect::Exit::Interrupted => {
-        self.set_state(ConnectionState::Disconnected("stopped"))
+        self.mark_stopped_if_not_paused()
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(woken) => {
@@ -855,7 +861,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   // (what a stream before said it tells again is that stream's alone: one whose heads never come tells nothing again)
   self.woke.told_head = None
   if self.stopped || effect::is_interrupted() {
-    self.set_state(ConnectionState::Disconnected("stopped"))
+    self.mark_stopped_if_not_paused()
     k(effect::Exit::Interrupted)
     return
   }
@@ -1184,7 +1190,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if !opened_box[0] {
         emit_open_span(2, true)
       }
-      self.set_state(ConnectionState::Disconnected("stopped"))
+      self.mark_stopped_if_not_paused()
       k(effect::Exit::Interrupted)
       return
     }
@@ -1201,7 +1207,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
     match wex {
       effect::Exit::Interrupted => {
-        self.set_state(ConnectionState::Disconnected("stopped"))
+        self.mark_stopped_if_not_paused()
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(should_reconnect) => {

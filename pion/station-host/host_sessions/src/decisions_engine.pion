@@ -137,23 +137,29 @@ fn completion_question() -> ChoiceQuestion {
   }
 }
 
-fn decision_request_json(config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json) -> Result[base_codec::Json, String] {
+/// A question as Jev reads it among its `questions`.
+fn jev_question_json(question : ChoiceQuestion) -> Result[base_codec::Json, String] {
+  if question.criteria.length() < 2 || question.criteria.length() > 20 {
+    return Err("decision needs 2-20 choices")
+  }
+  let crit : Array[(String, base_codec::Json)] = []
+  for c in question.criteria { crit.push((c.0, base_codec::json_str(c.1))) }
+  Ok(base_codec::json_obj([
+    ("type", base_codec::json_str("choice")),
+    ("instructions", base_codec::json_str(question.instructions)),
+    ("criteria", base_codec::json_obj(crit)),
+  ]))
+}
+
+fn decision_request_json(config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, name : String = "decision") -> Result[base_codec::Json, String] {
   if question.criteria.length() < 2 || question.criteria.length() > 20 {
     return Err("decision needs 2-20 choices")
   }
   if config.provider == "jev" {
-    let crit : Array[(String, base_codec::Json)] = []
-    for c in question.criteria { crit.push((c.0, base_codec::json_str(c.1))) }
     return Ok(base_codec::json_obj([
       ("model", base_codec::json_str(config.model)),
       ("state", base_codec::json_str(base_codec::json_stringify(state))),
-      ("questions", base_codec::json_obj([
-        ("decision", base_codec::json_obj([
-          ("type", base_codec::json_str("choice")),
-          ("instructions", base_codec::json_str(question.instructions)),
-          ("criteria", base_codec::json_obj(crit)),
-        ])),
-      ])),
+      ("questions", base_codec::json_obj([(name, jev_question_json(question)?)])),
     ]))
   }
   let choices : Array[(String, base_codec::Json)] = []
@@ -187,12 +193,12 @@ fn decision_request_json(config : DecisionConfig, question : ChoiceQuestion, sta
   }
 }
 
-fn parse_decision_response(config : DecisionConfig, question : ChoiceQuestion, raw : base_codec::Json) -> Result[ChoiceResult, String] {
+fn parse_decision_response(config : DecisionConfig, question : ChoiceQuestion, raw : base_codec::Json, name : String = "decision") -> Result[ChoiceResult, String] {
   let probs : Map[String, Double] = Map::new()
   let mut mass = 0.0
   let mut source = "token_logprobs"
   if config.provider == "jev" {
-    let ans = prop(prop(raw, "answers"), "decision")
+    let ans = prop(prop(raw, "answers"), name)
     if field(ans, "type") != "choice" { return Err("decision response has wrong type") }
     let p_fields = match prop(ans, "probabilities") { Obj(fs) => fs; _ => return Err("decision probabilities missing") }
     if p_fields.length() != question.criteria.length() { return Err("decision returned unexpected choices") }
@@ -274,9 +280,14 @@ fn choice_result_json(r : ChoiceResult) -> base_codec::Json {
   ])
 }
 
-fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json) -> Result[ChoiceResult, String] {
+fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, timeout_ms : Int = 12000) -> Result[ChoiceResult, String] {
   validate_decision_config(config)?
-  let req_json = decision_request_json(config, question, state)?
+  let raw = decision_post(w, stop, config, decision_request_json(config, question, state)?, timeout_ms)?
+  parse_decision_response(config, question, raw)
+}
+
+/// One request to the provider (decision.ts `post`), its JSON answer read within bounds; never what it said back.
+fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, req_json : base_codec::Json, timeout_ms : Int) -> Result[base_codec::Json, String] {
   let body = base_codec::json_stringify(req_json)
   if body.to_bytes().length() > 96000 {
     return Err("decision context too large; no evidence was silently truncated")
@@ -284,17 +295,16 @@ fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionCon
   let hdrs : Array[(String, String)] = [("content-type", "application/json")]
   if config.api_key != "" { hdrs.push(("authorization", "Bearer " + config.api_key)) }
   if config.session_header { hdrs.push(("x-opencode-session", station_sys::random_hex(16).unwrap_or("0000000000000000"))) }
-  let (status, text, _) = match host_connects::http_request_cancel(w, stop, "POST", config.endpoint, hdrs, body, 12000) {
+  let (status, text, _) = match host_connects::http_request_cancel(w, stop, "POST", config.endpoint, hdrs, body, timeout_ms) {
     Ok(v) => v
     Err(_) => return Err("decision request failed or timed out")
   }
   if status < 200 || status >= 300 { return Err("decision provider HTTP " + status.to_string()) }
   if text.to_bytes().length() > 256000 { return Err("decision response too large") }
-  let raw = match base_codec::json_parse(text) {
-    Ok(j) => j
-    Err(_) => return Err("decision response is not JSON")
+  match base_codec::json_parse(text) {
+    Ok(j) => Ok(j)
+    Err(_) => Err("decision response is not JSON")
   }
-  parse_decision_response(config, question, raw)
 }
 
 // ---- Profile connection, fingerprint and discovery ----

@@ -569,6 +569,9 @@ test "b6b1b1 r2 P2-1: independent 5s timeout + one-shot guard on second carried-
   core_pre.device_build = "0.2.9300"
   core_pre.set_personal_host(w40.host.host())
   core_pre.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  core_pre.personal_loaded_k(core_pre.personal_fence(), fn() -> Unit { () })
+  let _ = w40.rt.run_ready()
+  ho_must(core_pre.personal_standing() == "none", "P2-1: core_pre personal_standing loaded as none")
   match core_pre.apply_lock_chain_for_workspace(LW_WS, pre_chain, lw_hash(pre_chain[0]), from_station=true) {
     Ok(_) => ()
     Err(e) => panic("core_pre pre_chain: " + e)
@@ -605,9 +608,8 @@ test "b6b1b1 r2 P2-1: independent 5s timeout + one-shot guard on second carried-
       ("ws", base_codec::json_str(LW_WS)),
       ("credential", base_codec::json_str(pt_jwt(w40.grant_keys.cloud, LW_WS, peer_id, "u-alice", "alice@example.com", 4102444800.0))),
     ])])),
-    ("kind", base_codec::json_str("app")),
-    ("label", base_codec::json_str("Alice New Phone")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(lw_seed(962)))),
+    ("kind", base_codec::json_str("web")),
+    ("label", base_codec::json_str("Alice New Browser")),
   ]))
 
   // Step 1: `LW_WS` stale lock refresh completes quickly, discovering `moved` + carried-unbound `u-alice`, and starts the SECOND `personal_refresh_k`!

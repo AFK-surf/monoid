@@ -232,11 +232,17 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
     }
     "iroh.removeRelay" => self.front_ask(serial,"removeRelay",[("args",base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]))])
     "iroh.setCongestion" => self.front_ask(serial,"setCongestion",[("args",base_codec::json_obj([("congestion",base_codec::json_get(call.args,"congestion").unwrap_or(base_codec::json_str("bbr")))]))])
-    // (a mesh scope configured or removed: front_wire's `meshConfigure`, `meshRemove`, the endpoint's id not said)
-    "iroh.meshConfigure" | "iroh.meshRemove" => {
+    // (a mesh scope configured, removed, or leaf attached/detached: front_wire's ops, the endpoint's id not said)
+    "iroh.meshConfigure" | "iroh.meshRemove" | "iroh.meshAttachLeaf" | "iroh.meshDetachLeaf" => {
       let args : Array[(String,base_codec::Json)]=[]
       match call.args { Obj(fs) => { for f in fs { if f.0!="id" { args.push(f) } } }; _ => () }
-      self.front_ask(serial,if call.op=="iroh.meshConfigure" { "meshConfigure" } else { "meshRemove" },[("args",base_codec::json_obj(args))])
+      let front_op = match call.op {
+        "iroh.meshConfigure" => "meshConfigure"
+        "iroh.meshRemove" => "meshRemove"
+        "iroh.meshAttachLeaf" => "meshAttachLeaf"
+        _ => "meshDetachLeaf"
+      }
+      self.front_ask(serial,front_op,[("args",base_codec::json_obj(args))])
     }
     "iroh.keep" => self.front_ask(serial,"keep",[("args",base_codec::json_obj([("urls",base_codec::json_get(call.args,"urls").unwrap_or(base_codec::json_arr([])))]))])
     "iroh.connect" => self.front_ask(serial,"connect",[("addr",base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null())),("alpn",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("additional",base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))])

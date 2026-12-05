@@ -258,7 +258,42 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
     let outcome = stmt.column_text(5)
     let _ = stmt.finalize()
 
+    let mut claimed = false
     self.with_immediate_tx(fn() -> Result[Unit, String] {
+      // Atomically claim the outbox head BEFORE writing any edit so a concurrent consumer
+      // (such as host_sessions::CardOutcomeWorker) can never produce duplicate edits.
+      let d1 = match self.db.prepare("DELETE FROM card_outbox_head WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = d1.bind_int64(1, thread)
+      let _ = d1.bind_text(2, ts)
+      let _ = d1.bind_int64(3, oid)
+      let _ = d1.step()
+      let _ = d1.finalize()
+      if self.db.changes() == 0 {
+        return Ok(())
+      }
+      let d2 = match self.db.prepare("DELETE FROM card_outbox WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = d2.bind_int64(1, thread)
+      let _ = d2.bind_text(2, ts)
+      let _ = d2.bind_int64(3, oid)
+      let _ = d2.step()
+      let _ = d2.finalize()
+      let prom = match self.db.prepare(
+        "INSERT INTO card_outbox_head(id, thread, ts) SELECT id, thread, ts FROM card_outbox WHERE thread = ?1 AND ts = ?2 ORDER BY id LIMIT 1",
+      ) {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = prom.bind_int64(1, thread)
+      let _ = prom.bind_text(2, ts)
+      let _ = prom.step()
+      let _ = prom.finalize()
+      claimed = true
       match resolve_card_entry_n_in_tx(self.db, thread, ts) {
         Some(target_n) => {
           if close_card {
@@ -324,40 +359,11 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
         }
         None => ()
       }
-      // completeCardOutcome: delete head + item, promote next oldest for (thread, ts).
-      let d1 = match self.db.prepare("DELETE FROM card_outbox_head WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = d1.bind_int64(1, thread)
-      let _ = d1.bind_text(2, ts)
-      let _ = d1.bind_int64(3, oid)
-      let _ = d1.step()
-      let _ = d1.finalize()
-
-      let d2 = match self.db.prepare("DELETE FROM card_outbox WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = d2.bind_int64(1, thread)
-      let _ = d2.bind_text(2, ts)
-      let _ = d2.bind_int64(3, oid)
-      let _ = d2.step()
-      let _ = d2.finalize()
-
-      let prom = match self.db.prepare(
-        "INSERT INTO card_outbox_head(id, thread, ts) SELECT id, thread, ts FROM card_outbox WHERE thread = ?1 AND ts = ?2 ORDER BY id LIMIT 1",
-      ) {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = prom.bind_int64(1, thread)
-      let _ = prom.bind_text(2, ts)
-      let _ = prom.step()
-      let _ = prom.finalize()
       Ok(())
     })?
-    applied = applied + 1
+    if claimed {
+      applied = applied + 1
+    }
   }
   Ok(applied)
 }

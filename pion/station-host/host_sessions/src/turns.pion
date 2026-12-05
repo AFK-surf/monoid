@@ -99,6 +99,8 @@ struct TurnOwner {
   mut remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit]
   // CMFT v2 sessions' own MCP servers and turns under way (cmft_state.pion).
   cmft : CmftState
+  // New sessions of a connect's automatic run held for their tier (model_tiers.pion).
+  tiers : TierWaits
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

@@ -94,8 +94,17 @@ const contextOf = (v: J): number | null => {
 export type Saved = { done: J } | { op: ops.Request; notice?: string };
 
 /// (`connect:<id>`: what a connect runs on; `connect-worker:<id>`: what a Comma connect's Workers run on, theirs or else
-/// the connect's)
-type Of = { kind: "new" } | { kind: "board"; id: string } | { kind: "session"; key: string } | { kind: "connect"; id: string; worker: boolean } | { kind: "connectNew"; form: string };
+/// the connect's; `connect-tier:<id>:<tier>` and `connect-worker-tier:<id>:<tier>`: a tier of their automatic run,
+/// station sessions/model-tiers.ts)
+type Tier = "low" | "medium" | "high";
+type Of = { kind: "new" } | { kind: "board"; id: string } | { kind: "session"; key: string } | { kind: "connect"; id: string; worker: boolean; tier?: Tier } | { kind: "connectNew"; form: string };
+
+/// `<id>:<tier>` of a tier's pick.
+function tierOf(rest: string, worker: boolean): Of | null {
+  const at = rest.lastIndexOf(":");
+  const [id, tier] = [rest.slice(0, at), rest.slice(at + 1)];
+  return at > 0 && (tier === "low" || tier === "medium" || tier === "high") ? { kind: "connect", id, worker, tier } : null;
+}
 
 function of(o: string): Of {
   const at = o.indexOf(":");
@@ -109,6 +118,8 @@ function of(o: string): Of {
     if (head === "board" && rest !== "") return { kind: "board", id: rest };
     if (head === "connect" && rest !== "") return { kind: "connect", id: rest, worker: false };
     if (head === "connect-worker" && rest !== "") return { kind: "connect", id: rest, worker: true };
+    const tiered = head === "connect-tier" ? tierOf(rest, false) : head === "connect-worker-tier" ? tierOf(rest, true) : null;
+    if (tiered !== null) return tiered;
   }
   throw CoreError.invalid(t("core-logic.choose.error.no_such", { of: o }));
 }
@@ -258,9 +269,14 @@ function boundChoice(pm: J, base: J): J {
   };
 }
 
-/// A model's whole window as a model control offers it: 完整 · 1M (just 完整 where its window is not known).
-const wholeWindow = (option: J): string =>
-  typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
+/// What a chat that chose no most context runs with on `runtime`, as a model control offers it: its profiles' default
+/// where they keep one (默认 · 400K; just 默认 where they differ), else the model's whole window (完整 · 1M; just 完整
+/// where its window is not known).
+const wholeWindow = (option: J, runtime: string): string => {
+  const d = get(get(option, "contextDefaults"), runtime);
+  if (typeof d === "number") return d > 0 ? t("core-logic.choose.context.default_of", { window: format.compactNumber(d) }) : t("core-logic.choose.context.default");
+  return typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
+};
 
 /// Whether `runtime` is installed on a station according to its overview's `updates` list.
 /// Older stations or unloaded overviews that omit the entry are treated as installed.
@@ -1564,7 +1580,8 @@ export class Choose implements Owner {
         if (ov === undefined) return undefined;
         const connect = arr(get(ov, "connects")).find((c) => c.id === o.id);
         if (connect === undefined) throw new CoreError("http_404", t("core-logic.choose.error.no_connect"), 404);
-        const bind = (o.worker ? connect.workerBind : null) ?? connect.bind;
+        const own = (o.worker ? connect.workerBind : null) ?? connect.bind;
+        const bind = o.tier !== undefined ? (get(get(get(own, "auto"), "tiers"), o.tier) ?? own) : own;
         // (a station from before keeps a connect on the runtime it was made with)
         const switchable = get(ov, "connectRuntimeChange") === true;
         const options = models(ov, now).filter((m) => switchable || runsOn(m, get(bind, "runtime")));
@@ -2175,7 +2192,7 @@ export class Choose implements Owner {
         ...(sidekicks.length > 0 ? { sidekicks, sidekickNow } : {}),
         efforts,
         // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
-        contexts: contexts.length === 0 ? [] : [{ id: "", text: wholeWindow(option) }, ...contexts.map((n) => ({ id: String(n), text: format.compactNumber(n) }))],
+        contexts: contexts.length === 0 ? [] : [{ id: "", text: wholeWindow(option, onName) }, ...contexts.map((n) => ({ id: String(n), text: format.compactNumber(n) }))],
         contextNow: context === null ? "" : String(context),
         accounts,
         dropped: dropped ? t("core-logic.choose.dropped", { model: optionName ?? (typeof next.model === "string" ? next.model : "") }) : null,
@@ -2521,6 +2538,20 @@ export class Choose implements Owner {
         // (Workers' own run always names its runtime: none may be kept yet; picked back to the connect's own, they
         // follow it again)
         if (o.worker || next.runtime !== v.value.runtime) bind.runtime = next.runtime;
+        if (o.tier !== undefined) {
+          // (a tier of its automatic run: this one alone, the station putting it on the run as it is then, so two pages
+          // changing two tiers both stand; `medium`'s put above by the station)
+          bind.runtime = next.runtime;
+          const connect = arr(get(overview, "connects")).find((c) => get(c, "id") === o.id);
+          const own = (o.worker ? get(connect, "workerBind") : null) ?? get(connect, "bind");
+          const auto = get(own, "auto");
+          if (!isObject(auto)) throw CoreError.invalid("connect.put");
+          const run = { decisionModel: get(auto, "decisionModel"), tiers: { [o.tier]: bind } };
+          const op = ops.request("connect.put", { station, id: o.id, input: o.worker ? { workerBind: { auto: run } } : { bind: { auto: run } } });
+          if (op === null) throw CoreError.invalid("connect.put");
+          saved = { op };
+          break;
+        }
         const follows = o.worker ? this.#now(station, { kind: "connect", id: o.id, worker: false }) : undefined;
         const input = !o.worker ? { bind } : follows !== undefined && sameRun(next, follows[1]) ? { workerBind: null } : { workerBind: bind };
         const op = ops.request("connect.put", { station, id: o.id, input });

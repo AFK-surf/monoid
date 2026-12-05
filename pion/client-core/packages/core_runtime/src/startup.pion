@@ -86,6 +86,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   let active_access = if accounts.length() > 0 { accounts[0].access } else { "" }
   let active_sub = if accounts.length() > 0 { accounts[0].sub } else { "" }
   let active_session = if accounts.length() > 0 { accounts[0].session } else { "" }
+  let cred_disk_delete_failed : Map[String, Bool] = Map::new()
   let cloud_opt : Option[sync::CloudSync] = if comma.is_none() && origin.length() > 0 {
     Some(sync::CloudSync::new(
       sh,
@@ -94,6 +95,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
       token=active_access,
       bound_sub=active_sub,
       bound_session=active_session,
+      shared_delete_failed=Some(cred_disk_delete_failed),
     ))
   } else {
     None
@@ -151,6 +153,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     accounts_unread,
     checked_db=true,
     device_writes=Some(tables),
+    cred_disk_delete_failed=Some(cred_disk_delete_failed),
   )
   match history { Some(job) => sess.pool.histories.set(accounts[0].sub,job); None => () }
   wire_core_session_hooks(sess)

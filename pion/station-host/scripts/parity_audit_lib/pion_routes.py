@@ -20,7 +20,7 @@ from typing import Any
 
 from .common import PionFn, match_close, pion_functions, pion_prod_files, read_text, rel, blank_comments, line_of
 from .pion_cond import Cons, Scope, and_all, cons_of, resolve_path, split_segs, _split_top, _strip_parens
-from .regex_paths import canonical
+from .regex_paths import PARAM, canonical
 from .screen_mounts import SCREEN_MOUNTS
 
 # A dispatcher reached with a path its caller cut, or a method its caller fixed: where it is read from, and what in the
@@ -95,14 +95,43 @@ MOUNTS: list[dict[str, Any]] = [
                 "actor.route(workers,op,ask)", "ask.answer(response.status"]),
         ],
     },
+    {
+        "fn": "plain_route",
+        "file": "pion/station-host/host_vault/src/plain_routes.pion",
+        "prefix": "/vault",
+        "methods": None,
+        "strip": "",
+        "evidence": ("pion/station-host/host_vault/src/member_routes.pion", ['if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts"', "plain_route(db, m, method, rest,"]),
+        "chain": [("pion/station-host/host_sessions/src/members.pion", ['if path.starts_with("/vault/")', "path.slice(6,path.length())"])],
+    },
+    {
+        "fn": "mcp_servers_route",
+        "file": "pion/station-host/host_sessions/src/managed_mcp_door.pion",
+        "prefix": "",
+        "methods": None,
+        "strip": "",
+        "evidence": ("pion/station-host/host_sessions/src/members.pion", ["mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email)"]),
+    },
+    {
+        "fn": "hub_move_inner",
+        "file": "pion/station-host/host_sessions/src/hub_connect_move.pion",
+        "prefix": "",
+        "methods": frozenset({"POST"}),
+        "strip": "",
+        "segments": (("connects", PARAM, "hub"), 4, "stage"),
+        "evidence": ("pion/station-host/host_sessions/src/connects_calls.pion", [
+            '("POST",4) if parts[0] == "connects" && parts[2] == "hub"', "hub_move(w,self,asker,seg(parts[1]),parts[3],input)"]),
+        "chain": [("pion/station-host/host_sessions/src/hub_connect_move.pion", ["hub_move_inner(w, job, asker, ws, id, stage, input)"])],
+    },
     *SCREEN_MOUNTS,
 ]
 
-_ANSWERING = re.compile(r"->\s*(?:Option\[)*\s*(?:host_http::Reply|\(Int,\s*String\)|Route|Unit)(?!\w)")
+_ANSWERING = re.compile(r"->\s*(?:Option\[)*\s*(?:host_http::Reply|\(Int,\s*String\)|Route|SettingsRouted|Unit)(?!\w)")
 _MEMBER_SIG = re.compile(r"\bMemberAsk\b|\bViewer\b")
 _MEMBER_RUN = re.compile(r"^Member\w+::run$")
+# Note: `Some(None)` in `Option[Option[Reply]]` dispatchers means async-accepted (answered later), never a refusal.
 _REFUSAL = re.compile(
-    r"^\s*(?:return\s+)?(?:None|Some\(\s*None\s*\)|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said|screen_admin_error)\(\s*4\d\d"
+    r"^\s*(?:return\s+)?(?:None|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said|screen_admin_error)\(\s*4\d\d"
     r"|(?:Some\(\s*)*host_http::Reply::\{\s*status\s*:\s*4\d\d|(?:Some\(\s*)*\(\s*4\d\d\s*,|Route::(?:Not|Missing|Refuse)\b)"
 )
 _INLINE_ASK = re.compile(r"^[ \t]*if\s+(ask\.method\s*==\s*\"[A-Z]+\"\s*&&\s*.*?(?:ask\.path|path_of\(ask\)).*?)\s*\{\s*$", re.M)
@@ -160,6 +189,10 @@ def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str
                     fn_doors[cm.group(1)] |= which
         # what serve_routes itself adds
     for f, raw in files:
+        if "serve_device_http_stream(" in raw:
+            clean = blank_comments(raw, ts=False)
+            for dm in re.finditer(r"serve_device_http_stream\([^;\n]*?(?:\b[\w]+::)?(\w+_http_routes)\(", clean):
+                fn_doors[dm.group(1)].add("device_bridge")
         if "pub fn serve_routes(" not in raw:
             continue
         clean = blank_comments(raw, ts=False)
@@ -215,6 +248,10 @@ def registered_routes(repo: Path) -> list[dict[str, Any]]:
                 shown = path[len("/admin-api"):] if local_admin else path
                 paths = [shown, shown.rstrip("/") + "/*"] if kind.startswith("prefix") else [shown]
                 for door in doors:
+                    if door == "device_bridge" and kind.startswith("prefix") and shown == "/":
+                        for am in re.finditer(r'\(\s*"([A-Z]+)"\s*,\s*"(/[^"]*)"\s*\)\s*=>', call):
+                            out.append(_route(door, am.group(1), am.group(2), f, line_of(fn.text, fn.body_at + at + am.start()), "registered", stub))
+                        continue
                     for mm in methods:
                         for pp in paths:
                             out.append(_route(door, mm, pp, f, line_of(fn.text, fn.body_at + at), "registered", stub))
@@ -244,6 +281,21 @@ def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: 
         sc.lengths[m.group(1)] = m.group(2)
     for m in re.finditer(r"\blet\s+(\w+)\s*=\s*if\s+(.+?)\s*\{[^{}]*\}\s*else\s*\{\s*\"\"\s*\}", body):
         sc.cond_vars[m.group(1)] = m.group(2)
+    for m in re.finditer(r"^[ \t]*let\s+(\w+)\s*=\s*(.+)$", body, re.M):
+        var, rhs = m.group(1), m.group(2).strip()
+        if var in sc.parts or var in sc.aliases or var in sc.lengths or var in sc.cond_vars:
+            continue
+        if rhs.startswith(("if ", "match ")) or "{" in rhs:
+            continue
+        # Join continuation lines for multi-line boolean expressions ending in `||` / `&&`.
+        end = m.end()
+        while rhs.endswith(("||", "&&")) and end < len(body):
+            nl = body.find("\n", end + 1)
+            nxt = body[end + 1:nl if nl >= 0 else len(body)].strip()
+            rhs = rhs + " " + nxt
+            end = nl if nl >= 0 else len(body)
+        if re.search(r"==|!=|&&|\|\|", rhs):
+            sc.bool_vars[var] = rhs
     return sc
 
 
@@ -314,6 +366,9 @@ class _Walker:
             st = stmt.lstrip()
             if st.startswith("if "):
                 ctx = self.if_chain(stmt, base + s, ctx)
+            elif re.match(r"let\s+(?:mut\s+)?\w+(?:\s*:[^=]+)?\s*=\s*if\s+", st):
+                k = stmt.index("if ")
+                ctx = self.if_chain(stmt[k:], base + s + k, ctx)
             elif _match_head(st):
                 ctx = self.match_stmt(stmt, base + s, ctx)
         return ctx
