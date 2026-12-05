@@ -1,4 +1,5 @@
 import "http1"
+import "http"
 import "json"
 import "host_runtime"
 import "net"
@@ -20,6 +21,7 @@ struct Client {
   mut offset : Int
   mut read_eof : Bool
   mut answered : Bool
+  mut json_reply : Bool
   // The request a `Later` handler holds open (its serial), 0 when none.
   mut held : Int64
 }
@@ -27,18 +29,24 @@ struct Client {
 let max_hijacks : Int = 64
 
 fn reply(c : Client, status : String, body : String) -> Unit {
-  c.answered = true
-  c.response = "HTTP/1.1 " + status + (if status.length() == 3 { " " } else { "" }) + "\r\nConnection: close\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\n\r\n" + body
+  write_reply(c,status,[],body)
 }
 
 fn reply_raw(c : Client, status : Int, headers : Array[(String, String)], body : String) -> Unit {
+  write_reply(c,status.to_string(),headers,body)
+}
+
+fn write_reply(c : Client, status : String, headers : Array[(String, String)], body : String) -> Unit {
   c.answered = true
   let sb = StringBuilder()
-  sb.write_string("HTTP/1.1 " + status.to_string() + " \r\n")
+  sb.write_string("HTTP/1.1 " + status + (if status.length() == 3 { " " } else { "" }) + "\r\n")
+  let mut content_type = false
   for pair in headers {
     let (k, v) = pair
+    if http::ascii_lower(k) == "content-type" { content_type = true }
     sb.write_string(k + ": " + v + "\r\n")
   }
+  if c.json_reply && !content_type && body != "" { sb.write_string("Content-Type: application/json\r\n") }
   sb.write_string("Connection: close\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\n\r\n")
   sb.write_string(body)
   c.response = sb.to_string()
@@ -74,6 +82,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
   }
   match route {
     Handle(f) => begin_body(c,req,f(target))
+    HandleJson(f) => { c.json_reply = true; begin_body(c,req,f(target)) }
     Hijack(decide) => match decide(target) {
       Reject(r) => reply(c, r.status.to_string(), r.body)
       Accept(handler) => {
@@ -195,7 +204,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
     tcp_close(w, fd)
     return
   }
-  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L})
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L})
 }
 
 // Replies given later: each to its client if it is still there, waiting for that request.

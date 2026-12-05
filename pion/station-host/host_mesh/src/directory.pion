@@ -21,7 +21,7 @@ fn config_sandboxes(data : String, fs : station_cloud::CloudFs) -> Array[base_co
     Some(Arr(items)) => {
       for item in items {
         let sname = station_common::json_str_field(item, "name").unwrap_or("").trim()
-        if sname == "" { continue }
+        if sname == "" || station_common::json_str_field(item,"kind") == Some("colab") { continue }
         let fields : Array[(String, base_codec::Json)] = [
           ("id", base_codec::json_str("sandbox:" + sname)),
           ("name", base_codec::json_str(sname)),

@@ -43,7 +43,7 @@ fn read_sandboxes(data : String) -> Array[SandboxCfg] {
 fn sandboxes_info(data : String) -> Array[station_sessions_host::SandboxInfo] {
   let out : Array[station_sessions_host::SandboxInfo] = []
   for s in read_sandboxes(data) {
-    out.push(station_sessions_host::SandboxInfo::{ name: s.name, is_colab: s.kind == "colab", accounts: 0 })
+    if s.kind != "colab" { out.push(station_sessions_host::SandboxInfo::{ name: s.name, is_colab: false, accounts: 0 }) }
   }
   out
 }
@@ -51,7 +51,7 @@ fn sandboxes_info(data : String) -> Array[station_sessions_host::SandboxInfo] {
 fn sandboxes_names_json(data : String) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for s in read_sandboxes(data) {
-    out.push(base_codec::json_obj([("name", base_codec::json_str(s.name))]))
+    if s.kind != "colab" { out.push(base_codec::json_obj([("name", base_codec::json_str(s.name))])) }
   }
   base_codec::json_arr(out)
 }

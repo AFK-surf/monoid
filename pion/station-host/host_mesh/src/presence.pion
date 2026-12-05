@@ -195,6 +195,9 @@ pub struct PlaneInbox {
   stop_ch : Channel[Channel[Bool]]
   stopping : AtomicInt
   reservations : Mutex[ReservedPorts]
+  host_description : Mutex[String]
+  description_generation : AtomicInt
+  relay_load : Mutex[String]
 }
 
 // The station's own loopback ports: other stations' programs never reach them through this one.
@@ -224,7 +227,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new())} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),relay_load:Mutex::new("null")} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -339,6 +342,13 @@ pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String,
   if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
   false
+}
+
+// Starts each request before the caller waits. Replies use the peer's index.
+pub fn PlaneInbox::ask_batch(self : PlaneInbox, ws : Option[String], peers : Array[String], request : base_codec::Json, replies : ReplyQueue) -> Unit {
+  for i in 0..<peers.length() {
+    let _ = self.ask_to(ws,peers[i],request,None,Reply::{queue:replies,token:i.to_int64(),wake:0L})
+  }
 }
 
 // `ask_to`, waited for on the calling thread (never an actor's).

@@ -174,7 +174,7 @@ jobs:
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
           # (the two-station suites, pion/station-host/tests/e2e, run in station-host-e2e's shards)
-          node scripts/native.ts ensure mesh:linux-x64
+          node scripts/native.ts ensure mesh:linux-x64 runner:linux-x64
           node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts \
             pion/station-host/tests/r2-regressions.test.ts \
@@ -204,7 +204,7 @@ jobs:
           } > "$exporter"
           chmod +x "$exporter"
           STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" node pion/station-host/tests/rig_tunnel.mjs "$STILLFAIL_MB_STATION_BIN" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
-          STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
+          STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)" STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
           if ! wait "$p_rig"; then cat "$RUNNER_TEMP/rig_tunnel.log"; exit 1; fi
           cat "$RUNNER_TEMP/rig_tunnel.log"
           # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
@@ -661,8 +661,13 @@ jobs:
           engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
           engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
           engines pion/station-host/tests/e2e/cross-engine-front.test.ts > "$RUNNER_TEMP/front.tap" 2>&1 & p_front=$!
-          engines --test-name-pattern='keeps neither|stands still is gone' pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall.tap" 2>&1 & p_stall=$!
-          engines --test-name-pattern='startup recovery|worker join hangs' pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall2.tap" 2>&1 & p_stall2=$!
+          # The deliberate stalls have separate deadlines. Run the four cases at the same time.
+          stall_cases=('keeps neither' 'stands still is gone' 'startup recovery' 'worker join hangs')
+          p_stalls=()
+          for i in "${!stall_cases[@]}"; do
+            engines --test-name-pattern="${stall_cases[i]}" pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall-$i.tap" 2>&1 &
+            p_stalls+=("$!")
+          done
           rc=0
           wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
@@ -672,8 +677,9 @@ jobs:
           wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
           wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
           wait "$p_front" || { cat "$RUNNER_TEMP/front.tap"; rc=1; }
-          wait "$p_stall" || { cat "$RUNNER_TEMP/stall.tap"; rc=1; }
-          wait "$p_stall2" || { cat "$RUNNER_TEMP/stall2.tap"; rc=1; }
+          for i in "${!p_stalls[@]}"; do
+            wait "${p_stalls[i]}" || { cat "$RUNNER_TEMP/stall-$i.tap"; rc=1; }
+          done
           at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
@@ -684,9 +690,11 @@ jobs:
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
           grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
-          grep -Fx '# pass 2' "$RUNNER_TEMP/stall.tap"
-          grep -Fx '# pass 2' "$RUNNER_TEMP/stall2.tap"
-          for f in hops retired turns moves workspaces waiting warm front stall stall2; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+          for i in "${!stall_cases[@]}"; do
+            grep -Fx '# pass 1' "$RUNNER_TEMP/stall-$i.tap"
+            grep -Fx '# fail 0' "$RUNNER_TEMP/stall-$i.tap"
+          done
+          for f in hops retired turns moves workspaces waiting warm front; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

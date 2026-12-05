@@ -75,7 +75,7 @@ test "job_stop waiters receive error when terminal state persist updates 0 rows 
     _ => panic("waiter hung on db error")
   }
   // 2. 0 rows updated (Ok(false)) must wake waiter with isError:true rather than false success.
-  let _ = db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT, pgid INTEGER, exit_code INTEGER, ended_at INTEGER, started_at INTEGER, ran_at INTEGER, restarts INTEGER, token TEXT)")
+  let _ = db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT, pgid INTEGER, exit_code INTEGER, ended_at INTEGER, started_at INTEGER, ran_at INTEGER, restarts INTEGER, token TEXT, queued INTEGER)")
   let _ = db.exec("CREATE TABLE processes (pgid INTEGER PRIMARY KEY, started_at INTEGER, runtime TEXT, label TEXT)")
   let ch_miss : Channel[host_http::Reply] = Channel::new(1)
   schedule.stop_waiters.set("j1", [("2", host_http::Pending::waiting(ch_miss))])
@@ -86,7 +86,7 @@ test "job_stop waiters receive error when terminal state persist updates 0 rows 
     _ => panic("waiter hung on 0-row update")
   }
   // 3. Matching row updated (Ok(true)) persists stopped and wakes waiter with success.
-  let _ = db.run("INSERT INTO jobs(id,state,pgid,exit_code,ended_at,ran_at,restarts,token) VALUES('j1','running',1234,NULL,NULL,100,0,'tok1')", [])
+  let _ = db.run("INSERT INTO jobs(id,state,pgid,exit_code,ended_at,ran_at,restarts,token,queued) VALUES('j1','running',1234,NULL,NULL,100,0,'tok1',1)", [])
   let _ = db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(1234,100,'job','job: demo')", [])
   let ch_ok : Channel[host_http::Reply] = Channel::new(1)
   schedule.stop_waiters.set("j1", [("3", host_http::Pending::waiting(ch_ok))])
@@ -96,8 +96,11 @@ test "job_stop waiters receive error when terminal state persist updates 0 rows 
     Ok(Some(r)) => debug_assert(r.status == 200 && !r.body.contains("\"isError\":true") && r.body.contains("is stopped."), "success reply: " + r.body)
     _ => panic("waiter hung on success")
   }
-  match db.first("SELECT state FROM jobs WHERE id='j1'", []) {
-    Ok(Some(row)) => debug_assert(text_column(row, "state") == "stopped", "row persisted stopped")
+  match db.first("SELECT state,queued FROM jobs WHERE id='j1'", []) {
+    Ok(Some(row)) => {
+      debug_assert(text_column(row, "state") == "stopped", "row persisted stopped")
+      debug_assert(sql_db::row_val(row,"queued") is Num(n,_) && n == 0.0,"terminal state clears the queue flag")
+    }
     _ => panic("missing persisted job row")
   }
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid=1234", []) is Ok(None), "stopped job process record removed")

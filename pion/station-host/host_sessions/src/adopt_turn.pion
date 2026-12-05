@@ -104,12 +104,13 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
-fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
-  let notice_text = "the station started again and could not take up the agent's process; its turn was ended"
-  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+let RESTART_CUT_OFF_NOTICE : String = "the station started again and could not take up the agent's process; its turn was ended"
+
+fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -> Result[Bool, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let row = match t.first("SELECT thread, declared, about_n FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])? {
       Some(r) => r
-      None => return Ok(())
+      None => return Ok(false)
     }
     let tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
     let prev_declared = text_column(row, "declared")
@@ -127,7 +128,7 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -
     // Only bind a new cut-off retry notice when the turn has no preserved state/card (retryable cut-off).
     let retryable_cut_off = (prev_declared == "" || prev_declared == "waiting") && !has_about
     if retryable_cut_off && tid > 0L {
-      let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(notice_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
+      let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(RESTART_CUT_OFF_NOTICE),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
       let (n, _) = station_store::insert_message_in_tx(t, msg)?
       let ts = station_store::format_message_ts(at, n)
       let _ = t.run(
@@ -136,22 +137,26 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -
       )?
     }
     let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
-    Ok(())
+    Ok(true)
   })
 }
 
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   let at = clock_now_ms(w)
-  let res = end_cut_off_in_db(db, key, turn, at)
-  match res {
-    Ok(_) => {
+  match end_cut_off_in_db(db, key, turn, at) {
+    Ok(true) => {
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
       let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
         Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
         _ => 0L
       }
       group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "")
+      match owner.opener {
+        Some(tell) => tell(turn,key,"failed",RESTART_CUT_OFF_NOTICE)
+        None => ()
+      }
     }
+    Ok(false) => ()
     Err(err) => io_eprintln(w, "handover: a turn cut off not ended: " + err.message)
   }
 }
