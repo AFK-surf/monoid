@@ -178,7 +178,7 @@ test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 Ki
     }
     Err(code) => panic("agy import failed: " + code)
   }
-  agy_cleanup_staging(staged)
+  debug_assert(agy_cleanup_staging(staged), "cleanup staging")
   let pub_db = station_drivers::agy_gemini_dir(profile_home, "/") + "/antigravity-cli/conversations/" + id + ".db"
   let pub_log = profile_home + "/agy/sessions/" + id + ".jsonl"
   debug_assert(station_sys::lstat_raw(pub_db).is_some(), "published native db")
@@ -216,7 +216,7 @@ test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 Ki
   debug_assert(station_sys::lstat_raw(staged3.db_final).is_some(), "newer published db untouched by stale discard")
   debug_assert(station_sys::lstat_raw(staged3.transcript_final).is_some(), "newer published log untouched by stale discard")
   debug_assert(station_sys::lstat_raw(staged3.db_stage).is_some(), "newer staging dir untouched by stale discard")
-  agy_cleanup_staging(staged3)
+  debug_assert(agy_cleanup_staging(staged3), "cleanup staging3")
 }
 
 test "P1-1: interrupted/unregistered agy import recovers partial and full publish while preserving unrelated collision files" {
@@ -236,7 +236,7 @@ test "P1-1: interrupted/unregistered agy import recovers partial and full publis
   let st1_retry = match agy_import_files_unlocked(id, source, home1, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic("case 1 retry failed: " + c) }
   debug_assert(station_sys::lstat_raw(st1_retry.db_final).is_some() && station_sys::lstat_raw(st1_retry.transcript_final).is_some(), "case 1 recovered both files")
   debug_assert(station_sys::lstat_raw(st1.db_stage).is_none(), "case 1 old staging cleaned")
-  agy_cleanup_staging(st1_retry)
+  debug_assert(agy_cleanup_staging(st1_retry), "cleanup st1_retry")
 
   // Case (2): Both DB and transcript published via staging hard links, session unregistered -> retry recovers & succeeds
   let home2 = dir + "/homes/case2"
@@ -245,7 +245,7 @@ test "P1-1: interrupted/unregistered agy import recovers partial and full publis
   let st2_retry = match agy_import_files_unlocked(id, source, home2, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic("case 2 retry failed: " + c) }
   debug_assert(station_sys::lstat_raw(st2_retry.db_final).is_some() && station_sys::lstat_raw(st2_retry.transcript_final).is_some(), "case 2 recovered both files")
   debug_assert(station_sys::lstat_raw(st2.db_stage).is_none() && station_sys::lstat_raw(st2.log_stage).is_none(), "case 2 old stagings cleaned")
-  agy_cleanup_staging(st2_retry)
+  debug_assert(agy_cleanup_staging(st2_retry), "cleanup st2_retry")
 
   // Case (3): Unrelated collision file at target (no matching staging inode) -> MUST return already_in_profile and leave file untouched
   let home3 = dir + "/homes/case3"
@@ -276,7 +276,20 @@ test "P1-1: interrupted/unregistered agy import recovers partial and full publis
   let st4_retry = match agy_import_files_unlocked(id, source, home4, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic("case 4 recovery failed: " + c) }
   debug_assert(station_sys::lstat_raw(st4_retry.db_final).is_some() && station_sys::lstat_raw(st4_retry.transcript_final).is_some(), "case 4 retry published both")
   debug_assert(station_sys::lstat_raw(st4.db_stage).is_none(), "case 4 old staging removed after recovery")
-  agy_cleanup_staging(st4_retry)
+  debug_assert(agy_cleanup_staging(st4_retry), "case 4 cleanup staging")
+
+  // R7 P1: if parent dir is 0000 so lstat_raw_err itself fails with EACCES (not ENOENT), discard MUST return
+  // clean=false without treating EACCES as ENOENT or deleting staging; once 0700 is restored, discard cleans up.
+  let home5 = dir + "/homes/case5"
+  let st5 = match agy_import_files_unlocked(id, source, home5, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic(c) }
+  debug_assert(station_sys::chmod(st5.conversations, 0), "chmod 0000 conversations")
+  let (clean5, coll5) = agy_import_discard_verified(st5)
+  debug_assert(!clean5 && !coll5, "lstat EACCES must return clean=false and not collision")
+  debug_assert(station_sys::chmod(st5.conversations, 448), "chmod 0700 conversations")
+  debug_assert(station_sys::lstat_raw(st5.db_stage + "/native.db").is_some(), "staging proof preserved across lstat EACCES")
+  let (clean5_after, coll5_after) = agy_import_discard_verified(st5)
+  debug_assert(clean5_after && !coll5_after, "discard succeeds once 0700 restored")
+  debug_assert(station_sys::lstat_raw(st5.db_final).is_none() && station_sys::lstat_raw(st5.db_stage).is_none(), "target and staging both removed")
 }
 
 test "P1-1: agy ownership stays held across deferred rollback until AgyReleased wakes concurrent waiter" {
