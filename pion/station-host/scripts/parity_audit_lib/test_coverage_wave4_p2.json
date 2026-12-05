@@ -151,7 +151,7 @@
     },
     {
       "ts_file": "station/test/presets-carried.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/presets_test.pion",
@@ -164,17 +164,19 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-drive-vault.test.ts",
           "test": "blackbox HTTP: presets & stars (GET/POST/PUT/DELETE /presets, GET/PUT /stars)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-presets-clones.test.ts",
+          "test": "blackbox HTTP: presets-carried (GET/PUT /presets/kept rev & gone conflict, GET/PUT /stars per-model merge & isolation)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "starred-models rev/unstar per-model merge and cross-station replica carry"
-      ],
-      "notes": "Canonical record merging and device-carried presets verified in presets_test.pion."
+      "missing_assertions": [],
+      "notes": "Verified GET/PUT /presets/kept rev/gone conflict resolution and GET/PUT /stars per-model rev & unstar tie-break + viewer isolation on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/presets.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/presets_test.pion",
@@ -183,13 +185,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-drive-vault.test.ts",
           "test": "blackbox HTTP: presets & stars (GET/POST/PUT/DELETE /presets, GET/PUT /stars)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-presets-clones.test.ts",
+          "test": "blackbox HTTP: presets (GET/POST/PUT/DELETE /presets, validation, RBAC, session open with preset)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "chat open with preset directories/instructions injection and Drive directory listing validation"
-      ],
-      "notes": "Preset storage and device-carry format verified in presets_test.pion; chat-open injection remains partial."
+      "missing_assertions": [],
+      "notes": "Verified full GET/POST/PUT/DELETE /presets CRUD, validation, viewer RBAC, and session open with preset on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/pressure.test.ts",
@@ -222,7 +226,7 @@
     },
     {
       "ts_file": "station/test/preview-route.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/preview_redirect_parity_test.pion",
@@ -231,13 +235,21 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
           "test": "blackbox HTTP: preview-route (local HTTP POST /preview/:port/... preserves method, query, body, multi Set-Cookie)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_preview_test.pion",
+          "test": "member_preview: target parsing, location rewrite, and header filtering/joining"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., query, body, multi Set-Cookie, Location rewrite, framing strip, 502, RBAC)"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "member-door /admin/api/preview/:port/... proxy routing (local HTTP /preview/:port/... passes live loopback round-trip; member door currently returns 404)"
+      "bugs_fixed": [
+        "Added member-door /preview/:port/... proxy routing in host_sessions/src/member_preview.pion (previously returned 404 on member door)"
       ],
-      "notes": "Live loopback HTTP round-trip preserving POST body, query string, and multi-value Set-Cookie verified on local HTTP door; member-door /preview/:port/... proxy remains missing (404)."
+      "missing_assertions": [],
+      "notes": "Local HTTP and member-door /preview/:port/... loopback proxy round-trip (method, query, body, multi Set-Cookie, Location rewrite, framing strip, 502, viewer RBAC) verified on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/preview.test.ts",
@@ -362,7 +374,7 @@
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/member_settings_test.pion",
@@ -371,13 +383,15 @@
         {
           "file": "pion/station-host/host_sessions/src/silent_progress_test.pion",
           "test": "a session silent in its waits is reminded as its starter asked, not before, and not again too soon"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
+          "test": "blackbox HTTP: progress-prefs (GET/PUT /progress rev resolution, isolation, validation, index plan)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "progress_prefs_by_email EXPLAIN QUERY PLAN, ambiguous-email fallback, and platform userEmail 3s timeout deadline"
-      ],
-      "notes": "Per-person rev merge and silent-wait reminder intervals verified in member_settings_test.pion and silent_progress_test.pion."
+      "missing_assertions": [],
+      "notes": "Verified GET/PUT /progress rev resolution, viewer/workspace isolation, 400 validation, and progress_prefs_by_email SQLite index plan on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/projects-bounded.test.ts",

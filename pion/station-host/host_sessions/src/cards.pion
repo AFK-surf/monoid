@@ -94,35 +94,88 @@ fn card_ended_after_in_tx(t : sql_db::Db, thread_j : base_codec::Json, n_j : bas
   }
 }
 
-fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, label : String, viewer : String, now_ms : Int64) -> Result[String, sql_db::SqlError] {
+// Matches a closing option on an `options` card (station/src/store/card-choice.ts `matchCloseCardOption`):
+// when any closing option carries an `id`, a non-empty `option_id` decides alone (never falling back to label);
+// otherwise `label` decides and returns the card's own label.
+pub fn match_close_card_option(card : base_codec::Json, option : String, option_id : Option[String]) -> Option[(String, Option[String])] {
+  if field(card, "type") != "options" { return None }
+  let opts = match base_codec::json_get(card, "options") { Some(Arr(xs)) => xs; _ => return None }
+  let closers : Array[(String, Option[String])] = []
+  let mut any_id = false
+  for o in opts {
+    if field(o, "action") != "close" { continue }
+    let lbl = field(o, "label").trim()
+    if lbl == "" { continue }
+    let oid = match base_codec::json_get(o, "id") {
+      Some(Str(s)) if s.trim() != "" => { any_id = true; Some(s.trim()) }
+      _ => None
+    }
+    closers.push((lbl, oid))
+  }
+  let want_id = match option_id { Some(s) if s.trim() != "" => Some(s.trim()); _ => None }
+  let want_label = option.trim()
+  if any_id {
+    match want_id {
+      Some(id) => {
+        for c in closers { if c.1 == Some(id) { return Some(c) } }
+        return None
+      }
+      None => ()
+    }
+  }
+  if want_label == "" { return None }
+  for c in closers {
+    if c.0 == want_label { return Some((c.0, if any_id { c.1 } else { None })) }
+  }
+  None
+}
+
+fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64) -> Result[String, sql_db::SqlError] {
+  match close_card_in_tx_db_matched(db, tid_i64, n_i64, option, viewer, now_ms, None) {
+    Ok((card_ts, _, _)) => Ok(card_ts)
+    Err(e) => Err(e)
+  }
+}
+
+fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String]) -> Result[(String, String, Option[String]), sql_db::SqlError] {
   let id = sql_db::int64_to_json(tid_i64)
   let n = sql_db::int64_to_json(n_i64)
-  let chosen = base_codec::json_str(label)
-  db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
-    let row = match t.first("SELECT e.author,e.ts FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent' AND json_extract(e.card,'$.type')='options' AND EXISTS (SELECT 1 FROM json_each(e.card,'$.options') WHERE json_extract(value,'$.action')='close' AND json_extract(value,'$.label')=?3)", [id, n, chosen])? {
+  db.tx(fn(t : sql_db::Db) -> Result[(String, String, Option[String]), sql_db::SqlError] {
+    let row = match t.first("SELECT e.author,e.ts,e.card FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent'", [id, n])? {
       Some(row) => row
       None => return Err(reject("card does not offer that choice"))
     }
-    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok("") }
+    let card = match base_codec::json_parse(text_column(row, "card")) { Ok(c) => c; Err(_) => return Err(reject("card does not offer that choice")) }
+    let (matched_label, matched_id) = match match_close_card_option(card, option, option_id) {
+      Some(m) => m
+      None => return Err(reject("card does not offer that choice"))
+    }
+    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok(("", matched_label, matched_id)) }
     if card_ended_after_in_tx(t, id, n)? { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(now_ms)
     let author = sql_db::row_val(row, "author")
     let card_ts = text_column(row, "ts")
     let who = base_codec::json_str(viewer)
+    let chosen = base_codec::json_str(matched_label)
     let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)", [id, n, now, who])?
     let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?7,?5,?6)", [id, n, author, sql_db::row_val(row, "ts"), chosen, now, who])?
     let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen, author, id, n])?
-    Ok(card_ts)
+    Ok((card_ts, matched_label, matched_id))
   })
 }
 
 fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None) -> host_http::Reply {
   let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
   let id = sql_db::int64_to_json(tid_i64)
-  let args = match ChooseCard::from_json(body) { Ok(j) => j; Err(e) => return reply(400,e) }
-  let n = sql_db::int64_to_json(args.n)
-  let label = args.option.trim()
-  if label == "" { return reply(400,"missing option") }
+  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return reply(400,"invalid JSON") }
+  let n_i64 = match base_codec::json_get(parsed,"n") {
+    Some(Num(v,_)) if v >= 1.0 && v.to_int64().to_double() == v => v.to_int64()
+    _ => return reply(400,"invalid n")
+  }
+  let n = sql_db::int64_to_json(n_i64)
+  let label = match base_codec::json_get(parsed,"option") { Some(Str(s)) => s.trim(); _ => "" }
+  let option_id = match base_codec::json_get(parsed,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }
+  if label == "" && option_id is None { return reply(400,"missing option") }
   // (a part's own card, the managed MCP servers' (`mcpServer`): who may choose on it is the part's to say, marks.ts)
   let mcp_card : Option[(McpServers, base_codec::Json, String)] = match owner {
     Some(o) => match o.mcp {
@@ -141,13 +194,12 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) { Some(why) => return reply(403,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))]))); None => () }
     None => ()
   }
-  let r = close_card_in_tx_db(db, tid_i64, args.n, label, viewer, clock_now_ms(w))
+  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id)
   match r {
-    Ok(card_ts) => {
+    Ok((card_ts, kept_label, matched_id)) => {
       match (mcp_card, owner) {
         (Some((m,c,ts)),Some(o)) if card_ts != "" => {
-          let option_id = match base_codec::json_parse(body) { Ok(b) => match base_codec::json_get(b,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }; Err(_) => None }
-          m.chosen(w,db,o.data,c,viewer,label,tid_i64,ts,option_id)
+          m.chosen(w,db,o.data,c,viewer,kept_label,tid_i64,ts,matched_id)
           o.inbox_changed = true
         }
         _ => ()
