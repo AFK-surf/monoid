@@ -13,7 +13,8 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1) -> Result[Unit,String] {
+  keep_updates_door(ops.updates)
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -26,6 +27,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app))
   remoting.xshare = xshare
   let store_watch = StoreWatch::new(db)
+  match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
   // warm.pion `left_runner`, the turns under way on them followed, adopt_turn.pion; let go once they are)
   let (handed, said) = claim_handover_file(data + "/run")
@@ -73,10 +75,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,tokens:TokenQuotas::new(),asks:Map::new(),next:0L,next_round:0L}
     // The overview as the station's own door, or a member, sees it.
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
-      build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer)
+      build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer, elevation=ops.elevation)
     }
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
-    let publish = fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+    let publish = fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
     let mut last_auto = 0L
     let mut last_rig_reconcile = 0L
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
@@ -232,6 +234,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let now_tick = clock_now_ms(w)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         awake.sync(w, data, jobs, owner)
+        // (a serverless station sleeps only while no turn or job runs here: host_mesh hub_fanout.pion)
+        match plane { Some(p) => p.busy_sessions(owner.active.length(), running_jobs(jobs)); None => () }
         let auto_iv = autoarchive_interval_ms(w, data)
         if auto_iv > 0L && now_tick - last_auto >= auto_iv {
           last_auto = now_tick
@@ -334,9 +338,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
               let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
-              if answered_now(ask,profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) },publish=publish)) { continue }
+              let view = fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }
+              if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { continue }
+              if answered_now(ask,ops_route(w,db,owner,waits,remoting.plane,ops,ask,view,publish)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask)) { continue }
-              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords) { Some(x) => x; None => continue }
+              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
               drain_archived(w,owner,remoting,passwords)
               ask.answer(r.status,"application/json",r.body)
@@ -411,7 +417,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               serving = true
               remoting.start(s)
               expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
+              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
+              maybe_trigger_decisions_sweep(w, db, owner, waits, ops.decisions_sweep)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L)
             }
@@ -442,14 +449,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(PostProgress(key, is_prog)) => {
               match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
             }
-            Some(PublishOverview) => {
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-              owner.comma_bridge.push_metadata_all()
-            }
-            Some(DeleteConnectFinish(done)) => {
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-              let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins))
-            }
+            Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+            Some(DeleteConnectFinish(done)) => { publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
             Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
               let due_ws : Array[String] = []
               for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
@@ -461,7 +462,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
               let r = match command {
                 Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done); continue }
-                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords) { Some(r) => r; None => continue }
+                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app) { Some(r) => r; None => continue }
                 JobUpkeep => {
                   let result = jobs.upkeep(clock_now_ms(w))
                   reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -657,7 +658,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Ok(None) => ()
             }
             Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
+            Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for) { publish() } }
             Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
+            Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
+            Some(ProfileCreated(id,ask)) => { let ov = overview_for(Some(ask.viewer)); ask.answer(200,"application/json",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_str(id)),("overview",ov)]))); publish() }
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
             Some(StationNotice(key,text)) => remoting.notify(key,text)
@@ -719,15 +723,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
-          Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => {
-            match take_tar_waiter(owner, d.id) {
-              Some(entry) => (entry.on_shell_done)(d, entry.reply)
-              None => ()
-            }
-          }
-          Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => {
-            group_router.complete(d)
-          }
+          Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => match take_tar_waiter(owner, d.id) { Some(entry) => (entry.on_shell_done)(d, entry.reply); None => () }
+          Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => group_router.complete(d)
           // (one the side lane did not take: given before it opened, or as it closed)
           Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,match d.bytes { Some(b) => Some(b.to_string()); None => None }); let _=p.input.send(move msg) }; None => () }
           Some(ShellDone(d)) => engine.tr.on_shell_done(d)
@@ -763,9 +760,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       awake.release(w)
       jobs.detach_all_for_handover()
       owner.once.stopping()
-      for id in schedule.stop_waiters.keys() {
-        for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
-      }
+      for id in schedule.stop_waiters.keys() { for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) } }
       schedule.stop_waiters.clear()
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
@@ -775,12 +770,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       box.stop()
       while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
-      for key in owner.active.keys() {
-        match owner.active.get(key) {
-          Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }
-          _ => ()
-        }
-      }
+      for key in owner.active.keys() { match owner.active.get(key) { Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }; _ => () } }
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }

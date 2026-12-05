@@ -441,6 +441,12 @@ fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Opt
   None
 }
 
+/// `withShellCommand`'s PATH for `cli` (the station's own where it is there, else its user's shell's before it); the
+/// station's own where none has it.
+pub fn MachineLogins::command_path(self : MachineLogins, w : World, cli : String) -> String {
+  match self.path_for(w,cli) { Some(p) => p; None => env_of(w,"PATH").unwrap_or("") }
+}
+
 fn found_on(w : World, path : String, cli : String) -> Bool {
   if windows() {
     // (as command.c finds the program it runs: an .exe, else an npm shim, .cmd or .bat, by the wide API)

@@ -1453,12 +1453,9 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All 60/60 sfapp_realsize tests run on every push (58/60 must pass; the 2 full-workspace sweeps
-          # in real_size_test.pion are pinned to their exact fault signatures for #10248 while #10220/#10240
-          # fixture drift is resolved, so any new screen or binding regression fails loudly).
+          # All 60/60 sfapp_realsize tests run on every push with 0 known-red.
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard "${{ matrix.shard }}" \
-            --known-fail-file pion/app/scripts/sfapp_realsize_known_upstream_red.json \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_realsize (${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
@@ -3037,7 +3034,7 @@ jobs:
             "$RUNNER_TEMP/core_secure_android_test"
             node --test pion/client-core/test/schema-chat-tag.test.mjs
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
-            node --test pion/client-core/test/core-perf-gate.test.mjs
+            node --test pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,

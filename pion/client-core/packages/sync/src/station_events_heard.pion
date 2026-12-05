@@ -62,6 +62,7 @@ pub fn StationEvents::take_restored(self : StationEvents) -> Bool {
 /// read (`heard_list_read`), and what was written down is let go of. Answers the reading's epoch.
 pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
   self.clear_shared_reconciliation()
+  self.clear_staged_delta()
   // (a reading before it whose lists did not all answer, its stream gone, is let go of: this one reads them all, and
   // a reading left open would hold where the device is back for good)
   for _e in self.heard_readings.keys() {
@@ -89,7 +90,7 @@ pub fn StationEvents::heard_epoch(self : StationEvents) -> Int {
 /// (`unread`), the reading done once all of its lists answered (`read`); a read of it begun since, where it was owed,
 /// paid (`#paid`). Where the device is is written down as either says.
 fn StationEvents::heard_shared_snapshot(self : StationEvents, epoch : Int, ok : Bool) -> Unit {
-  if !ok || self.staged_shared.is_none() {
+  if !ok || !self.has_staged_shared() {
     self.heard_list_read("chats", epoch, ok)
   }
 }

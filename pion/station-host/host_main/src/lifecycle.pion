@@ -81,6 +81,8 @@ struct Launcher {
   shown_mcp : Int
   shown_admin : Int
   mut passwords : Option[host_passwords::PasswordsService]
+  // The updates, which answer what `stillfail-station channel` and `replace --wait` ask (updates.ts `answerChannelAsk`).
+  mut updates : Option[host_upkeep::UpdatesDoor]
 }
 
 // `--launcher-ports <mcp>,<admin>`, both above 0, else none (-1, -1), as launcher.ts and station_ops read it.
@@ -178,7 +180,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
     let m = json::parse(lines[i])?
     match string_field(m,"op") {
       "stop" => return Ok(false)
-      "hup" => if data != "" && dir != "" { answer_requests(w, data, dir) }
+      "hup" => if data != "" && dir != "" { match self.updates { Some(u) => { heap_request(w, dir); u.hup() }; None => answer_requests(w, data, dir) } }
       "handover" => {
         let cur = self.carried.lock()
         let out_val = match (self.passwords, cur) {

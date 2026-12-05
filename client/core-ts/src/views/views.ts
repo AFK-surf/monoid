@@ -1217,6 +1217,8 @@ export type ViewsEnv = {
   peerDiag?: (station: string) => PeerDiag | null;
   /// Whether still.fail cloud is currently unreachable (`status.cloudDown`).
   cloudDown?: () => boolean;
+  /// Single-station detail or diagnostics view opened/closed (`station/topics.ts` `p2pWarmWanted`).
+  p2pWarmWanted?: (station: string, wanted: boolean) => void;
 };
 
 /// An agent's request about a vault item a card names (`card.vault`), and whether it is one to keep a secret.
@@ -1259,6 +1261,7 @@ export function envOf(core: Inner): ViewsEnv {
       }
     },
     cloudDown: () => core.status.cloudDown(),
+    p2pWarmWanted: (station, wanted) => core.stationTopics.p2pWarmWanted(station, wanted),
     held: (station, thread) => core.stationTopics.held(station, thread),
     historyShown: (station, key) => core.stationTopics.historyShown(station, key),
     historiesLetGo: (station) => core.stations.openEvents(station, false),
@@ -1535,7 +1538,27 @@ export class Views implements Owner {
     this.#views.set(topicKey(view), { topic: view, watches: new Map(), opening });
     this.#sync(view);
     this.#historyShown(view);
+    this.#p2pWarmChanged(view);
     this.#core.store.invalidate(view);
+  }
+
+  /// Station targeted by a single-station detail or diagnostics view (`station`, `stationDiag`).
+  #p2pWarmStation(view: Topic): string | null {
+    return (view.topic === "station" || view.topic === "stationDiag") && typeof view.station === "string" && view.station !== "" ? view.station : null;
+  }
+
+  /// Sync whether `view`'s station currently has an active (non-idle) single-station detail or diagnostics view open.
+  #p2pWarmChanged(view: Topic): void {
+    const station = this.#p2pWarmStation(view);
+    if (station === null) return;
+    let wanted = false;
+    for (const [k, live] of this.#views) {
+      if (!this.#idle.has(k) && this.#p2pWarmStation(live.topic) === station) {
+        wanted = true;
+        break;
+      }
+    }
+    this.#core.p2pWarmWanted?.(station, wanted);
   }
 
   /// An agent's history page shown: brings its latest page even if its `live` topic was watched already (by its
@@ -1566,6 +1589,7 @@ export class Views implements Owner {
       }
     }
     this.#historyShown(view);
+    this.#p2pWarmChanged(view);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1588,6 +1612,7 @@ export class Views implements Owner {
       stations.add(String(topic.station));
     }
     for (const station of stations) this.#core.historiesLetGo?.(station);
+    this.#p2pWarmChanged(view);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1625,6 +1650,7 @@ export class Views implements Owner {
       }
     }
     for (const w of live?.watches.values() ?? []) w.drop();
+    this.#p2pWarmChanged(view);
   }
 
   // ── agents' requests about vault items, on their cards ──
@@ -1644,6 +1670,7 @@ export class Views implements Owner {
   #passwordCard(card: J, ws: string): J {
     const ask = get(card, "passwordAsk");
     if (!isObject(ask) || typeof ask.request !== "string" || ask.request === "") return card;
+    this.#passwordsSeen.read();
     this.#passwordsSeen.read(ws);
     if (typeof ask.status === "string" && ask.status !== "") return card;
     const ans = this.#core.passwordAnswer?.(ws, {
@@ -1663,6 +1690,7 @@ export class Views implements Owner {
   #vaultCard(card: J, ws: string): J {
     const one = vaultAskOf(card);
     if (one === null) return card;
+    this.#vaultSeen.read();
     this.#vaultSeen.read(ws);
     if (one.browse) {
       for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);

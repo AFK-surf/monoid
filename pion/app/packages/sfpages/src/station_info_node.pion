@@ -152,12 +152,36 @@ fn station_info_net_text(row : Option[mbt_compat::MbtJson], net_topic : Option[(
     Some(mbt_compat::MbtJson::Object(_)) => {
       let path = settings::text(n, "path")
       let rtt = settings::text(settings::field(n, "rtt"), "text")
-      if path != "" && rtt != "" {
+      let primary = if path != "" && rtt != "" {
         path + " · " + rtt
       } else if path != "" {
         path
       } else {
         rtt
+      }
+      let p2p = settings::field(n, "p2p")
+      let p2p_text = match p2p {
+        Some(mbt_compat::MbtJson::Object(_)) => {
+          let pp = settings::text(p2p, "path")
+          let pr = settings::text(settings::field(p2p, "rtt"), "text")
+          if pp != "" && pr != "" {
+            "P2P " + pp + " " + pr
+          } else if pp != "" {
+            "P2P " + pp
+          } else if pr != "" {
+            "P2P " + pr
+          } else {
+            ""
+          }
+        }
+        _ => ""
+      }
+      if primary != "" && p2p_text != "" {
+        primary + " · " + p2p_text
+      } else if primary != "" {
+        primary
+      } else {
+        p2p_text
       }
     }
     _ => ""

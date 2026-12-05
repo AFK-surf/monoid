@@ -116,6 +116,10 @@ export class StationTopics implements Owner {
   /// its reading (its `way`).
   readonly #sampled = new Set<string>();
   readonly #ways = new Map<string, unknown>();
+  /// Stations whose single-station detail or diagnostics view is currently open, and those for which a P2P warm-up
+  /// has already been kicked off once Hub confirmed the station online during this open session.
+  readonly #p2pWarmWanted = new Set<string>();
+  readonly #p2pWarmTried = new Set<string>();
 
   constructor(core: Inner, sync: StationsSync) {
     this.#core = core;
@@ -1251,6 +1255,32 @@ export class StationTopics implements Owner {
   /// Samples the station's connection for its `net` (every figure) or its `way` (how it is reached), one sampler for
   /// both: `way` goes out only when that changes, so what shows only how a station is reached (the stations' list) is
   /// not put out again with each reading.
+  /// Single-station detail or diagnostics view opened/closed (`views.ts` `#p2pWarmChanged`).
+  p2pWarmWanted(station: string, wanted: boolean): void {
+    if (!wanted) {
+      this.#p2pWarmWanted.delete(station);
+      this.#p2pWarmTried.delete(station);
+      return;
+    }
+    this.#p2pWarmWanted.add(station);
+    this.#tryWarmP2p(station);
+  }
+
+  /// Kick off a single background P2P warm-up once both conditions hold: single-station detail/diag is open AND Hub
+  /// has confirmed this station online. Checked on view open and on every `way`/`net` sample tick so both arrival
+  /// orders (detail-before-Hub and Hub-before-detail) warm reliably without dialing repeatedly on failure.
+  #tryWarmP2p(station: string): void {
+    if (!this.#p2pWarmWanted.has(station) || this.#p2pWarmTried.has(station)) return;
+    const warmP2p = this.#sync.wire.warmP2p;
+    if (!warmP2p) return;
+    const link = this.#sync.link(station);
+    if (!link) return;
+    const path = this.#sync.wire.way ? (this.#sync.wire.way(link.addr)?.path ?? null) : (this.#sync.wire.net?.(link.addr)?.path ?? null);
+    if (path !== "hub") return;
+    this.#p2pWarmTried.add(station);
+    this.#core.runner.fork(Effect.ignore(warmP2p.call(this.#sync.wire, link.addr)));
+  }
+
   #sampleNet(station: string, by: string): void {
     const running = this.#sampling.get(station);
     if (running) {
@@ -1266,6 +1296,7 @@ export class StationTopics implements Owner {
     let samples: unknown[] = [];
     const bySet = new Set([by]);
     const sampleOnce = () => {
+      this.#tryWarmP2p(station);
       const link = this.#sync.link(station);
       if (!bySet.has("net") && this.#sync.wire.way) {
         // Only `way` is shown (e.g. the stations list): read path/relay on the current link alone instead of polling
@@ -1293,13 +1324,31 @@ export class StationTopics implements Owner {
         value = was;
       } else {
         const since = last !== null && reading.rxBytes >= last[1].rxBytes && reading.txBytes >= last[1].txBytes ? last : null;
+        const p2pDelta = reading.p2p && since !== null ? packetsSince(since[1].p2p?.packets ?? null, reading.p2p.packets) : null;
         if (since) {
           const secs = Math.max((now - since[0]) / 1000, 0.001);
-          samples.push({ at: Math.round(now), rttMs: reading.rttMs, rxBps: Math.round((reading.rxBytes - since[1].rxBytes) / secs), txBps: Math.round((reading.txBytes - since[1].txBytes) / secs), ...packetsSince(since[1].packets, reading.packets) });
+          samples.push({
+            at: Math.round(now),
+            rttMs: reading.rttMs,
+            rxBps: Math.round((reading.rxBytes - since[1].rxBytes) / secs),
+            txBps: Math.round((reading.txBytes - since[1].txBytes) / secs),
+            ...packetsSince(since[1].packets, reading.packets),
+            ...(p2pDelta ? { p2pSent: p2pDelta.sent, p2pLost: p2pDelta.lost } : {}),
+          });
         } else samples = [];
         while (samples.length > NET_KEPT) samples.shift();
         const measured = reading.measured ? { measuring: reading.measured.measuring, relays: reading.measured.relays.map(([relay, ms]) => ({ relay, rttMs: ms })), moved: reading.measured.moved } : null;
-        value = { path: reading.path, relay: reading.relay, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples: [...samples], measured, todayRxBytes: reading.today?.[0] ?? null, todayTxBytes: reading.today?.[1] ?? null, lan: reading.lan ?? [] };
+        let p2p: Record<string, unknown> | undefined;
+        if (reading.p2p) {
+          let p2pSent = 0;
+          let p2pLost = 0;
+          for (const s of samples) {
+            p2pSent += typeof get(s, "p2pSent") === "number" ? (get(s, "p2pSent") as number) : 0;
+            p2pLost += typeof get(s, "p2pLost") === "number" ? (get(s, "p2pLost") as number) : 0;
+          }
+          p2p = { path: reading.p2p.path, relay: reading.p2p.relay, rttMs: reading.p2p.rttMs, sent: p2pSent, lost: p2pLost };
+        }
+        value = { path: reading.path, relay: reading.relay, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples: [...samples], measured, todayRxBytes: reading.today?.[0] ?? null, todayTxBytes: reading.today?.[1] ?? null, lan: reading.lan ?? [], ...(p2p !== undefined ? { p2p } : {}) };
         last = [now, reading];
       }
       if (!this.#sampled.has(station) || !equal(was, value)) {

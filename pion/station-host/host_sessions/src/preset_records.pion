@@ -196,7 +196,7 @@ fn preset_record_of(raw : base_codec::Json) -> Result[base_codec::Json,String] {
   if dirs.length() > PRESET_DIRS_MAX { return Err("a preset has " + PRESET_DIRS_MAX.to_string() + " folders at most") }
   let created_by = match prop(raw,"createdBy") { Str(s) => s; _ => "" }
   if created_by.length() > PRESET_WHO_MOST { return Err("createdBy is too long") }
-  let created_at = match prop(raw,"createdAt") { Null => Some(0L); v => json_count(v,0L) }
+  let created_at = match base_codec::json_get(raw,"createdAt") { None => Some(0L); Some(v) => json_count(v,0L) }
   let created_at = match created_at { Some(n) => n; None => return Err("createdAt: a time in ms") }
   let home = match prop(raw,"home") { Str(s) if s != "" && s.length() <= PRESET_ADDRESS_MOST => s; _ => return Err("home: the id of the station it was made on") }
   let out : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("name",base_codec::json_str(name)),("dirs",base_codec::json_arr(dirs)),("instructions",base_codec::json_str(instructions))]

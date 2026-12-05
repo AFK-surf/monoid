@@ -242,3 +242,12 @@ pub fn runtime_rows(w : World, data : String, token : host_runtime::CancelToken)
   read.unlock()
   rows
 }
+
+/// The release source of `channel` (none before the station is enrolled), as `release_source_for_data` makes it.
+pub fn release_source(w : World, data : String, app : String, channel : String) -> Option[ReleaseSource] {
+  let (src, _, _) = release_source_for_data(w, data, app)
+  match src { Some(x) => Some(ReleaseSource::{ ..x, channel: channel }); None => None }
+}
+
+/// The version of an SDK npm keeps in the station's own prefix (Cursor's, Copilot's), as its package says it.
+pub fn sdk_version_of(w : World, data : String, kind : String, package : String) -> Option[String] { sdk_version(w, data, kind, package) }

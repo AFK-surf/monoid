@@ -78,6 +78,22 @@ export class PasswordKeeper {
     this.#boxes.delete(id);
   }
 
+  /// Restore this request's in-memory box and grant if its surrounding database save rolls back.
+  rollbackOnError<T>(id: string, run: () => T): T {
+    const box = this.#boxes.get(id);
+    const held = this.#held.get(id);
+    try {
+      return run();
+    } catch (error) {
+      if (this.#boxes.get(id) === box && this.#held.get(id) === held) throw error;
+      this.#forget(id);
+      if (held !== undefined) this.#hold(held);
+      if (box === undefined) this.#boxes.delete(id);
+      else this.#boxes.set(id, box);
+      throw error;
+    }
+  }
+
   /// Verify a signed grant against `lock`, `request`, and `expectedSub` (the owner whose device must be on `lock` now),
   /// open its sealed secret, and return a commit closure.
   prepareAccept(lock: LockState, request: PasswordRequest, grant: PasswordGrant, expectedSub: string): string | (() => { error: string | null; held?: HeldPassword }) {

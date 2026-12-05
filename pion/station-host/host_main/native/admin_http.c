@@ -19,11 +19,11 @@
 // `*head` (`*head_len`). NULL when it failed (`*code` 0) or `code` is NULL and the status is not 2xx.
 static void *request(const char *method, const char *url, const char *headers, const char *body, int64_t body_len,
                      long timeout_ms, int follow, const char *proxy, const char *ca_pem, const char *connect_to,
-                     size_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
+                     int32_t wake, size_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
   hn_request rq = {
     .method = method, .url = url, .headers = headers, .body = body, .body_len = body_len > 0 ? (size_t)body_len : 0,
     .timeout_ms = timeout_ms, .follow = follow, .proxy = proxy, .ca_pem = ca_pem, .connect_to = connect_to,
-    .wake = -1, .most = (int64_t)most,
+    .wake = wake, .most = (int64_t)most,
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
@@ -47,7 +47,7 @@ void *host_cli_http(const char *url, const char *bearer, const char *body, int32
   memcpy(headers, bearer, n);
   strcpy(headers + n, "\nContent-Type: application/json");
   void *p = request(*body ? "POST" : "GET", url, headers, body, (int64_t)strlen(body), 30000L, 0, NULL, NULL, NULL,
-                    16 * 1024 * 1024, len, code, NULL, NULL);
+                    -1, 16 * 1024 * 1024, len, code, NULL, NULL);
   free(headers);
   return p;
 }
@@ -60,10 +60,10 @@ void *host_admin_http(const char *url, const char *bearer, const char *body, int
 // a canonical cloud's through its entry (`connect_to`); a delta's body up to `most` bytes.
 void *host_cli_fetch(const char *method, const char *url, const char *headers, const char *body, int64_t body_len,
                      int32_t timeout_ms, int32_t follow, const char *proxy, const char *ca_pem, const char *connect_to,
-                     int64_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
+                     int32_t wake, int64_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
   if (most <= 0 || most > INT32_MAX) return NULL;
-  return request(method, url, headers, body, body_len, timeout_ms, follow, proxy, ca_pem, connect_to, (size_t)most,
-                 len, code, head, head_len);
+  return request(method, url, headers, body, body_len, timeout_ms, follow, proxy, ca_pem, connect_to, wake,
+                 (size_t)most, len, code, head, head_len);
 }
 
 #ifndef _WIN32

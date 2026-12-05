@@ -89,17 +89,26 @@ fn emit_topic_refresh(
         let last = if same_gen { sub.last_val } else { None }
         match last {
           Some(prev_val) => {
-            if !protocol::json_equal(prev_val, new_val) {
-              note_runtime_sent(sess, sub, Some(new_val))
+            let spec = if sub.keyed { protocol::spec_for_topic(topic_name) } else { None }
+            let prior = protocol::SharedValue::{ value: prev_val, source: sub.source.unwrap_or(prev_val) }
+            let shared = prior.next(new_val, spec, protocol::ShareWork::new())
+            sub.source = Some(shared.source)
+            if !physical_equal(prev_val, shared.value) {
+              sub.last_val = Some(shared.value)
               if sub.keyed {
-                let ops = protocol::diff_keyed(prev_val, new_val, protocol::spec_for_topic(topic_name))
+                let ops = sub.walks.changes(prev_val, shared.value, spec)
                 if ops.length() > 0 {
-                  let (dj, db) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Delta(sub.id, ops, None, false))
+                  let ev = if protocol::change_is_heavier(ops, shared.value, spec) {
+                    protocol::CoreEvent::Value(sub.id, shared.value, None)
+                  } else {
+                    protocol::CoreEvent::Delta(sub.id, ops, None, false)
+                  }
+                  let (dj, db) = sess.core.encode_sub_event(sub.topic, ev)
                   emit_wire(dj, payload=db)
                 }
               } else if topic_name == "chat" {
                 // The chat can be large. Use the same ordinary delta and size test as store.ts #flush.
-                let ops = protocol::diff(prev_val, new_val)
+                let ops = protocol::diff(prev_val, shared.value)
                 let ev = if protocol::larger_than(ops, new_val) {
                   protocol::CoreEvent::Value(sub.id, new_val, None)
                 } else {
@@ -127,6 +136,7 @@ fn emit_topic_refresh(
               None => protocol::CoreEvent::Value(sub.id, new_val, None)
             })
             emit_wire(vj, payload=vb)
+            pool_chats_sent(sess, sub.topic)
           }
         }
       }

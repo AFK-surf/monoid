@@ -38,6 +38,10 @@ pub struct StationCardsState {
   nets : Map[String, base_codec::Json]
   // the read of each's current link's figures (`wire.net`), given by the host as its transport is attached
   net_readers : Map[String, () -> Option[base_codec::Json]]
+  // background P2P warm-up hook (`wire.warmP2p`), invoked when a single station's detail page opens
+  p2p_warmers : Map[String, () -> Unit]
+  // stations whose current detail/diag open session already kicked off a P2P warm-up after Hub came online
+  p2p_warm_tried : Map[String, Bool]
   // each's last reading and when (`last`), and its samples (`samples`), while sampled
   net_last : Map[String, (Int64, base_codec::Json)]
   net_samples : Map[String, Array[base_codec::Json]]
@@ -58,6 +62,8 @@ pub fn StationCardsState::new() -> StationCardsState {
     log_read: Map::new(),
     nets: Map::new(),
     net_readers: Map::new(),
+    p2p_warmers: Map::new(),
+    p2p_warm_tried: Map::new(),
     net_last: Map::new(),
     net_samples: Map::new(),
     net_shown: Map::new(),
@@ -102,6 +108,7 @@ fn StationCardsState::drop_stations(self : StationCardsState, stations : Array[S
     self.net_last.remove(st)
     self.net_samples.remove(st)
     self.net_shown.remove(st)
+    self.p2p_warm_tried.remove(st)
   }
   let gone = sc_keys_of(self.page_order, stations, "\u{1}")
   for k in gone {
@@ -128,6 +135,7 @@ fn StationCardsState::clear(self : StationCardsState) -> Unit {
   self.net_last.clear()
   self.net_samples.clear()
   self.net_shown.clear()
+  self.p2p_warm_tried.clear()
   self.pages.clear()
   self.page_order.clear()
 }
@@ -344,6 +352,41 @@ pub fn ClientCore::set_station_net_reader(self : ClientCore, st : String, reader
   self.station_cards.net_readers.set(st, reader)
 }
 
+/// The background P2P link warm-up hook for station `st` (`wire.warmP2p`), set as its transport is attached.
+pub fn ClientCore::set_station_p2p_warmer(self : ClientCore, st : String, warmer : () -> Unit) -> Unit {
+  self.station_cards.p2p_warmers.set(st, warmer)
+}
+
+/// Whether `st`'s single-station detail or diagnostics page is open (warm P2P on Hub stations without dialing every row in `stations`).
+fn ClientCore::p2p_warm_wanted(self : ClientCore, st : String) -> Bool {
+  for t in self.all_active_topics() {
+    if (t.name == "station" || t.name == "stationDiag") && topic_text(t, "station") == st {
+      return true
+    }
+  }
+  false
+}
+
+/// Kick off a single background P2P warm-up once both conditions hold: single-station detail/diag is open AND Hub
+/// has confirmed `st` online. Re-evaluated on subscription changes and on every `way_sample` tick so both arrival
+/// orders (detail-before-Hub and Hub-before-detail) trigger warm-up reliably without repeated retries.
+fn ClientCore::maybe_warm_p2p(self : ClientCore, st : String, is_hub : Bool) -> Unit {
+  if !self.p2p_warm_wanted(st) {
+    self.station_cards.p2p_warm_tried.remove(st)
+    return
+  }
+  if !is_hub || self.station_cards.p2p_warm_tried.get(st) == Some(true) {
+    return
+  }
+  match self.station_cards.p2p_warmers.get(st) {
+    Some(warm) => {
+      self.station_cards.p2p_warm_tried.set(st, true)
+      warm()
+    }
+    None => ()
+  }
+}
+
 /// Whether `st`'s figures are shown (`net`'s readers: `stationNet`, `stationDiag`).
 fn ClientCore::net_wanted(self : ClientCore, st : String) -> Bool {
   for t in self.all_active_topics() {
@@ -389,14 +432,25 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
           let secs0 = (now - at).to_double() / 1000.0
           let secs = if secs0 > 0.001 { secs0 } else { 0.001 }
           let (sent, lost) = sc_packets_since(present::cj_at(last, "packets"), present::cj_at(r, "packets"))
-          next.push(base_codec::json_obj([
+          let entry : Array[(String, base_codec::Json)] = [
             ("at", base_codec::json_int64(now)),
             ("rttMs", present::cj_at(r, "rttMs")),
             ("rxBps", base_codec::json_num(present::js_round((sc_num(r, "rxBytes") - sc_num(last, "rxBytes")) / secs))),
             ("txBps", base_codec::json_num(present::js_round((sc_num(r, "txBytes") - sc_num(last, "txBytes")) / secs))),
             ("sent", base_codec::json_num(sent)),
             ("lost", base_codec::json_num(lost)),
-          ]))
+          ]
+          let p2p_now = present::cj_at(r, "p2p")
+          if present::cj_is_obj(p2p_now) {
+            let p2p_was = present::cj_at(last, "p2p")
+            let (p2p_sent, p2p_lost) = sc_packets_since(
+              if present::cj_is_obj(p2p_was) { present::cj_at(p2p_was, "packets") } else { base_codec::json_null() },
+              present::cj_at(p2p_now, "packets"),
+            )
+            entry.push(("p2pSent", base_codec::json_num(p2p_sent)))
+            entry.push(("p2pLost", base_codec::json_num(p2p_lost)))
+          }
+          next.push(base_codec::json_obj(entry))
         }
         None => ()
       }
@@ -408,7 +462,7 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
       self.station_cards.net_samples.set(st, kept)
       self.station_cards.net_last.set(st, (now, r))
       let today = present::cj_arr(r, "today")
-      base_codec::json_obj([
+      let fields : Array[(String, base_codec::Json)] = [
         ("path", present::cj_at(r, "path")),
         ("relay", present::cj_at(r, "relay")),
         ("rttMs", present::cj_at(r, "rttMs")),
@@ -421,7 +475,24 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
         ("todayRxBytes", if today.length() == 2 { today[0] } else { base_codec::json_null() }),
         ("todayTxBytes", if today.length() == 2 { today[1] } else { base_codec::json_null() }),
         ("lan", base_codec::json_arr([])),
-      ])
+      ]
+      let p2p_r = present::cj_at(r, "p2p")
+      if present::cj_is_obj(p2p_r) {
+        let mut p2p_sent = 0.0
+        let mut p2p_lost = 0.0
+        for s in kept {
+          p2p_sent += sc_num(s, "p2pSent")
+          p2p_lost += sc_num(s, "p2pLost")
+        }
+        fields.push(("p2p", base_codec::json_obj([
+          ("path", present::cj_at(p2p_r, "path")),
+          ("relay", present::cj_at(p2p_r, "relay")),
+          ("rttMs", present::cj_at(p2p_r, "rttMs")),
+          ("sent", base_codec::json_num(p2p_sent)),
+          ("lost", base_codec::json_num(p2p_lost)),
+        ])))
+      }
+      base_codec::json_obj(fields)
     }
   }
   let same = match was {

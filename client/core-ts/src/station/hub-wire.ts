@@ -502,6 +502,7 @@ export class HubStationWire implements StationWire {
   readonly #env: HubStationWireEnv;
   readonly #links = new Map<string, SharedHubLink>();
   readonly #tokens = new Map<string, { token: string; expiresAt: number }>();
+  readonly #warmingP2p = new Set<string>();
   #pqKey: ClientHubPqKey | null;
   #pqLoading: Deferred.Deferred<ClientHubPqKey, CoreError> | null = null;
 
@@ -652,15 +653,23 @@ export class HubStationWire implements StationWire {
     return this.#inner.healthChange ? this.#inner.healthChange(station, was) : Effect.never;
   }
   net(station: StationAddr): LinkNet | null {
+    const inner = this.#inner.net?.(station) ?? null;
     const cfg = this.#env.hubFor(station.workspace);
     if (cfg !== null) {
       const norm = normalizeHubUrl(cfg.url);
       const link = norm ? this.#links.get(norm) : undefined;
       if (link?.connected() && link.isStationOnline(station.workspace, station.station)) {
-        return link.net();
+        const hub = link.net();
+        if (inner === null) return hub;
+        return {
+          ...hub,
+          measured: inner.measured ?? hub.measured,
+          lan: inner.lan ?? hub.lan,
+          p2p: inner,
+        };
       }
     }
-    return this.#inner.net?.(station) ?? null;
+    return inner;
   }
   way(station: StationAddr): { path: string | null; relay: string | null } | null {
     const cfg = this.#env.hubFor(station.workspace);
@@ -680,7 +689,38 @@ export class HubStationWire implements StationWire {
     return this.#inner.diag?.(station) ?? null;
   }
   measure(station: StationAddr): Effect.Effect<void, CoreError> {
-    return this.#inner.measure ? this.#inner.measure(station) : Effect.void;
+    const innerMeasure = this.#inner.measure;
+    if (!innerMeasure) return Effect.void;
+    const self = this;
+    return Effect.gen(function* () {
+      const cfg = self.#env.hubFor(station.workspace);
+      const norm = cfg !== null ? normalizeHubUrl(cfg.url) : null;
+      const link = norm ? self.#links.get(norm) : undefined;
+      if (link?.connected() && link.isStationOnline(station.workspace, station.station) && self.#inner.net?.(station) == null && self.#inner.warmP2p) {
+        yield* self.#inner.warmP2p(station);
+      }
+      yield* innerMeasure.call(self.#inner, station);
+    });
+  }
+  warmP2p(station: StationAddr): Effect.Effect<void, CoreError> {
+    const innerWarm = this.#inner.warmP2p;
+    if (innerWarm === undefined) return Effect.void;
+    const self = this;
+    const key = station.toString();
+    return Effect.suspend(() => {
+      const cfg = self.#env.hubFor(station.workspace);
+      if (cfg === null) return Effect.void;
+      const norm = normalizeHubUrl(cfg.url);
+      const link = norm ? self.#links.get(norm) : undefined;
+      if (!link?.connected() || !link.isStationOnline(station.workspace, station.station)) return Effect.void;
+      if (self.#inner.net?.(station) != null || self.#warmingP2p.has(key)) return Effect.void;
+      self.#warmingP2p.add(key);
+      return innerWarm.call(self.#inner, station).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          self.#warmingP2p.delete(key);
+        })),
+      );
+    });
   }
   socket(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, Scope.Scope> {
     if (this.#inner.socket) return this.#inner.socket(station, head);

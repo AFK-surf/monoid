@@ -58,8 +58,12 @@ fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[Strin
           ids.push(id)
           names.push(named)
         }
-        if ids.length()>0 {
-          let req = search_request(call.session,query,far_kinds,limit)
+        let req = search_request(call.session,query,far_kinds,limit)
+        // (through the hub: every station online asked in one request, one asleep or away said so, none waited on)
+        let via_hub = if fanout && ids.length()>0 { hub_fanout_wait(plane,ws,req,SEARCH_FANOUT_MS) } else { base_codec::json_null() }
+        if via_hub is Obj(_) {
+          for i in 0..<ids.length() { sections.push(hub_search_section(names[i],prop(via_hub,ids[i]))) }
+        } else if ids.length()>0 {
           let replies = host_mesh::ReplyQueue::new(ids.length())
           let deadline = clock_monotonic_us()/1000L+(if fanout { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS })
           plane.ask_batch(Some(ws),ids,req,replies)
@@ -112,4 +116,25 @@ fn begin_local_search(call : StationTool, home : Option[String], ws : String, qu
 
 fn search_section(name : String, result : Result[String,String]) -> String {
   "## "+name+"\n"+match result { Ok(raw) => format_search_groups(raw); Err(e) => "Not searched: "+e }
+}
+
+// The hub's answers to a fanout by station, null where it gave none (not carrying the workspace, failed, late).
+fn hub_fanout_wait(plane : host_mesh::PlaneInbox, ws : String, request : base_codec::Json, ms : Int64) -> base_codec::Json {
+  let queue = host_mesh::ReplyQueue::new(1)
+  let _ = plane.fanout_to(ws,request,ms,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  match queue.recv_timeout(ms+5000L) {
+    Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
+  }
+}
+
+// One station's part of a search through the hub (search/tool.ts): its groups, or why it was not searched.
+fn hub_search_section(name : String, got : base_codec::Json) -> String {
+  if !(got is Obj(_)) { return "## "+name+"\nNot searched: not connected to the workspace's hub now; ask this station alone" }
+  let ok = prop(got,"ok")
+  if ok is Null || !(prop(got,"error") is Null) {
+    let why = if field(got,"code") == "sleeping" { "asleep; ask this station alone to wake it" } else { field(got,"error") }
+    return "## "+name+"\nNot searched: "+why
+  }
+  search_section(name,Ok(base_codec::json_stringify(ok)))
 }

@@ -55,7 +55,7 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 
 // None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
 // `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
@@ -93,7 +93,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     }
   }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
-  match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
@@ -110,13 +110,14 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   if path == "/memory" || path == "/skills" { return memory_route(w, db, owner, pool, ask, path, query) }
   // (chats shared with other workspaces: api/routes/xshare.ts)
-  let parts = path.split("/")
-  if ask.method == "PUT" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "xshare" {
+  let xparts = path.split("/")
+  if ask.method == "PUT" && xparts.length() == 4 && xparts[1] == "sessions" && xparts[3] == "xshare" {
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
   if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
+  match member_residual_route(w, db, jobs, owner, pool, remoting.plane, control_fd, ask, path, query) { Some(r) => return r; None => () }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
@@ -126,13 +127,23 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
     return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
   }
-  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) {
+  if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => {
+        let action = if path == "/projects/merge" { "merge" } else { "rename" }
+        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
+        return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
+  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
         let answered = if path == "/preset-projects" {
           preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
-        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w)) }
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer)) }
         match answered { Some(r) => return Some(r); None => () }
       }
       Err(e) => return Some(said(503,e))
@@ -140,7 +151,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or("")) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }

@@ -8,9 +8,13 @@ extern "C" fn upkeep_config_unlock() -> Unit
 
 // `change` given config.json's fields (none for a file not there yet): Ok(true) writes them, Ok(false) leaves the
 // file as it was. A file that is not a JSON object is never written over.
-pub fn update_config(w : World, data : String, change : (Array[(String,base_codec::Json)]) -> Result[Bool,String]) -> Result[Unit,String] {
+// Optional `on_fail` runs strictly inside the config lock if `change` or `write_private` fails.
+pub fn update_config(w : World, data : String, change : (Array[(String,base_codec::Json)]) -> Result[Bool,String], on_fail : Option[() -> Unit] = None) -> Result[Unit,String] {
   upkeep_config_lock()
   let result = update_config_now(w,data,change)
+  if result.is_err() {
+    match on_fail { Some(f) => f(); None => () }
+  }
   upkeep_config_unlock()
   result
 }

@@ -334,3 +334,68 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
     }
   }
 }
+
+///|
+test "a Hub station carrying a live P2P reading shows both lines cleanly with zero audit faults across Card, Peek, and Page" {
+  let hub_short_p2p = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
+    ("via", mbt_compat::MbtJson::String("hub")),
+    ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+    ("up", mbt_compat::MbtJson::String("12 KB/s")),
+    ("down", mbt_compat::MbtJson::String("48 KB/s")),
+    ("p2p", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("path", mbt_compat::MbtJson::String("直连")),
+      ("via", mbt_compat::MbtJson::String("direct")),
+      ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("23 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+    ]))),
+  ]))
+  let hub_long_p2p = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("path", mbt_compat::MbtJson::String("Hub hub.monoid.build")),
+    ("via", mbt_compat::MbtJson::String("hub")),
+    ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("801 ms")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+    ("up", mbt_compat::MbtJson::String("12 KB/s")),
+    ("down", mbt_compat::MbtJson::String("48 KB/s")),
+    ("p2p", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("path", mbt_compat::MbtJson::String("中继 relay.pvg-office-4.monoid-afk.dev")),
+      ("via", mbt_compat::MbtJson::String("relay")),
+      ("rtt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("145 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))),
+      ("loss", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("丢包 2.5%")), ("level", mbt_compat::MbtJson::String("amber"))]))),
+    ]))),
+  ]))
+  for each in [(NetLook::Card, "Card"), (NetLook::Peek, "Peek"), (NetLook::Page, "Page")] {
+    let (look, name) = each
+    for scale in [1.0, 1.3] {
+      for w in [256.0, 326.0, 560.0] {
+        let at = "\{name} \{mbt_compat::double_to_string(w)} ×\{mbt_compat::double_to_string(scale)}"
+        let eg = if w >= 326.0 { "出口 美国" } else { "" }
+        let t = net_case(fn(b) {
+          station_net_line_node(b, fn() { Some(hub_short_p2p) }, look=look, egress=fn() { eg }, loc="station_net_node_wbtest.p2p:short")
+        }, w=w, scale=scale)
+        let _ = net_words_inside(t, w, at + " short")
+        if t.rect_of("801 ms") is Option::None || t.rect_of("23 ms") is Option::None || t.rect_of("P2P 直连") is Option::None {
+          halt::saying("\{at}: Hub/P2P figures missing", loc="station_net_node_wbtest.p2p:short")
+        }
+        let (_, hy, _, hh) = mbt_compat::opt_unwrap(t.rect_of("801 ms"))
+        let (_, py, _, _) = mbt_compat::opt_unwrap(t.rect_of("23 ms"))
+        if py < hy + hh - 0.5 {
+          halt::saying("\{at}: P2P row should sit below Hub row", loc="station_net_node_wbtest.p2p:order")
+        }
+        let faults = t.audit()
+        if faults != [] {
+          halt::saying(at + ": audit non-empty for short P2P: " + faults.join("; "), loc="station_net_node_wbtest.p2p:short-audit")
+        }
+        let tl = net_case(fn(b) {
+          station_net_line_node(b, fn() { Some(hub_long_p2p) }, look=look, loc="station_net_node_wbtest.p2p:long")
+        }, w=w, scale=scale)
+        let _ = net_words_inside(tl, w, at + " long")
+        if tl.rect_of("801 ms") is Option::None || tl.rect_of("145 ms") is Option::None || tl.rect_of("丢包 2.5%") is Option::None {
+          halt::saying("\{at}: long P2P figures missing", loc="station_net_node_wbtest.p2p:long")
+        }
+        let lfaults = tl.audit()
+        if lfaults != [] {
+          halt::saying(at + ": audit non-empty for long P2P: " + lfaults.join("; "), loc="station_net_node_wbtest.p2p:long-audit")
+        }
+      }
+    }
+  }
+}

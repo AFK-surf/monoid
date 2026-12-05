@@ -46,6 +46,21 @@ fn Remoting::peer_session(self : Remoting, w : World, owner : TurnOwner, waits :
     return true
   }
   let cloud = self.cloud_state()
+  if method == "thread.classify" {
+    match prop(request,"rename") {
+      Obj(_) => {
+        let job = PeerRename(PeerProjectRename::{
+          ask:req,data:self.data,home_ws:optional(field(cloud,"workspace")),
+          ws:ws,events:self.events,rename_locks:self.rename_locks,rename_obj:prop(request,"rename"),
+        })
+        if !waits.submit(job) {
+          req.answer(Err("station is busy; retry shortly"))
+        }
+        return true
+      }
+      _ => ()
+    }
+  }
   let result = match method {
     "session.archive" => match archive_for_peer(w,self,owner,cloud,ws,field(request,"chat").trim()) {
       Ok(v) => Ok(peer_text(v))

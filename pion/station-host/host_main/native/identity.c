@@ -106,6 +106,16 @@ int host_seed(const char *dir, unsigned char seed[32]) {
   CloseHandle(fd);
   return ok ? 0 : -1;
 }
+
+int host_hardlink(const char *src, const char *dst) {
+  wchar_t *wsrc = identity_wide(src);
+  wchar_t *wdst = identity_wide(dst);
+  if (!wsrc || !wdst) { free(wsrc); free(wdst); return -1; }
+  BOOL ok = CreateHardLinkW(wdst, wsrc, NULL);
+  free(wsrc);
+  free(wdst);
+  return ok ? 0 : -1;
+}
 #else
 #define _GNU_SOURCE
 #include <errno.h>
@@ -152,5 +162,9 @@ int host_seed(const char *dir, unsigned char seed[32]) {
   int ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 32 && read(fd, seed, 32) == 32;
   close(fd);
   return ok ? 0 : -1;
+}
+
+int host_hardlink(const char *src, const char *dst) {
+  return link(src, dst) == 0 ? 0 : -1;
 }
 #endif

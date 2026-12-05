@@ -10,6 +10,8 @@
 // core wrote is held read-only (`read_only`, its handle too: `Sql::set_read_only`): nothing is migrated or written in
 // it.
 
+import "effect"
+import "protocol"
 import "shell"
 import "sql"
 import "store"
@@ -30,6 +32,7 @@ struct AccountDbSlot {
 
 /// The session's databases: one slot an account signed in here, and the signed-out `:memory:` one.
 struct AccountDbPool {
+  mut first_chats : Option[effect::Deferred[Unit]]
   slots : Map[String, AccountDbSlot]
   /// The accounts whose databases are to be deleted once nothing holds them (`pool_forget_db`).
   pending_delete : Map[String, Bool]
@@ -42,7 +45,7 @@ struct AccountDbPool {
 }
 
 fn AccountDbPool::new() -> AccountDbPool {
-  AccountDbPool::{ slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
+  AccountDbPool::{ first_chats: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
 }
 
 fn AccountDbPool::gen_next(self : AccountDbPool) -> Int {
@@ -61,10 +64,10 @@ fn db_read_only(db : sql::Sql) -> Bool {
 }
 
 /// A database opened elsewhere taken into the pool: the mounted account's (`sub`), or the signed-out one (none).
-fn AccountDbPool::adopt(self : AccountDbPool, sub : Option[String], db : sql::Sql) -> Unit {
+fn AccountDbPool::adopt(self : AccountDbPool, sub : Option[String], db : sql::Sql, checked : Bool = false) -> Unit {
   match sub {
     Some(s) => if s.length() > 0 {
-      let read_only = db_read_only(db)
+      let read_only = if checked { db.is_read_only() } else { db_read_only(db) }
       if read_only {
         db.set_read_only(true)
       }
@@ -165,6 +168,10 @@ fn AccountDbPool::subs(self : AccountDbPool) -> Array[String] {
 /// Every database held closed, each once, and those waiting to be deleted deleted: the session stops (a signed-out
 /// account's file never outlives it for a staging it waited on).
 fn AccountDbPool::close_all(self : AccountDbPool, sh : shell::Shell) -> Unit {
+  match self.first_chats {
+    Some(d) => { self.first_chats = None; let _ = d.succeed(()) }
+    None => ()
+  }
   let ks = self.slots.keys()
   for i in 0..<ks.length() {
     self.close(ks[i])
@@ -283,5 +290,39 @@ fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
       Ok(_) => ()
       Err(e) => log_runtime_warn("account database not opened (" + a.sub + "): " + e)
     }
+  }
+}
+
+/// Open the other databases after the selected workspace's first chats, or after the
+/// headless startup deadline (core.ts). A foreground switch or read may open one first.
+fn pool_defer_startup(sess : RuntimeSession) -> Unit {
+  if sess.accounts.length() < 2 || sess.pool.first_chats.is_some() { return }
+  let first : effect::Deferred[Unit] = effect::Deferred::new()
+  sess.pool.first_chats = Some(first)
+  let _ = sess.core.rt.fork_quiet_named("startup account databases", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::timeout_k(1200, fn(wait : (effect::Exit[Unit]) -> Unit) -> Unit { first.wait_k(wait) },
+      fn(ex : effect::Exit[Option[Unit]]) -> Unit {
+        if !sess.stopped && sess.pool.first_chats.is_some() {
+          sess.pool.first_chats = None
+          match ex {
+            effect::Exit::Succeeded(_) => {
+              pool_open_signed_in(sess)
+              keep_runtime_workspace_owners(sess)
+            }
+            _ => ()
+          }
+        }
+        k(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn pool_chats_sent(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
+  if topic.name != "chats" { return }
+  match sess.pool.first_chats {
+    Some(d) => if protocol::topic_workspace(topic).unwrap_or(sess.core.workspace) == sess.core.workspace {
+      let _ = d.succeed(())
+    }
+    None => ()
   }
 }

@@ -5,6 +5,16 @@ import "effect"
 import "sql"
 import "views"
 
+/// Register a production stream-span exporter sink on `ClientCore` (`stream-span.test.ts`).
+pub fn ClientCore::set_stream_span_exporter(self : ClientCore, f : (String, StreamSpanRecord) -> Unit) -> Unit {
+  self.events.woke.span_collector.sink = Some(f)
+}
+
+/// Bounded `/events` stream open spans recorded on this `ClientCore` (up to `MAX_RECORDED_STREAM_SPANS`).
+pub fn ClientCore::recorded_stream_spans(self : ClientCore) -> Array[StreamSpanRecord] {
+  self.events.woke.span_collector.spans
+}
+
 fn ClientCore::wire_station_hooks(
   self : ClientCore,
   station : String,
@@ -15,6 +25,17 @@ fn ClientCore::wire_station_hooks(
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
   events.shared_lang = self.lang
+  // Wire acyclic bounded `/events` stream open span collection on every station (never captures `ClientCore`).
+  let collector = self.events.woke.span_collector
+  events.set_on_stream_span(fn(rec : StreamSpanRecord) -> Unit {
+    if collector.spans.length() < MAX_RECORDED_STREAM_SPANS {
+      collector.spans.push(rec)
+    }
+    match collector.sink {
+      Some(sink) => sink(station, rec)
+      None => ()
+    }
+  })
   // (where the device was in its events as a core before this one wrote it down: its next stream goes on from it)
   events.heard_restore()
   self.wire_jobs_kept(events)

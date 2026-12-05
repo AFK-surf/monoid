@@ -55,7 +55,23 @@ pub fn Mesh::wake(
   } else {
     "the UI back after " + round_i64(away_ms.to_double() / 1000.0).to_string() + "s"
   }
-  self.tell_network_change(why)
+  let lks = self.links.keys()
+  let mut open = 0
+  let mut main = 0
+  for key in lks {
+    match self.links.get(key) {
+      Some(op) => match op.result {
+        Some(Opened::Open(link)) => if link.usable() {
+          open += 1
+          if link.pin.is_none() { main += 1 }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let reconnect = network || retry || away_ms >= 600000L || (self.stuck && open == 0)
+  self.tell_network_change(why, reconnect=reconnect)
   let wks = self.ways_of.keys()
   for i in 0..<wks.length() {
     match self.ways_of.get(wks[i]) {
@@ -66,13 +82,18 @@ pub fn Mesh::wake(
       None => ()
     }
   }
-  let lks = self.links.keys()
+  let cleared = self.dead_relays.length()
+  self.network_generation += 1
+  self.dead_relays.clear()
+  self.relay_timeouts.clear()
+  let mut raced = 0
   for i in 0..<lks.length() {
     match self.links.get(lks[i]) {
       Some(opening) =>
       match opening.result {
         Some(Opened::Open(link)) =>
         if link.usable() && !self.racing.contains(opening.place.map_key()) {
+          raced += 1
           self.begin_race(opening.place, opening, link, false, wake=true)
         }
         None => self.hedge(opening.place, opening, wake=true)
@@ -81,6 +102,21 @@ pub fn Mesh::wake(
       None => ()
     }
   }
+  let start = self.trace.start_fn
+  let span = start("mesh.wake", None)
+  let own = span.own_fn
+  own("away_ms", SpanValue::Int(away_ms))
+  own("network", SpanValue::Flag(network))
+  own("retry", SpanValue::Flag(retry))
+  own("reconnect_relays", SpanValue::Flag(reconnect))
+  own("links_open", SpanValue::Int(open.to_int64()))
+  own("links_main", SpanValue::Int(main.to_int64()))
+  own("dead_relays_cleared", SpanValue::Int(cleared.to_int64()))
+  own("links_raced", SpanValue::Int(raced.to_int64()))
+  own("pinned_endpoints", SpanValue::Int(self.pinned.length().to_int64()))
+  let end = span.end_fn
+  end()
+  self.report_health(false)
 }
 
 fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = false) -> Unit {
@@ -250,6 +286,7 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
 }
 
 fn Mesh::rebind(self : Mesh, after : Array[((effect::Exit[Unit]) -> Unit) -> Unit] = []) -> Unit {
+  self.window.rebinds += 1
   self.rebinding = true
   self.rebound_at = Some(self.sh.rt.now())
   let _ = self.fibers.fork_named("mesh rebind", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
