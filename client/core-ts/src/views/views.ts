@@ -127,7 +127,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1849,6 +1849,23 @@ export class Views implements Owner {
         perStation = () => [];
         topics.push({ topic: "prefs" }, { topic: "workspaces" });
         break;
+      case "chatWatch": {
+        scope = ofAddress(station);
+        perStation = (s) => (s === station ? [{ topic: "link", station: s }] : []);
+        topics.push({ topic: "accounts" }, { topic: "notify" });
+        const raw = this.#core.data.chatForSession(station, String(view.session ?? ""));
+        if (isObject(raw)) {
+          let running = 0;
+          for (const a of arr(get(raw, "agents"))) {
+            const key = str(get(a, "key"));
+            if (key !== null && present.markOf(a) === "run" && running < 3) {
+              topics.push({ topic: "live", station, key });
+              running++;
+            }
+          }
+        }
+        break;
+      }
       case "search": {
         scope = view.scope as string;
         // With words, what each station finds (views/search.ts).
@@ -2545,6 +2562,8 @@ export class Views implements Owner {
       }
       case "chatRow":
         return this.#wholeRow(view.station as string, view.session as string);
+      case "chatWatch":
+        return this.#chatWatch(view.station as string, view.session as string);
       case "search": {
         const chats = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "found" : "visible");
         if (chats === undefined || !("ok" in chats)) return chats;
@@ -3992,6 +4011,115 @@ export class Views implements Owner {
     if (raw === undefined || this.local.beingArchived(station, raw)) return { ok: null };
     const row = this.#wholeOf(s, stations.length > 1, this.local.asChanging(station, raw));
     return { ok: row === null ? null : this.#unsentRow(station, row, undefined, raw) };
+  }
+
+  /// Compact watched-chat projection (`chatWatch {station, session}`, emitted while unseen for native background
+  /// live notifications): checks account/workspace authorization, fail-closed `notify.preview` / muted workspace
+  /// redaction, station link status, and active `live.activity.now.text` of running agents without sending whole chats.
+  #chatWatch(station: string, session: string): Value | undefined {
+    const empty = (authorized: boolean, exists: boolean, preview: boolean): Value => ({
+      ok: {
+        authorized,
+        exists,
+        preview,
+        title: "",
+        state: "",
+        tone: "",
+        stateText: "",
+        activity: "",
+        lastText: "",
+        lastMine: false,
+        lastSeq: 0,
+        since: 0,
+        offline: "",
+        reconnecting: "",
+      },
+    });
+    const ws = ofAddress(station);
+    const accountsVal = this.value({ topic: "accounts" });
+    if (accountsVal !== undefined && "ok" in accountsVal && arr(accountsVal.ok).length === 0) {
+      return empty(false, false, false);
+    }
+    // Rely on `#stationsOr(ws)` (`workspace` topic -> `cloudSync.workspaceError`), which waits while any
+    // secondary account is still deferred on cold start and only errors once all accounts have answered.
+    const stations = this.#stationsOr(ws);
+    if (stations === undefined) return undefined;
+    if (!Array.isArray(stations)) {
+      const err = "err" in stations ? stations.err : undefined;
+      const revoked = err !== undefined && (
+        err.code === "not_found"
+        || err.code === "unauthorized"
+        || err.code === "forbidden"
+        || err.status === 401
+        || err.status === 403
+        || err.status === 404
+      );
+      return revoked ? empty(false, false, false) : undefined;
+    }
+    const s = stations.find((x) => x.address === station);
+    if (s === undefined) return empty(true, false, false);
+
+    const notify = this.ok({ topic: "notify" });
+    const muted = isObject(notify) && arr(get(notify, "muted")).some((id) => id === ws);
+    const preview = isObject(notify) && notify.preview === true && !muted;
+
+    const data = this.#core.data;
+    if (!data.listed(station, "chats")) return undefined;
+    this.local.settle(station, data.rowsRev(station));
+    const raw: J = data.chatForSession(station, session)
+      ?? this.local.pendingRows(station).find((r) => get(r, "session") === session || get(r, "clientKey") === session);
+    if (raw === undefined || this.local.beingArchived(station, raw)) return empty(true, false, preview);
+    const projected = this.#wholeOf(s, stations.length > 1, this.local.asChanging(station, raw));
+    if (projected === null) return empty(true, false, preview);
+    const baseRow = this.#unsentRow(station, projected, undefined, raw);
+    const words = rowWords(s, linkValue(this.value({ topic: "link", station })));
+    const row = stationOn(baseRow, words);
+
+    let activity = "";
+    let since = 0;
+    let runningCount = 0;
+    for (const a of arr(get(raw, "agents"))) {
+      if (present.markOf(a) !== "run") continue;
+      const wait = present.waiting(a);
+      const waitSince = isObject(wait) && typeof wait.since === "number" ? wait.since : 0;
+      const turnStarted = u64(get(get(a, "lastTurn"), "startedAt")) ?? 0;
+      const cand = waitSince > 0 ? waitSince : turnStarted;
+      if (cand > 0 && (since === 0 || cand < since)) since = cand;
+      const key = str(get(a, "key"));
+      if (key !== null && runningCount < 3) {
+        runningCount++;
+        if (activity === "") {
+          const live = this.ok({ topic: "live", station, key });
+          const text = str(get(get(get(live, "activity"), "now"), "text"));
+          if (text !== null && text.trim() !== "") activity = text.trim();
+        }
+      }
+    }
+
+    const last = get(row, "last");
+    const lastText = str(get(last, "preview")) ?? "";
+    const lastMine = get(get(last, "by"), "mine") === true;
+    const lastSeq = u64(get(last, "seq")) ?? 0;
+    const rawOffline = str(get(row, "offline")) ?? "";
+    const rawReconnecting = str(get(row, "reconnecting")) ?? "";
+    return {
+      ok: {
+        authorized: true,
+        exists: true,
+        preview,
+        title: preview ? (str(get(row, "title")) ?? "") : "",
+        state: str(get(row, "state")) ?? "",
+        tone: str(get(row, "tone")) ?? "",
+        stateText: preview ? (str(get(row, "stateText")) ?? "") : "",
+        activity: preview ? activity : "",
+        lastText: preview ? lastText : "",
+        lastMine,
+        lastSeq,
+        since,
+        offline: preview ? rawOffline : (rawOffline !== "" ? "offline" : ""),
+        reconnecting: preview ? rawReconnecting : (rawReconnecting !== "" ? "reconnecting" : ""),
+      },
+    };
   }
 
   /// One chat's row whole (`chatPeek`), made from a local SQLite record or an on-demand station read (`raw`, active or

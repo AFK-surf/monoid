@@ -140,6 +140,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   project: viewKept(16),
   tags: viewKept(8),
   chatRow: viewKept(32),
+  chatWatch: { retention: "live", unseen: true },
   stations: LASTING,
   station: viewKept(16),
   stationPart: {

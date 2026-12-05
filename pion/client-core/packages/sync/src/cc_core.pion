@@ -657,7 +657,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      (t.name == "chat" || t.name == "chatRow" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
+      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
       topic_text(t, "station") == st &&
       topic_text(t, "session") == want_sess
     })

@@ -68,6 +68,8 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "tags": { topic: "tags", scope: "ws" },
   // (a row pressed, held, swiped or pointed at: its chat's whole row, sfbase/rows.mbt whole_row; the chat's, its page's menu)
   "chatRow": { topic: "chatRow", station, session: key },
+  // (Android background live-notification watch of one chat: compact unseen projection with running live activity)
+  "chatWatch": { topic: "chatWatch", station, session: key },
   "profiles": { topic: "profiles", scope: "ws" },
   // (an account's page on a station, sfpages/accounts.mbt: a Claude subscription of the chat's station lent to two more,
   // its allowance's resets of each kind; an account's page of all its stations by its key, settings/profile_new.mbt: the
