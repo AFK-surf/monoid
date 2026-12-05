@@ -116,7 +116,8 @@ fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json
   write_private(file,base_codec::json_stringify(agy_merged(had,fresh)))
 }
 
-// The renewals asked of the share actor's renewer, one at a time: (the profile, its home).
+// The renewals asked of the share actor's renewer: (the profile, its home). Each runs on a thread of its own, one a
+// profile at a time (`renew_agy_once`), so one `agy` slow to answer holds back no other profile's lends.
 pub struct AgyRenewer {
   asks : Channel[(String,String)]
   stopping : host_runtime::CancelToken
@@ -129,8 +130,10 @@ fn AgyRenewer::start(w : World, s : Scope, input : Channel[ShareMsg]) -> AgyRene
       match r.asks.recv() {
         Some(ask) => {
           let (id,home) = ask
-          let why = match agy_renew(w,r.stopping,home) { Ok(_) => ""; Err(e) => if e == "" { "agy failed" } else { e } }
-          if !input.send(Renewed(id,why)) { break }
+          spawn(s,fn() -> Unit {
+            let why = match agy_renew(w,r.stopping,home) { Ok(_) => ""; Err(e) => if e == "" { "agy failed" } else { e } }
+            let _ = input.send(Renewed(id,why))
+          })
         }
         None => break
       }
