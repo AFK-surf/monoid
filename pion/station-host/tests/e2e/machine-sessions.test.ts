@@ -181,7 +181,7 @@ test("machine-sessions enforces read-only and workspace boundaries, copies Codex
   // Antigravity CLI native SQLite DB + transcript.jsonl
   const agyCli = join(home, ".gemini", "antigravity-cli");
   mkdirSync(join(agyCli, "conversations"), { recursive: true });
-  const agyDb = new DatabaseSync(join(agyCli, "conversations", `${agyId}.db`));
+  const agyDb = new DatabaseSync(join(agyCli, "conversations", `${agyId}.db`), { timeout: 5000 });
   agyDb.exec(`CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_id TEXT, title TEXT, created_at TEXT, updated_at TEXT);
     INSERT INTO trajectory_meta VALUES ('${agyId}', '${agyId}', 'agy local chat', '2026-12-05T05:00:00.000Z', '2026-12-05T05:01:00.000Z');`);
   agyDb.close();
