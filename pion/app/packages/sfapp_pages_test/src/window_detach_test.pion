@@ -299,3 +299,27 @@ test "what a window of its own of this run is opened as reads back as the page i
     }
   }
 }
+
+///|
+test "大屏: a drive's film in a window of its own, another page put over its own in the first window: 移回主窗口 brings its page back on top there, the same player playing on in it" {
+  let t = wd_desk_drive("player-video", 60.0)
+  guard sfbase::app.nav.top() is .DrivePlay(drive) else { panic("not the player") }
+  let page = sfbase::Page::DrivePlay(drive)
+  let media = sf::playing_for(sfbase::reader_key(drive)).media
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  // (another page over it in the first window: its page under that now)
+  sfbase::app.nav.push(.Settings)
+  sfapptest::nav_rested(t)
+  if sfbase::app.nav.top() == page || !sfbase::app.nav.pages().contains(page) { panic("not under another page") }
+  wd_reveal(t, wid)
+  if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) { panic("no 移回主窗口") }
+  t.run_for(ui::move_most_ms)
+  sfapptest::nav_rested(t)
+  if t.windows_beside() != [] { panic("the window still open") }
+  if sfbase::app.nav.top() != page { panic("its page not back on top") }
+  if wd_held_here(t) { panic("still said to be elsewhere") }
+  if sf::player_is_moving(sfbase::reader_key(drive)) { panic("its move never taken") }
+  if !physical_equal(sf::playing_for(sfbase::reader_key(drive)).media, media) { panic("another player") }
+}

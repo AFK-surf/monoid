@@ -7735,6 +7735,10 @@ let tab_windows : sf::LiveMap[String, Int] = sf::LiveMap::new()
 // closes: what lets it go then, window_page_released)
 let window_page_srcs : mbt_compat::OrderedMap[String, Source] = mbt_compat::ordered_map_new()
 
+// (Viewer::to_window's: what each whole window's viewer sent to a window of its own stepped through, by its tab, till
+// given back: viewer_from_tab)
+let viewer_window_steps : mbt_compat::OrderedMap[String, Stepping] = mbt_compat::ordered_map_new()
+
 // (viewer_window_open's: the chat tabs in a window of their own that came from the whole window's viewer, by window_key)
 let tab_windows_viewing : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 

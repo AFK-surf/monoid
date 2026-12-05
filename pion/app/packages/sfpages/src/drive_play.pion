@@ -87,7 +87,5 @@ fn drive_window_back(p : sfbase::Page) -> Unit {
   if !sfbase::window_take_back(page) {
     return
   }
-  if !sfbase::app.nav.pages().contains(page) {
-    sfbase::open_page(page)
-  }
+  sfbase::window_page_on_top(page)
 }

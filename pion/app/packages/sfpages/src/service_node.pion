@@ -1110,8 +1110,8 @@ pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Pa
 /// to where it was, the window closed: sfbase's window_take_back).
 pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page, top : () -> Double) -> Unit {
   let back = fn() {
-    if sfbase::window_take_back(p) && !sfbase::app.nav.pages().contains(p) {
-      sfbase::open_page(p)
+    if sfbase::window_take_back(p) {
+      sfbase::window_page_on_top(p)
     }
   }
   let label = fn() { sf::t("web-pages.window.backToMain") }
