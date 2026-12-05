@@ -59,6 +59,10 @@ test "progress settings are a person's own, merged by rev, their email kept lowe
     Ok(Some(row)) => debug_assert(text_column(row, "email") == "alice@example.com", "email trimmed and lowered")
     _ => panic("not kept")
   }
+  // (a device's rev is milliseconds since it was changed: progress.ts `Math.max(rev + 1, at)`, past 32 bits)
+  let ms = progress_prefs(db, ev, sask(v, "PUT", "{\"progress\":{\"minutes\":10,\"strength\":\"require\",\"rev\":1796447500000,\"at\":1796447500000}}"))
+  debug_assert(ms.status == 200 && ms.body == "{\"progress\":{\"minutes\":10,\"strength\":\"require\",\"rev\":1796447500000,\"at\":1796447500000}}", "a millisecond rev kept whole: " + ms.body)
+  debug_assert(progress_prefs(db, ev, sask(v, "GET", "")).body.contains("\"rev\":1796447500000"), "and read back whole")
   let nosub = host_mesh::Viewer::{ ..v, sub: "" }
   debug_assert(progress_prefs(db, ev, sask(nosub, "GET", "")).status == 403, "no person, none")
   db.close()

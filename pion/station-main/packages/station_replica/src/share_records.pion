@@ -294,7 +294,7 @@ pub fn merge_drafts(
 pub struct ProgressPrefs {
   pub minutes : Int
   pub strength : String // "require" | "remind"
-  pub rev : Int
+  pub rev : Int64
   pub at : Int64
 }
 
@@ -305,7 +305,7 @@ pub fn validate_progress(p : ProgressPrefs) -> Result[ProgressPrefs, String] {
   if p.strength != "require" && p.strength != "remind" {
     return Err("progress: strength is require or remind")
   }
-  if p.rev < 1 || p.at < 0.to_int64() {
+  if p.rev < 1L || p.at < 0.to_int64() {
     return Err("progress: rev and at are whole numbers")
   }
   Ok(p)

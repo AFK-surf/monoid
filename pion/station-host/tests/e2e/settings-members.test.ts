@@ -73,6 +73,10 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.equal((await ask(member, "PUT", "/progress", { progress: { minutes: 1, strength: "require", rev: 1, at: 0 } })).json.error, "progress: minutes is 5 to 1440");
     assert.deepEqual((await ask(member, "PUT", "/progress", { progress: { minutes: 30, strength: "remind", rev: 1, at: 5 } })).json, { progress: { minutes: 30, strength: "remind", rev: 1, at: 5 } });
     assert.deepEqual((await ask(owner, "GET", "/progress")).json, { progress: null }, "another person's is not theirs");
+    // (a device's rev is milliseconds: views/progress.ts `Math.max(rev + 1, at)`)
+    const msRev = { minutes: 20, strength: "require", rev: 1796447500000, at: 1796447500000 };
+    assert.deepEqual((await ask(member, "PUT", "/progress", { progress: msRev })).json, { progress: msRev });
+    assert.deepEqual((await ask(member, "GET", "/progress")).json, { progress: msRev }, "kept whole");
     {
       const d = db();
       assert.deepEqual(d.prepare("SELECT ws, sub, email FROM progress_prefs").all().map((r: any) => ({ ...r })), [{ ws: "w1", sub: "user-kai", email: "kai@example.com" }]);
@@ -136,6 +140,7 @@ test("members' settings and chat marks over the member door: kept where Node kee
     const thread = made.json.thread.id as number;
     const looker = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "viewer", { sub: "user-ivy", email: "ivy@example.com" }));
     assert.deepEqual((await ask(member, "PUT", `/threads/${thread}/keep`)).json, { kept: true });
+    assert.deepEqual((await ask(member, "PUT", `/threads/+${thread}/keep`)).json, { kept: true }, "`+` before its id names the same chat");
     assert.equal((await ask(looker, "PUT", `/threads/${thread}/keep`)).status, 403, "a read-only member keeps nothing");
     assert.equal((await ask(member, "PUT", `/threads/999999/keep`)).status, 404);
     {

@@ -95,7 +95,21 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
       }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
       match named {
         Err(e) => return Some(said(500,e.message))
-        Ok(home) => match home { Some(id) => events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))])]); None => () }
+        Ok(home) => {
+          // (the session changed: its own chat, else the chats it is in, are what devices read its name by: a Slack,
+          // Feishu or Comma thread's row names its session; store.ts `#updateSession`)
+          let ids : Array[base_codec::Json] = []
+          match home {
+            Some(id) => ids.push(sql_db::int64_to_json(id))
+            None => match db.all("SELECT thread FROM thread_sessions WHERE session=?1 ORDER BY rowid DESC LIMIT 50",[base_codec::json_str(anchor)]) {
+              Ok(rows) => { for r in rows { ids.push(sql_db::row_val(r,"thread")) } }
+              Err(_) => ()
+            }
+          }
+          let told : Array[base_codec::Json] = []
+          for id in ids { told.push(base_codec::json_obj([("type",base_codec::json_str("thread")),("id",id)])) }
+          events.changed(told)
+        }
       }
       return Some(reply(200,"{\"ok\":true}"))
     }

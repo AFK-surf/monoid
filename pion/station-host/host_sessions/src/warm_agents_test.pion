@@ -245,6 +245,8 @@ test "a session's warm process is kept for the settings it was started for" {
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=true) != warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=false), "claude: claudeArtifacts flip")
   // (Antigravity CLI's model is set in its running process)
   debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, other), "agy: the same process")
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, agent_env=[("HTTPS_PROXY","http://a")]) != warm_signature(station_drivers::RuntimeKind::Claude, row, agent_env=[("HTTPS_PROXY","http://b")]), "the agents' variables changed: another process")
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) == warm_signature(station_drivers::RuntimeKind::Dsh, row, agent_env=[]), "none set: as before")
 }
 
 test "snapshot tools 优先于 env STILLFAIL_PEER_HTTP: a turn's tools are lost as its snapshot says them first" {

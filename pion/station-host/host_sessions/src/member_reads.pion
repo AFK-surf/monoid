@@ -236,7 +236,9 @@ fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer,
 
 // seen.ts `threadSeen`, of a thread here: one of its sessions is the viewer's (one with none: the home workspace's).
 fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
-  let n = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return false }
+  // (`[+-]digits` as marks.ts `thread` reads a path's id: `+8` is thread 8)
+  let digits = if id.starts_with("+") { id.slice(1,id.length()) } else { id }
+  let n = match sql_db::parse_int64_strict(digits) { Some(n) if n > 0L => n; _ => return false }
   let members = match db.all("SELECT session FROM thread_sessions WHERE thread=?1", [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => return false }
   if members.length() == 0 { return viewer.home && (match db.first("SELECT 1 FROM threads WHERE id=?1", [sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; _ => false }) }
   for m in members { if session_seen(db, viewer, text_column(m, "session")) { return true } }
