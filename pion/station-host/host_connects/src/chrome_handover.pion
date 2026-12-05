@@ -4,6 +4,7 @@ import "station_common"
 import "station_sys"
 
 extern "C" fn host_proc_has_arg(pid : Int, wanted : Ptr) -> Int
+extern "C" fn host_proc_is_live(pid : Int) -> Int
 
 let CHROME_STATE : String = "browser/state.json"
 
@@ -15,7 +16,7 @@ fn chrome_state(data : String) -> Array[(String,base_codec::Json)] {
 }
 
 fn ChromeProcess::same_process(self : ChromeProcess) -> Bool {
-  if self.pid <= 1 || self.started <= 0L { return false }
+  if self.started <= 0L || host_proc_is_live(self.pid) != 1 { return false }
   match station_sys::proc_start_time_ms(self.pid) {
     Some(now) => now-self.started < 5000L && self.started-now < 5000L
     None => false

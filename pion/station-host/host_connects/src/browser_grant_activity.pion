@@ -5,11 +5,11 @@ fn ConnectsHandle::browser_activity(self : ConnectsHandle, session : String, tar
 }
 
 fn BrowserManager::touch_browser_grants(self : BrowserManager, w : World, session : String, target : String, engine : String, url : Option[String]) -> Result[Unit,String] {
-  let candidates : Array[(String,InstalledBrowserGrant)] = []
+  let candidates : Array[BrowserGrant] = []
   for key in self.vault_sign_ins.keys() {
     let held = self.vault_sign_ins[key]
     if held.retry_at == 0L && held.grant.session == session && held.engine == engine &&
-    held.grant.claim.idle_seconds() > 0L { candidates.push((key,held)) }
+    held.grant.claim.idle_seconds() > 0L { candidates.push(held.grant) }
   }
   if candidates.length() == 0 { return Ok(()) }
   let address = if engine == "farview" {
@@ -24,14 +24,18 @@ fn BrowserManager::touch_browser_grants(self : BrowserManager, w : World, sessio
   let host = match valid_http_url(address) { Some(parsed) => parsed.hostname(); None => return Ok(()) }
   let ledger = browser_grant_ledger(self.data_dir)?
   let refreshed : Array[(String,InstalledBrowserGrant)] = []
-  for pair in candidates {
-    let held = pair.1
-    let grant = held.grant
+  for grant in candidates {
     if !browser_grant_site(host,grant.sites) { continue }
     if grant.door.renew_browser_use(w,grant.claim) is Some(until) && until > grant.until {
-      let next = InstalledBrowserGrant::{..held,grant:BrowserGrant::{..grant,until}}
-      ledger.change(session,grant.request,engine,Some(next.record()))
-      refreshed.push((pair.0,next))
+      for other in ["chrome","farview"] {
+        let key = browser_grant_key(session,grant.request,other)
+        if let Some(held) = self.vault_sign_ins.get(key) {
+          if held.retry_at != 0L || held.grant.workspace != grant.workspace || held.grant.until >= until { continue }
+          let next = InstalledBrowserGrant::{..held,grant:BrowserGrant::{..held.grant,until}}
+          ledger.change(session,grant.request,other,Some(next.record()))
+          refreshed.push((key,next))
+        }
+      }
     }
   }
   if refreshed.length() == 0 { return Ok(()) }

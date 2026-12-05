@@ -18,14 +18,15 @@ fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, asse
       if encoded { return native }
     }
   }
-  let ffmpeg = BrowserFfmpeg::{options,child:None,width:0,height:0,config:"",origin:0L,last:0L}
+  let ffmpeg = BrowserFfmpeg::{options,child:None,target_rate:browser_encoder_rate(options),active_rate:0,width:0,height:0,config:"",origin:0L,last:0L}
   let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
     match (capture.next)(first,force)? {
       Some(jpeg) => Ok(Some(ffmpeg.encode(w,stop,jpeg,force)?))
       None => Ok(None)
     }
   }
-  let result = use(ScreenCapture::{..capture,next})
+  let rate = fn(bps : Int) -> Unit { ffmpeg.target_rate = browser_target_rate(bps) }
+  let result = use(ScreenCapture::{..capture,next,rate:Some(rate)})
   ffmpeg.close(w)
   result
 }

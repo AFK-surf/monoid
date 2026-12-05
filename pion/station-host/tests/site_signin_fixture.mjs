@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { askTab } from "../../../station/src/browser/farview-agent.ts";
-import { adminCall } from "./e2e/member-door.ts";
+import { adminCall, LineReader, writeLine } from "./e2e/member-door.ts";
 
 const WebSocket = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 
@@ -293,8 +293,33 @@ async function verifyBrowserGrant({ member, other, origin, data, db, site, item,
   assert.ok(!JSON.stringify(persisted).includes("private-cookie"));
   const shell = await recipient("secret_run", { grant: timed, command: "true" });
   assert.equal(shell.isError, true, "browser authorization cannot run shell commands");
+  const stream = await member.openBi();
+  await writeLine(stream, { method: "GET", path: "/admin/api/events?noping=1", headers: {} });
+  await stream.finish();
+  const reader = new LineReader(stream);
+  assert.equal((await reader.line()).status, 200);
+  const version = db.prepare("SELECT version FROM vault_plain WHERE ws='team' AND id=?").get(item).version;
   await cookies(recipient, { name: "fixture_session", value: "local-renewed", domain: site, path: "/" });
   await waitClean(timed);
+  const renewalDeadline = once(AbortSignal.timeout(10000), "abort").then(() => assert.fail("vault renewal was not told to its owner"));
+  let buffer = "";
+  let event;
+  while (!event) {
+    const chunk = await Promise.race([reader.chunk(), renewalDeadline]);
+    assert.ok(chunk, "vault owner's event stream ended");
+    buffer += chunk.toString("utf8");
+    let end;
+    while ((end = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, end).split("\n");
+      buffer = buffer.slice(end + 2);
+      if (!frame.includes("event: vault-plain")) continue;
+      const row = JSON.parse(frame.find(line => line.startsWith("data: ")).slice(6));
+      if (row.id === item && row.version === version + 1) event = row;
+    }
+  }
+  assert.equal(event.fields, undefined, "the renewal event carries no credentials");
+  assert.deepEqual({ ...db.prepare("SELECT item, session, kind, detail FROM vault_audit WHERE ws='team' AND request=?").get(timed) },
+    { item, session, kind: "renewed", detail: "" });
   assert.equal(await signedIn(), false, "expiry removes the granted cookies");
   const renewed = JSON.parse(db.prepare("SELECT json_extract(body,'$.fields.cookies') AS value FROM vault_plain WHERE ws='team' AND id=?").get(item).value);
   assert.equal((renewed.cookies ?? renewed).find(cookie => cookie.name === "fixture_session")?.value, "local-renewed");
@@ -304,6 +329,10 @@ async function verifyBrowserGrant({ member, other, origin, data, db, site, item,
   const live = await ask();
   assert.equal((await approve(member, live)).status, 200);
   assert.equal(await signedIn(), true);
+  if (engine === "farview") {
+    assert.ok((await chromeCookies(recipient)).some(cookie => cookie.name === "fixture_session" && cookie.value === "local-renewed"),
+      "a first switch to Chrome restores the chat's still-approved Farview sign-in");
+  }
   const challenge = async () => {
     const observed = once(events, "site-passkey-asserted", { signal: AbortSignal.timeout(9000) });
     const [[id]] = await Promise.all([observed,
@@ -317,6 +346,10 @@ async function verifyBrowserGrant({ member, other, origin, data, db, site, item,
   })));
   assert.equal(deleted.status, 200, deleted.body);
   await waitClean(live);
+  if (engine === "farview") {
+    assert.equal((await chromeCookies(recipient)).some(cookie => cookie.name === "fixture_session"), false,
+      "revocation also clears the grant from Chrome");
+  }
   assert.equal(await signedIn(), false, "deleting the item revokes the cookies already installed");
   if (credential) assert.match(await challenge(), /^(AbortError|NotAllowedError|TimeoutError)$/,
     "the same browser cannot use the removed passkey");

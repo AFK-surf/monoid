@@ -407,12 +407,12 @@ export async function verifyMemberBrowser({ member, readonly, url, clicked, past
   assert.match(screen, /^browser:u_[0-9a-f]{12}$/);
   const segment = encodeURIComponent(screen);
   const shouldPopup = new URL(url).searchParams.has("popup");
-  const ask = async (conn, control, codecs = ["jpeg"]) => {
+  const ask = async (conn, control, codecs = ["jpeg"], bitrate) => {
     const stream = await conn.openBi();
     const reader = new FrameReader(stream);
     await stream.write(Buffer.from(JSON.stringify({
       method: "POST", path: "/admin/api/screens/" + segment + "/view",
-      screen: { codecs, control, maxWidth: 480, maxHeight: 320, fit: { width: 320, height: 240, scale: 3 } },
+      screen: { codecs, control, bitrate, maxWidth: 480, maxHeight: 320, fit: { width: 320, height: 240, scale: 3 } },
     }) + "\n"));
     const head = await reader.head();
     return { stream, reader, head };
@@ -552,7 +552,9 @@ export async function verifyMemberBrowser({ member, readonly, url, clicked, past
       console.log("Chromium opened the driver's popup as an ephemeral user screen");
     }
     if (process.env.STILLFAIL_TEST_BROWSER_H264 === "1") {
-      await verifyBrowserH264(() => ask(readonly, false, ["h264"]), "Chromium");
+      for (const bitrate of [15_000_000, 20_000_000, 25_000_000]) {
+        await verifyBrowserH264(() => ask(readonly, false, ["h264"], bitrate), `Chromium at ${bitrate / 1_000_000} Mbps`);
+      }
     }
     assert.equal((await adminCall(member, "POST", "/screens/" + segment + "/views/end")).status, 200);
     assert.match(JSON.parse(await visible.reader.until(3, raw => JSON.parse(raw).ended)).ended, / ended this connection$/);

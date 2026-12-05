@@ -45,12 +45,18 @@ fn BrowserManager::restore_chrome_grants(self : BrowserManager, w : World, child
   let ledger = browser_grant_ledger(self.data_dir)?
   for row in ledger.session_rows(session) {
     let engine = tab_string(row,"engine")
-    if engine == "farview" { continue }
     let request = tab_string(row,"request")
+    if engine == "farview" && base_codec::json_get(row,"revoked") is Some(Bool(true)) { continue }
     let key = browser_grant_key(session,request,"chrome")
-    if self.vault_sign_ins.get(key) is Some(held) && self.chrome.running().is_some() &&
+    if self.vault_sign_ins.get(key) is Some(held) && held.retry_at == 0L && held.grant.active(w) && self.chrome.running().is_some() &&
     self.chrome.contexts.get(session) == Some(held.context) { continue }
-    if let Some(grant) = self.restore_browser_grant(w,session,row) {
+    let held_key = browser_grant_key(session,request,engine)
+    let active = match self.vault_sign_ins.get(held_key) {
+      Some(held) if held.retry_at == 0L && held.grant.active(w) &&
+      !(base_codec::json_get(row,"revoked") is Some(Bool(true))) => Some(held.grant)
+      _ => self.restore_browser_grant(w,session,row)
+    }
+    if let Some(grant) = active {
       let chrome = self.chrome.ensure(w,children)?
       let context = self.chrome.context(w,children,chrome,session)?
       let payload = chrome_login_state(grant.state)
@@ -58,7 +64,7 @@ fn BrowserManager::restore_chrome_grants(self : BrowserManager, w : World, child
       let held = InstalledBrowserGrant::{grant,engine:"chrome",context,retry_at:0L}
       self.install_browser_state(w,children,held,state)?
     }
-    self.settle_chrome_grant_row(session,request,row)?
+    if engine != "farview" { self.settle_chrome_grant_row(session,request,row)? }
   }
   Ok(())
 }

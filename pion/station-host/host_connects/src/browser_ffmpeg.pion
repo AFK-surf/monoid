@@ -6,6 +6,8 @@ import "station_common"
 struct BrowserFfmpeg {
   options : DesktopVideoOptions
   mut child : Option[proc::Child]
+  mut target_rate : Int
+  mut active_rate : Int
   mut width : Int
   mut height : Int
   mut config : String
@@ -24,8 +26,24 @@ fn BrowserFfmpeg::close(self : BrowserFfmpeg, w : World) -> Unit {
 }
 
 fn browser_encoder_rate(options : DesktopVideoOptions) -> Int {
-  let rate = options.bitrate
-  if rate == 0 { 4000000 } else if rate > 25000000 { 25000000 } else { rate }
+  if options.bitrate == 0 { 4000000 } else { browser_target_rate(options.bitrate) }
+}
+
+fn browser_target_rate(rate : Int) -> Int {
+  if rate < 200000 { 200000 } else if rate > 25000000 { 25000000 } else { rate }
+}
+
+fn browser_max_rate(rate : Int) -> Int64 {
+  (rate.to_int64()*115L+50L)/100L
+}
+
+fn browser_buffer_size(rate : Int) -> Int {
+  let quarter = (rate+2)/4
+  if quarter < 65536 { 65536 } else { quarter }
+}
+
+fn browser_rate_changed(target : Int, active : Int, elapsed_us : Int64) -> Bool {
+  elapsed_us >= 3000000L && (target-active).abs().to_int64()*100L >= active.to_int64()*35L
 }
 
 fn browser_encoder_fps(options : DesktopVideoOptions) -> Int {
@@ -35,14 +53,15 @@ fn browser_encoder_fps(options : DesktopVideoOptions) -> Int {
 
 fn BrowserFfmpeg::start(self : BrowserFfmpeg, w : World, width : Int, height : Int, at : Int64) -> Result[proc::Child,String] {
   self.close(w)
-  let rate = browser_encoder_rate(self.options)
+  let rate = self.target_rate
   let args = ["ffmpeg","-hide_banner","-loglevel","error","-flags","low_delay","-probesize","32","-analyzeduration","0",
     "-threads","1","-f","matroska","-i","pipe:0","-fps_mode","passthrough","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2",
     "-c:v","libx264","-threads","1","-preset","ultrafast","-tune","zerolatency","-pix_fmt","yuv420p","-profile:v","high",
-    "-bf","0","-g","999999","-b:v",rate.to_string(),"-maxrate",(rate*115/100).to_string(),"-bufsize",(rate/4).to_string(),
+    "-bf","0","-g","999999","-b:v",rate.to_string(),"-maxrate",browser_max_rate(rate).to_string(),"-bufsize",browser_buffer_size(rate).to_string(),
     "-flush_packets","1","-f","h264","pipe:1"]
   let child = proc::child_spawn(w,args,proc::spawn_options())?
   self.child = Some(child)
+  self.active_rate = rate
   self.origin = at
   self.last = -1L
   self.width = width
@@ -82,7 +101,8 @@ fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::C
   let dims = match base_codec::media_facts_bytes(raw) { Some(value) if value.width >= 2 && value.height >= 2 => value; _ => return Err("the browser picture cannot be encoded") }
   let at = clock_monotonic_us()
   let child = match self.child {
-    Some(child) if !force && self.width == dims.width && self.height == dims.height => child
+    Some(child) if !force && self.width == dims.width && self.height == dims.height &&
+    !browser_rate_changed(self.target_rate,self.active_rate,at-self.origin) => child
     _ => self.start(w,dims.width,dims.height,at)?
   }
   if host_runtime::cancelled(stop) { return Err("station stopping") }

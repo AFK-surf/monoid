@@ -167,5 +167,9 @@ pub fn BrowserManager::handle_browser_tool(self : BrowserManager, w : World, s :
   let action = if req.action == "" { "endpoint" } else { req.action }
   if engine is browser_proto::BrowserEngine::Farview && install is Some(farview) {
     self.farview_tool(w,s,farview,req,action)
-  } else { self.chrome.tool(w,s,req.session,action,self.views) }
+  } else {
+    let response = self.chrome.tool(w,s,req.session,action,self.views)?
+    if action == "endpoint" { self.restore_chrome_grants(w,s,req.session)? }
+    Ok(response)
+  }
 }

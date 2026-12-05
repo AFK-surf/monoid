@@ -38,7 +38,8 @@ fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_ru
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
   match self.process {
     Some(p) if p.same_process() && !host_runtime::cancelled(p.stop) => Some(p)
-    _ => None
+    Some(_) => { self.stop(); None }
+    None => None
   }
 }
 
@@ -169,7 +170,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   let started = station_sys::proc_start_time_ms(pid).unwrap_or(0L)
   let until = clock_monotonic_us()+10000000L
   let mut failure = "Chrome did not publish a usable DevTools port in time"
-  while station_sys::proc_start_time_ms(pid).is_some() && clock_monotonic_us() < until && !host_runtime::cancelled(stopping) {
+  while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until && !host_runtime::cancelled(stopping) {
     if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L) {
       if raw.to_string() != before && (chrome_port_file(raw.to_string()) is Some((port,path))) {
         let host = "127.0.0.1:"+port.to_string()
@@ -184,7 +185,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
     // timer: Chrome publishes the external DevTools endpoint after startup.
     let _ = sleep_ms(w,25)
   }
-  if station_sys::proc_start_time_ms(pid).is_none() { failure = "Chrome exited before publishing DevToolsActivePort" }
+  if host_proc_is_live(pid) != 1 { failure = "Chrome exited before publishing DevToolsActivePort" }
   let _ = child.kill(9,true)
   let _ = child.close()
   host_runtime::cancel(stop)

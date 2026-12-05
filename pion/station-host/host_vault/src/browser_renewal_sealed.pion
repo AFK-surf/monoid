@@ -65,7 +65,7 @@ fn VaultActor::keep_sealed_browser_renewal(self : VaultActor, use : BrowserUse, 
       let body = base_codec::json_obj([("id",text(id)),("sealed",base_codec::json_arr(sealed)),("digest",text(renewal_digest(state)))])
       match tx.run("INSERT INTO vault_renewals(ws,item,body) VALUES(?,?,?) ON CONFLICT(ws,item) DO UPDATE SET body=excluded.body",
         [text(ws),text(grant.item),text(base_codec::json_stringify(body))]) {
-        Ok(1) => Ok(())
+        Ok(1) => record_browser_renewal(tx,ws,at/1000L,use.use.id,grant.vault,grant.item,grant.session,"renewal")
         _ => Err(Storage)
       }
     },storage)

@@ -36,6 +36,14 @@ fn tell_password_changes(w : World, s : Scope, engine : SessionEngine, db : sql_
   }
 }
 
+fn tell_vault_browser_changes(events : MemberEvents, vault : Option[host_vault::VaultDoor]) -> Unit {
+  if let Some(door) = vault {
+    for event in door.actor.take_browser_changes() {
+      events.tell(event.name,event.data,event.to,Some(event.key))
+    }
+  }
+}
+
 fn tell_terminal_changes(events : MemberEvents, items : Array[(String,String)]) -> Unit {
   for item in items {
     let (ws, body) = item
