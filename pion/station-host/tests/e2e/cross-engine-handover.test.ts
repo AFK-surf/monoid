@@ -312,7 +312,7 @@ test("a turn under way when Node crashed, no handover left: this host takes it u
       try {
         const t = db.prepare("SELECT ended_at, outcome FROM turns WHERE id = 't-orphan'").get() as { ended_at: number | null; outcome: string | null };
         const r = db.prepare("SELECT running FROM sessions WHERE key = ?").get(other.key) as { running: number };
-        return t.ended_at !== null && t.outcome === "failed" && r.running === 0;
+        return t.ended_at !== null && t.outcome === "aborted" && r.running === 0;
       } finally {
         db.close();
       }

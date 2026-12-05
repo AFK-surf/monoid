@@ -55,7 +55,7 @@ fn http_error(c : ShellConn, status : String) -> Result[Unit, String] {
   c.write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 }
 
-fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active : () -> Bool) -> Result[Unit, String] {
+fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active : () -> Bool, on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   let req = c.head()?
   // (what came after the CONNECT head, read with it or after it, is the tunnel's: a ClientHello's first bytes)
   c.pending = joined([req.tail, c.pending])
@@ -99,13 +99,13 @@ fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active :
       }
     }
   } else {
-    self.forward(w, c, up, host, port, active, plain_test_up)
+    self.forward(w, c, up, host, port, active, plain_test_up, on_use=on_use)
   }
   up.close(w)
   result
 }
 
-fn Proxy::forward(self : Proxy, w : World, c : ShellConn, up : ShellConn, host : String, port : Int, active : () -> Bool, plain_test_up : Bool) -> Result[Unit, String] {
+fn Proxy::forward(self : Proxy, w : World, c : ShellConn, up : ShellConn, host : String, port : Int, active : () -> Bool, plain_test_up : Bool, on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   let leaf = station_vault::make_leaf(self.ca, host, clock_now_ms(w), entropy(32)?, entropy(16)?)?
   c.write("HTTP/1.1 200 Connection Established\r\n\r\n")?
   c.accept_tls(leaf.cert_pem(), leaf.key_pem())?
@@ -133,11 +133,12 @@ fn Proxy::forward(self : Proxy, w : World, c : ShellConn, up : ShellConn, host :
   let head = station_vault::ParsedHttpRequest::{
     method_name: req.method_name, target: req.target, version: if plain_test_up { "HTTP/1.0" } else { req.version }, headers: headers, head_bytes_len: req.head_bytes_len, tail: Bytes::new(0)
   }
-  let (bytes, _) = match station_vault::rewrite_mitm_request(head, host, port, run) {
+  let (bytes, replaced) = match station_vault::rewrite_mitm_request(head, host, port, run) {
     Ok(x) => x
     Err(_) => return http_error(c, "400 Bad Request")
   }
   if !active() { return http_error(c, "403 Forbidden") }
+  if replaced { match on_use { Some(f) => f(host); None => () } }
   let head_wire = if plain_test_up {
     let raw = bytes.to_string()
     let nl = raw.index_of("\r\n")
@@ -198,7 +199,7 @@ fn parse_size(s : String) -> Option[Int64] {
 // Called with a connection accepted by the shell (`sock_listen_fd`, `sock_accept`), which this closes. The timeout
 // bounds idle handshakes and slow peers; cancellation wakes every step. `trust_file`: extra CA certificates trusted
 // for the granted hosts besides Mozilla's roots ("" for none).
-pub fn Proxy::connection(self : Proxy, w : World, conn : Int64, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, trust_file : String = "") -> Result[Unit, String] {
+pub fn Proxy::connection(self : Proxy, w : World, conn : Int64, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, trust_file : String = "", on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   let trust = if trust_file == "" { "" } else {
     match fs_read(w, trust_file) {
       Ok(pem) => pem
@@ -206,7 +207,7 @@ pub fn Proxy::connection(self : Proxy, w : World, conn : Int64, stop : host_runt
     }
   }
   let c = ShellConn::open(conn, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
-  let result = self.serve(w, c, trust, active)
+  let result = self.serve(w, c, trust, active, on_use=on_use)
   c.close(w)
   result
 }

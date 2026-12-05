@@ -68,7 +68,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       }
       Ok(WarmAgent::{
         turn: fn(t : WarmTurn) -> Result[Unit,String] {
-          let result = acp_exchange(w,p,spec,t.prompt,t.input,stop)
+          let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop)
           // (one let go as the station stops goes on under the next process: its transcript not cut)
           match result { Err(e) if !host_runtime::cancelled(leave) => p.kept.cut_short(host_runtime::cancelled(stop),e); _ => () }
           result

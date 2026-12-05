@@ -1744,7 +1744,7 @@ test("W16B.3-6: REAL Rust Launcher + Pion Front: admin/1 JWT auth, anti-escalati
   await until("whole_daemon pid2 exited cleanly", () => !isAlive(pid2), 10_000);
 });
 
-test("W16B.7: BecameRig mode switch triggers handover stop when live presence transitions station to rig-only", { skip: "blocked: station-host does not yet trigger BecameRig handover stop on live presence rig-only transition (Node station/src/main.ts:183)" }, async () => {
+test("W16B.7: BecameRig mode switch triggers handover stop when live presence transitions station to rig-only", async () => {
   const addon = resolveMeshAddon();
   const data = freshDir("became-rig-data");
   const drive = freshDir("became-rig-drive");
@@ -4083,7 +4083,7 @@ exit 1
   assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
-test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", { skip: "blocked: station-host does not yet serve POST /sessions/:key/retry (Node station/src/api/routes/hub.ts:684)" }, async () => {
+test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   // Keep temp prefix short so `<data>/run/runners/<runnerId>.sock` stays well below macOS SUN_LEN (104 bytes)
@@ -4180,7 +4180,7 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.equal(noticeEntry.author_kind, "station");
   assert.ok(typeof noticeEntry.ts === "string" && noticeEntry.ts.includes("."), `notice ts must be real station ts, got ${noticeEntry.ts}`);
 
-  // 5. R4 Item 1: `other: session_cap` returns honest 501 (never replays unsettled `deliveries`)!
+  // 5. cap_paused (`other: session_cap`) manual retry resumes queued pending delivery (200)
   const capKey = "chat:w17e3a-cap-1";
   const capThread = 702;
   db.prepare(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, cwd, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'claude', 'default', ?, 'tok-cap', ?, ?, ?, 0, ?)`)
@@ -4196,9 +4196,12 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
     .run(capKey, now - 2100, now - 2000, capThread, capThread);
 
   const capMsgRetry = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(capKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: capThread, seq: 1 })));
-  assert.equal(capMsgRetry.status, 501, `other: session_cap must return honest 501, got ${capMsgRetry.status}: ${capMsgRetry.body.toString()}`);
-  const delivRow = db.prepare(`SELECT delivered_at FROM deliveries WHERE thread = ? AND n = 2 AND session = ?`).get(capThread, capKey) as any;
-  assert.equal(delivRow.delivered_at, null, "session_cap 501 must never touch SQLite deliveries.delivered_at");
+  assert.equal(capMsgRetry.status, 200, `other: session_cap manual retry must succeed (200), got ${capMsgRetry.status}: ${capMsgRetry.body.toString()}`);
+  const capNotice = await until("cap_paused retry attempted pending delivery and wrote station failure notice", () => {
+    const r = db.prepare(`SELECT n, author_kind FROM entries WHERE thread = ? AND n > 2 AND author_kind = 'station' ORDER BY n DESC LIMIT 1`).get(capThread) as any;
+    return r ?? null;
+  }, 8_000);
+  assert.equal(capNotice.author_kind, "station");
 
   // 6. Compact gates: Claude empty runtime_session_id -> 409 `station.context.empty` (localized default zh "暂无上下文"); cold Codex -> 409
   const compactEmpty = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(sessKey)}/compact`, { "content-type": "application/json" }, Buffer.from("{}"));
@@ -6321,7 +6324,7 @@ test("W17G-2: /admin/api path normalization and production readops_* parity (ent
   assert.equal(unnamedShared?.clientKey, "ck-w17g2-unnamed", `ask.clientKeys must propagate clientKey on shared chat row: ${JSON.stringify(unnamedShared)}`);
 });
 
-test("Admin zstd: answers go compressed to a device that asks (whole JSON, small ones plain, /events flushed event by event)", { skip: "blocked: host_mesh/src/member.pion does not yet implement admin/1 zstd response compression" }, async (t) => {
+test("Admin zstd: answers go compressed to a device that asks (whole JSON, small ones plain, /events flushed event by event)", async (t) => {
   const { createZstdDecompress, zstdDecompressSync } = await import("node:zlib");
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -6336,7 +6339,9 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   endpoints.push(epOwner);
   seedWholeDataDir(data, stSeed, stId, epOwner.id(), drive, ws, grantKeys, "http://127.0.0.1:1");
-  const wd = startWholeDaemon(bin, data);
+  const emptyBinDir = join(dir, "empty-bin");
+  mkdirSync(emptyBinDir, { recursive: true });
+  const wd = startWholeDaemon(bin, data, { STILLFAIL_RUNNER: join(dir, "no-runner"), PATH: emptyBinDir });
   t.after(async () => {
     try { wd.sendCtrl({ op: "stop" }); } catch {}
     await wd.waitExit(5_000);
@@ -6386,7 +6391,10 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   const z = createZstdDecompress();
   let text = "";
   z.on("data", (b: Buffer) => { text += b.toString("utf8"); });
-  if (sseReader.carry.length > 0) z.write(sseReader.carry);
+  if (sseReader.carry.length > 0) {
+    await new Promise<void>((resolve) => z.write(sseReader.carry, () => resolve()));
+    await new Promise((r) => setImmediate(r));
+  }
   const readUntil = async (needle: string, timeoutMs = 8_000) => {
     const deadline = Date.now() + timeoutMs;
     while (!text.includes(needle) && Date.now() < deadline) {
@@ -6403,7 +6411,8 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   await readUntil("event: ");
   const post = await adminCall(conn, "POST", `/threads/${threadId}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "live-zstd-ping" })));
   assert.equal(post.status, 200, post.body.toString("utf8"));
+  await readUntil("event: thread");
   await readUntil("live-zstd-ping");
-  await sse.finish();
+  try { await sse.finish(); } catch {}
   z.destroy();
 });

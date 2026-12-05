@@ -6,6 +6,7 @@ import "host_connects"
 import "base_codec"
 import "host_http"
 import "host_vault"
+import "host_passwords"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -16,7 +17,7 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -150,6 +151,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         None => ()
       }
+      match passwords {
+        Some(pw) => {
+          spawn(s, fn() -> Unit {
+            while true {
+              match pw.events.wait() {
+                None => break
+                Some(_) => wake()
+              }
+            }
+          })
+        }
+        None => ()
+      }
       let term_ev = host_connects::TerminalEventsQueue::new()
       match connects {
         Some(c) => {
@@ -222,11 +236,32 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if auto_iv > 0L && now_tick - last_auto >= auto_iv {
           last_auto = now_tick
           autoarchive_pass(w, db, jobs, owner, data, now_tick)
+          for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
+          owner.archived.clear()
         }
         for item in term_ev.drain() {
           let (ws, body) = item
           let data_j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))]) }
           remoting.events.tell("terminals", data_j, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some("terminals\u{0}" + ws))
+        }
+        match passwords {
+          Some(pw) => {
+            pw.sweep_expired(now_tick / 1000L)
+            let mut pw_woke = false
+            for ev in pw.events.drain() {
+              let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+              let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
+              remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
+              if ev.wake_session != "" {
+                owner.inbox_changed = true
+                pw_woke = true
+              }
+            }
+            if pw_woke {
+              match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+            }
+          }
+          None => ()
         }
         let mut had_dev_ev = false
         for ev in dev_ev.drain() {
@@ -304,9 +339,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Some(None) => continue
                 None => ()
               }
-              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(x) => x; None => continue }
+              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
-              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key) }
+              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
               owner.archived.clear()
               ask.answer(r.status,"application/json",r.body)
               if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -413,7 +448,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(Http(command,done)) => {
               owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
               let r = match command {
-                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done) { Some(r) => r; None => continue }
+                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords) { Some(r) => r; None => continue }
                 JobUpkeep => {
                   let result = jobs.upkeep(clock_now_ms(w))
                   reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -546,12 +581,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 DeleteSession(key) => {
                   cancel_waiting(owner,key)
                   match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
-                    (gone,Ok(outcome)) => { tell_removed(copies,db,key,gone); reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))]))) }
+                    (gone,Ok(outcome)) => {
+                      match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () }
+                      tell_removed(copies,db,key,gone)
+                      reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
+                    }
                     (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
                   }
                 }
                 JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
                 Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
+                Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said(code,err) }
                 Evict(key) => {
                   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                   match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
@@ -572,7 +612,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Ok(args) => match configure(w,db,key,None,args,owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
                   _ => reply(400,"invalid settings")
                 }
-                Message(id,body) => message(w,db,data,id,body,"local")
+                Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events))
                 SignInAction(sid,act,viewer_email,raw) => handle_signin_action_in_db(db,clock_now_ms(w),sid,act,viewer_email,raw)
                 PostLogin(body) => {
                   let rep = profile_logins.start_login(body)
@@ -609,7 +649,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key) }
+              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
               owner.archived.clear()
               let _ = done.send(r)
               if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -698,6 +738,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       group_router.close_all()
       overview_dirty.close()
       dev_ev.close()
+      match passwords { Some(pw) => pw.events.close(); None => () }
       term_ev.close()
       connects_reload.close()
       counter.wake.close()

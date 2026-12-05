@@ -24,7 +24,7 @@ import { log } from "../ops/log.ts";
 import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, reasonOf, render, unitsCut } from "../ops/notice-code.ts";
-import { failureOf, modelLimitOf, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
+import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { type CardChoice, type DeliveryCardState, type Handed, type MessageRow, type PendingMessage, type RunChange, type SessionRow } from "../store/rows.ts";
 import { PostBlocksUnavailable } from "../store/post-blocks.ts";
@@ -590,7 +590,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     return { ...told, session: agent, generation, identity: { runtime, model: row.model ?? null, effort: row.effort ?? null }, profile: profile.id };
   } catch (error) {
     deps.releaseClaim?.(key);
-    if ((error instanceof RenewRefused || error instanceof ShareNotLent) && error.profileId === null) error.profileId = profile.id;
+    if ((error instanceof RenewRefused || error instanceof ShareNotLent || error instanceof ModelUnsupportedError) && error.profileId === null) error.profileId = profile.id;
     throw error;
   }
 }
@@ -600,7 +600,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
 /// failure says is the network, the account, the provider or a limit. Resuming again later may well work, so the
 /// conversation is kept rather than left for a new one.
 export function isNonSessionOpenError(error: unknown): boolean {
-  if (error instanceof Said || error instanceof CommandMissing || error instanceof OpenAborted) return true;
+  if (error instanceof Said || error instanceof CommandMissing || error instanceof OpenAborted || error instanceof ModelUnsupportedError) return true;
   if ((error as { missing?: unknown } | null)?.missing === true) return true;
   // (its process not starting in time, the runner's or the runtime's own: nothing of the conversation)
   if (/timed out|did not start within/i.test((error as Error | null)?.message ?? String(error))) return true;

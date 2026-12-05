@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hearLines, type Line } from "../src/ops/log.ts";
+import { ModelUnsupportedError } from "../src/agents/runtime.ts";
 import { Said } from "../src/ops/i18n.ts";
 import { isNonSessionOpenError } from "../src/sessions/actor.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
@@ -17,6 +18,7 @@ test("what keeps a conversation when resuming it fails: the station's words, the
   assert.equal(isNonSessionOpenError(new Error("connection failed")), true);
   assert.equal(isNonSessionOpenError(new Error("Antigravity CLI could not load its model catalog: connection failed")), true);
   assert.equal(isNonSessionOpenError(new Error("Authentication required")), true);
+  assert.equal(isNonSessionOpenError(new ModelUnsupportedError("agy session/set_model: Unknown model ID: claude-opus-5-5", "agy-1")), true);
   assert.equal(isNonSessionOpenError(Object.assign(new Error("agy"), { missing: true })), true);
   assert.equal(isNonSessionOpenError(new Error("no such session")), false);
   assert.equal(isNonSessionOpenError(new Error("trajectory not found")), false);
@@ -26,6 +28,7 @@ test("what keeps a conversation when resuming it fails: the station's words, the
 for (const [what, error] of [
   ["the network", () => new Error("connection failed")],
   ["a borrowed sign-in not lent", () => new Said(code("station.share.notLent"))],
+  ["an unsupported model during open", () => new ModelUnsupportedError("agy session/set_model: Unknown model ID: claude-opus-5-5", "cc")],
 ] as const) {
   test(`resuming a conversation that fails for ${what} keeps it: no new one opened, resumed as it was once that passes`, async () => {
     const r = new Rig();

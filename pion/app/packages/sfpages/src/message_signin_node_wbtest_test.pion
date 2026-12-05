@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "hostapi"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -1822,6 +1823,191 @@ test "a 1Password login confirmed by hand whose read ends once its message no lo
       let want = if then == "" { 1 } else { 0 }
       if sent() != want { panic("sent \{sent()}, not \{want}, \{at}") }
       ui::fake_op_pending.v = false
+    }
+  }
+}
+
+///|
+test "a 1Password read under way, what it read held for a one-time code, its message then no longer waiting for a login (a code asked, the person's step, left, expired): the run ended and what it read let go of as the message moves on, nothing sent" {
+  let items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]}]"
+  let more = fn(status : String) {
+    let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]
+    if status != "" {
+      p.push(("status", mbt_compat::MbtJson::String(status)))
+    }
+    if status == "person" {
+      p.push(("why", mbt_compat::MbtJson::String("blocked")))
+    }
+    signin_post_with(more=mbt_compat::ordered_map_from_array(p))
+  }
+  for w in [760.0, 390.0] {
+    for then in ["code", "person", "left", "expired"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let post = signals::signal(more(""))
+      let t = card_new(w, signin_src(calls=calls), fn() { post.get() }, begun=fn() {
+        signin_reset()
+        sf::presenters_reset()
+        ui::fake_op_runs.clear()
+        ui::fake_op_pending.v = false
+        ui::fake_op.v = Some(fn(args) {
+          if args.contains("list") {
+            (0, items, "")
+          } else {
+            (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+          }
+        })
+      })
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 1Password 登录")
+      signin_press(t, "手动选择条目")
+      t.run_for(motion::dialog_ms)
+      signin_press(t, "NPM Registry")
+      t.run_for(motion::dialog_ms)
+      // (a read under way, what an earlier one read held as a one-time code is asked)
+      ui::fake_op_pending.v = true
+      t.tap_text("确认填入")
+      t.run_for(ui::move_most_ms)
+      let id = match post.get().card {
+        Some(c) => match c.signin { Some(a) => a.id, None => "" }
+        None => ""
+      }
+      let r = signin_run(id)
+      r.username = "kevin"
+      r.password = "s3cret"
+      if r.run.untracked() is Option::None { panic("a read under way \{at}") }
+      post.set(more(then))
+      t.run_for(ui::move_most_ms)
+      t.run_for(motion::dialog_ms)
+      let r2 = signin_run(id)
+      if r2.run.untracked() is Some(_) { panic("the run ended \{at}") }
+      if r2.username != "" || r2.password != "" { panic("what it read let go of \{at}") }
+      ui::fake_op_pending.v = false
+      t.run_for(ui::move_most_ms)
+      if mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length() != 0 { panic("nothing sent \{at}") }
+    }
+  }
+}
+
+///|
+test "a 1Password read under way, what it read held for a one-time code, its card's nodes then gone (the chat opened on another page): the run ended and what it read let go of, nothing sent; made again, the card asks anew" {
+  let items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]}]"
+  let post = signin_post_with(more=mbt_compat::ordered_map_from_array([("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]))
+  for w in [760.0, 390.0] {
+    let at = "at \{mbt_compat::double_to_string(w)}"
+    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let shown = signals::signal(true)
+    let src = signin_src(calls=calls)
+    let t = card_new(w, src, fn() { post }, body=Some(fn(b, here, core) {
+      b.show(fn() { shown.get() }, fn(p) { message_card_node(p, here, core, fn() { post }) })
+    }), begun=fn() {
+      signin_reset()
+      sf::presenters_reset()
+      ui::fake_op_runs.clear()
+      ui::fake_op_pending.v = false
+      ui::fake_op.v = Some(fn(args) {
+        if args.contains("list") {
+          (0, items, "")
+        } else {
+          (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+        }
+      })
+    })
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 1Password 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(motion::dialog_ms)
+    signin_press(t, "NPM Registry")
+    t.run_for(motion::dialog_ms)
+    ui::fake_op_pending.v = true
+    t.tap_text("确认填入")
+    t.run_for(ui::move_most_ms)
+    let id = match post.card {
+      Some(c) => match c.signin { Some(a) => a.id, None => "" }
+      None => ""
+    }
+    let r = signin_run(id)
+    r.username = "kevin"
+    r.password = "s3cret"
+    if r.run.untracked() is Option::None { panic("a read under way \{at}") }
+    // (its nodes gone)
+    shown.set(false)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    let r2 = signin_run(id)
+    if r2.run.untracked() is Some(_) { panic("the run ended \{at}") }
+    if r2.username != "" || r2.password != "" { panic("what it read let go of \{at}") }
+    ui::fake_op_pending.v = false
+    shown.set(true)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    if mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length() != 0 { panic("nothing sent \{at}") }
+    if t.find("用 1Password 登录") is Option::None { panic("made again, the card asks anew \{at}") }
+  }
+}
+
+///|
+test "the system's autofill offering a login that comes once its message no longer waits for a login (filling, a code asked, left, expired): nothing sent; one that comes while it waits, sent once" {
+  let more = fn(status : String) {
+    let p : Array[(String, mbt_compat::MbtJson)] = []
+    if status != "" {
+      p.push(("status", mbt_compat::MbtJson::String(status)))
+    }
+    signin_post_with(more=mbt_compat::ordered_map_from_array(p))
+  }
+  for w in [760.0, 390.0] {
+    for then in ["", "filling", "code", "left", "expired"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let post = signals::signal(more(""))
+      let t = card_new(w, signin_src(calls=calls), fn() { post.get() }, begun=signin_host(.Autofill))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用密码管理器登录")
+      if then != "" {
+        post.set(more(then))
+        t.run_for(1.0)
+      }
+      ui::fake_autofill_picks("github.com", "lin", "pw")
+      t.run_for(ui::move_most_ms)
+      let want = if then == "" { 1 } else { 0 }
+      let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length()
+      if sent != want { panic("sent \{sent}, not \{want}, \{at}") }
+    }
+  }
+}
+
+///|
+test "the system's autofill asked, then let go of with its card (expired and gone, its nodes gone, signed in on screen instead): the ask ended, a login it offers after taken by nothing and sent nowhere" {
+  for w in [760.0, 390.0] {
+    for then in ["expired", "gone", "on screen"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let expired = signin_post_with(more=mbt_compat::ordered_map_from_array([("status", mbt_compat::MbtJson::String("expired"))]))
+      let post = signals::signal(signin_post_with())
+      let shown = signals::signal(true)
+      let t = card_new(w, signin_src(calls=calls), fn() { post.get() }, body=Some(fn(b, here, core) {
+        b.show(fn() { shown.get() }, fn(p) { message_card_node(p, here, core, fn() { post.get() }) })
+      }), begun=signin_host(.Autofill))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用密码管理器登录")
+      let asks = ui::fake_autofill_asks.length()
+      if then == "expired" {
+        post.set(expired)
+        t.run_for(ui::move_most_ms)
+        t.run_for(motion::dialog_ms)
+        t.run_for(ui::move_most_ms)
+      } else if then == "gone" {
+        shown.set(false)
+        t.run_for(motion::dialog_ms)
+        t.run_for(ui::move_most_ms)
+      } else {
+        signin_press(t, "在画面中登录")
+      }
+      if ui::fake_autofill_asks.length() <= asks || ui::fake_autofill_asks[ui::fake_autofill_asks.length() - 1] != "" { panic("the ask let go of \{at}") }
+      ui::fake_autofill_picks("github.com", "lin", "pw")
+      t.run_for(ui::move_most_ms)
+      if hostapi::autofill_take() is Some(_) { panic("nothing taken of it \{at}") }
+      if mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length() != 0 { panic("nothing sent \{at}") }
     }
   }
 }

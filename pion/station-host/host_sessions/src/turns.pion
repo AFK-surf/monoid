@@ -5,6 +5,7 @@ import "host_shim"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
+import "station_sessions"
 import "station_store"
 
 struct PendingInput {
@@ -211,10 +212,15 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   Ok(())
 }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = []) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
-  let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
-  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
+  let (spec,home,instructions) = match preplanned {
+    Some(p) => p
+    None => {
+      let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
+      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
+    }
+  }
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   let stop = host_runtime::CancelToken::new()
@@ -269,10 +275,14 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
   if owner.rooms.held(key) || owner.active.get(key).is_some() { return Err("session is busy") }
   let target = base_codec::json_str(key)
-  let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.runtime='claude' AND s.archived_at IS NULL AND s.runtime_session_id IS NOT NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
+  let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.archived_at IS NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
     Ok(Some(r)) => r
-    _ => return Err("no Claude conversation to compact")
+    _ => return Err("no conversation to compact")
   }
+  let rt = text_column(row,"runtime")
+  let rsid = text_column(row,"runtime_session_id")
+  if rt != "claude" { return Err("only Claude conversations can be compacted here") }
+  if rsid == "" { return Err(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[])) }
   // (a borrowed login is lent first: asked now, compacted on the next press once it came)
   if owner.borrow.waits(w,owner,text_column(row,"profile"),"claude",text_column(row,"ws")) { return Err("the account's login is being lent by its station; compact again in a moment") }
   let id = new_id(w)
@@ -284,11 +294,129 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
 }
 
-fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String) -> Result[Unit,sql_db::SqlError] {
+fn retry_prompt_words(outcome : Option[String], declared : Option[String], detail : Option[String]) -> String {
+  match station_sessions::retry_words_key(outcome, declared, detail) {
+    "RESUME_AFTER_RESTART" => station_drivers::RESUME_AFTER_RESTART
+    "GO_ON_AFTER_UNANSWERED" => station_drivers::GO_ON_AFTER_UNANSWERED
+    "GO_ON_AFTER_CONTINUE" => station_drivers::GO_ON_AFTER_CONTINUE
+    _ => station_drivers::GO_ON_AFTER_FAILED
+  }
+}
+
+fn post_retry_failure_notice(w : World, db : sql_db::Db, thread : Int64, err : String) -> Unit {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(err),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+    let _ = station_store::insert_message_in_tx(t, msg)?
+    Ok(())
+  })
+}
+
+fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String) -> Result[Unit, (Int, String)] {
+  let body = match base_codec::json_parse(raw_body) {
+    Ok(v) => v
+    Err(_) => return Err((400, "invalid failure notice"))
+  }
+  let thread = match prop(body, "thread") {
+    Num(d, _) if d > 0.0 && d.to_int64().to_double() == d => d.to_int64()
+    _ => return Err((400, "invalid failure notice"))
+  }
+  let seq = match prop(body, "seq") {
+    Num(d, _) if d > 0.0 && d.to_int64().to_double() == d => d.to_int64()
+    _ => return Err((400, "invalid failure notice"))
+  }
+  let target = base_codec::json_str(key)
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err((404, "unknown session"))
+    Err(err) => return Err((500, err.message))
+  }
+  if owner.rooms.held(key) || owner.active.get(key).is_some() {
+    return Err((409, "session is busy"))
+  }
+  let last = match db.first("SELECT id,kind,outcome,detail,declared,thread,about_thread,about_n,about_ts FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [target]) {
+    Ok(Some(r)) => r
+    _ => return Err((409, "no failed turn to retry"))
+  }
+  let about_thread = match sql_db::row_val(last, "about_thread") { Num(d, _) => d.to_int64(); _ => -1L }
+  let about_n = match sql_db::row_val(last, "about_n") { Num(d, _) => d.to_int64(); _ => -1L }
+  if about_thread != thread || about_n != seq {
+    return Err((409, "notice is not the latest failed turn"))
+  }
+  let outcome = optional(text_column(last, "outcome"))
+  let detail = optional(text_column(last, "detail"))
+  let declared = optional(text_column(last, "declared"))
+  let cap_paused = station_sessions::is_cap_paused(outcome, detail)
+  if !station_sessions::is_retryable_turn(outcome, declared, detail) {
+    return Err((409, "turn is not retryable"))
+  }
+  let has_pending = match db.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT 1 FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL LIMIT 1", [target]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  if !cap_paused && has_pending {
+    return Err((409, "session has pending messages"))
+  }
+  if owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws")) {
+    return Err((409, "the account's login is being lent by its station; retry again in a moment"))
+  }
+  let _ = owner.nudging.remove(key)
+  cancel_waiting(owner, key)
+  if cap_paused && has_pending {
+    let _ = owner.failed_input.remove(key)
+    match deliver_pending(w, s, e, db, owner) {
+      Ok(_) => return Ok(())
+      Err(err) => return Err((500, err))
+    }
+  }
+  let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
+  let turn_id = new_id(w)
+  if turn_id == "" { return Err((500, "cannot allocate turn id")) }
+  // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
+  let lent = match owner.borrow.take(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws")) {
+    Ok(v) => v
+    Err(err) => { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+  }
+  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, srow, lent) {
+    Ok(p) => p
+    Err(err) => { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+  }
+  // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
+  // returns 500 without ever executing the prompt a second time.
+  let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::int64_to_json(thread))])
+  e.app.gen().counters.now = clock_now_ms(w).to_double()
+  match e.store("startTurnFor", [base_codec::json_str(turn_id), target, base_codec::json_str("resume"), by]) {
+    Ok(_) => ()
+    Err(err) => return Err((500, err))
+  }
+  match start_runner(w, s, e, db, owner, srow, key, turn_id, user_line(words), false, preplanned=Some(planned)) {
+    Err(err) => {
+      // Spawn failed before any runner started: remove the unstarted turn row and post the station notice.
+      let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn_id), target])?
+        Ok(())
+      })
+      let _ = e.store("setRunning", [target, base_codec::json_bool(false)])
+      post_retry_failure_notice(w, db, thread, err)
+      Ok(())
+    }
+    Ok(_) => {
+      owner.active[key].thread_id = thread
+      Ok(())
+    }
+  }
+}
+
+fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true) -> Result[Unit,sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
-    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
-    let _ = station_store::insert_message_in_tx(t,msg)?
+    let tid = row_id(row,"thread")?
+    let at = clock_now_ms(w)
+    let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
+    let (n, _) = station_store::insert_message_in_tx(t,msg)?
+    if bind_retry {
+      let ts = station_store::format_message_ts(at, n)
+      let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
+    }
     Ok(())
   })
 }

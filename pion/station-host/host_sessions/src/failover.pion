@@ -27,7 +27,10 @@ fn fallback_profile(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[Str
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,owner.data+"/config.json")?
   let home = home_workspace(w,owner.data)
-  let raw = match prop(cfg,"profiles") { Arr(v) => v; _ => return Err("no station profiles") }
+  let raw = match prop(cfg,"profiles") {
+    Arr(v) => v
+    _ => [base_codec::json_obj([("id", base_codec::json_str("default")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("profiles/default"))])]
+  }
   let candidates : Array[station_drivers::Profile] = []
   let active : Map[String,Int] = Map::new()
   let caps : Map[String,Int] = Map::new()

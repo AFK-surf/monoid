@@ -98,15 +98,20 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   debug_assert(p.session == "conv-1" && p.owner == "steer:2" && p.tools == "http://127.0.0.1:1/mcp", "as said")
   // (the level asked since is set in the running process before its prompt)
   match acp_retune(AcpRun::of(spec, input), p) {
-    Some(ask) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "set: " + base_codec::json_stringify(ask.params))
-    None => panic("no model set")
+    Ok(Some(ask)) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "set: " + base_codec::json_stringify(ask.params))
+    _ => panic("no model set")
   }
   p.answered(acp_set_model("conv-1", "gemini-4-neon-high"))
-  debug_assert(acp_retune(AcpRun::of(spec, input), p).is_none(), "the one it runs now")
+  debug_assert(match acp_retune(AcpRun::of(spec, input), p) { Ok(None) => true; _ => false }, "the one it runs now")
   // (no level asked any more: back to the model it opened on, agy.ts `agyVariant(…, defaultModelId)`)
   match acp_retune(AcpRun::of(spec, RunnerInput::{ ..input, effort: "" }), p) {
-    Some(ask) => debug_assert(field(ask.params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(ask.params))
-    None => panic("not set back")
+    Ok(Some(ask)) => debug_assert(field(ask.params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(ask.params))
+    _ => panic("not set back")
+  }
+  // (a model omitted from the warm process's non-empty catalog fails with model_unsupported)
+  match acp_retune(AcpRun::of(spec, RunnerInput::{ ..input, model: "claude-opus-5-5", effort: "" }), p) {
+    Err(e) => debug_assert(e == "model_unsupported", "expected model_unsupported, got: " + e)
+    Ok(_) => panic("expected model_unsupported on warm retune")
   }
   // (handed on again in Node's shape, its turn under way by the request that owns it)
   let again = match base_codec::json_parse(p.snapshot("agy-x")) { Ok(j) => j; Err(e) => panic(e) }
@@ -115,6 +120,27 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   let q = AcpProcess::new(ScriptedIo::new([], fn(_ : String) -> Option[String] { None }).io(), spec, input, AgyState::unwatched())
   q.take(base_codec::json_null(), "conv-store", "http://127.0.0.1:2/mcp", false)
   debug_assert(q.session == "conv-store" && q.owner == "" && q.tools != "http://127.0.0.1:2/mcp" && q.models is Null, "as the store says")
+}
+
+test "a warm Antigravity CLI process whose optional session/set_model returns Unknown model ID fails with model_unsupported without prompting" {
+  let spec = warm_spec(station_drivers::RuntimeKind::Agy)
+  let input = RunnerInput::{ ..warm_input("conv-1"), model: "claude-opus-5-5", effort: "medium" }
+  let script = ScriptedIo::new([], fn(line : String) -> Option[String] {
+    match base_codec::json_parse(line) {
+      Ok(frame) if field(frame, "method") == "session/set_model" => {
+        let id = field(frame, "id")
+        Some("{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"error\":{\"code\":-32602,\"message\":\"Unknown model ID: claude-opus-5-5-medium\"}}")
+      }
+      _ => None
+    }
+  })
+  let p = AcpProcess::new(script.io(), spec, input, AgyState::unwatched())
+  let snap = "{\"runtime\":\"agy\",\"id\":\"conv-1\",\"owner\":\"\",\"tools\":\"http://127.0.0.1:1/mcp\",\"availableModels\":[\"gemini-4-neon-medium\",\"claude-opus-5-5-medium\"],\"currentModelId\":\"gemini-4-neon-medium\",\"defaultModelId\":\"gemini-4-neon-medium\"}"
+  p.take(match base_codec::json_parse(snap) { Ok(j) => j; Err(e) => panic(e) }, "conv-1", "http://127.0.0.1:1/mcp", true)
+  let ran = acp_exchange(None, p, spec, user_line("hi"), input, host_runtime::CancelToken::new())
+  debug_assert(ran == Err("model_unsupported"), "expected Err(model_unsupported), got: " + match ran { Err(e) => e; Ok(_) => "Ok" })
+  debug_assert(script.given.length() == 1 && script.given[0].contains("\"session/set_model\""), "only session/set_model sent: " + script.given.join(""))
+  debug_assert(!script.given.join("").contains("\"session/prompt\""), "must not send session/prompt after Unknown model ID")
 }
 
 test "who a runner runs as is kept beside it as a digest and checked on any system; one of another runner is not taken for it" {

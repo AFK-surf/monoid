@@ -838,6 +838,7 @@ export class Store {
   #decisions = 0;
   /// Hand-written title changes in this process, for requests that must not overwrite a later rename.
   #titleRevisions = new Map<number, number>();
+  #hasPasswordRequests: boolean;
 
   /// Its time: what the rows say things happened at (a TestClock in tests).
   readonly clock: Clock.Clock;
@@ -845,6 +846,7 @@ export class Store {
   private constructor(db: DatabaseSync, archiveDir: string, temp: string | null, clock: Clock.Clock, backfillPriority: SharedArrayBuffer) {
     this.db = db;
     this.#effortsIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_efforts'").get() !== undefined;
+    this.#hasPasswordRequests = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'").get() !== undefined;
     this.#legacySaid = hasLegacySaid(db);
     this.#legacyAgent = hasLegacyAgent(db);
     this.#legacyLoginCards = hasLegacyLoginCards(db);
@@ -6167,6 +6169,11 @@ export class Store {
     return entry;
   }
 
+  /// Mark that `password_requests` has been created on `this.db` so `#setArchived` revokes in the same tx without probing `sqlite_master`.
+  notePasswordRequestsTable(): void {
+    this.#hasPasswordRequests = true;
+  }
+
   #setArchived(key: string, archived: boolean, by: string, changes: Changes): void {
     const now = this.now();
     const leaders = new Set<string>();
@@ -6183,6 +6190,21 @@ export class Store {
         for (const parent of JSON.parse(String(row.leaders ?? "[]")) as string[]) leaders.add(parent);
       }
       this.#run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", archived ? now : null, archived ? by : null, anchor);
+      if (archived && this.#hasPasswordRequests) {
+        const nowSec = Math.floor(now / 1000);
+        for (const sk of targets) {
+          this.#run(
+            "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?, '$.archivePendingNotify', 1) WHERE session = ? AND status = 'pending'",
+            nowSec,
+            sk,
+          );
+          this.#run(
+            "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+            nowSec,
+            sk,
+          );
+        }
+      }
       if (!archived && by === MANUAL) {
         const birthIds = new Set<number>();
         for (const m of targets) for (const tid of birthThreadsOf(this.db, m)) birthIds.add(tid);

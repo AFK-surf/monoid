@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_passwords"
 import "station_sys"
 import "host_http"
 import "net"
@@ -9,12 +10,12 @@ enum Control { Signal; ChannelReady; Directory; Previous }
 
 fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, events)
+  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events)
   r.close(w)
   res
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -33,7 +34,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   if control.fd >= 0 {
     if control.announce(w,ver).is_err() || control.serving(w, admin_port, mcp_port).is_err() { return Ok(()) }
   }
-  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
+  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
   let mut next_heartbeat = clock_monotonic_us() + 1000000L
   while true {
     let left = next_heartbeat - clock_monotonic_us()
@@ -42,7 +43,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       fs_write_atomic_bytes(dir + "/health.json", update.to_bytes())?
       host_clear_watch(watch)
       answer_requests(w,data,dir)
-      if !events.send(host_http::Publication::{name: "health", data: update}) { return Err("events actor exited") }
+      if !events.send(host_http::Publication::{name: "health", data: update}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
       if control.fd >= 0 { let ping = "{\"heartbeat\":true}\n"; if tcp_write(w,control.fd,ping) != ping.length() { return Ok(()) } }
       next_heartbeat = clock_monotonic_us() + 1000000L
       continue
@@ -79,6 +80,7 @@ struct Launcher {
   // so run/, the agents and a request's authority have the launcher's.
   shown_mcp : Int
   shown_admin : Int
+  mut passwords : Option[host_passwords::PasswordsService]
 }
 
 // `--launcher-ports <mcp>,<admin>`, both above 0, else none (-1, -1), as launcher.ts and station_ops read it.
@@ -120,6 +122,39 @@ fn default_carried() -> json::JsonValue {
   ])
 }
 
+/// P2-1: Strip the `"passwords"` field from the launcher's carried object once imported so
+/// decrypted grant secrets and box private keys are never retained in `self.carried`.
+fn strip_passwords_field(v : json::JsonValue) -> json::JsonValue {
+  match v {
+    JObj(fs) => {
+      let kept : Array[json::JsonField] = []
+      for f in fs {
+        if f.key != "passwords" { kept.push(f) }
+      }
+      obj(kept)
+    }
+    _ => v
+  }
+}
+
+fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, carried : json::JsonValue) -> Unit {
+  match field_value(carried, "passwords") {
+    JObj(fs) => match base_codec::json_parse(json::stringify(obj(fs))) {
+      Ok(bj) => pw.carry_json(bj, clock_now_ms(w) / 1000L)
+      Err(_) => ()
+    }
+    _ => ()
+  }
+}
+
+fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::PasswordsService) -> Unit {
+  self.passwords = Some(pw)
+  let cur = self.carried.lock()
+  apply_carried_passwords(w, pw, cur)
+  self.carried.set(strip_passwords_field(cur))
+  self.carried.unlock()
+}
+
 fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
   if self.ready { return Ok(()) }
   self.say(w,"{\"ready\":true,\"version\":\"" + ver + "\"}")?
@@ -146,7 +181,25 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       "hup" => if data != "" && dir != "" { answer_requests(w, data, dir) }
       "handover" => {
         let cur = self.carried.lock()
-        let out = json::stringify(obj([json::field("carry",cur)]))
+        let out_val = match (self.passwords, cur) {
+          (Some(pw), JObj(fs)) => {
+            let merged : Array[json::JsonField] = []
+            for f in fs {
+              if f.key != "passwords" { merged.push(f) }
+            }
+            // P1-1 & P1-4: freeze passwords service before exporting; omit `"passwords"` when empty.
+            match pw.freeze_for_handover(clock_now_ms(w) / 1000L) {
+              Some(pw_j) => match json::parse(base_codec::json_stringify(pw_j)) {
+                Ok(pv) => merged.push(json::field("passwords", pv))
+                Err(_) => ()
+              }
+              None => ()
+            }
+            obj(merged)
+          }
+          _ => cur
+        }
+        let out = json::stringify(obj([json::field("carry", out_val)]))
         self.carried.unlock()
         self.say(w, out)?
         return Ok(false)
@@ -154,8 +207,15 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       "drain" => self.say(w,"{\"drained\":\"idle\"}")?
       "carried" => match field_value(m,"carried") {
         JObj(fs) => {
+          let carried_obj = obj(fs)
           let _ = self.carried.lock()
-          self.carried.set(obj(fs))
+          match self.passwords {
+            Some(pw) => {
+              apply_carried_passwords(w, pw, carried_obj)
+              self.carried.set(strip_passwords_field(carried_obj))
+            }
+            None => self.carried.set(carried_obj)
+          }
           self.carried.unlock()
         }
         _ => return Err("invalid handover data")

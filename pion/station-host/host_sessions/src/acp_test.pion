@@ -17,11 +17,14 @@ test "the chat's model goes at its thinking level among what the runtime offers 
     base_codec::json_obj([("modelId", base_codec::json_str("gemini-4-neon-medium"))]),
     base_codec::json_obj([("modelId", base_codec::json_str("gemini-4-neon-high"))]),
   ]))])
-  debug_assert(agy_model_id("gemini-4-neon", "high", offered) == "gemini-4-neon-high", "the level asked")
-  debug_assert(agy_model_id("gemini-4-neon-low", "", offered) == "gemini-4-neon-low", "a level named in the model")
-  debug_assert(agy_model_id("", "high", offered) == "", "no model asked: the runtime's own")
-  debug_assert(agy_model_id("other-model", "", base_codec::json_obj([])) == "other-model", "none offered: as named")
+  debug_assert(agy_model_id_opt("gemini-4-neon", "high", offered) == Some("gemini-4-neon-high"), "the level asked")
+  debug_assert(agy_model_id_opt("gemini-4-neon-low", "", offered) == Some("gemini-4-neon-low"), "a level named in the model")
+  debug_assert(agy_model_id_opt("", "high", offered) == Some(""), "no model asked: the runtime's own")
+  debug_assert(agy_model_id_opt("other-model", "", base_codec::json_obj([])) == Some("other-model"), "none offered: as named")
   let at_high = base_codec::json_obj([("currentModelId", base_codec::json_str("gemini-4-neon-high")), ("availableModels", prop(offered, "availableModels"))])
-  debug_assert(agy_model_id("gemini-4-neon", "", at_high) == "gemini-4-neon-high", "no level asked: the runtime's current one of the family stays")
-  debug_assert(agy_model_id("gemini-4-neon", "low", at_high) == "gemini-4-neon-low", "a level asked is taken")
+  debug_assert(agy_model_id_opt("gemini-4-neon", "", at_high) == Some("gemini-4-neon-high"), "no level asked: the runtime's current one of the family stays")
+  debug_assert(agy_model_id_opt("gemini-4-neon", "low", at_high) == Some("gemini-4-neon-low"), "a level asked is taken")
+  debug_assert(agy_model_id_opt("claude-opus-5-5", "", offered) is None, "non-empty catalog omitting requested model returns None")
+  debug_assert(acp_is_model_unsupported("agy session/set_model: Unknown model ID: claude-opus-5-5"), "Unknown model ID recognized as model_unsupported")
+  debug_assert(!acp_is_model_unsupported("agy session/set_model: connection reset by peer"), "network error not misclassified as model_unsupported")
 }
