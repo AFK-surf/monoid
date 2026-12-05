@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -306,8 +307,31 @@ int host_lookup_all(const char *host, char *out, int cap) {
   return count;
 }
 
-// Bounded-timeout DNS lookup: runs `host_lookup_all` on a detached helper thread and returns -2 on timeout
-// without blocking the caller indefinitely.
+// Bounded-timeout DNS lookup: runs `host_lookup_all` on a detached helper thread (capped at HOST_DNS_MAX_INFLIGHT
+// concurrent workers) and returns -2 on timeout or -3 when all DNS worker slots are occupied.
+#define HOST_DNS_MAX_INFLIGHT 32
+#ifdef _WIN32
+static volatile LONG g_dns_inflight = 0;
+static int dns_slot_acquire(void) {
+  if (InterlockedIncrement(&g_dns_inflight) > HOST_DNS_MAX_INFLIGHT) {
+    InterlockedDecrement(&g_dns_inflight);
+    return 0;
+  }
+  return 1;
+}
+static void dns_slot_release(void) { InterlockedDecrement(&g_dns_inflight); }
+#else
+static _Atomic int g_dns_inflight = 0;
+static int dns_slot_acquire(void) {
+  if (atomic_fetch_add_explicit(&g_dns_inflight, 1, memory_order_acq_rel) >= HOST_DNS_MAX_INFLIGHT) {
+    atomic_fetch_sub_explicit(&g_dns_inflight, 1, memory_order_acq_rel);
+    return 0;
+  }
+  return 1;
+}
+static void dns_slot_release(void) { atomic_fetch_sub_explicit(&g_dns_inflight, 1, memory_order_acq_rel); }
+#endif
+
 struct lookup_job {
   char *host;
   char *buf;
@@ -349,6 +373,7 @@ static DWORD WINAPI lookup_worker(LPVOID arg) {
   SetEvent(j->ev);
   LeaveCriticalSection(&j->mu);
   if (should_free) lookup_job_free(j);
+  dns_slot_release();
   return 0;
 }
 #else
@@ -363,6 +388,7 @@ static void *lookup_worker(void *arg) {
   pthread_cond_signal(&j->cv);
   pthread_mutex_unlock(&j->mu);
   if (should_free) lookup_job_free(j);
+  dns_slot_release();
   return NULL;
 }
 #endif
@@ -371,21 +397,22 @@ int host_lookup_all_timeout(const char *host, char *out, int cap, int ms) {
   if (!host || !*host || !out || cap < 2) return -1;
   if (ms <= 0) return -2;
   out[0] = '\0';
+  if (!dns_slot_acquire()) return -3;
   struct lookup_job *j = (struct lookup_job *)calloc(1, sizeof *j);
-  if (!j) return -1;
+  if (!j) { dns_slot_release(); return -1; }
   size_t hlen = strlen(host);
   j->host = (char *)malloc(hlen + 1);
   j->buf = (char *)malloc((size_t)cap);
-  if (!j->host || !j->buf) { free(j->host); free(j->buf); free(j); return -1; }
+  if (!j->host || !j->buf) { free(j->host); free(j->buf); free(j); dns_slot_release(); return -1; }
   memcpy(j->host, host, hlen + 1);
   j->buf[0] = '\0';
   j->cap = cap;
 #ifdef _WIN32
   InitializeCriticalSection(&j->mu);
   j->ev = CreateEventA(NULL, TRUE, FALSE, NULL);
-  if (!j->ev) { DeleteCriticalSection(&j->mu); free(j->host); free(j->buf); free(j); return -1; }
+  if (!j->ev) { DeleteCriticalSection(&j->mu); free(j->host); free(j->buf); free(j); dns_slot_release(); return -1; }
   HANDLE th = CreateThread(NULL, 0, lookup_worker, j, 0, NULL);
-  if (!th) { lookup_job_free(j); return -1; }
+  if (!th) { lookup_job_free(j); dns_slot_release(); return -1; }
   CloseHandle(th);
   DWORD w = WaitForSingleObject(j->ev, (DWORD)ms);
   int rc = -2;
@@ -411,7 +438,7 @@ int host_lookup_all_timeout(const char *host, char *out, int cap, int ms) {
   pthread_t th;
   int created = pthread_create(&th, &attr, lookup_worker, j);
   pthread_attr_destroy(&attr);
-  if (created != 0) { lookup_job_free(j); return -1; }
+  if (created != 0) { lookup_job_free(j); dns_slot_release(); return -1; }
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
   ts.tv_sec += ms / 1000;

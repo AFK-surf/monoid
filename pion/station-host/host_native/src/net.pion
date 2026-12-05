@@ -91,6 +91,7 @@ pub fn lookup_all_timeout(host : String, ms : Int) -> Result[Array[String], Stri
   let text = if n > 0 { cstr_in(buf, cap) } else { "" }
   ptr_free(buf)
   if n == -2 { return Err("link preview timed out") }
+  if n == -3 { return Err("too many concurrent DNS lookups") }
   if n < 0 { return Err("too many addresses for " + host) }
   let out : Array[String] = []
   for line in text.split("\n") { if line != "" { out.push(line) } }

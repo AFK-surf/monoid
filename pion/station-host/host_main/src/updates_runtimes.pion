@@ -356,6 +356,12 @@ fn codex_needs_repair(w : World, stop : host_runtime::CancelToken, found : Found
   }
 }
 
+/// Restores `backup` to `dest` ONLY if `dest` does not currently exist (never overwriting a competing installation).
+fn restore_codex_backup_safe(backup : String, dest : String) -> Bool {
+  if station_sys::lstat_raw(dest).is_some() { return false }
+  station_sys::rename(backup, dest)
+}
+
 /// Atomically swaps `found.on_path` to `launcher` only if its captured `(lstat, stat, realpath)` identity is unchanged
 /// and its parent directory stays inside `home` (codex-repair.ts:153).
 fn switch_codex_checked(found : Found, captured_lstat : String, captured_stat : String, launcher : String, home : String, os : String, backup : String) -> Result[String, String] {
@@ -365,11 +371,15 @@ fn switch_codex_checked(found : Found, captured_lstat : String, captured_stat : 
   }
   if !station_sys::rename(found.on_path, backup) { return Err("cannot back up Codex command") }
   if station_sys::lstat_raw(backup) != Some(captured_lstat) || station_sys::stat_raw(backup) != Some(captured_stat) {
-    let _ = station_sys::rename(backup, found.on_path)
+    if !restore_codex_backup_safe(backup, found.on_path) {
+      return Err("Codex command could not be restored; its backup is " + backup)
+    }
     return Err("Codex command changed during backup")
   }
   if !station_sys::symlink(launcher, found.on_path) {
-    let _ = station_sys::rename(backup, found.on_path)
+    if !restore_codex_backup_safe(backup, found.on_path) {
+      return Err("Codex command could not be restored; its backup is " + backup)
+    }
     return Err("cannot symlink repaired Codex launcher")
   }
   Ok(backup)

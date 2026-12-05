@@ -99,6 +99,18 @@ test "codex repair checks features list, HOME directory restriction, and pre-swa
   debug_assert(switch_codex_checked(f_in_mut, ls2, st2, launcher, home, "linux", backup) is Ok(_), "unchanged identity swaps cleanly")
   debug_assert(station_sys::stat_raw(backup).is_some(), "backup preserved")
   debug_assert(station_sys::realpath(in_home) == station_sys::realpath(launcher), "symlink points to repaired launcher")
+
+  // Non-destructive rollback: if a competing entry already exists at dest, restore_codex_backup_safe refuses to overwrite it.
+  let competing = root + "/competing"
+  let bak2 = root + "/bak2"
+  debug_assert(station_sys::write_file_atomic(competing, "new-install".to_bytes()), "write competing")
+  debug_assert(station_sys::write_file_atomic(bak2, "old-backup".to_bytes()), "write bak2")
+  debug_assert(!restore_codex_backup_safe(bak2, competing), "must not overwrite competing entry")
+  debug_assert(station_sys::read_file_strict(competing).unwrap_or(Bytes::new(0)).to_string() == "new-install", "competing entry preserved")
+  debug_assert(station_sys::stat_raw(bak2).is_some(), "backup preserved when competing entry exists")
+  let empty_dest = root + "/empty-dest"
+  debug_assert(restore_codex_backup_safe(bak2, empty_dest), "restores when dest is absent")
+  debug_assert(station_sys::read_file_strict(empty_dest).unwrap_or(Bytes::new(0)).to_string() == "old-backup", "backup restored cleanly")
 }
 
 test "host_native::lookup_all_timeout rejects expired deadline" {
