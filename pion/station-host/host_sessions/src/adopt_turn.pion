@@ -88,10 +88,16 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if owner.active.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
       Some(turn) => end_cut_off(w, e, db, owner, key, turn)
-      // (marked running between a turn and the nudge after it: nothing runs it now)
-      None if rest[key] => match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) {
-        Ok(_) => ()
-        Err(why) => io_eprintln(w, "handover: a session left marked running: " + why)
+      // (marked running between a turn and the nudge after it, or mid-compaction crash: nothing runs it now)
+      None if rest[key] => {
+        match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) {
+          Ok(_) => ()
+          Err(why) => io_eprintln(w, "handover: a session left marked running: " + why)
+        }
+        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])?
+          Ok(())
+        })
       }
       None => ()
     }
@@ -99,9 +105,42 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 }
 
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
-  match finish(w, e, db, key, turn, Some("the station started again and could not take up the agent's process; its turn was ended"), group_bridge=Some(owner.group_bridge), data=owner.data) {
-    Ok(_) => ()
-    Err(why) => io_eprintln(w, "handover: a turn cut off not ended: " + why)
+  let at = clock_now_ms(w)
+  let notice_text = "the station started again and could not take up the agent's process; its turn was ended"
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let row = match t.first("SELECT thread, declared FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])? {
+      Some(r) => r
+      None => return Ok(())
+    }
+    let tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+    let mut about_t = base_codec::json_null()
+    let mut about_n = base_codec::json_null()
+    let mut about_ts = base_codec::json_null()
+    if tid > 0L {
+      let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(notice_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
+      let (n, _) = station_store::insert_message_in_tx(t, msg)?
+      let ts = station_store::format_message_ts(at, n)
+      about_t = sql_db::int64_to_json(tid)
+      about_n = sql_db::int64_to_json(n)
+      about_ts = base_codec::json_str(ts)
+    }
+    let _ = t.run(
+      "UPDATE turns SET ended_at=?1, outcome='aborted', detail='other: cut off by restart', declared=CASE WHEN declared='waiting' THEN NULL ELSE declared END, wait_seconds=CASE WHEN declared='waiting' THEN NULL ELSE wait_seconds END, about_thread=COALESCE(?2, about_thread), about_n=COALESCE(?3, about_n), about_ts=COALESCE(?4, about_ts) WHERE id=?5 AND session_key=?6 AND ended_at IS NULL",
+      [sql_db::int64_to_json(at), about_t, about_n, about_ts, base_codec::json_str(turn), base_codec::json_str(key)],
+    )?
+    let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
+    Ok(())
+  })
+  match res {
+    Ok(_) => {
+      let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
+      let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+        Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+        _ => 0L
+      }
+      group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "")
+    }
+    Err(err) => io_eprintln(w, "handover: a turn cut off not ended: " + err.message)
   }
 }
 

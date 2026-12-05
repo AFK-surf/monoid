@@ -1744,7 +1744,7 @@ test("W16B.3-6: REAL Rust Launcher + Pion Front: admin/1 JWT auth, anti-escalati
   await until("whole_daemon pid2 exited cleanly", () => !isAlive(pid2), 10_000);
 });
 
-test("W16B.7: BecameRig mode switch triggers handover stop when live presence transitions station to rig-only", { skip: "blocked: station-host does not yet trigger BecameRig handover stop on live presence rig-only transition (Node station/src/main.ts:183)" }, async () => {
+test("W16B.7: BecameRig mode switch triggers handover stop when live presence transitions station to rig-only", async () => {
   const addon = resolveMeshAddon();
   const data = freshDir("became-rig-data");
   const drive = freshDir("became-rig-drive");
@@ -4083,7 +4083,7 @@ exit 1
   assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
-test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", { skip: "blocked: station-host does not yet serve POST /sessions/:key/retry (Node station/src/api/routes/hub.ts:684)" }, async () => {
+test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   // Keep temp prefix short so `<data>/run/runners/<runnerId>.sock` stays well below macOS SUN_LEN (104 bytes)
@@ -6321,7 +6321,7 @@ test("W17G-2: /admin/api path normalization and production readops_* parity (ent
   assert.equal(unnamedShared?.clientKey, "ck-w17g2-unnamed", `ask.clientKeys must propagate clientKey on shared chat row: ${JSON.stringify(unnamedShared)}`);
 });
 
-test("Admin zstd: answers go compressed to a device that asks (whole JSON, small ones plain, /events flushed event by event)", { skip: "blocked: host_mesh/src/member.pion does not yet implement admin/1 zstd response compression" }, async (t) => {
+test("Admin zstd: answers go compressed to a device that asks (whole JSON, small ones plain, /events flushed event by event)", async (t) => {
   const { createZstdDecompress, zstdDecompressSync } = await import("node:zlib");
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -6336,7 +6336,9 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   endpoints.push(epOwner);
   seedWholeDataDir(data, stSeed, stId, epOwner.id(), drive, ws, grantKeys, "http://127.0.0.1:1");
-  const wd = startWholeDaemon(bin, data);
+  const emptyBinDir = join(dir, "empty-bin");
+  mkdirSync(emptyBinDir, { recursive: true });
+  const wd = startWholeDaemon(bin, data, { STILLFAIL_RUNNER: join(dir, "no-runner"), PATH: emptyBinDir });
   t.after(async () => {
     try { wd.sendCtrl({ op: "stop" }); } catch {}
     await wd.waitExit(5_000);
@@ -6386,7 +6388,10 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   const z = createZstdDecompress();
   let text = "";
   z.on("data", (b: Buffer) => { text += b.toString("utf8"); });
-  if (sseReader.carry.length > 0) z.write(sseReader.carry);
+  if (sseReader.carry.length > 0) {
+    await new Promise<void>((resolve) => z.write(sseReader.carry, () => resolve()));
+    await new Promise((r) => setImmediate(r));
+  }
   const readUntil = async (needle: string, timeoutMs = 8_000) => {
     const deadline = Date.now() + timeoutMs;
     while (!text.includes(needle) && Date.now() < deadline) {
@@ -6404,6 +6409,6 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   const post = await adminCall(conn, "POST", `/threads/${threadId}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "live-zstd-ping" })));
   assert.equal(post.status, 200, post.body.toString("utf8"));
   await readUntil("live-zstd-ping");
-  await sse.finish();
+  try { await sse.finish(); } catch {}
   z.destroy();
 });

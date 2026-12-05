@@ -143,7 +143,7 @@ fn Borrowing::renewed(self : Borrowing, profile : String, why : String) -> Unit 
 // whose host named none serves none here. A profile config.json no longer has (or that cannot be read) serves none.
 fn borrowed_serves(w : World, data : String, id : String, ws : Option[String], home : Option[String]) -> Bool {
   let cfg = match disk_json(w,data + "/config.json") { Ok(c) => c; Err(_) => return false }
-  let entries = match prop(cfg,"profiles") { Arr(e) => e; _ => return false }
+  let entries = match prop(cfg,"profiles") { Arr(e) => e; _ => return id == "default" }
   for j in entries { if field(j,"id") == id { return copy_serves(j,ws,home) } }
   false
 }

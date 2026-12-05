@@ -39,6 +39,7 @@ pub enum Command {
   Settings(String,String)
   JobNotify(String,String)
   Compact(String)
+  Retry(String, String)
   Evict(String)
   Archive(String)
   Message(String, String)
@@ -141,6 +142,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Compact(key), done) })
+    }))
+    routes.pattern("POST","/admin-api/sessions/:key/retry",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Retry(key, json::stringify(body)), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/evict",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))

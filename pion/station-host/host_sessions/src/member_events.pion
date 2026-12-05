@@ -260,6 +260,7 @@ fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_co
 fn MemberEvents::first_told(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], overview_of : (host_mesh::Viewer) -> String) -> (String,Bool) {
   let first = StringBuilder::new()
   first.write_string("retry: 3000\n\n")
+  first.write_string("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n")
   let resumes = match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
   if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } } }

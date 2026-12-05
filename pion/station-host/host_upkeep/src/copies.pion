@@ -43,6 +43,8 @@ pub struct CopiesHandle {
   disk_low : AtomicInt
   peers : host_mesh::PeerQueue
   answers : host_mesh::ReplyQueue
+  roster_latch : host_mesh::RosterLatch
+  roster_dirty : AtomicInt
 }
 
 // How a place for this station's copies stands (copies.ts `Keeping`).
@@ -112,7 +114,7 @@ struct Copies {
 
 pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, exports : Channel[ExportAsk]) -> CopiesHandle {
   let s3 = S3Backup::start(w,s,data,exports)
-  let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128)}
+  let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0)}
   let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(w,data,kept,r,h) }; None => break } } })
@@ -124,15 +126,22 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
       }
     }
   })
+  spawn(s,fn() -> Unit {
+    while h.roster_latch.wait() {
+      if h.stop.load() != 0 { break }
+      h.roster_dirty.store(1)
+      h.ring()
+    }
+  })
   spawn(s,fn() -> Unit { (move c).run(w) })
   let _ = plane.serve(["replica."],base_codec::json_obj([("copies",base_codec::json_int(1))]),h.peers,0L)
-  // (token 0: the plane saying the workspaces' stations may have changed)
-  let _ = plane.watch_rosters(host_mesh::Reply::{queue:h.answers,token:0L,wake:0L})
+  let _ = plane.watch_rosters_latch(h.roster_latch)
   h
 }
 
 pub fn CopiesHandle::stop(self : CopiesHandle) -> Unit {
   if self.stop.fetch_add(1) != 0 { return }
+  self.roster_latch.close()
   self.s3.close()
   self.peers.close()
   self.answers.close()
@@ -199,6 +208,10 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     self.handle.replies.unlock()
     let now = clock_now_ms(w)
     for item in items { self.said(w,item,now) }
+    if self.handle.roster_dirty.load() != 0 {
+      self.handle.roster_dirty.store(0)
+      self.rosters_changed(w)
+    }
     for r in answered {
       if r.token == 0L { self.rosters_changed(w); continue }
       match self.hellos.get(r.token) {

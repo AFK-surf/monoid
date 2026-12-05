@@ -9,12 +9,12 @@ enum Control { Signal; ChannelReady; Directory; Previous }
 
 fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, events)
+  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events)
   r.close(w)
   res
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -33,7 +33,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   if control.fd >= 0 {
     if control.announce(w,ver).is_err() || control.serving(w, admin_port, mcp_port).is_err() { return Ok(()) }
   }
-  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
+  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
   let mut next_heartbeat = clock_monotonic_us() + 1000000L
   while true {
     let left = next_heartbeat - clock_monotonic_us()
@@ -42,7 +42,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       fs_write_atomic_bytes(dir + "/health.json", update.to_bytes())?
       host_clear_watch(watch)
       answer_requests(w,data,dir)
-      if !events.send(host_http::Publication::{name: "health", data: update}) { return Err("events actor exited") }
+      if !events.send(host_http::Publication::{name: "health", data: update}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
       if control.fd >= 0 { let ping = "{\"heartbeat\":true}\n"; if tcp_write(w,control.fd,ping) != ping.length() { return Ok(()) } }
       next_heartbeat = clock_monotonic_us() + 1000000L
       continue

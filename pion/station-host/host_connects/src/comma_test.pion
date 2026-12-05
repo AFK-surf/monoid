@@ -189,3 +189,28 @@ test "an index page Comma never answers ends its sending at 30 s; an index Comma
   let _ = index_tick(-1L, bridge, "w1", "cm", follows, 31000L, 1)
   debug_assert(match follows[1].step { SettleUntil(at) => at == 32000L; _ => false }, "a change: asked again a second after")
 }
+
+test "index_follow_all timeout retries Follow and probe with bound, and exits cleanly on keeper stop" {
+  let bridge = CommaBridge::new()
+  bridge.index_kept.store(1)
+  // Nobody drains bridge.index_in -> Follow times out transiently: must NOT drop either method.
+  let follows = index_follow_all(bridge, "w1", "cm", 1000L, wait_ms=5L)
+  debug_assert(follows.length() == 2, "must retain both methods on transient Follow timeout")
+  debug_assert(match follows[0].step { RetryAt(at, tries) => at == 2000L && tries == 1; _ => false }, "stats.index armed for retry 1")
+  debug_assert(match follows[1].step { RetryAt(at, tries) => at == 2000L && tries == 1; _ => false }, "task.index armed for retry 1")
+  // Drain the two timed-out Follow requests.
+  for _ in 0..<2 {
+    let _ = bridge.index_in.try_recv()
+  }
+  // Bounded retries: after INDEX_PROBE_RETRY_MAX timeouts, stops retrying and transitions to Ended.
+  let bounded = [
+    IndexFollow::{ method: "stats.index", token: 0L, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(2000L, INDEX_PROBE_RETRY_MAX), seen: 0 },
+  ]
+  let _ = index_tick(-1L, bridge, "w1", "cm", bounded, 2000L, 1, wait_ms=5L)
+  debug_assert(bounded[0].step is Ended, "must stop retrying after INDEX_PROBE_RETRY_MAX")
+  let _ = bridge.index_in.try_recv()
+  // Shutdown exit: closed index_in transitions immediately to Ended without retrying.
+  bridge.index_in.close()
+  let _ = index_tick(-1L, bridge, "w1", "cm", follows, 2000L, 1, wait_ms=5L)
+  debug_assert(follows[0].step is Ended && follows[1].step is Ended, "closed keeper must end retries immediately")
+}

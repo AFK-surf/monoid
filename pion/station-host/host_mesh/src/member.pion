@@ -198,7 +198,7 @@ struct Door {
   mut sid : String
 }
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); ReverseOpen(Int64); Closing }
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); ReverseOpen(Int64); Closing }
 
 // Inbound stream being drained and discarded after an early reply (413 / build floor) so sequential senders do not
 // block on QUIC receive flow control and the shell releases the stream handle cleanly once both halves end.
@@ -221,6 +221,8 @@ struct MemberAsked {
   deadline : Int64
   // Who asked, as the door let them in then (`viewer_key`): a stream told as it goes is theirs alone.
   key : String
+  // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
+  zstd : Bool
 }
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
@@ -506,6 +508,8 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
     DuplexWrite(token) => { self.duplex_write_done(token,d.error == ""); return true }
     DuplexEnd(token) => { self.duplex_end_done(token,d.error == ""); return true }
     ReverseOpen(req_id) => { self.reverse_open_done(w,req_id,read_handle(decoded(d.json)),d.error); return true }
+    StreamZstdOpen(token) => { self.stream_zstd_opened(token, d); return true }
+    StreamZstdPush(token, finishing) => { self.stream_zstd_pushed(token, finishing, d); return true }
     _ => ()
   }
   let door = match self.members.doors.get(call.conn) { Some(x) => x; None => return true }
@@ -646,8 +650,29 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
         None => door.state.finish_request_stream(sid)
       }
     }
+    ZstdWhole(sid, status, headers_json, raw_body) => {
+      let headers = match base_codec::json_parse(headers_json) { Ok(Obj(fs)) => fs; _ => [] }
+      if d.error == "" {
+        match d.bytes {
+          Some(zbytes) => {
+            let mut out_headers : Array[(String, base_codec::Json)] = []
+            for kv in headers {
+              if station_common::ascii_lower(kv.0) != "content-length" { out_headers.push(kv) }
+            }
+            base_codec::json_obj_set(out_headers, "content-encoding", base_codec::json_str("zstd"))
+            let head = mesh_wire::encode_line(base_codec::json_obj([("status", base_codec::json_int(status)), ("headers", base_codec::json_obj(out_headers))]))
+            self.member_issue(door.conn, AnswerWrite(sid), mesh_door::direct_istream_write(sid, station_common::bytes_concat_all([head, zbytes])))
+            return true
+          }
+          None => ()
+        }
+      }
+      let head = mesh_wire::encode_line(base_codec::json_obj([("status", base_codec::json_int(status)), ("headers", base_codec::json_obj(headers))]))
+      self.member_issue(door.conn, AnswerWrite(sid), mesh_door::direct_istream_write(sid, station_common::bytes_concat_all([head, raw_body.to_bytes()])))
+    }
+    StreamZstdOpen(_) | StreamZstdPush(_, _) => ()
     StreamWrite(token) => self.stream_written(door,token,d.error == "")
-    StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => door.state.finish_request_stream(st.sid); None => () }; let _ = self.members.streams.remove(token) }
+    StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => { self.stream_close_zstd(st); door.state.finish_request_stream(st.sid) }; None => () }; let _ = self.members.streams.remove(token) }
     DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | ReverseOpen(_) => ()
   }
   true
@@ -716,40 +741,42 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     }
   }
   let api = if path.starts_with("/admin/api/") { path.slice(10,path.length()) } else if path == "/admin/api" { "/" } else { path }
-  let headers = base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([])))
+  let head_headers = base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))
+  let want_zstd = accepts_zstd_json(head_headers) && !api.starts_with("/preview/")
+  let headers = base_codec::json_stringify(head_headers)
   // (a keyed write answered once, whatever answers it: member_once.pion)
   let slot = self.member_once(door,sid,viewer,method,headers,api,now)
   if slot == "\u{0}" { return }
   if api == "/lock" || api.starts_with("/lock?") || api == "/lock/entries" {
     let at = api.index_of("?")
     let (status,answer) = self.lock_route(viewer,method,if at >= 0 { api.slice(at+1,api.length()) } else { "" },frame.body().to_string(),now,secs)
-    self.member_reply(door,sid,status,"application/json",answer)
+    self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
     return
   }
   if api == "/lock/person" {
     let (status,answer) = self.lock_person_route(viewer,method,frame.body().to_string(),secs)
-    self.member_reply(door,sid,status,"application/json",answer)
+    self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
     return
   }
   if api == "/lock/bodies" {
     let (status,answer) = self.lock_bodies_route(viewer,method,frame.body().to_string(),secs)
-    self.member_reply(door,sid,status,"application/json",answer)
+    self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
     return
   }
   if api == "/workspaces" || api.starts_with("/workspaces/") {
-    match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => self.member_reply(door,sid,status,"application/json",answer); None => () }
+    match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd); None => () }
     return
   }
   if api == "/ways" {
     let (status,answer) = self.ways_route(viewer,method,frame.body().to_string(),now,secs,clock_now_ms_host())
-    self.member_reply(door,sid,status,"application/json",answer)
+    self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
     return
   }
   let (queue,wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is starting; try again shortly\"}"); return } }
   if queue.full() { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
-  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer)})
+  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer),zstd:want_zstd})
   let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None}
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
@@ -760,7 +787,50 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
 }
 
-fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kind : String, body : String) -> Unit {
+fn accepts_zstd_json(headers : base_codec::Json) -> Bool {
+  match headers {
+    Obj(fs) => {
+      for kv in fs {
+        if station_common::ascii_lower(kv.0) == "accept-encoding" {
+          match kv.1 {
+            Str(v) => {
+              for tok in v.split(",") {
+                if tok.trim() == "zstd" { return true }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn headers_has_ci(headers : Array[(String, base_codec::Json)], name : String) -> Bool {
+  for kv in headers {
+    if station_common::ascii_lower(kv.0) == name { return true }
+  }
+  false
+}
+
+fn headers_get_str_ci(headers : Array[(String, base_codec::Json)], name : String) -> String {
+  for kv in headers {
+    if station_common::ascii_lower(kv.0) == name {
+      match kv.1 { Str(v) => return v; _ => () }
+    }
+  }
+  ""
+}
+
+fn is_zstd_compressible_type(ct : String) -> Bool {
+  let semi = ct.index_of(";")
+  let base = station_common::ascii_lower((if semi >= 0 { ct.slice(0, semi) } else { ct }).trim())
+  base == "application/json" || base == "application/x-ndjson" || base.starts_with("text/")
+}
+
+fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kind : String, body : String, zstd : Bool = false) -> Unit {
   // (the plane's own answer to a keyed write: member_once.pion)
   let key = stream_key(door.conn,sid)
   match self.members.once.by_stream.get(key) { Some(slot) => { let _ = self.members.once.by_stream.remove(key); self.once_settled(slot,status,kind,body) }; None => () }
@@ -769,15 +839,22 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kin
   let headers = told_headers(kind)
   base_codec::json_obj_set(headers,"stillfail-idempotent",base_codec::json_str("1"))
   base_codec::json_obj_set(headers,"stillfail-build",base_codec::json_str(self.version))
+  let raw = body.to_bytes()
+  if zstd && raw.length() >= 512 && !headers_has_ci(headers, "content-encoding") && is_zstd_compressible_type(headers_get_str_ci(headers, "content-type")) {
+    let args = base_codec::json_obj([("level", base_codec::json_int(3)), ("window", base_codec::json_int(20))])
+    let hdr_str = base_codec::json_stringify(base_codec::json_obj(headers))
+    self.member_issue(door.conn, ZstdWhole(sid, status, hdr_str, body), mesh_door::ShellEnvelope::{ op: "zstd.compress", args: args, bytes: Some(raw) })
+    return
+  }
   let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj(headers))]))
-  self.member_issue(door.conn,AnswerWrite(sid),mesh_door::direct_istream_write(sid,station_common::bytes_concat_all([head,body.to_bytes()])))
+  self.member_issue(door.conn,AnswerWrite(sid),mesh_door::direct_istream_write(sid,station_common::bytes_concat_all([head,raw])))
 }
 
 // An answer of the part that serves members' requests: its type, or the JSON text of its headers (`told_headers`).
 fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, body : String) -> Unit {
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
-  match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,kind,body); None => () }
+  match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,kind,body,zstd=asked.zstd); None => () }
 }
 
 // Doors' deadlines: refusals' and endings' closes, credentials run out; requests never answered.

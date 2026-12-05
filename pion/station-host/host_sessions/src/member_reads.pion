@@ -116,9 +116,13 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
   ])
   reply(200, base_codec::json_stringify(base_codec::json_obj([
     ("version", base_codec::json_str(current_station_version(w, data))), ("station", prop(cloud, "station")),
+    ("origin", prop(cloud, "origin")),
     ("workspace", base_codec::json_str(ws_id)), ("workspaceName", base_codec::json_str(ws_name)),
     ("enrolled", base_codec::json_bool(field(cloud, "station") != "")),
-    ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("total", base_codec::json_int(busy))])),
+    ("reached", base_codec::json_bool(false)),
+    ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("warm", base_codec::json_int(0)), ("total", base_codec::json_int(busy))])),
+    ("waiting", base_codec::json_int(0)),
+    ("tasks", base_codec::json_arr([])),
     ("edge", edge),
   ])))
 }

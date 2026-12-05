@@ -70,6 +70,17 @@ fn is_rig_raw_cloud_json(raw : String) -> Bool {
   }
 }
 
+fn has_rig_due_in_raw_cloud_json(raw : String) -> Bool {
+  let obj = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return false
+  }
+  match base_codec::json_obj_get(obj, "rig_due") {
+    Some(base_codec::Json::Arr(items)) => items.length() > 0
+    _ => false
+  }
+}
+
 fn should_run_rig(w : World, args : Array[String], data : String) -> Bool {
   for i in 1..<args.length() {
     if args[i] == "--whole-daemon" { return false }
