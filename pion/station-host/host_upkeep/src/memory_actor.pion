@@ -250,7 +250,8 @@ fn Memory::look_all(self : Memory, w : World, l : Levels, h : MemoryHandle, plan
     if !self.kept.contains(ws) || self.dirty.contains(ws) {
       match self.look(w, ws) { Err(e) => { log_memory(w, "the memory's files not read: " + e); continue }; Ok(_) => () }
     }
-    for p in peers { self.bring(w, l, h, plane, p, ws) }
+    // (none asked before the mesh listens: the plane's roster watch says when it does)
+    if plane.on_mesh() { for p in peers { self.bring(w, l, h, plane, p, ws) } }
   }
 }
 

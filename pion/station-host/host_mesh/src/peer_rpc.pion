@@ -810,6 +810,10 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets))
       // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
       self.sync_bound_relays(secs)
+      // (what waited for the mesh asks now: the parts watching the rosters look again, the locks are brought level)
+      self.inbox.listening.store(1)
+      self.rosters_changed()
+      self.mark_lock_sync_dirty()
     }
     n.retry=now+30000L
     return true
@@ -820,6 +824,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       if n.endpoint>=0L { self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again") }
       if n.endpoint>=0L { let _=self.issue(mesh_door::direct_iroh_close(n.endpoint)) }
       n.endpoint=-1L
+      self.inbox.listening.store(0)
       n.retry=now+1000L
       return true
     }

@@ -442,7 +442,8 @@ fn Plane::drain_persons_replies(self : Plane, now : Int64, secs : Int64) -> Unit
 fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.drain_persons_replies(now, secs)
   let store = self.client.store
-  if !store.peers_current || store.removed() { return }
+  // (none asked before the endpoint listens: looked at again once it does, `mark_lock_sync_dirty`)
+  if self.net.endpoint < 0L || !store.peers_current || store.removed() { return }
   let now_d = secs.to_double()
   let targets : Array[(String, Array[base_codec::Json])] = []
   match store.state {
