@@ -59,11 +59,11 @@
       "ts_file": "station/test/store-before-cards-upgrade.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/wave4_r_store_parity_test.pion", "test": "parity(store-before-cards-upgrade): v12 DB refused without mutating user_version; fresh v13 has entries.card and entries_login_cards"}
+        {"file": "pion/station-host/host_sessions/src/wave4_r_store_parity_test.pion", "test": "parity(store-before-cards-upgrade): v12 fixture DB refused with version error and data untouched; fresh v13 has partial entries_login_cards"}
       ],
       "bugs_fixed": [],
       "missing_assertions": ["In-place v12 -> v13 migration adding entries.card and entries_login_cards on old-store-before-cards.sql (Pion station_store intentionally refuses non-empty v12 DBs so Node migrates archived threads first)"],
-      "notes": "Verified Pion's fail-closed v12 refusal without user_version mutation and v13 entries.card + entries_login_cards EXPLAIN QUERY PLAN."
+      "notes": "Verified fail-closed v12 refusal on real v12 fixture schema (asserting exact 'schema version 12' error, user_version=12, untouched data) and v13 entries_login_cards partial index (pragma_index_list.partial=1 + WHERE predicate)."
     },
     {
       "ts_file": "station/test/store-compat.test.ts",
@@ -193,7 +193,7 @@
         {"file": "pion/station-main/packages/station_tools/src/tools_weight_parity_test.pion", "test": "parity(tools-weight): station_tools stays under byte ceilings with unique names and all CORE tools"},
         {"file": "pion/station-main/packages/station_tools/src/tools_weight_parity_test.pion", "test": "parity(tools-weight): every tool inputSchema node specifies type or anyOf/oneOf, hidden included"}
       ],
-      "bugs_fixed": ["pion/station-main/packages/station_tools/src/schemas.pion: synced stale chat_post to/send/withdraw/title descriptions with station/src/tools/chat.ts, reducing chat_post inputSchema from 4,553 bytes (> 4,500 ceiling) to 4,464 bytes"],
+      "bugs_fixed": ["pion/station-main/packages/station_tools/src/schemas.pion: synced stale chat_post to/send/withdraw/title descriptions with station/src/tools/chat.ts, reducing chat_post inputSchema from 4,553 bytes (> 4,500 ceiling) to 4,466 bytes"],
       "missing_assertions": ["Static source scan verifying every TS tool factory / parts.tools() call is included in stationTools()"],
       "notes": "All byte ceilings (TOTAL<=67000, CORE_TOTAL<=14200, HEAVIEST<=5000, SCHEMA<=4500), uniqueness, CORE membership, and recursive schema type/anyOf/oneOf checks enforced on Pion's 54-tool catalog; caught and fixed real chat_post schema bloat."
     },
@@ -258,11 +258,13 @@
     },
     {
       "ts_file": "station/test/updates-routes.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {"file": "pion/station-host/tests/e2e/ops-members.test.ts", "test": "members' updates: settings kept as Node keeps them, a runtime installed and removed the way it was, refusals in their words"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["Member/admin HTTP routes for update channel, auto-update settings, and admin-only permission enforcement"],
-      "notes": "Requires member/admin updates HTTP route integration test."
+      "missing_assertions": ["Isolated unit coverage of all 10 updates-routes.test.ts edge cases (e.g. non-member/read-only variants, schedule window validation)"],
+      "notes": "Real Pion host E2E ops-members.test.ts:222-257 asserts member 403 refusal, admin channel/autoUpdate/autoUpdateWhen persistence, and 400 validation errors."
     },
     {
       "ts_file": "station/test/updates.test.ts",
@@ -303,19 +305,21 @@
     },
     {
       "ts_file": "station/test/verify-native.test.ts",
-      "status": "node_only",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {"file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion", "test": "R3 #2: shell_verifier differential parity across Ed25519, ES256, ES256-der and fold"}
+      ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Cross-checks Node N-API mesh addon libcrux verify() against node:crypto; Pion uses libcrux directly via station_rules_bridge."
+      "missing_assertions": ["1,600-vector live native libcrux Ed25519/P-256 (IEEE P1363 + DER) differential parity against independent reference crypto (station_rules_bridge_test uses a mock shell verifier)"],
+      "notes": "Cross-engine signature verification parity partially covered via station_rules_bridge_test; real native libcrux differential suite remains deferred."
     },
     {
       "ts_file": "station/test/w10-0-station-pion-guards.test.ts",
-      "status": "node_only",
+      "status": "deferred_gap",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "CI/packaging meta-test checking scripts/native.ts cache keys and .github/workflows/pion-station-main.yml path globs."
+      "missing_assertions": ["Launcher rig selection and corrupt-config fallback branches (w10-0-station-pion-guards.test.ts:220), plus native build cache-key isolation and workflow path guards"],
+      "notes": "Contains cross-engine launcher rig-selection and corrupt-config obligations alongside CI/packaging guards; kept as deferred_gap until covered on shared release artifacts."
     },
     {
       "ts_file": "station/test/waiting-progress.test.ts",
@@ -342,13 +346,11 @@
     },
     {
       "ts_file": "station/test/warm-evict.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/warm_agents_test.pion", "test": "the runtimes kept warm, known by their runners' ids"}
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": ["12-minute repeated handover idle warmMs expiry and immediate eviction of excess idle processes beyond warm limit"],
-      "notes": "Warm runtime runner tracking covered in warm_agents_test; multi-handover warmMs idle eviction clock suite deferred."
+      "notes": "warm_agents_test only checks warm runtime runner IDs without triggering idle or cap eviction; deferred until eviction harness is added."
     },
     {
       "ts_file": "station/test/watch-jobs.test.ts",
@@ -376,11 +378,11 @@
     },
     {
       "ts_file": "station/test/wave-a4-install-cli.test.ts",
-      "status": "node_only",
+      "status": "deferred_gap",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Tests POSIX shell wrapper bin/stillfail --json/uninstall and C test pion/app/native/station_uninstall_test.c; not Node station runtime logic."
+      "missing_assertions": ["Release entrypoint bin/stillfail --json forwarding (status, station status, station id, heap) and systemd/launchd/Windows uninstall isolation (wave-a4-install-cli.test.ts:13,38,89,108)"],
+      "notes": "Tests shared release CLI wrapper and uninstall contracts that apply across engines; kept as deferred_gap."
     },
     {
       "ts_file": "station/test/ways-presence.test.ts",
@@ -465,13 +467,11 @@
     },
     {
       "ts_file": "station/test/worktree-warm.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {"file": "pion/station-main/packages/station_cli/src/worktree_warm_test.pion", "test": "worktree warm CLI parses flags and delegates to WarmOsOps"}
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [".worktreeinclude nested ! exclusion parsing and cloneFileOnly/cloneTreeStrict fail-closed on clone errors"],
-      "notes": "CLI flag parsing and delegation covered in worktree_warm_test; .worktreeinclude matcher and strict clone error tests deferred."
+      "missing_assertions": [".worktreeinclude nested ! exclusion parsing, donor filtering, cloneFileOnly/cloneTreeStrict fail-closed on clone errors, and concurrent cleanup"],
+      "notes": "worktree_warm_test only mocks CLI arg callbacks without executing warm-snapshot cloning, .worktreeinclude exclusions, or error cleanup."
     },
     {
       "ts_file": "station/test/x11-desktop-lifecycle.test.ts",
@@ -523,8 +523,8 @@
         {"file": "pion/station-host/host_sessions/src/wave4_r_store_parity_test.pion", "test": "parity(xshare-expiry-bounded): chat_shares, lapse_chat_shares, and lapsed_share_workspaces handle 40+ long-lapsed, due, and live shares"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": ["ChatShareIndexBuilder SQLite proxy visit-count invariance (0 old rows visited across 40 vs 400 long-lapsed shares)"],
-      "notes": "Exact live/due/lapsed semantics and next-expiry calculation verified on real SQLite via station_store::chat_shares; indexed builder scan-count proxy deferred."
+      "missing_assertions": ["Bounded index scan avoiding long-lapsed rows (0 old rows visited across 40 vs 400): production station_store/src/chat_shares.pion (chat_shares, lapse_chat_shares, lapsed_share_workspaces) currently runs full-table SELECT * FROM chat_shares ORDER BY rowid and filters in Pion"],
+      "notes": "Exact live/due/lapsed semantics and next-expiry calculation verified on real SQLite; production indexed lookup replacing full-table scan on chat_shares remains a known gap."
     },
     {
       "ts_file": "station/test/xshare-hub.test.ts",
@@ -555,11 +555,12 @@
       "ts_file": "station/test/zip-time.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): build_zip_bytes encodes clamped local DOS date/time in both headers"}
+        {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): build_zip_bytes clamps pre-1980 and post-2107 DOS timestamps in both headers"},
+        {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): collect_zip_files_safe preserves distinct real dir and file mtimes through build_zip_bytes"}
       ],
-      "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time (1980-01-01 00:00:00 .. 2107-12-31 23:59:58, 2-second steps) from entry mtime_ms in both local and central directory headers"],
-      "missing_assertions": ["Explicit 3-timezone TZ sweep (America/Chicago, UTC, Asia/Shanghai) verifying DST/UTC-midnight local boundary clamping"],
-      "notes": "Fixed real production ZIP timestamp bug in drive_zip.pion and verified pre-1980 clamp, post-2107 clamp, odd-second 2s flooring, and local/CD header parity."
+      "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time (POSIX localtime_r, Win32 SystemTimeToTzSpecificLocalTime, 1980..2107, 2s steps) from entry mtime_ms in both local and central directory headers"],
+      "missing_assertions": ["Explicit 3-timezone TZ sweep (America/Chicago, UTC, Asia/Shanghai) verifying DST/UTC-midnight local boundary clamping on Windows CI"],
+      "notes": "Fixed real production ZIP timestamp bug and verified pre-1980/post-2107 clamping plus real filesystem dir+file mtime collection through collect_zip_files_safe -> build_zip_bytes without relying on trash_date."
     }
   ]
 }

@@ -2,10 +2,11 @@
 // `drive_transfer_state.pion`, `drive_trash.pion`): owner-only files put in place whole, owner-only folders, and the
 // machine's trash (station/src/drive/trash.ts). Apart from connects_drive_fs.c, whose files it uses as they are.
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <time.h>
+#include <windows.h>
 
 int hc_path_write_atomic(const char *path, const char *data, int32_t len);
 int hc_mkdir_p(const char *path);
@@ -22,23 +23,48 @@ long long hc_uid(void) { return -1; }
 int hc_trash_kind(void) { return 0; }
 char *hc_trash_date(long long ms) { (void)ms; return NULL; }
 
+// Local DOS date/time via Win32 OS timezone (handles IANA/DST without UCRT TZ 3-letter mangling),
+// clamped to 1980-01-01 00:00:00 .. 2107-12-31 23:59:58 in 2-second steps (zip.ts `dos`).
 int64_t hc_zip_dos_time(int64_t ms) {
   const int64_t MIN_DOS = ((int64_t)0x0021 << 16) | 0x0000;
   const int64_t MAX_DOS = ((int64_t)0xFF9F << 16) | 0xBF7D;
   if (ms < 315360000000LL) return MIN_DOS;
   if (ms >= 4355078400000LL) return MAX_DOS;
-  __time64_t t = (__time64_t)(ms / 1000LL);
-  struct tm tm;
-  if (_localtime64_s(&tm, &t) != 0) return MIN_DOS;
-  int year = tm.tm_year + 1900;
+  uint64_t ticks = 116444736000000000ULL + (uint64_t)(ms / 1000LL) * 10000000ULL;
+  FILETIME ft;
+  ft.dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFULL);
+  ft.dwHighDateTime = (DWORD)(ticks >> 32);
+  SYSTEMTIME utc_st, loc_st;
+  if (!FileTimeToSystemTime(&ft, &utc_st)) return MIN_DOS;
+  if (!SystemTimeToTzSpecificLocalTime(NULL, &utc_st, &loc_st)) return MIN_DOS;
+  int year = (int)loc_st.wYear;
   if (year < 1980) return MIN_DOS;
   if (year > 2107) return MAX_DOS;
-  int sec = tm.tm_sec;
+  int sec = (int)loc_st.wSecond;
   if (sec < 0) sec = 0;
   if (sec > 59) sec = 59;
-  uint32_t dos_time = ((uint32_t)tm.tm_hour << 11) | ((uint32_t)tm.tm_min << 5) | (uint32_t)(sec / 2);
-  uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)(tm.tm_mon + 1) << 5) | (uint32_t)tm.tm_mday;
+  uint32_t dos_time = ((uint32_t)loc_st.wHour << 11) | ((uint32_t)loc_st.wMinute << 5) | (uint32_t)(sec / 2);
+  uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)loc_st.wMonth << 5) | (uint32_t)loc_st.wDay;
   return ((int64_t)dos_date << 16) | (int64_t)dos_time;
+}
+
+int hc_path_set_mtime_ms(const char *path, int64_t ms) {
+  if (!path || ms < 0) return -EINVAL;
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+  if (wlen <= 0) return -EINVAL;
+  wchar_t *wpath = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+  if (!wpath) return -ENOMEM;
+  MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wlen);
+  HANDLE h = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  free(wpath);
+  if (h == INVALID_HANDLE_VALUE) return -EIO;
+  uint64_t ticks = 116444736000000000ULL + (uint64_t)ms * 10000ULL;
+  FILETIME ft;
+  ft.dwLowDateTime = (DWORD)(ticks & 0xFFFFFFFFULL);
+  ft.dwHighDateTime = (DWORD)(ticks >> 32);
+  int rc = SetFileTime(h, NULL, &ft, &ft) ? 0 : -EIO;
+  CloseHandle(h);
+  return rc;
 }
 #else
 #define _GNU_SOURCE
@@ -162,5 +188,16 @@ int64_t hc_zip_dos_time(int64_t ms) {
   uint32_t dos_time = ((uint32_t)tm.tm_hour << 11) | ((uint32_t)tm.tm_min << 5) | (uint32_t)(sec / 2);
   uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)(tm.tm_mon + 1) << 5) | (uint32_t)tm.tm_mday;
   return ((int64_t)dos_date << 16) | (int64_t)dos_time;
+}
+
+int hc_path_set_mtime_ms(const char *path, int64_t ms) {
+  if (!path) return -EINVAL;
+  int64_t sec = ms >= 0 ? ms / 1000LL : (ms - 999LL) / 1000LL;
+  int64_t rem = ms - sec * 1000LL;
+  struct timespec ts[2];
+  ts[0].tv_sec = (time_t)sec;
+  ts[0].tv_nsec = (long)(rem * 1000000LL);
+  ts[1] = ts[0];
+  return utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : -errno;
 }
 #endif
