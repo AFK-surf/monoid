@@ -677,6 +677,18 @@ test "the chat-signin-bitwarden fixtures: the plugin on and connected; one login
 
 ///|
 /// Bitwarden's logins for a manual pick, `n` of them, the last `NPM Registry` (kevin): none of the site matched.
+///|
+/// Replaces the manual-pick dialog's search input with `words` and advances one UI settle cycle.
+fn signin_panel_search(t : ui::Tester, words : String) -> Unit {
+  t.click(.TextField, label="搜索")
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.key(ui::key_code_backspace)
+  if words != "" {
+    t.type_text(words)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
 fn signin_manual_items(n : Int) -> Array[(String, String, String)] {
   let names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]
   let out : Array[(String, String, String)] = []
@@ -732,14 +744,23 @@ test "a sign-in with no login of the site: the card says so and offers 手动选
     { let __mbt_aa_147 = asked.length(); let __mbt_aa_148 = 1; let __mbt_aa_149 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_147 == __mbt_aa_148) { panic("assert_eq failed at message_signin_node_wbtest.mbt:808" + ": " + __mbt_aa_149) } }
     { let __mbt_aa_150 = settings::field(Some(asked[0].1), "query") is Option::None && settings::field(Some(asked[0].1), "offset") is Option::None && settings::field(Some(asked[0].1), "limit") is Option::None; let __mbt_aa_151 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_150) { panic("assertion failed at message_signin_node_wbtest.mbt:809: " + __mbt_aa_151) } }
     { let __mbt_aa_152 = sf::last_presented() > 0; let __mbt_aa_153 : String = "the logins' panel open at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_152) { panic("assertion failed at message_signin_node_wbtest.mbt:810: " + __mbt_aa_153) } }
-    // (1000 logins, only those in sight made: the audit's list rule holds, no row past the panel)
-    { let __mbt_aa_154 = card_has(t, "Alpha 0"); let __mbt_aa_155 : String = "the first login shown at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_154) { panic("assertion failed at message_signin_node_wbtest.mbt:812: " + __mbt_aa_155) } }
+    // (empty search hides unrelated vault entries and suppresses the no-match note)
+    if card_has(t, "Alpha 0") || card_has(t, "NPM Registry") { panic("empty search must hide unrelated logins at \{mbt_compat::double_to_string(w)}") }
+    if card_has(t, sf::t("common.noMatch")) { panic("empty search must not show noMatch at \{mbt_compat::double_to_string(w)}") }
+    (match card_audit(t, "logins' panel open empty at \{mbt_compat::double_to_string(w)}", 0) { Ok(__mbt_ok_133) => __mbt_ok_133, Err(__mbt_err_134) => panic((__mbt_err_134).to_string()) })
+    // (whitespace-only search also stays empty with no error note)
+    signin_panel_search(t, "   ")
+    if card_has(t, "Alpha 0") || card_has(t, sf::t("common.noMatch")) { panic("whitespace search must hide logins and noMatch at \{mbt_compat::double_to_string(w)}") }
+    // (non-empty query with no matches shows the no-match note)
+    signin_panel_search(t, "no-such-login-xyz")
+    if !card_has(t, sf::t("common.noMatch")) || card_has(t, "Alpha 0") { panic("unmatched query must show noMatch at \{mbt_compat::double_to_string(w)}") }
+    // (broad query over 1000 logins: only those in sight made, the audit's list rule holds, no row past the panel)
+    signin_panel_search(t, "example.com")
+    { let __mbt_aa_154 = card_has(t, "Alpha 0"); let __mbt_aa_155 : String = "the first matching login shown at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_154) { panic("assertion failed at message_signin_node_wbtest.mbt:812: " + __mbt_aa_155) } }
     { let __mbt_aa_156 = card_has(t, "Delta 993"); let __mbt_aa_157 : String = "a login far down not made at \{mbt_compat::double_to_string(w)}"; if __mbt_aa_156 { panic("assertion failed at message_signin_node_wbtest.mbt:813: " + __mbt_aa_157) } }
     (match card_audit(t, "logins' panel open at \{mbt_compat::double_to_string(w)}", 0) { Ok(__mbt_ok_133) => __mbt_ok_133, Err(__mbt_err_134) => panic((__mbt_err_134).to_string()) })
     // (found by the search in the pick, the device's own: no call to the core for it)
-    t.click(.TextField, label="搜索")
-    t.type_text("npm")
-    t.run_for(ui::move_most_ms)
+    signin_panel_search(t, "npm")
     { let __mbt_aa_158 = card_has(t, "NPM Registry"); let __mbt_aa_159 : String = "found at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_158) { panic("assertion failed at message_signin_node_wbtest.mbt:819: " + __mbt_aa_159) } }
     { let __mbt_aa_160 = card_has(t, "kevin"); let __mbt_aa_161 : String = "its account under it at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_160) { panic("assertion failed at message_signin_node_wbtest.mbt:820: " + __mbt_aa_161) } }
     { let __mbt_aa_162 = card_has(t, "Alpha 0"); let __mbt_aa_163 : String = "others not found at \{mbt_compat::double_to_string(w)}"; if __mbt_aa_162 { panic("assertion failed at message_signin_node_wbtest.mbt:821: " + __mbt_aa_163) } }
@@ -752,7 +773,7 @@ test "a sign-in with no login of the site: the card says so and offers 手动选
     { let __mbt_aa_169 = t.find("确认填入") is Some(_) && t.find("重新选择") is Some(_) && t.find("在画面中登录") is Some(_) && t.find("手动选择条目") is Some(_) && sf::last_presented() > 0; let __mbt_aa_170 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_169) { panic("assertion failed at message_signin_node_wbtest.mbt:827: " + __mbt_aa_170) } }
     { let __mbt_aa_171 = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" }).is_empty(); let __mbt_aa_172 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_171) { panic("assertion failed at message_signin_node_wbtest.mbt:828: " + __mbt_aa_172) } }
     (match card_audit(t, "confirm manual at \{mbt_compat::double_to_string(w)}", 0) { Ok(__mbt_ok_135) => __mbt_ok_135, Err(__mbt_err_136) => panic((__mbt_err_136).to_string()) })
-    // (重新选择: the list again, its search kept, nothing asked of the core; another picked, confirmed in its place)
+    // (重新选择: the list again, its search kept, nothing asked of the core; clearing hides entries again)
     signin_press(t, "重新选择")
     t.run_for(motion::dialog_ms)
     if !card_has(t, "NPM Registry") || card_has(t, "Alpha 0") || t.find("确认填入") is Some(_) { panic("back to the list as it was searched at \{mbt_compat::double_to_string(w)}") }
@@ -761,6 +782,8 @@ test "a sign-in with no login of the site: the card says so and offers 手动选
     t.key(ui::key_code_backspace)
     t.key(ui::key_code_backspace)
     t.key(ui::key_code_backspace)
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "NPM Registry") || card_has(t, "Alpha 0") || card_has(t, sf::t("common.noMatch")) { panic("cleared search must hide entries and noMatch at \{mbt_compat::double_to_string(w)}") }
     t.type_text("user1@example.com")
     t.run_for(ui::move_most_ms)
     signin_press(t, "Beta 1")
@@ -798,6 +821,7 @@ test "a manual Bitwarden pick whose account changed before it was filled is conf
   signin_press(t, "用 Bitwarden 登录")
   signin_press(t, "手动选择条目")
   t.run_for(motion::dialog_ms)
+  signin_panel_search(t, "npm")
   signin_press(t, "NPM Registry")
   t.run_for(motion::dialog_ms)
   t.click(.Button, label="确认填入")
@@ -906,6 +930,7 @@ test "the Bitwarden plugin locked while a card holds its logins: the panel of th
     signin_press(t, "用 Bitwarden 登录")
     signin_press(t, "手动选择条目")
     t.run_for(motion::dialog_ms)
+    signin_panel_search(t, "alpha")
     { let __mbt_aa_197 = card_has(t, "Alpha 0"); let __mbt_aa_198 : String = "the logins' panel open at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_197) { panic("assertion failed at message_signin_node_wbtest.mbt:958: " + __mbt_aa_198) } }
     // (locked with the panel open: it closes, and nothing of the vault is left to search or to see)
     lock(false)
@@ -1000,6 +1025,8 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   { let __mbt_aa_224 = t1.find("手动选择条目") is Some(_); if !(__mbt_aa_224) { panic("assertion failed at message_signin_node_wbtest.mbt:1057: expected true") } }
   signin_press(t1, "手动选择条目")
   t1.run_for(motion::dialog_ms)
+  if card_has(t1, "NPM Registry") || card_has(t1, "Other") || card_has(t1, sf::t("common.noMatch")) { panic("1Password empty search must hide unrelated entries and noMatch") }
+  signin_panel_search(t1, "npm")
   { let __mbt_aa_225 = card_has(t1, "NPM Registry") && card_has(t1, "kevin"); if !(__mbt_aa_225) { panic("assertion failed at message_signin_node_wbtest.mbt:1060: expected true") } }
   signin_press(t1, "NPM Registry")
   t1.run_for(motion::dialog_ms)
@@ -1032,6 +1059,7 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   signin_press(t2, "用 1Password 登录")
   signin_press(t2, "手动选择条目")
   t2.run_for(motion::dialog_ms)
+  signin_panel_search(t2, "npm")
   signin_press(t2, "NPM Registry")
   t2.run_for(motion::dialog_ms)
   t2.click(.Button, label="确认填入")
@@ -1060,6 +1088,7 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   signin_press(t3, "用 1Password 登录")
   signin_press(t3, "手动选择条目")
   t3.run_for(motion::dialog_ms)
+  signin_panel_search(t3, "npm")
   signin_press(t3, "NPM Registry")
   t3.run_for(motion::dialog_ms)
   ui::fake_op_pending.v = true
@@ -1094,6 +1123,7 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   signin_press(t4, "用 1Password 登录")
   signin_press(t4, "手动选择条目")
   t4.run_for(motion::dialog_ms)
+  signin_panel_search(t4, "npm")
   signin_press(t4, "NPM Registry")
   t4.run_for(motion::dialog_ms)
   t4.click(.Button, label="确认填入")
@@ -1133,6 +1163,7 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   signin_press(t5, "用 1Password 登录")
   signin_press(t5, "手动选择条目")
   t5.run_for(motion::dialog_ms)
+  signin_panel_search(t5, "npm")
   signin_press(t5, "NPM Registry")
   t5.run_for(motion::dialog_ms)
   t5.click(.Button, label="确认填入")
@@ -1373,6 +1404,7 @@ test "a manual list answered while its card is away opens no panel; held, the ca
     t.run_for(motion::dialog_ms)
     signin_press(t, "手动选择条目")
     t.run_for(motion::dialog_ms)
+    signin_panel_search(t, "alpha")
     if !(card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)) { panic("the held logins opened from the card made again at \{mbt_compat::double_to_string(w)}") }
     let asked = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" && settings::flag(Some(c.1), "manual") })
     if asked.length() != 1 { panic("nothing asked again at \{mbt_compat::double_to_string(w)}") }
@@ -1397,6 +1429,7 @@ test "the logins' panel goes with its card's nodes: open as the card goes, it cl
     signin_press(t, "用 Bitwarden 登录")
     signin_press(t, "手动选择条目")
     t.run_for(motion::dialog_ms)
+    signin_panel_search(t, "alpha")
     if !card_has(t, "Alpha 0") { panic("the logins' panel open at \{mbt_compat::double_to_string(w)}") }
     shown.set(false)
     t.run_for(motion::dialog_ms)
@@ -1452,17 +1485,20 @@ test "a manual list asked while the Bitwarden plugin was locked, its account or 
       (held[0])(signin_bitwarden_manual_read("a@example.com", "", 0))
       t.run_for(motion::dialog_ms)
       t.run_for(ui::move_most_ms)
-      let seen = card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)
       if then == "same" {
+        signin_panel_search(t, "alpha")
+        let seen = card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)
         if !seen { panic("a list read of the plugin as it is taken at \{mbt_compat::double_to_string(w)}") }
       } else {
-        if seen { panic("no login of vault A once on another \{then} at \{mbt_compat::double_to_string(w)}") }
+        let seen = card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)
+        if seen || sf::last_presented() > 0 { panic("no login of vault A once on another \{then} at \{mbt_compat::double_to_string(w)}") }
         if t.find("用 Bitwarden 登录") is Option::None { panic("the card asks again from the start \{then} at \{mbt_compat::double_to_string(w)}") }
         // (asked again, one read of the plugin as it is now is taken)
         hold.v = false
         signin_press(t, "用 Bitwarden 登录")
         signin_press(t, "手动选择条目")
         t.run_for(motion::dialog_ms)
+        signin_panel_search(t, "alpha")
         if !(card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)) { panic("the list of the plugin as it is now taken \{then} at \{mbt_compat::double_to_string(w)}") }
       }
       let sent = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" })
@@ -1500,6 +1536,7 @@ test "a card held on one page's source, that page gone and the chat opened again
     signin_press(t, "用 Bitwarden 登录")
     signin_press(t, "手动选择条目")
     t.run_for(motion::dialog_ms)
+    signin_panel_search(t, "alpha")
     if !card_has(t, "Alpha 0") { panic("the logins' panel open on the first page at \{mbt_compat::double_to_string(w)}") }
     // (the first page gone, the chat on a new one: what the card holds is still of the plugin as it is)
     page.set(2)
@@ -1507,6 +1544,7 @@ test "a card held on one page's source, that page gone and the chat opened again
     t.run_for(ui::move_most_ms)
     signin_press(t, "手动选择条目")
     t.run_for(motion::dialog_ms)
+    signin_panel_search(t, "alpha")
     if !card_has(t, "Alpha 0") { panic("the held logins opened on the new page at \{mbt_compat::double_to_string(w)}") }
     // (locked: the new page's core says so, and nothing of the vault stays)
     lock(false)
@@ -1520,6 +1558,7 @@ test "a card held on one page's source, that page gone and the chat opened again
     signin_press(t, "用 Bitwarden 登录")
     signin_press(t, "手动选择条目")
     t.run_for(motion::dialog_ms)
+    signin_panel_search(t, "alpha")
     if !card_has(t, "Alpha 0") { panic("a list asked on the new page at \{mbt_compat::double_to_string(w)}") }
     lock(false)
     t.run_for(motion::dialog_ms)
@@ -1658,6 +1697,7 @@ test "a manual list answered while the chat's new page has no Bitwarden topic va
         if t.find("手动选择条目") is Option::None { panic("valid reply lost before identical topic arrived (the card asks again) \{at}") }
         signin_press(t, "手动选择条目")
         t.run_for(motion::dialog_ms)
+        signin_panel_search(t, "alpha")
         if !seen() { panic("valid reply lost before identical topic arrived \{at}") }
         if asked() != 1 { panic("nothing asked again \{at}: \{asked()}") }
       } else {
@@ -1690,6 +1730,7 @@ test "the manual panel open, the Bitwarden topic left with no value (a read of i
       signin_press(t, "手动选择条目")
       t.run_for(motion::dialog_ms)
       let seen = fn() { card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_) }
+      signin_panel_search(t, "alpha")
       if !seen() { panic("the panel opened \{at}") }
       // (the topic, on the same page, without a value)
       turns.v = turns.v + 1
@@ -1709,6 +1750,7 @@ test "the manual panel open, the Bitwarden topic left with no value (a read of i
       if then == "same" {
         signin_press(t, "手动选择条目")
         t.run_for(motion::dialog_ms)
+        signin_panel_search(t, "alpha")
         if !seen() { panic("the logins kept and shown again \{at}") }
         if asked() != 1 { panic("nothing asked again \{at}: \{asked()}") }
       } else {
@@ -1804,6 +1846,7 @@ test "a 1Password login confirmed by hand whose read ends once its message no lo
       signin_press(t, "用 1Password 登录")
       signin_press(t, "手动选择条目")
       t.run_for(motion::dialog_ms)
+      signin_panel_search(t, "npm")
       signin_press(t, "NPM Registry")
       t.run_for(motion::dialog_ms)
       // (confirmed while it waits; 1Password slow to read it)
