@@ -79,20 +79,25 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
 
 fn ClientCore::with_local_search_messages(
   self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
-  briefs : Array[views::StationBrief], words : Array[String], limit : Int,
+  briefs : Array[views::StationBrief], words : Array[String], limit : Int, only_station : String = "",
 ) -> base_codec::Json {
   if words.length() == 0 || briefs.length() == 0 || limit <= 0 {
-    return doc
-  }
-  let held = self.search_local_state(topic, ws)
-  if !held.ready {
     return doc
   }
   let by_station : Map[String, views::StationBrief] = Map::new()
   let stations : Array[String] = []
   for brief in briefs {
-    stations.push(brief.address)
-    by_station.set(brief.address, brief)
+    if only_station.length() == 0 || only_station == brief.address {
+      stations.push(brief.address)
+      by_station.set(brief.address, brief)
+    }
+  }
+  if stations.length() == 0 {
+    return doc
+  }
+  let held = self.search_local_state(topic, ws)
+  if !held.ready {
+    return doc
   }
   let keys = stations.join("\n")
   if keys != held.station_keys {

@@ -523,13 +523,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
       }
       let mut found = base_codec::json_arr([])
       if messages > 0 {
-        let message_stations : Array[views::StationBrief] = []
-        for brief in briefs {
-          if station.length() == 0 || station == brief.address {
-            message_stations.push(brief)
-          }
-        }
-        let local = self.with_local_search_messages(j, topic, ws_scope, message_stations, words, messages)
+        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages, only_station=station)
         found = present::cj_at(local, "messages")
       }
       let value = base_codec::json_obj([

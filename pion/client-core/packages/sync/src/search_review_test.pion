@@ -222,7 +222,7 @@ test "search review: chatSearch keeps other stations' chats but restricts its me
   let core = ops_core(rt, db, HeldStation::new())
   let maple = OPS_WS + "/st1"
   let elm = OPS_WS + "/st2"
-  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}")
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"emoji\":\"🍁\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}")
   review_search_row(core, maple, "maple", 10, 0, "{\"title\":\"deploy on Maple\"}")
   review_search_row(core, elm, "elm", 11, 0, "{\"title\":\"deploy on Elm\"}")
   db.said.push((elm, 11, 1, 1, 2000L, "deploy there"))
@@ -237,6 +237,7 @@ test "search review: chatSearch keeps other stations' chats but restricts its me
   let _ = rt.run_ready()
   let view = ws_search_pushed(core, 1)
   ss_must(view.contains("deploy here") && !view.contains("deploy there"), "only this station contributes messages")
+  ss_must(view.contains("\"stationEmoji\":\"🍁\""), "a filtered message uses the multi-station sidebar row")
   core.stop()
 }
 
