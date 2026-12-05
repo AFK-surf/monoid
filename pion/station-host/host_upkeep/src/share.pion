@@ -206,6 +206,10 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   h
 }
 
+/// config.json changed where the share actor reads it (`acceptAutoChats`): what this station says of itself told again,
+/// through the latch the rosters' changes wake it by (never waiting on its queue).
+pub fn ShareHandle::config_changed(self : ShareHandle) -> Unit { self.roster_latch.notify() }
+
 pub fn ShareHandle::stop(self : ShareHandle) -> Unit {
   self.agy.stop()
   self.copilot_exchanger.stop()

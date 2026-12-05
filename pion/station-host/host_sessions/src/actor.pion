@@ -13,7 +13,8 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none()) -> Result[Unit,String] {
+  keep_updates_door(ops.updates)
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -337,11 +338,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
               let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
-              match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) },publish=publish,pool=Some(waits),connects=connects) {
-                Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); continue }
-                Some(None) => continue
-                None => ()
-              }
+              let view = fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }
+              if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),connects=connects)) { continue }
+              if answered_now(ask,ops_route(w,db,owner,waits,remoting.plane,ops,ask,view,publish)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask)) { continue }
               let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
@@ -449,14 +448,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(PostProgress(key, is_prog)) => {
               match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
             }
-            Some(PublishOverview) => {
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-              owner.comma_bridge.push_metadata_all()
-            }
-            Some(DeleteConnectFinish(done)) => {
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-              let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins))
-            }
+            Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+            Some(DeleteConnectFinish(done)) => { publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
             Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
               let due_ws : Array[String] = []
               for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }

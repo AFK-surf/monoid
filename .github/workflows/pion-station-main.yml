@@ -37,6 +37,8 @@ on:
       - "station/side/multi-workspace-lock-e2e.ts"
       - "scripts/native.ts"
       - "scripts/acquire-shell-station.sh"
+      - "scripts/acquire-pipeline-natives.sh"
+      - "scripts/wait-shell.sh"
       - "scripts/check.sh"
       - "scripts/mesh-base.ts"
       - "scripts/ci-timeouts.py"
@@ -436,10 +438,11 @@ jobs:
   # Anthropic and the fake Claude Code; then each member's overview of a host in two workspaces through the real core's
   # shape (tests/e2e/overview-workspaces.test.ts), members' drive and reads over the member door
   # (tests/e2e/drive-members.test.ts, tests/e2e/member-reads.test.ts), members' settings and chat marks
-  # (tests/e2e/settings-members.test.ts), and each workspace's routes, the agents' door's tools and the station's own
+  # (tests/e2e/settings-members.test.ts), each workspace's routes, the agents' door's tools and the station's own
   # door's reads (tests/e2e/member-workspaces.test.ts), a member's archive, show-again and one-shot
-  # model routes (tests/e2e/member-archive-infer.test.ts), and a workspace's projects and presets
-  # (tests/e2e/projects-members.test.ts).
+  # model routes (tests/e2e/member-archive-infer.test.ts), a workspace's projects and presets
+  # (tests/e2e/projects-members.test.ts), and members' usage, processes, settings, link previews, mode
+  # and updates (tests/e2e/ops-members.test.ts).
   # About 30 s once the host is built; apart from station-host-e2e's
   # shards, which take their 3 minutes.
   station-host-token:
@@ -510,9 +513,9 @@ jobs:
           STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 16' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# pass 18' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -778,12 +781,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64)"; then
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            want=(shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64)
+          else
+            want=(shell-station:linux-x64 shell-station:linux-arm64)
+          fi
+          if ! missing="$(node scripts/native.ts missing "${want[@]}")"; then
             echo "warning: native.ts missing check failed; falling back to wait-shell"
             missing="unknown"
           fi
           echo "missing=$([ -n "$missing" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "shell-station missing=${missing:-none}"
+          echo "native targets missing=${missing:-none}"
 
       - name: Verify access to AFK-surf/pion and AFK-surf/pion-packages
         env:
@@ -980,119 +988,16 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
-      - name: Wait for same-SHA pipeline shell-station targets
+      - name: Wait for same-SHA native targets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          set +e
-          bash scripts/with-timeout.sh @$((JOB_END - 10)) bash -euo pipefail -c '
-            api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64)"; then
-              echo "warning: initial native.ts missing failed; watching linux targets"
-              missing="shell-station:linux-x64 shell-station:linux-arm64"
-            fi
-            if [ -z "$missing" ]; then
-              echo "all shell-station targets already published"
-              exit 0
-            fi
-            targets=()
-            for part in $missing; do
-              targets+=("${part#shell-station:}")
-            done
-            echo "waiting for same-SHA pipeline shell-station targets: ${targets[*]}"
-            t0=$SECONDS
-            run=""
-            tick=0
-            while :; do
-              missing_now=""
-              checked_missing=0
-              if [ "$GITHUB_REF" = refs/heads/main ] && [ $((tick % 3)) -eq 0 ]; then
-                specs=()
-                for target in "${targets[@]}"; do specs+=("shell-station:$target"); done
-                if missing_now="$(node scripts/native.ts missing "${specs[@]}")"; then
-                  checked_missing=1
-                  if [ -z "$missing_now" ]; then
-                    echo "(all shell-station targets published after $((SECONDS - t0)) s)"
-                    exit 0
-                  fi
-                fi
-              fi
-              [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" ".workflow_runs[0].id // empty" || true)"
-              if [ -n "$run" ]; then
-                jobs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" || true)"
-                natives_state="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives\") | \"\(.status) \(.conclusion // \"\")\"] | .[0] // empty" 2>/dev/null || true)"
-                arts_json=""
-                if [ "$GITHUB_REF" != refs/heads/main ]; then
-                  arts_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" || true)"
-                elif [ "$checked_missing" -eq 0 ]; then
-                  any_done=0
-                  for target in "${targets[@]}"; do
-                    st_chk="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives-build ($target · shell)\" or .name == \"natives-build ($target)\") | \"\(.status) \(.conclusion // \"\")\"] | (map(select(. == \"completed success\"))[0] // empty)" 2>/dev/null || true)"
-                    if [ "$st_chk" = "completed success" ]; then any_done=1; break; fi
-                  done
-                  if [ "$any_done" -eq 1 ]; then
-                    specs=()
-                    for target in "${targets[@]}"; do specs+=("shell-station:$target"); done
-                    if missing_now="$(node scripts/native.ts missing "${specs[@]}")"; then
-                      checked_missing=1
-                      if [ -z "$missing_now" ]; then
-                        echo "(all shell-station targets published after $((SECONDS - t0)) s)"
-                        exit 0
-                      fi
-                    fi
-                  fi
-                fi
-                remaining=()
-                for target in "${targets[@]}"; do
-                  st="$(printf "%s" "$jobs_json" | jq -r "[.jobs[]? | select(.name == \"natives-build ($target · shell)\" or .name == \"natives-build ($target)\") | \"\(.status) \(.conclusion // \"\")\"] | (map(select(. == \"completed success\"))[0] // map(select(startswith(\"completed \") and . != \"completed skipped\"))[0] // .[0] // empty)" 2>/dev/null || true)"
-                  if [ "$GITHUB_REF" != refs/heads/main ]; then
-                    art="$(printf "%s" "$arts_json" | jq -r "[.artifacts[]? | select((.expired | not) and .name == \"natives-$target-shell-$GITHUB_SHA\") | .name][0] // empty" 2>/dev/null || true)"
-                    if [ -n "$art" ] || [ "$st" = "completed success" ]; then
-                      continue
-                    fi
-                  elif [ "$checked_missing" -eq 1 ]; then
-                    if ! printf "%s\n" "$missing_now" | grep -qx "shell-station:$target"; then
-                      continue
-                    fi
-                  fi
-                  case "$st" in
-                    "completed success")
-                      # main only: release listing may lag briefly after job completion; keep polling
-                      remaining+=("$target") ;;
-                    completed*)
-                      # Drop failed/cancelled/skipped target so healthy targets still finish and each build job reports its own status.
-                      echo "::warning::same-SHA pipeline shell-station:$target ended '\''$st'\'' (run $run); dropping from pre-wait" ;;
-                    *)
-                      # If the aggregate natives job already completed (e.g. skipped or target was not planned), stop waiting on it.
-                      case "$natives_state" in
-                        completed*)
-                          echo "pipeline natives ended '\''$natives_state'\'' with shell-station:$target unplanned (run $run); dropping from pre-wait" ;;
-                        *)
-                          remaining+=("$target") ;;
-                      esac ;;
-                  esac
-                done
-                if [ "${#remaining[@]}" -eq 0 ]; then
-                  echo "(all watched shell-station targets settled after $((SECONDS - t0)) s: run $run)"
-                  exit 0
-                fi
-                targets=("${remaining[@]}")
-              elif [ $((SECONDS - t0)) -ge 25 ]; then
-                echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); continuing to build jobs"
-                exit 0
-              fi
-              tick=$((tick + 1))
-              sleep 15
-            done
-          '
-          rc=$?
-          set -e
-          if [ "$rc" -eq 124 ]; then
-            echo "wait-shell reached job budget; handing off cleanly to build jobs"
-            exit 0
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            bash scripts/with-timeout.sh @$((JOB_END - 5)) bash scripts/wait-shell.sh shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64
+          else
+            bash scripts/with-timeout.sh @$((JOB_END - 5)) bash scripts/wait-shell.sh shell-station:linux-x64 shell-station:linux-arm64
           fi
-          exit "$rc"
 
       - name: Warn if job exceeded 60s budget
         if: always()

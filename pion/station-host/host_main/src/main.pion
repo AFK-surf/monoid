@@ -150,7 +150,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, updates:None}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -281,6 +281,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         if sessions.try_send(host_sessions::Request::Told("projects",of,of,"projects\u{0}"+ws)) { host_sessions::wake() }
       }
     })
+    // (the station's and its runtimes' updates, their changes told to the overview's readers)
+    let updates = host_upkeep::UpdatesDoor::new()
+    let release_said = start_updates(w,owners,data,app,updates,plane,token)
+    control.updates = Some(updates)
+    spawn(owners, fn() -> Unit { while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } } })
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
       while true {
@@ -302,7 +307,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -343,7 +348,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_preview(w,routes,data,local_admin)
               if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
               register_host_routes(w,routes,data,local_admin,parts,resources,plane)
-              register_updates_check(routes,app,admin_pool,local_admin)
+              register_updates_check(routes,app,admin_pool,local_admin,updates)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
               register_copilot_door(routes,data,share)
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
@@ -397,6 +402,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     copies.stop()
     drives.stop()
     resources.stop()
+    updates.stop()
+    release_said.close()
     exports.close()
     moves.stop()
     xshare.stop()

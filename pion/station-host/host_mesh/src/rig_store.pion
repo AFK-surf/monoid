@@ -317,6 +317,47 @@ pub fn persist_rig_pending_lock_in_store(store : station_cloud::CloudStore, ws :
   Ok(())
 }
 
+/// rigs/module.ts `POST /mode`: this station to run only tasks in `ws` from now on, asked by `rig`'s person
+/// (`rig_pending[ws]`, which presence's rig listing turns into `rig_due`, then `commit_rig_due`). Refused (409) unless
+/// it is a whole station there; `rig_due` of `ws` dropped, as Node's `cloud.update`.
+pub fn persist_rig_pending_in_store(store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, now_secs : Double) -> Result[Unit, (Int, String)] {
+  let _ = store.reload_state_if_changed()
+  if store.membership(ws, now_secs) is None || store.rig_in(ws) is Some(_) { return Err((409, "this station is not a whole station in this workspace")) }
+  let st = match store.state { Some(st) => st; None => return Err((409, "this station is not a whole station in this workspace")) }
+  let prev = st.rig_pending.get(ws)
+  let prev_due = st.rig_due
+  st.rig_pending.set(ws, station_cloud::RigPendingEntry::{ rig: rig, at: at_s })
+  let due : Array[String] = []
+  for d in prev_due { if d != ws { due.push(d) } }
+  st.rig_due = due
+  match store.save_state() {
+    Ok(_) => Ok(())
+    Err(e) => {
+      match prev { Some(old) => st.rig_pending.set(ws, old); None => { let _ = st.rig_pending.remove(ws) } }
+      st.rig_due = prev_due
+      Err((500, e))
+    }
+  }
+}
+
+// The plane's own: `rig_pending` kept, and those who follow the members and rosters told.
+fn Plane::rig_pending_asked(self : Plane, store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, secs : Int64, reply : Channel[Result[Unit, (Int, String)]]) -> Unit {
+  let res = persist_rig_pending_in_store(store, ws, rig, at_s, secs.to_double())
+  if res.is_ok() { self.members_changed(secs); self.rosters_changed() }
+  let _ = reply.send(res)
+}
+
+pub fn PlaneInbox::persist_rig_pending(self : PlaneInbox, ws : String, rig : station_cloud::RigSelf, at_s : Int64) -> Result[Unit, (Int, String)] {
+  let reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+  let msg = PlaneMessage::PersistRigPending(ws, rig.owner, rig.owner_email, rig.owner_name, rig.person, at_s, reply)
+  if !self.input.send(move msg) { return Err((503, "plane actor stopped")) }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err((503, "plane actor stopped"))
+    Err(_) => Err((504, "persist_rig_pending timed out"))
+  }
+}
+
 /// 1:1 with `rig_persistence.pion::persist_rig_full_pending`:
 /// transactionally records `full_pending[ws] = at_s` in `CloudStore` and saves `cloud.json`.
 pub fn persist_rig_full_pending_in_store(store : station_cloud::CloudStore, ws : String, at_s : Int64) -> Result[Unit, String] {

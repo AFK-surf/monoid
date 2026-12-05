@@ -70,6 +70,12 @@ pub fn PlaneSaidLatch::take(self : PlaneSaidLatch) -> PlaneSaidBatch {
   PlaneSaidBatch::{ release: rel, models: models }
 }
 
+pub fn PlaneSaidLatch::next(self : PlaneSaidLatch) -> Option[PlaneSaidBatch] {
+  match self.wake.recv() { Some(_) => Some(self.take()); None => None }
+}
+
+pub fn PlaneSaidLatch::close(self : PlaneSaidLatch) -> Unit { self.wake.close() }
+
 pub fn PlaneSaidLatch::wait_timeout(self : PlaneSaidLatch, timeout_ms : Int64) -> PlaneSaidBatch {
   let _ = self.wake.recv_timeout(timeout_ms)
   self.take()

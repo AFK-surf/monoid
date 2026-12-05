@@ -54,7 +54,35 @@ runner_here() {
       echo "::warning::runner:$target could not be built here"
   done
 }
-if [ "${GITHUB_REF:-}" = refs/heads/main ]; then runner_here; exit 0; fi
+if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+  non_runner=()
+  for spec in $missing; do
+    [ "${spec%%:*}" = runner ] || non_runner+=("$spec")
+  done
+  if [ "${#non_runner[@]}" -gt 0 ]; then
+    echo "main: waiting for published $(echo "${non_runner[@]}")"
+    deadline=$(( JOB_END - reserve ))
+    poll_sleep="${ACQUIRE_POLL_SLEEP:-15}"
+    if ! [[ "$poll_sleep" =~ ^[0-9]+$ ]]; then
+      echo "acquire-pipeline-natives: invalid ACQUIRE_POLL_SLEEP: $poll_sleep" >&2
+      exit 2
+    fi
+    t0=$SECONDS
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      rem=$(( deadline - $(date +%s) ))
+      [ "$rem" -le 0 ] && break
+      [ "$rem" -gt "$poll_sleep" ] && rem=$poll_sleep
+      sleep "$rem"
+      still_missing="$(node scripts/native.ts missing "${non_runner[@]}" 2>/dev/null || echo "${non_runner[*]}")"
+      if [ -z "$still_missing" ]; then
+        echo "(published ${non_runner[*]} after $((SECONDS - t0)) s)"
+        break
+      fi
+    done
+  fi
+  runner_here
+  exit 0
+fi
 echo "not published: $(echo $missing); restoring from the same-SHA pipeline's natives-build artifacts"
 deadline=$(( JOB_END - reserve ))
 t0=$SECONDS
