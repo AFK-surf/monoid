@@ -65,8 +65,8 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   let told = match threads_told_of(db,key) { Ok(t) => t; Err(_) => (none,false) }
   let threads = told_addresses(told)
   let list = threads.join(", ")
+  // (kept until the turn it is told to starts: `start_runner` lets it go, a start that failed tells it again)
   let read_back = owner.read_back.get(key).unwrap_or(false)
-  let _ = owner.read_back.remove(key)
   let note = if read_back {
     "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "."
   } else {
@@ -132,6 +132,8 @@ fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bo
 // sign-in as a turn's would be. Nothing where one runs or is warm already, the session is archived, held or busy, or
 // its runtime's process is a turn's own.
 fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
+  // (none kept warm here: one started would only be ended again, `trim_warm_runners`)
+  if owner.warm_count <= 0 { return Ok(()) }
   if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { return Ok(()) }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND running=0",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r

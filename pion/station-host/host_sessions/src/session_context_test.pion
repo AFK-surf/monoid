@@ -29,7 +29,8 @@ test "a conversation begun anew after its context was cleared is told so, afresh
     }
     None => panic("afresh: told")
   }
-  debug_assert(!owner.read_back.contains("chat:c1"), "told once")
+  debug_assert(owner.read_back.contains("chat:c1"), "kept until its turn starts: a start that failed tells it again")
+  let _ = owner.read_back.remove("chat:c1")
   debug_assert(db.run("UPDATE sessions SET runtime_session_id='r2' WHERE key='chat:c1'", []).is_ok(), "a conversation now")
   debug_assert(cleared_note(db, owner, "chat:c1").is_none(), "going on in it: nothing more")
   let line = noted_prompt(user_line("do it"), "NOTE")

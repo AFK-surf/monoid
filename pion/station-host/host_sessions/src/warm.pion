@@ -100,7 +100,9 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
   while !host_runtime::cancelled(stop) {
     let t = current
     if t.warm_only {
+      // (no turn's: nothing steers it, and its mailbox's wake is let go here, as no turn's end lets it go)
       t.input.inbox.stop()
+      t.input.inbox.release(w)
       if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
       match box.receive() { Some(req) => { current = req; continue }; None => break }
     }

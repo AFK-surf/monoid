@@ -171,6 +171,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
         // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
         owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
         owner.borrow.sync_local_active(owner)
+        if !compact { let _ = owner.read_back.remove(key) }
         return Ok(())
       }
       _ => ()
@@ -181,12 +182,14 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     match start_codex(w,s,owner,profile_id,spec,req) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
     owner.active.set(key,run)
     owner.borrow.sync_local_active(owner)
+    if !compact { let _ = owner.read_back.remove(key) }
     return Ok(())
   }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
       owner.active.set(key,run)
       owner.borrow.sync_local_active(owner)
+      if !compact { let _ = owner.read_back.remove(key) }
       let box = owner.box
       spawn(s,fn() -> Unit {
         let done = match run_bridge_runtime(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
@@ -199,6 +202,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   owner.active.set(key,run)
   owner.borrow.sync_local_active(owner)
+  if !compact { let _ = owner.read_back.remove(key) }
   let box = owner.box
   spawn(s,fn() -> Unit {
     let done = match run_child(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
