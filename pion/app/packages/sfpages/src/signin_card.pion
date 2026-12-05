@@ -399,18 +399,22 @@ fn signin_pick_manual(core : settings::Core, station : String, session : String,
 }
 
 ///|
-/// The panel of card `ask`'s logins as they are held now, beside `from` (a sheet on 小屏): a search over them, then
-/// each by its name, its account under it, the one staged checked, in a list that makes only the rows in sight
+/// The dialog of card `ask`'s logins as they are held now (a sheet on 小屏; `from`, the button, only what opened it): a
+/// search over them, then each by its name, its account under it, in a list that makes only the rows in sight
 /// (panel_list_node: a vault holds hundreds, more than a pick's list may draw at once); as tall as they are, up to
-/// signin_pick_tall of the window. Picked, it closes and the login is staged for confirming (signin_stage_manual)
-/// while the card still waits for one.
+/// signin_pick_tall of the window. One picked is confirmed in the dialog itself (signin_confirm_words: the login, its
+/// account, the site and the station whose browser it fills), the card left as it is: 确认填入 sends it
+/// (signin_confirm_send) and closes the dialog, 重新选择 goes back to the list.
 fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::SignInAsk, from : view::View) -> Unit {
+  ignore(from)
   let r = signin_run(ask.id)
   let all = r.choices.untracked()
   // (its card's: opened only while the card's nodes are made, and of what it holds now)
   if all.is_empty() || !signin_card_here(ask.id) || signin_bitwarden_held(core, station, ask.id) != SignInHeld::Fresh {
     return
   }
+  // (the one picked to confirm, the dialog's own; the card's staged one (a pick confirmed again) checked until then)
+  let chosen : signals::Signal[Option[hostapi::PasswordLogin]] = signals::signal(Option::None)
   let staged = mbt_compat::opt_map(r.confirm_item.untracked(), fn(l) { l.id }).unwrap_or("")
   // (what each is found by: its name and account, lower-cased once)
   let hay = mbt_compat::arr_map(all, fn(l) { mbt_compat::str_to_lower((l.title + "\n" + l.username)) })
@@ -418,40 +422,76 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
   let field = ui::Field::new()
   let id = ask.id
   sf::panel_nodes(sf::t("android-misc.signin.pickManual"), fn(pv, close) {
-    pv.box(fn(col) {
-      col.grow(.Is(1.0), loc="src/sfpages/signin_card.mbt:348:9-348:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/signin_card.mbt:348:9-348:52@stillfail").width_share(.Is(1.0), loc="src/sfpages/signin_card.mbt:348:9-348:73@stillfail").gap(.Is(8.0), loc="src/sfpages/signin_card.mbt:348:9-348:86@stillfail") |> ignore
-      // (the field on the rows' words' line, as a panel's own search stands: panel_field_in_node)
-      col.box(fn(sb) {
-        sf::style_node(sb, fn() { sf::panel_field_in_node(sb) }, loc="src/sfpages/signin_card.mbt:351:11-351:67@stillfail")
-        sf::panel_search_input_node(sb, field, fn() { sf::t("common.search") }, edited=fn(words) { query.set(words) }, loc="src/sfpages/signin_card.mbt:352:11-352:121@stillfail")
+    pv.show(fn() { chosen.get() is Option::None }, fn(list) {
+      list.box(fn(col) {
+        col.grow(.Is(1.0), loc="src/sfpages/signin_card.mbt:348:9-348:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/signin_card.mbt:348:9-348:52@stillfail").width_share(.Is(1.0), loc="src/sfpages/signin_card.mbt:348:9-348:73@stillfail").gap(.Is(8.0), loc="src/sfpages/signin_card.mbt:348:9-348:86@stillfail") |> ignore
+        // (the field on the rows' words' line, as a panel's own search stands: panel_field_in_node)
+        col.box(fn(sb) {
+          sf::style_node(sb, fn() { sf::panel_field_in_node(sb) }, loc="src/sfpages/signin_card.mbt:351:11-351:67@stillfail")
+          sf::panel_search_input_node(sb, field, fn() { sf::t("common.search") }, edited=fn(words) { query.set(words) }, loc="src/sfpages/signin_card.mbt:352:11-352:121@stillfail")
+          |> ignore
+        }, loc="src/sfpages/signin_card.mbt:350:9-354:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/signin_card.mbt:350:9-354:11@stillfail")
+        // (found once each time the words change, read by the line saying none and by the list alike)
+        let found = col.memo(fn() { signin_found(hay, query.get()) }, loc="src/sfpages/signin_card.mbt:357:21-357:70@stillfail")
+        col.show(fn() { found().is_empty() }, fn(e) {
+          sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }, loc="src/sfpages/signin_card.mbt:359:11-359:85@stillfail") |> ignore
+        }, loc="src/sfpages/signin_card.mbt:358:9-360:11@stillfail")
+        sf::panel_list_node(col, found, est=signin_pick_row_est, fn(row, k) {
+          let l = all[k]
+          // (a login of no name says its account in its place, one of neither a dash: never a blank row)
+          let label = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
+          let note = if l.title == "" { "" } else { l.username }
+          sf::choice_row_node(row, fn() { label }, fn() { staged != "" && l.id == staged }, note=fn() { note }, press=fn() {
+            // (taken to confirm only while the card still waits for one, of the plugin as it is now; else the dialog goes)
+            if signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
+              chosen.set(Some(l))
+            } else {
+              close()
+            }
+          }, loc="src/sfpages/signin_card.mbt:366:11-371:13@stillfail")
+        }, loc="src/sfpages/signin_card.mbt:361:9-372:11@stillfail")
+        |> ignore
+      }, loc="src/sfpages/signin_card.mbt:347:7-374:9@stillfail")
       |> ignore
-      // (found once each time the words change, read by the line saying none and by the list alike)
-      let found = col.memo(fn() { signin_found(hay, query.get()) }, loc="src/sfpages/signin_card.mbt:357:21-357:70@stillfail")
-      col.show(fn() { found().is_empty() }, fn(e) {
-        sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }, loc="src/sfpages/signin_card.mbt:359:11-359:85@stillfail") |> ignore
-      }, loc="src/sfpages/signin_card.mbt:358:9-360:11@stillfail")
-      sf::panel_list_node(col, found, est=signin_pick_row_est, fn(row, k) {
-        let l = all[k]
-        // (a login of no name says its account in its place, one of neither a dash: never a blank row)
-        let label = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
-        let note = if l.title == "" { "" } else { l.username }
-        sf::choice_row_node(row, fn() { label }, fn() { staged != "" && l.id == staged }, note=fn() { note }, press=fn() {
-          close()
-          if signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
-            signin_stage_manual(ask, l)
-          }
-        }, loc="src/sfpages/signin_card.mbt:366:11-371:13@stillfail")
-      }, loc="src/sfpages/signin_card.mbt:361:9-372:11@stillfail")
-      |> ignore
-    }, loc="src/sfpages/signin_card.mbt:347:7-374:9@stillfail")
-    |> ignore
-    // (its card let go of the logins (the plugin's turn moved past them), its nodes gone, or what it holds no longer
-    // known to be of the plugin as it is now (not read yet: kept by the card, opened again once the topic says so): the
-    // panel goes too)
-    pv.reacts(fn() { r.choices.get().is_empty() || signin_cards_here.get(id).unwrap_or(0) == 0 || signin_bitwarden_held(core, station, id) != SignInHeld::Fresh }, fn(gone) { if gone { close() } })
-  }, from=.Node(from), tall=signin_pick_tall, hugs=true)
+    })
+    pv.show(fn() { chosen.get() is Some(_) }, fn(c) {
+      // (on the panel's words' line, as its title stands)
+      c.box(fn(in_) {
+        sf::style_node(in_, fn() { sf::panel_words_in_node(in_) })
+        sf::words_node(in_, fn() { mbt_compat::opt_map(chosen.get(), fn(l) { signin_confirm_words(station, ask, l) }).unwrap_or("") }, fn() { sf::paragraph }) |> ignore
+      }) |> ignore
+    })
+    // (its card let go of the logins (the plugin's turn moved past them), no longer waiting for one, its nodes gone, or
+    // what it holds no longer known to be of the plugin as it is now (not read yet: kept by the card, opened again
+    // once the topic says so): the dialog goes too)
+    pv.reacts(fn() { r.choices.get().is_empty() || !signin_manual_waits(id) || signin_cards_here.get(id).unwrap_or(0) == 0 || signin_bitwarden_held(core, station, id) != SignInHeld::Fresh }, fn(gone) { if gone { close() } })
+  }, from=.Unanchored, foot=fn(f, close) {
+    f.show(fn() { chosen.get() is Some(_) }, fn(row) {
+      sf::style_node(row, fn() { signin_confirm_foot }, in_row=true)
+      sf::foot_part_node(row)
+      sf::button_node(row, fn() { sf::t("android-misc.signin.pickAgain") }, fn() { chosen.set(Option::None) }, tone=.Ghost) |> ignore
+      sf::button_node(row, fn() { sf::t("android-misc.signin.confirmFill") }, fn() {
+        guard chosen.untracked() is Some(l) else { return }
+        close()
+        // (of the card still waiting for one, of the plugin as it is now: staged and sent; else nothing filled)
+        if signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
+          signin_stage_item(ask, l)
+          signin_confirm_send(core, station, ask)
+        }
+      }, tone=.Primary) |> ignore
+    })
+  }, tall=signin_pick_tall, hugs=true)
+}
+
+///|
+/// What confirming login `l` for card `ask` fills: the login (by its account where it has no name, a dash where it has
+/// neither: never 「」), its account, the site, and the station whose browser it fills.
+fn signin_confirm_words(station : String, ask : sfbase::SignInAsk, l : hostapi::PasswordLogin) -> String {
+  let to = signin_bitwarden_to.get(ask.id).unwrap_or(settings::station_name(station))
+  let account = if l.username == "" { "—" } else { l.username }
+  let name = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
+  sf::t("android-misc.signin.confirmManual", args=[("name", name), ("account", account), ("origin", ask.origin), ("station", to)])
 }
 
 ///|
@@ -567,6 +607,13 @@ fn signin_bitwarden_logins(v : mbt_compat::MbtJson) -> Array[hostapi::PasswordLo
 ///|
 /// A manual choice picked: require explicit confirmation of item, exact origin, and station.
 fn signin_stage_manual(ask : sfbase::SignInAsk, l : hostapi::PasswordLogin) -> Unit {
+  signin_stage_item(ask, l)
+  signin_steps.put(ask.id, "confirm_manual")
+}
+
+///|
+/// Login `l` held for card `ask` as the one to confirm, nothing of a confirmation before it kept.
+fn signin_stage_item(ask : sfbase::SignInAsk, l : hostapi::PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   r.manual = true
   r.confirmed_station = ""
@@ -574,7 +621,6 @@ fn signin_stage_manual(ask : sfbase::SignInAsk, l : hostapi::PasswordLogin) -> U
   r.confirmed_title = ""
   r.confirmed_username = ""
   r.confirm_item.set(Some(l))
-  signin_steps.put(ask.id, "confirm_manual")
 }
 
 ///|

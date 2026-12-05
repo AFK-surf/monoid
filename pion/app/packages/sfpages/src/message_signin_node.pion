@@ -271,13 +271,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
         }
         "confirm_manual" =>
         match (if unknown() { Option::None } else { mbt_compat::opt_bind(signin_runs.get(a.id), fn(r) { r.confirm_item.get() }) }) {
-          Some(l) => {
-            let to = signin_bitwarden_to.get(a.id).unwrap_or(settings::station_name(station))
-            let account = if l.username == "" { "—" } else { l.username }
-            // (a login of no name named by its account, one of neither by a dash: never 「」)
-            let name = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
-            sf::t("android-misc.signin.confirmManual", args=[("name", name), ("account", account), ("origin", a.origin), ("station", to)])
-          }
+          Some(l) => signin_confirm_words(station, a, l)
           None => ""
         }
         "bitwarden" => sf::t("android-misc.signin.bitwardenAsking")

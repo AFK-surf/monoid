@@ -703,7 +703,7 @@ fn signin_bitwarden_manual_src(calls : Array[(String, mbt_compat::MbtJson)], ite
 }
 
 ///|
-test "a sign-in with no login of the site: the card says so and offers 手动选择条目, never listing the vault on it; the logins picked in the logins' panel (only the rows in sight made), confirmed on the card naming item, account, site and station; 重新选择 opens the panel again" {
+test "a sign-in with no login of the site: the card says so and offers 手动选择条目, never listing the vault on it; the logins picked in the logins' dialog (only the rows in sight made), confirmed in the dialog naming item, account, site and station, the card left as it is; 重新选择 goes back to the list, its search kept" {
   let bw_post = fn() { signin_post_with(more=({ let __mbt_pairs_783_46 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_783_46) })) }
   for w in [760.0, 390.0] {
     // (the card as tall, drawn the same, whether the vault holds 3 logins or 1000: nothing of them on it)
@@ -746,16 +746,21 @@ test "a sign-in with no login of the site: the card says so and offers 手动选
     { let __mbt_aa_164 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" }).length(); let __mbt_aa_165 = 2; let __mbt_aa_166 : String = "no call for the search at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_164 == __mbt_aa_165) { panic("assert_eq failed at message_signin_node_wbtest.mbt:822" + ": " + __mbt_aa_166) } }
     signin_press(t, "NPM Registry")
     t.run_for(motion::dialog_ms)
-    // (picked: confirmed on the card naming the item, its account, the site and the station; nothing sent yet)
+    // (picked: confirmed in the dialog naming the item, its account, the site and the station; the card still offers
+    // 手动选择条目 under it; nothing sent yet)
     { let __mbt_aa_167 = card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"); let __mbt_aa_168 : String = "confirm at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_167) { panic("assertion failed at message_signin_node_wbtest.mbt:826: " + __mbt_aa_168) } }
-    { let __mbt_aa_169 = t.find("确认填入") is Some(_) && t.find("重新选择") is Some(_) && t.find("在画面中登录") is Some(_); let __mbt_aa_170 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_169) { panic("assertion failed at message_signin_node_wbtest.mbt:827: " + __mbt_aa_170) } }
+    { let __mbt_aa_169 = t.find("确认填入") is Some(_) && t.find("重新选择") is Some(_) && t.find("在画面中登录") is Some(_) && t.find("手动选择条目") is Some(_) && sf::last_presented() > 0; let __mbt_aa_170 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_169) { panic("assertion failed at message_signin_node_wbtest.mbt:827: " + __mbt_aa_170) } }
     { let __mbt_aa_171 = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" }).is_empty(); let __mbt_aa_172 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_171) { panic("assertion failed at message_signin_node_wbtest.mbt:828: " + __mbt_aa_172) } }
     (match card_audit(t, "confirm manual at \{mbt_compat::double_to_string(w)}", 0) { Ok(__mbt_ok_135) => __mbt_ok_135, Err(__mbt_err_136) => panic((__mbt_err_136).to_string()) })
-    // (重新选择: the pick again, nothing asked of the core; another picked, confirmed in its place)
+    // (重新选择: the list again, its search kept, nothing asked of the core; another picked, confirmed in its place)
     signin_press(t, "重新选择")
     t.run_for(motion::dialog_ms)
+    if !card_has(t, "NPM Registry") || card_has(t, "Alpha 0") || t.find("确认填入") is Some(_) { panic("back to the list as it was searched at \{mbt_compat::double_to_string(w)}") }
     { let __mbt_aa_173 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" }).length(); let __mbt_aa_174 = 2; let __mbt_aa_175 : String = "the list held at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_173 == __mbt_aa_174) { panic("assert_eq failed at message_signin_node_wbtest.mbt:833" + ": " + __mbt_aa_175) } }
     t.click(.TextField, label="搜索")
+    t.key(ui::key_code_backspace)
+    t.key(ui::key_code_backspace)
+    t.key(ui::key_code_backspace)
     t.type_text("user1@example.com")
     t.run_for(ui::move_most_ms)
     signin_press(t, "Beta 1")
@@ -1541,7 +1546,7 @@ fn signin_two_pages(w : Double, src : sfbase::Source, page : signals::Signal[Int
 }
 
 ///|
-test "a login staged to confirm, the chat opened on a new page whose Bitwarden topic has no value yet: nothing of it shown and 确认填入 does nothing, the login kept; the first value the same, it is shown and confirmed; a lock meanwhile, let go of" {
+test "a login picked to confirm in the dialog, the chat opened on a new page whose Bitwarden topic has no value yet: the dialog gone, nothing of it shown or sent, the logins kept; the first value the same, the dialog opens on them again and its pick is confirmed; a lock meanwhile, let go of" {
   let bw_post = fn() { signin_post_with(more=({ let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(p) })) }
   for w in [760.0, 390.0] {
     for then in ["same", "locked"] {
@@ -1564,7 +1569,7 @@ test "a login staged to confirm, the chat opened on a new page whose Bitwarden t
       t.run_for(ui::move_most_ms)
       signin_press(t, "NPM Registry")
       t.run_for(motion::dialog_ms)
-      if !card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？") { panic("staged on the first page \{at}") }
+      if !card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？") { panic("confirmed in the dialog on the first page \{at}") }
       // (a new page, its topic not read yet)
       turns.v = turns.v + 1
       ready.set(false)
@@ -1585,8 +1590,18 @@ test "a login staged to confirm, the chat opened on a new page whose Bitwarden t
       ready.set(true)
       t.run_for(motion::dialog_ms)
       t.run_for(ui::move_most_ms)
+      let asked = fn() { mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" && settings::flag(Some(c.1), "manual") }).length() }
       if then == "same" {
-        if !card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？") { panic("the unchanged selection was lost after an early press \{at}") }
+        if card_has(t, "NPM Registry") { panic("no dialog opened by the first value \{at}") }
+        signin_press(t, "手动选择条目")
+        t.run_for(motion::dialog_ms)
+        if asked() != 1 { panic("the logins kept, nothing asked again \{at}: \{asked()}") }
+        t.click(.TextField, label="搜索")
+        t.type_text("npm")
+        t.run_for(ui::move_most_ms)
+        signin_press(t, "NPM Registry")
+        t.run_for(motion::dialog_ms)
+        if !card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？") { panic("picked again and confirmed \{at}") }
         signin_press(t, "确认填入")
         t.run_for(ui::move_most_ms)
         if sent() != 1 { panic("confirmed once shown again \{at}: \{sent()}") }
