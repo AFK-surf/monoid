@@ -77,6 +77,8 @@ fn MeshDir::hub_changed(self : MeshDir, ws : String) -> Unit {
 }
 
 fn MeshDir::pump(self : MeshDir, now : Int64) -> Unit {
+  // (no peer is asked before this station is on the mesh: asked then, it would only say it is not)
+  if !self.on_mesh && !self.old_front { return }
   for key in self.jobs.keys() {
     if self.active >= EXCHANGES_AT_ONCE { break }
     let j = self.jobs[key]

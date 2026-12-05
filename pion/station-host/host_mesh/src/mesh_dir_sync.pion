@@ -73,6 +73,7 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
   self.configuring = false
   match result {
     Ok(a) => {
+      self.on_mesh = true
       self.applied.set(sid, word)
       self.publish(sid, a.json())
       self.reconcile()

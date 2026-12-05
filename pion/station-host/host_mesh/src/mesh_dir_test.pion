@@ -31,7 +31,7 @@ fn md_dir(seed : Bytes, db : sql_db::Db, plane : PlaneInbox) -> MeshDir {
   MeshDir::{
     db, seed, id: md_id(seed), plane, answers: ReplyQueue::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(),
     known: [], jobs: Map::new(), asks: Map::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false,
-    rosters_again: false, last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false,
+    rosters_again: false, last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
   }
 }
 
@@ -426,5 +426,34 @@ test "P2-2: front failure backoff grows across roster refreshes and resets only 
     _ => debug_assert(false, "expected success answer")
   }
   debug_assert(a.dir.roster_wait == 0L, "backoff resets to 0 once configure succeeds")
+  a.dir.db.close()
+}
+
+test "mesh directory: no peer is asked to exchange before the endpoint answered a configure" {
+  let a = md_station(7, "g")
+  let b_id = md_id(md_seed(8))
+  a.dir.last_rosters = md_rosters([a.dir.id, b_id])
+  debug_assert(a.dir.apply_rosters().is_ok(), "rosters applied")
+  a.dir.pump(0L)
+  let mut configure : Option[Reply] = None
+  let mut peers = 0
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(_, _, reply))) => configure = Some(reply)
+      Ok(Some(Ask(_, _, _, _, _, _))) => peers += 1
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(configure.is_some() && peers == 0, "the configure asked, no peer")
+  match configure { Some(r) => r.tell(Ok(PeerAnswer::of(md_descriptor(a.seed, workspace_scope(MD_ORIGIN, MD_WS), 1L), None))); None => () }
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) { Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 0L) }; None => () }
+    _ => debug_assert(false, "the configure is heard")
+  }
+  a.dir.pump(0L)
+  let mut asked = 0
+  while true { match a.plane.input.try_recv() { Ok(Some(Ask(_, _, _, _, _, _))) => asked += 1; Ok(Some(_)) => (); _ => break } }
+  debug_assert(a.dir.on_mesh && asked == 1, "the peer asked once on the mesh")
   a.dir.db.close()
 }

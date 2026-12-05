@@ -74,6 +74,8 @@ struct MeshDir {
   mut roster_wait : Int64
   mut roster_due : Int64
   mut old_front : Bool
+  // The endpoint answered one of the directory's operations: it is on the mesh, its peers may be asked.
+  mut on_mesh : Bool
 }
 
 let MESH_SCOPES_TOKEN : Int64 = -2L
@@ -93,7 +95,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
       asks: Map::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
-      last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false,
+      last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
     }
     dir.run(w, h)
     db.close()
@@ -197,6 +199,7 @@ fn MeshDir::heard(self : MeshDir, a : DirAsked, r : PeerReply, now : Int64) -> U
       self.configuring = false
       match r.result {
         Ok(_) => {
+          self.on_mesh = true
           let left : Array[String] = []
           for k in self.known { if k != sid { left.push(k) } }
           self.known.clear()
