@@ -577,7 +577,8 @@ let DEC_SYSTEM_CARD_SQL : String =
 /// Pending card for `tid`, matching Node `store.pendingCard(thread)` / `card-kinds.ts`:
 /// 1) latest open system card (closed only by `closed_cards`);
 /// 2) else latest conversational card not in `closed_cards` and not answered by a person message reaching an agent.
-fn dec_pending_card(db : sql_db::Db, tid : Int64) -> Option[(String, String)] {
+/// Propagates SQL errors instead of folding them into `None`.
+fn dec_pending_card(db : sql_db::Db, tid : Int64) -> Result[Option[(String, String)], String] {
   let tid_j = sql_db::int64_to_json(tid)
   let sys_sql =
   "SELECT e.ts, COALESCE(m.text, e.text) AS text FROM entries e LEFT JOIN merged m ON m.thread = e.thread AND m.n = e.n" +
@@ -586,29 +587,36 @@ fn dec_pending_card(db : sql_db::Db, tid : Int64) -> Option[(String, String)] {
   " = 1 AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n)" +
   " ORDER BY e.n DESC LIMIT 1"
   match db.first(sys_sql, [tid_j]) {
-    Ok(Some(r)) => return Some((text_column(r, "ts"), text_column(r, "text")))
-    _ => ()
+    Ok(Some(r)) => return Ok(Some((text_column(r, "ts"), text_column(r, "text"))))
+    Ok(None) => ()
+    Err(e) => return Err("failed to read system pending card: " + e.message)
   }
   let conv_sql =
   "SELECT e.n, e.ts, COALESCE(m.text, e.text) AS text FROM entries e LEFT JOIN merged m ON m.thread = e.thread AND m.n = e.n" +
   " WHERE e.thread = ?1 AND e.kind = 'message'" +
   " AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND " +
   DEC_SYSTEM_CARD_SQL + " = 0 ORDER BY e.n DESC LIMIT 1"
-  let row = match db.first(conv_sql, [tid_j]) { Ok(Some(r)) => r; _ => return None }
-  let card_n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return None }
+  let row = match db.first(conv_sql, [tid_j]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(None)
+    Err(e) => return Err("failed to read conversational pending card: " + e.message)
+  }
+  let card_n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return Ok(None) }
   let n_j = sql_db::int64_to_json(card_n)
   match db.first("SELECT 1 AS x FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1", [tid_j, n_j]) {
-    Ok(Some(_)) => return None
-    _ => ()
+    Ok(Some(_)) => return Ok(None)
+    Ok(None) => ()
+    Err(e) => return Err("failed to read closed_cards: " + e.message)
   }
   let ans_sql =
   "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2" +
   " AND ((SELECT surface FROM threads WHERE id = ?1) = 'chat' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1"
   match db.first(ans_sql, [tid_j, n_j]) {
-    Ok(Some(_)) => return None
-    _ => ()
+    Ok(Some(_)) => return Ok(None)
+    Ok(None) => ()
+    Err(e) => return Err("failed to read pending card answer: " + e.message)
   }
-  Some((text_column(row, "ts"), text_column(row, "text")))
+  Ok(Some((text_column(row, "ts"), text_column(row, "text"))))
 }
 
 fn dec_has_attachments(raw : String) -> Bool {
@@ -654,7 +662,7 @@ fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> Result[(Int64, bas
   let msgs : Array[base_codec::Json] = []
   let mut j = kept_rev.length() - 1
   while j >= 0 { msgs.push(kept_rev[j]); j -= 1 }
-  let pending_json = match dec_pending_card(db, tid) {
+  let pending_json = match dec_pending_card(db, tid)? {
     Some((ts, text)) => base_codec::json_obj([("ts", base_codec::json_str(ts)), ("text", base_codec::json_str(text))])
     None => base_codec::json_null()
   }
@@ -712,4 +720,33 @@ fn dec_gather_undecided_page(db : sql_db::Db, has_cursor : Bool, cur_at : Int64,
     )
   }
   match res { Ok(rs) => Ok(rs); Err(e) => Err("failed to read sessions: " + e.message) }
+}
+
+/// Live pre-dispatch check against `<data>/config.json`: returns `true` only if automatic decisions are still enabled
+/// and still configured for `rule_model`. Prevents queued manual/auto tasks from invoking an old provider after disable/switch.
+fn dec_task_still_active(data : String, rule_model : String) -> Bool {
+  let raw = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return false }
+  let cfg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return false }
+  let comp = prop(prop(cfg, "automaticDecisions"), "completion")
+  prop(comp, "enabled") is Bool(true) && field(comp, "model") == rule_model
+}
+
+/// Returns `Ok(true)` only when the latest `decision_checks` row for `key` cleanly covers `(policy_at, expected_model, versions)`
+/// without error and was not discarded as stale. Propagates SQL errors.
+fn dec_check_skips_session(db : sql_db::Db, key : String, policy_at : Int64, expected_model : String, versions : Array[(Int64, Int64)]) -> Result[Bool, String] {
+  match db.first("SELECT result FROM decision_checks WHERE session = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(dr)) => match base_codec::json_parse(text_column(dr, "result")) {
+      Ok(dec) => {
+        let p_at = match base_codec::json_get(dec, "policyAt") { Some(Num(v, _)) => v.to_int64(); _ => 0L }
+        let saved_model = field(dec, "model")
+        let has_res = !(prop(dec, "result") is Null)
+        let no_err = prop(dec, "error") is Null
+        let is_stale = prop(dec, "stale") is Bool(true)
+        Ok(p_at == policy_at && saved_model == expected_model && has_res && no_err && !is_stale && dec_threads_match(prop(dec, "threads"), versions))
+      }
+      Err(_) => Ok(false)
+    }
+    Ok(None) => Ok(false)
+    Err(e) => Err("failed to read decision_checks: " + e.message)
+  }
 }

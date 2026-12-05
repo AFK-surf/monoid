@@ -58,7 +58,7 @@ pub struct ReviewOutcome {
 pub enum DecisionsDone {
   Refreshed(host_mesh::MemberAsk, ImmArray[(String, String)])
   ReviewQueued(host_mesh::MemberAsk, Result[Int, String])
-  Reviewed(ImmArray[ReviewOutcome])
+  Reviewed(ImmArray[ReviewOutcome], Channel[Bool])
 }
 
 // ---- Policy validation & archive_policy helpers ----
@@ -456,21 +456,9 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
         convs.push(conv)
       }
       if versions.length() == 0 { continue }
-      // Skip if already decided cleanly under this policy and exact thread versions.
-      let skip = match db.first("SELECT result FROM decision_checks WHERE session = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)]) {
-        Ok(Some(dr)) => match base_codec::json_parse(text_column(dr, "result")) {
-          Ok(dec) => {
-            let p_at = match base_codec::json_get(dec, "policyAt") { Some(Num(v, _)) => v.to_int64(); _ => 0L }
-            let has_res = !(prop(dec, "result") is Null)
-            let no_err = prop(dec, "error") is Null
-            p_at == policy_at && has_res && no_err && dec_threads_match(prop(dec, "threads"), versions)
-          }
-          Err(_) => false
-        }
-        Ok(None) => false
-        Err(e) => return Err("failed to read decision_checks: " + e.message)
-      }
-      if skip { continue }
+      // Skip only if already decided cleanly under this policy, active model, and exact thread versions (never on stale discards).
+      let expected_model = if rule_model != "" { rule_model } else if candidates.length() > 0 { candidates[0].1.model } else { "" }
+      if dec_check_skips_session(db, key, policy_at, expected_model, versions)? { continue }
       let state = base_codec::json_obj([
         ("agent", base_codec::json_str(key)),
         ("conversations", base_codec::json_arr(convs)),
@@ -498,10 +486,11 @@ fn dec_threads_match(saved : base_codec::Json, versions : Array[(Int64, Int64)])
   true
 }
 
-fn run_review_tasks(w : World, stop : host_runtime::CancelToken, tasks : ImmArray[ReviewTask]) -> ImmArray[ReviewOutcome] {
+fn run_review_tasks(w : World, stop : host_runtime::CancelToken, data : String, tasks : ImmArray[ReviewTask]) -> ImmArray[ReviewOutcome] {
   let out : Array[ReviewOutcome] = []
   for t in tasks {
     if host_runtime::cancelled(stop) { break }
+    if !dec_task_still_active(data, t.rule_model) { continue }
     let started = clock_now_ms(w)
     let q = dec_policy_question(t.policy)
     let state = match base_codec::json_parse(t.state_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
@@ -579,12 +568,13 @@ fn run_refresh_decisions(w : World, stop : host_runtime::CancelToken, data : Str
   out.to_imm()
 }
 
-fn dec_with_accepted(detail_json : String, accepted : Bool) -> String {
+fn dec_with_accepted(detail_json : String, accepted : Bool, stale : Bool) -> String {
   match base_codec::json_parse(detail_json) {
     Ok(Obj(fs)) => {
       let next : Array[(String, base_codec::Json)] = []
-      for kv in fs { if kv.0 != "accepted" { next.push(kv) } }
+      for kv in fs { if kv.0 != "accepted" && kv.0 != "stale" { next.push(kv) } }
       next.push(("accepted", base_codec::json_bool(accepted)))
+      if stale { next.push(("stale", base_codec::json_bool(true))) }
       base_codec::json_stringify(base_codec::json_obj(next))
     }
     _ => detail_json
@@ -601,7 +591,7 @@ fn dec_apply_review_outcome_with_policy(db : sql_db::Db, o : ReviewOutcome, cur_
     if cur != v.1 { versions_ok = false; break }
   }
   let unchanged = versions_ok && now_enabled && now_model == o.rule_model && cur_policy_at == o.policy_at
-  let detail_out = dec_with_accepted(o.record_detail_json, o.accepted && unchanged)
+  let detail_out = dec_with_accepted(o.record_detail_json, o.accepted && unchanged, !unchanged)
   let _ = db.run(
     "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, ?2, ?3)",
     [base_codec::json_str(o.session), sql_db::int64_to_json(now), base_codec::json_str(detail_out)],
@@ -659,17 +649,17 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
       }
       false
     }
-    Reviewed(outcomes) => {
-      if outcomes.length() == 0 { return false }
-      let cfg = base_codec::json_obj(read_config_obj(w, data))
-      let comp = prop(prop(cfg, "automaticDecisions"), "completion")
-      let now_enabled = prop(comp, "enabled") is Bool(true)
-      let now_model = field(comp, "model")
-      let now = clock_now_ms(w)
+    Reviewed(outcomes, ack) => {
       let mut any = false
-      for o in outcomes {
-        if apply_review_outcome(w, db, data, o, now_enabled, now_model, now) { any = true }
+      if outcomes.length() > 0 {
+        let cfg = base_codec::json_obj(read_config_obj(w, data))
+        let comp = prop(prop(cfg, "automaticDecisions"), "completion")
+        let now_enabled = prop(comp, "enabled") is Bool(true)
+        let now_model = field(comp, "model")
+        let now = clock_now_ms(w)
+        for o in outcomes { if apply_review_outcome(w, db, data, o, now_enabled, now_model, now) { any = true } }
       }
+      let _ = ack.send(true)
       any
     }
   }

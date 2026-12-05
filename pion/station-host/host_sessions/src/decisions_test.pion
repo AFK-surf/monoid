@@ -372,7 +372,9 @@ test "dec_gather_undecided_page paginates past 200 sessions and propagates SQL e
       // Uninitialized DB (no sessions/entries/merged tables) must return Err, never silent Ok.
       debug_assert(dec_gather_undecided_page(db, false, 0L, "").is_err(), "query error propagated")
       debug_assert(dec_build_thread_evidence(db, 1L).is_err(), "evidence query error propagated")
+      debug_assert(dec_pending_card(db, 1L).is_err(), "pending card query error propagated")
       let _ = station_store::init_schema(db)
+      debug_assert(match dec_pending_card(db, 1L) { Ok(None) => true; _ => false }, "empty initialized db has Ok(None) pending card")
       for i in 0..<205 {
         let key = "sess-" + (1000 + i).to_string()
         let at = 10000L - i.to_int64()
@@ -394,4 +396,50 @@ test "dec_gather_undecided_page paginates past 200 sessions and propagates SQL e
     Err(_) => debug_assert(false, "db open")
   }
   let _ = station_sys::unlink(path)
+}
+
+test "manual review task queued then disabled or switched skips old provider" {
+  let dir = "/tmp/stillfail-dec-cfg-" + station_sys::random_hex(4).unwrap_or("0000")
+  let _ = station_sys::mkdir_p(dir)
+  // Enabled with model-a -> active.
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"model-a\"}}}".to_bytes())
+  debug_assert(dec_task_still_active(dir, "model-a"), "enabled matching model is active")
+  // Disabled after queuing -> skips calling old provider.
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"automaticDecisions\":{\"completion\":{\"enabled\":false,\"model\":\"model-a\"}}}".to_bytes())
+  debug_assert(!dec_task_still_active(dir, "model-a"), "disabled config skips queued task without calling provider")
+  // Switched to model-b after queuing model-a task -> skips calling old provider.
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"model-b\"}}}".to_bytes())
+  debug_assert(!dec_task_still_active(dir, "model-a"), "switched model skips stale model-a task without calling provider")
+  debug_assert(dec_task_still_active(dir, "model-b"), "new model-b task is active")
+  let _ = station_sys::unlink(dir + "/config.json")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "model A outcome landing after switch to model B never blocks model B re-review" {
+  let dir = "/tmp/stillfail-dec-ab-" + station_sys::random_hex(4).unwrap_or("0000")
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  match sql_db::Db::create(db_path) {
+    Ok(db) => {
+      let _ = station_store::init_schema(db)
+      let _ = db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, running) VALUES('s-ab', 'chat', 's', 'claude', 'p1', '/tmp', 'tok-ab', 100, 100, 0)", [])
+      let _ = db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(50, 'chat', 'CHAT', '50.1', 100)", [])
+      let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(50, 1, 'message', '50.1', 'agent', 'bot', 'done', 100)", [])
+      let detail_a = "{\"policyAt\":0,\"model\":\"model-a\",\"threads\":[[50,1]],\"accepted\":true,\"result\":{\"selected\":\"done\"},\"error\":null}"
+      let out_a = ReviewOutcome::{ session: "s-ab", policy_at: 0L, rule_model: "model-a", versions: [(50L, 1L)].to_imm(), record_detail_json: detail_a, verdict_json: "{\"option\":\"done\"}", accepted: true }
+      let vers = [(50L, 1L)]
+      // Model A result lands AFTER config already switched to model-b: discarded as stale, must NOT block model-b or even model-a.
+      debug_assert(!dec_apply_review_outcome_with_policy(db, out_a, 0L, true, "model-b", 500L), "stale model-a outcome rejected under model-b")
+      debug_assert(match dec_check_skips_session(db, "s-ab", 0L, "model-b", vers) { Ok(false) => true; _ => false }, "stale model-a check never blocks model-b")
+      debug_assert(match dec_check_skips_session(db, "s-ab", 0L, "model-a", vers) { Ok(false) => true; _ => false }, "stale discarded check never blocks re-review")
+      // Even a clean non-stale model-a check skips redundant model-a while still allowing model-b to re-review.
+      debug_assert(dec_apply_review_outcome_with_policy(db, out_a, 0L, true, "model-a", 600L), "matching model-a outcome accepted")
+      debug_assert(match dec_check_skips_session(db, "s-ab", 0L, "model-a", vers) { Ok(true) => true; _ => false }, "clean model-a check skips redundant model-a review")
+      debug_assert(match dec_check_skips_session(db, "s-ab", 0L, "model-b", vers) { Ok(false) => true; _ => false }, "model-a check never blocks model-b re-review")
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::rmdir(dir)
 }

@@ -415,7 +415,7 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
         Ok(tasks) => {
           if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, Ok(tasks.length())))) { wake() }
           if tasks.length() > 0 && !host_runtime::cancelled(self.stop) && sweep.try_begin() {
-            run_decisions_sweep_loop(w, self.stop, self.data, sweep, box, Some(tasks))
+            run_decisions_sweep_loop(w, self.stop, self.data, sweep, box)
           }
           return
         }
@@ -431,27 +431,35 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
   self.ask.answer(r.status, "application/json", r.body)
 }
 
-/// Runs review passes under `sweep`, reloading live enabled/model/candidates from `config.json` + DB on every fresh pass.
-fn run_decisions_sweep_loop(w : World, stop : host_runtime::CancelToken, data : String, sweep : ReviewSweep, box : host_runtime::Mailbox[Request], first : Option[Array[ReviewTask]]) -> Unit {
-  let mut pending = first
+/// Runs review passes under `sweep`, reloading live enabled/model/candidates on every pass (including manual pass 1)
+/// and waiting for the sessions actor to persist each pass before starting any coalesced follow-up pass.
+fn run_decisions_sweep_loop(w : World, stop : host_runtime::CancelToken, data : String, sweep : ReviewSweep, box : host_runtime::Mailbox[Request]) -> Unit {
   while !host_runtime::cancelled(stop) {
-    let tasks = match pending {
-      Some(ts) => { pending = None; ts }
-      None => match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
-        Ok(rdb) => {
-          let ts = match dec_current_rule_and_candidates(w, rdb, data) {
-            Some((model, cands)) => dec_gather_undecided(w, rdb, data, model, cands).unwrap_or([])
-            None => []
-          }
-          rdb.close()
-          ts
+    let tasks = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+      Ok(rdb) => {
+        let ts = match dec_current_rule_and_candidates(w, rdb, data) {
+          Some((model, cands)) => dec_gather_undecided(w, rdb, data, model, cands).unwrap_or([])
+          None => []
         }
-        Err(_) => []
+        rdb.close()
+        ts
       }
+      Err(_) => []
     }
     if tasks.length() > 0 && !host_runtime::cancelled(stop) {
-      let outcomes = run_review_tasks(w, stop, tasks.to_imm())
-      if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+      let outcomes = run_review_tasks(w, stop, data, tasks.to_imm())
+      if outcomes.length() > 0 {
+        let ack : Channel[Bool] = Channel::new(1)
+        if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes, ack))) {
+          wake()
+          while !host_runtime::cancelled(stop) {
+            match ack.recv_timeout(100L) {
+              Ok(Some(_)) | Ok(None) => break
+              Err(_) => ()
+            }
+          }
+        }
+      }
     }
     if !sweep.finish() { break }
   }
@@ -465,5 +473,5 @@ struct OpsSweepJob {
 }
 
 fn OpsSweepJob::run(self : OpsSweepJob, w : World) -> Unit {
-  run_decisions_sweep_loop(w, self.stop, self.data, self.sweep, self.box, None)
+  run_decisions_sweep_loop(w, self.stop, self.data, self.sweep, self.box)
 }
