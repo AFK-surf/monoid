@@ -72,7 +72,14 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
   match p.entries { Some(raw) => return sql::SqlResult::Ok(raw); None => () }
   let md = self.md_store_for(st)
   let result = match p.first {
-    Some(first) => store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647))
+    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok((raw, gap)) => {
+        let shown_last = first - 1 + raw.length()
+        if gap || shown_last < p.last.unwrap_or(shown_last) { p.last = Some(shown_last) }
+        sql::SqlResult::Ok(raw)
+      }
+    }
     None => store::read_chat_entries(md, th, now, rows=rows, weighted=p.weighted)
   }
   match result {
@@ -83,6 +90,13 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     _ => ()
   }
   result
+}
+
+fn ChatPage::shown_last(self : ChatPage) -> Int {
+  match self.entries {
+    Some(raw) if raw.length() > 0 => raw[raw.length() - 1].0
+    _ => self.first.unwrap_or(1) - 1
+  }
 }
 
 fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread : Int, n : Int) -> Unit {
@@ -128,7 +142,7 @@ fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int) ->
 /// Read the opening page once, also for page calls issued before a subscription.
 fn ClientCore::chat_window_bounds(self : ClientCore, st : String, th : Int, rows : Int) -> (Int, Option[Int]) {
   let p = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0)
-  if p.first.is_none() { let _ = self.page_entries(p, st, th, rows, self.rt.now()) }
+  if p.entries.is_none() { let _ = self.page_entries(p, st, th, rows, self.rt.now()) }
   (p.first.unwrap_or(1), p.last)
 }
 
@@ -308,11 +322,18 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
 
 fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let (st, th) = match self.chat_page_target(id, params) { Ok(t) => t; Err(e) => return Some(e) }
+  let p = match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(page) => page
+    None => return Some(page_more(id, false))
+  }
   let size = self.chat_window_for(st, Some(th), None)
-  let (_, last) = self.chat_window_bounds(st, th, size)
-  let after = match last { Some(n) => n; None => return Some(page_more(id, false)) }
-  let p = self.open_chat_page(st, th, false)
+  let _ = self.page_entries(p, st, th, size, self.rt.now())
   let latest = self.chat_latest(st, th)
+  let after = p.shown_last()
+  if p.last.is_none() {
+    if after >= latest { return Some(page_more(id, false)) }
+    p.last = Some(after)
+  }
   if after >= latest {
     p.last = None
     self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
@@ -322,7 +343,7 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   let finish = fn() -> protocol::CoreEvent {
     if p.last != Some(after) { return page_more(id, p.last.is_some()) }
     match (self.page_entries(p, st, th, size, self.rt.now()), store::chat_entry_range(self.md_store_for(st), th, after + 1, to)) {
-      (sql::SqlResult::Ok(current), sql::SqlResult::Ok(next)) if next.length() > 0 => {
+      (sql::SqlResult::Ok(current), sql::SqlResult::Ok((next, _))) if next.length() > 0 => {
         let joined = current.copy()
         for row in next { joined.push(row) }
         let end = next[next.length() - 1].0
@@ -349,11 +370,15 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
     Err(e) => return Some(e)
   }
   let base_rows = self.chat_window_for(st, Some(th), None)
-  match self.chat_window_bounds(st, th, base_rows) {
-    (_, None) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-    _ => ()
+  let page = match self.chat_pages.get(chat_page_key(st, th)) {
+    Some(p) => p
+    None => return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
+  let _ = self.page_entries(page, st, th, base_rows, self.rt.now())
   let latest = self.chat_latest(st, th)
+  if page.last.is_none() && page.shown_last() >= latest {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+  }
   let from = if latest - CHAT_PAGE + 1 < 1 { 1 } else { latest - CHAT_PAGE + 1 }
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=" + from.to_string() + "&to=" + latest.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
@@ -425,13 +450,12 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
     return Some(answer(None))
   }
   let base_rows = self.chat_window_for(st, Some(th), None)
-  let (first, last_opt) = self.chat_window_bounds(st, th, base_rows)
-  let end = match last_opt {
-    Some(l) => l
-    None => latest
-  }
+  let page = self.open_chat_page(st, th, self.requested_chat_rows(st, Some(th), None) > 0)
+  let _ = self.page_entries(page, st, th, base_rows, self.rt.now())
+  let first = page.first.unwrap_or(1)
+  let end = page.shown_last()
   // already in it, and not at its edge: left as it is
-  if at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || last_opt.is_none()) {
+  if at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) {
     return Some(answer(Some(at)))
   }
   let from = if at - CHAT_PAGE < 1 { 1 } else { at - CHAT_PAGE }

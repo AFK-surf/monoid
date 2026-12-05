@@ -134,7 +134,8 @@ fn preload_chat_markdown(store : MdStore, entries : Array[Entry]) -> Array[Strin
 }
 
 /// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
-pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+/// The flag says that the same read found another held entry beyond a gap.
+pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
   match store.db.all(sql_window_at(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(first), base_codec::json_int(last)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
@@ -151,7 +152,7 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) 
         entries.push(Entry::of_json(n, item))
       }
       let _ = preload_chat_markdown(store, entries)
-      sql::SqlResult::Ok(raw)
+      sql::SqlResult::Ok((raw, raw.length() < rs.length()))
     }
   }
 }

@@ -4,6 +4,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "protocol"
 import "sql"
 import "views"
 
@@ -407,4 +408,99 @@ test "chat pages: older fills a hole from the first entry actually shown" {
   let _ = rt.run_ready()
   let after = sub(4)
   cc_calls_chat_write_must(after.contains("\"firstEntry\":386") && after.contains("\"lastEntry\":400") && after.contains("\"text\":\"m390\""), "five older messages including the hole")
+}
+
+fn cw_shown(core : ClientCore, id : Int) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + core.station + "\",\"thread\":7}}") {
+    Some((txt, _)) => txt
+    None => panic("chat subscription gave no value")
+  }
+}
+
+test "chat gaps: the latest page remains reachable after a disjoint append" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  core.set_online(true)
+  let st = core.station
+  cw_seed(db, st, 7, 1, 50)
+  cc_calls_chat_write_must(cw_shown(core, 1).contains("\"newer\":false"), "following the first fifty")
+  let _ = core.events.apply_thread_entries(7, shape_parse(cw_entries(st, 7, 351, 400)))
+  let held = cw_shown(core, 2)
+  cc_calls_chat_write_must(held.contains("\"lastEntry\":50") && held.contains("\"newer\":true"), "the gap after 50 offers the next page")
+  cc_calls_chat_write_must(cw_call(core, 3, "chat.newer", "{\"thread\":7}").is_none(), "the first missing page requested")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(station.seen.contains("GET /threads/7/entries?from=51&to=100"), "newer starts after 50")
+  station.answer(200, cw_entries(st, 7, 51, 100))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(cw_call(core, 4, "chat.latest", "{\"thread\":7}").is_none(), "switch to latest")
+  let _ = rt.run_ready()
+  station.answer(200, cw_entries(st, 7, 351, 400))
+  let _ = rt.run_ready()
+  let tail = cw_shown(core, 5)
+  cc_calls_chat_write_must(tail.contains("\"firstEntry\":351") && tail.contains("\"lastEntry\":400") && tail.contains("\"newer\":false"), "following 351 to 400")
+}
+
+test "chat gaps: around reaches the other side of a hole in an anchored page" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  core.set_online(true)
+  cw_seed(db, core.station, 7, 330, 369)
+  cw_seed(db, core.station, 7, 371, 400)
+  let _ = cw_now(core, 1, "chat.place", "{\"thread\":7,\"seq\":360,\"offset\":2}")
+  let first = cw_shown(core, 2)
+  cc_calls_chat_write_must(first.contains("\"at\":360") && first.contains("\"lastEntry\":369"), "opening at 360 stops at the gap")
+  cc_calls_chat_write_must(cw_call(core, 3, "chat.around", "{\"thread\":7,\"seq\":380}").is_none(), "380 is outside the displayed range")
+  let _ = rt.run_ready()
+  station.answer(200, cw_entries(core.station, 7, 371, 400))
+  let _ = rt.run_ready()
+  let after = cw_shown(core, 4)
+  cc_calls_chat_write_must(after.contains("\"firstEntry\":371") && after.contains("\"text\":\"m380\""), "380 is actually shown")
+}
+
+test "chat gaps: newer on an unopened thread leaves the opening size to its subscriber" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  core.set_online(true)
+  cw_seed(db, core.station, 7, 1, 100)
+  cc_calls_chat_write_must(cw_now(core, 1, "chat.newer", "{\"thread\":7}").contains("\"more\":false"), "no page to move")
+  cc_calls_chat_write_must(core.chat_pages.get(chat_page_key(core.station, 7)).is_none(), "no unowned window")
+  let _ = cw_now(core, 2, "chat.window", "{\"thread\":7,\"rows\":30}")
+  cc_calls_chat_write_must(cw_shown(core, 3).contains("\"firstEntry\":71"), "first subscriber opens thirty rows")
+}
+
+test "chat gaps: a committed thread removal clears the active and new chat subscriptions" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  core.set_online(true)
+  cw_seed(db, core.station, 7, 1, 2)
+  let initial = shape_parse(cw_shown(core, 1))
+  let previous = base_codec::json_get(initial, "value").unwrap_or(base_codec::json_null())
+  cc_calls_chat_write_must(cw_field(previous, "messages").contains("\"text\":\"m2\""), "chat shown before removal")
+  let _ = core.outbox.take()
+  nr_told(core, [("thread-removed", "{\"id\":7}")])
+  cc_calls_chat_write_must(db.entry_count(core.station, 7) == 0, "thread entries deleted")
+  let mut notified = false
+  for event in core.outbox.take() {
+    match event {
+      CoreEvent::OverlayApplied(st, "7", "chat_window") if st == core.station => notified = true
+      _ => ()
+    }
+  }
+  cc_calls_chat_write_must(notified, "active subscription notified")
+  let changes = core.refresh_topic_wire("chat")
+  cc_calls_chat_write_must(changes.length() == 1, "one update for the active subscription")
+  let frame = shape_parse(changes[0].0)
+  cc_calls_chat_write_must(cw_field(frame, "id") == "1", "active subscription id")
+  let updated = match base_codec::json_get(frame, "delta") {
+    Some(base_codec::Json::Arr(ops)) => protocol::apply_keyed(previous, ops)
+    _ => base_codec::json_get(frame, "value").unwrap_or(base_codec::json_null())
+  }
+  cc_calls_chat_write_must(cw_field(updated, "messages") == "[]", "active subscription has zero entries")
+  cc_calls_chat_write_must(cw_shown(core, 2).contains("\"messages\":[]"), "new subscription has zero entries")
 }
