@@ -113,6 +113,13 @@ test "大屏: the whole window's picture in a window of its own, the window clos
   { let n = t.windows_beside().length(); if n != 1 { panic("\{n} windows") } }
   let wid = t.windows_beside()[0].0
   if !sfbase::tab_viewer_held(beside_chat, tab) { panic("no viewer in the window") }
+  // (→ and ← there step through nothing of the first window's: its chat's panel untouched, the picture as it was)
+  t.in_window(wid, fn() { t.press("Right") })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.press("Left") })
+  t.run_for(ui::move_most_ms)
+  if view_tabs(t).length() != 0 { panic("stepping in the window opened a tab in the first window's panel") }
+  if !sfbase::tab_viewer_held(beside_chat, tab) || t.windows_beside().length() != 1 { panic("its picture left the window") }
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] { panic("not closed") }
@@ -121,4 +128,45 @@ test "大屏: the whole window's picture in a window of its own, the window clos
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   if sfbase::viewer.get() is None { panic("not opened again here") }
+}
+
+///|
+test "大屏: a picture of the chat's from the whole window's viewer in a window of its own steps through nothing there: its ways at its sides open nothing in the first window's panel" {
+  let t = wv_tester(60.0)
+  sfbase::open_preview("ws1/st1", "s-c1", made_file("界面草图.png"), steps=.InChat(Some(1.0), "s-c1"), beside=false)
+  t.run_for(ui::move_most_ms)
+  let v = match sfbase::viewer.get() {
+    Some(v) => v
+    None => panic("no whole window's viewer")
+  }
+  let tab = v.view_tab()
+  if !v.to_window() { panic("not sent to a window") }
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  let hits = mbt_compat::ref_new(0)
+  for label in [sf::t("web-main.preview.nextKey"), sf::t("web-main.preview.prevKey")] {
+    t.in_window(wid, fn() {
+      t.move_to(560.0, 400.0)
+      t.run_for(ui::move_most_ms)
+      match t.query(.Button, label=label) {
+        Some(b) => {
+          hits.v += 1
+          t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
+        }
+        None => ()
+      }
+      t.press("Right")
+    })
+    t.run_for(ui::move_most_ms)
+  }
+  if hits.v != 0 { panic("ways to step offered in the window (\{hits.v}): they would step the first window's panel") }
+  if view_tabs(t).length() != 0 { panic("stepping in the window opened a tab in the first window's panel") }
+  if !sfbase::tab_viewer_held(beside_chat, tab) || t.windows_beside().length() != 1 { panic("its picture left the window") }
+  // back in the whole window's viewer, it steps through its chat's again
+  sfbase::viewer_window_back(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: tab })
+  t.run_for(ui::move_most_ms)
+  match sfbase::viewer.get() {
+    Some(back) => if back.steps is .NoSteps { panic("what it stepped through lost") }
+    None => panic("not back in the whole window's viewer")
+  }
 }

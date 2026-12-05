@@ -457,6 +457,8 @@ pub fn window_gives_back(wid : Int, told? : Bool) -> Unit {
     Some(key) if mbt_compat::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
   }
+  // (what reads it the place's it went back to from now on, let go of as that page leaves)
+  window_page_srcs.remove(window_key_for_owner(p, owner).unwrap_or(""))
   if told {
     windows_here_changed()
   }
@@ -669,6 +671,8 @@ pub fn window_here_replace(next : Page) -> Bool {
     _ => ()
   }
   let was = lone_page.v
+  // (what plays it elsewhere, the first window's page of it, going on here as it is)
+  window_page_moves(next)
   let src = mbt_compat::opt_bind(mbt_compat::opt_bind(was, window_key), fn(k) { mbt_compat::ordered_map_get_mapkey(window_page_srcs, k) })
   lone_page_replace(next)
   match (was, src) {
@@ -683,6 +687,23 @@ pub fn window_here_replace(next : Page) -> Bool {
     _ => ()
   }
   true
+}
+
+///|
+/// Page `p`, taken back from a window of its own to the first window (移回主窗口), on top of the first window's stack:
+/// the pages over it there gone back from, else put on top.
+pub fn window_page_on_top(p : Page) -> Unit {
+  if app.nav.top() == p {
+    return
+  }
+  let pages = app.nav.pages()
+  for i in 0..<pages.length() {
+    if pages[i] == p {
+      app.nav.pop_to(i + 1) |> ignore
+      return
+    }
+  }
+  open_page(p)
 }
 
 ///|
@@ -702,10 +723,11 @@ fn window_here_gone(wid : Int) -> Unit {
       // (a picture, a film or a song from the whole window's viewer, in no panel: its viewer let go of with it)
       tab_windows_viewing.remove(window_key_for_owner(p, owner).unwrap_or(""))
       tab_viewer_let_go(f.chat.station + ":" + f.chat.session, f.tab)
+      viewer_window_steps.remove(f.tab)
     }
     .SideTab(f) => (window_tab_left.v)(f)
     _ => {
-      window_page_released(p)
+      window_page_released(p, owner)
       (window_page_left.v)(p, owner)
     }
   }
@@ -717,23 +739,18 @@ fn window_here_gone(wid : Int) -> Unit {
 /// first window's stack still has it (it is that page's then, let go of as it leaves: sfapp's pages_left), for a
 /// drive's text read (where it was, kept), a web service's page or a visualization's (its site view closed). A drive's
 /// film's player is let go of by its node as that goes (sf's player_opened).
-fn window_page_released(p : Page) -> Unit {
+/// `owner`: the account it was opened under (window_key_for_owner's), whichever is in view since.
+fn window_page_released(p : Page, owner : String) -> Unit {
+  let key = window_key_for_owner(p, owner).unwrap_or("")
+  let src = mbt_compat::ordered_map_get_mapkey(window_page_srcs, key)
+  window_page_srcs.remove(key)
   guard !(p is .DrivePlay(_)) && !app.nav.pages().contains(p) else { return }
-  match p {
-    .DriveRead(at) => reader_left(at)
-    .Service(station, job) =>
-    match mbt_compat::ordered_map_get_mapkey(window_page_srcs, window_key(p).unwrap_or("")) {
-      Some(src) => service_left(src, station, job)
-      Option::None => ()
-    }
-    .PreviewFile(station, key, path, _) =>
-    match mbt_compat::ordered_map_get_mapkey(window_page_srcs, window_key(p).unwrap_or("")) {
-      Some(src) => service_left(src, station, "file:" + key + "\n" + path)
-      Option::None => ()
-    }
+  match (p, src) {
+    (.DriveRead(at), _) => reader_left(at)
+    (.Service(station, job), Some(src)) => service_left(src, station, job)
+    (.PreviewFile(station, key, path, _), Some(src)) => service_left(src, station, "file:" + key + "\n" + path)
     _ => ()
   }
-  window_page_srcs.remove(window_key(p).unwrap_or(""))
 }
 
 ///|
@@ -818,11 +835,17 @@ pub fn window_take_back(p : Page) -> Bool {
 pub fn window_detach(p : Page, src : Source) -> Bool {
   guard window_opens_from_first(p) else { return false }
   let key = window_key(p).unwrap_or("")
-  window_page_srcs.set(key, src)
+  // (only a web service's page or a visualization's is let go of through its source, window_page_released)
+  let keeps_src = p is .Service(_, _) || p is .PreviewFile(_, _, _, _)
+  if keeps_src {
+    window_page_srcs.set(key, src)
+  }
   if open_window(p) {
     true
   } else {
-    window_page_srcs.remove(key)
+    if keeps_src {
+      window_page_srcs.remove(key)
+    }
     false
   }
 }

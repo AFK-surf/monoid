@@ -1419,6 +1419,14 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
   if vw.marks_here() {
     return
   }
+  // (one from the whole window's viewer in a window of its own: in no panel, never stepping the first window's panel's)
+  let (station, session) = match mbt_compat::str_find(chat, ":") {
+    Some(i) => (mbt_compat::str_exact_view(chat, end=i), mbt_compat::str_exact_view(chat, start=i + 1))
+    None => ("", chat)
+  }
+  if signals::untracked(fn() { window_tab_viewing(TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
+    return
+  }
   let kept = match mbt_compat::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat, tab)) {
     Some(t) => t.near
     Option::None => mbt_compat::ordered_map_new()
@@ -1609,7 +1617,10 @@ pub fn Viewer::to_window(self : Viewer) -> Bool {
   } else {
     (0.0, 0.0)
   }
-  tab_steps_said(f.tab, self.steps, width, height, Option::None, self.at) |> ignore
+  // (stepping through nothing there: what it steps through is its chat's panel's, beside_for, never the first
+  // window's from this one; kept to step through again once back, viewer_from_tab)
+  tab_steps_said(f.tab, .NoSteps, width, height, Option::None, self.at) |> ignore
+  viewer_window_steps.set(f.tab, self.steps)
   tab_facts_said(f.tab, self.file)
   tab_gone.remove(tab_viewer_id(chat, f.tab))
   guard tab_viewer(chat, f.tab) is Some(to) else {
@@ -1625,6 +1636,7 @@ pub fn Viewer::to_window(self : Viewer) -> Bool {
   }
   // (no window after all: the whole window's viewer again, with what it held)
   tab_windows_viewing.remove(key)
+  viewer_window_steps.remove(f.tab)
   viewer_from_tab(f)
   false
 }
@@ -1637,7 +1649,9 @@ fn viewer_from_tab(f : TabFull) -> Bool {
   let id = tab_viewer_id(chat, f.tab)
   guard mbt_compat::ordered_map_get_mapkey(tab_viewers, id) is Some(t) else { return false }
   let was = t.viewer
-  let v = new_viewer(was.station, was.key, was.file, was.drive, was.steps, named=was.named, at=was.at)
+  let steps = mbt_compat::ordered_map_get_mapkey(viewer_window_steps, f.tab).unwrap_or(was.steps)
+  viewer_window_steps.remove(f.tab)
+  let v = new_viewer(was.station, was.key, was.file, was.drive, steps, named=was.named, at=was.at)
   was.hand_to(v)
   tab_viewers.remove(id)
   tab_viewer_revokes.set(tab_viewer_revokes.untracked() + 1)
