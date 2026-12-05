@@ -307,7 +307,8 @@ test "a link in what a person wrote opens where it leads tapped; right clicked, 
     let (x, y) = said_piece(t, "https://example.com")
     t.tap(x, y)
     t.draw()
-    { let __mbt_aa_26 = t.opened(); let __mbt_aa_27 = [said_link]; let __mbt_aa_28 : String = "mine \{mine}"; if !(__mbt_aa_26 == __mbt_aa_27) { panic("assert_eq failed at message_words_node_wbtest.mbt:350" + ": " + __mbt_aa_28) } }
+    // (a page of the open web: the app's browser's, nothing handed to the system)
+    { let __mbt_aa_26 = t.opened(); let __mbt_aa_28 : String = "mine \{mine}"; if !(__mbt_aa_26 == [] && sfbase::web_session_of(sfbase::WebPageAt::{ url: said_link }) is Some(_)) { panic("assert_eq failed at message_words_node_wbtest.mbt:350" + ": " + __mbt_aa_28) } }
     t.right_click(x, y)
     t.draw()
     { let __mbt_aa_29 = sf::presenting(); let __mbt_aa_30 : String = "mine \{mine}: its menu"; if !(__mbt_aa_29) { panic("assertion failed at message_words_node_wbtest.mbt:353: " + __mbt_aa_30) } }

@@ -1,0 +1,47 @@
+// What goes into the app's browser and what never does (web_page.pion): web_link for a link tapped, web_address for
+// what is typed in its address.
+
+///|
+fn wp_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("web_page: " + what)
+  }
+}
+
+///|
+test "web_link: http(s) inside, other schemes the system's, those that run or read something here nowhere" {
+  wp_check(web_link("https://example.com/a?b=1#c") == WebLink::Inside("https://example.com/a?b=1#c"), "https")
+  wp_check(web_link("  http://example.com  ") == WebLink::Inside("http://example.com"), "http, trimmed")
+  wp_check(web_link("https://notstill.fail.example.com/") == WebLink::Inside("https://notstill.fail.example.com/"), "a site only named like the cloud's")
+  wp_check(web_link("HTTPS://Example.com/") == WebLink::Inside("HTTPS://Example.com/"), "a scheme in capitals")
+  for href in ["https://still.fail/w/ws1/s/st1/adb", "https://app.youdid.wtf/x", "https://APP.Monoid.Build:443/y", "mailto:a@example.com", "slack://channel?id=1", "itms-beta://", "tel:+123", "feishu://x"] {
+    wp_check(web_link(href) == WebLink::Outside, "the system's: " + href)
+  }
+  for href in [
+    "javascript:alert(1)", "JavaScript:alert(1)", " javascript:alert(1)", "vbscript:msgbox(1)", "file:///etc/passwd",
+    "data:text/html,<script>alert(1)</script>", "blob:https://example.com/1", "about:blank", "view-source:https://example.com",
+    "filesystem:https://example.com/x", "", "   ", "java\tscript:alert(1)", "//example.com", "/relative", "example.com",
+    "https://user:pass@example.com/", "https://", "https://exa mple.com", "http://example.com\\@evil.com",
+  ] {
+    wp_check(web_link(href) == WebLink::Refused, "refused: " + href)
+  }
+}
+
+///|
+test "web_address: a site without a scheme over https, http(s) as typed, any other scheme refused" {
+  wp_check(web_address("example.com") == Some("https://example.com"), "bare site")
+  wp_check(web_address("  example.com/a b") is Option::None, "a space in it")
+  wp_check(web_address("localhost:3000/x") == Some("https://localhost:3000/x"), "a host and its port")
+  wp_check(web_address("http://example.com") == Some("http://example.com"), "http as typed")
+  wp_check(web_address("https://example.com/x") == Some("https://example.com/x"), "https as typed")
+  for typed in ["javascript:alert(1)", "javascript:1", "file:///etc/hosts", "data:text/html,x", "blob:x", "mailto:a@b.c", "", "  ", "https://a:b@example.com"] {
+    wp_check(web_address(typed) is Option::None, "refused: " + typed)
+  }
+}
+
+///|
+test "web_host: the site of an address" {
+  wp_check(web_host("https://www.example.com:8080/a?b#c") == "www.example.com:8080", "with a port and a path")
+  wp_check(web_host("http://example.com") == "example.com", "alone")
+  wp_check(web_host("example.com") == "", "no scheme")
+}
