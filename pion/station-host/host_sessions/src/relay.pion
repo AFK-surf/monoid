@@ -11,6 +11,7 @@ import "station_store"
 // the store's one writer (`RelayWrite`).
 
 // Atomic pre-post duplicate check and slot reservation on the sessions actor (`Request::RelayClaim`).
+// `cancelled` is set to 1 by the caller on timeout so a late-arriving claim skips occupying `relay_claims` with zero actor map leakage.
 pub struct RelayClaimReq {
   key : String
   token : String
@@ -20,6 +21,7 @@ pub struct RelayClaimReq {
   thread_ts : String
   connect : String
   session : String
+  cancelled : AtomicInt
   reply : Channel[Result[Unit,String]]
 }
 
@@ -272,13 +274,13 @@ fn is_local_origin_surface(surface : String) -> Bool {
 
 // Atomically check existing membership (matching both bare and workspace-suffixed surfaces) and reserve an in-flight
 // slot on the sessions actor before posting externally, preventing concurrent duplicate relays.
-// A claim whose caller already timed out (`cancelled` contains `token`) is aborted without occupying `claims`.
+// A claim whose caller already timed out (`cancelled.load() != 0`) aborts immediately without occupying `claims`.
 fn claim_relay_slot(
   db : sql_db::Db,
   claims : Map[String,(String,String)],
-  cancelled : Map[String,Bool],
   key : String,
   token : String,
+  cancelled : AtomicInt,
   surface : String,
   scoped_surface : String,
   channel : String,
@@ -286,10 +288,7 @@ fn claim_relay_slot(
   connect : String,
   session : String,
 ) -> Result[Unit,String] {
-  if token != "" && cancelled.contains(token) {
-    let _ = cancelled.remove(token)
-    return Err("relay claim timed out")
-  }
+  if cancelled.load() != 0 { return Err("relay claim timed out") }
   match claims.get(key) {
     Some((other,_)) if other == session => return Err("this chat's agent is in that thread already")
     Some(_) => return Err("another chat's agent is in that thread: it cannot be relayed there")
@@ -305,13 +304,12 @@ fn claim_relay_slot(
   Ok(())
 }
 
-// Release a relay slot only if its owner token matches; if the release arrived before a late timed-out claim, record
-// `token` in `cancelled` so the late claim never locks the slot (and never removes another caller's slot).
-fn release_relay_slot(claims : Map[String,(String,String)], cancelled : Map[String,Bool], key : String, token : String, mark_cancelled : Bool) -> Unit {
+// Release a relay slot only if its owner token matches (no-op if already released or rejected, zero residual state).
+fn release_relay_slot(claims : Map[String,(String,String)], key : String, token : String) -> Unit {
   if key == "" { return }
   match claims.get(key) {
     Some((_,t)) if t == token => { let _ = claims.remove(key) }
-    _ => if mark_cancelled && token != "" { cancelled.set(token,true) }
+    _ => ()
   }
 }
 
@@ -330,14 +328,16 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     let scoped_surf = surface + "@" + ws_scope
     claim_key = relay_claim_key(ws_scope,surface,channel,existing,v.id)
     claim_token = host_upkeep::random_hex(8)
+    let cancelled = AtomicInt::new(0)
     let ch : Channel[Result[Unit,String]] = Channel::new(1)
-    let req = RelayClaimReq::{key:claim_key,token:claim_token,surface:surface,scoped_surface:scoped_surf,channel:channel,thread_ts:existing,connect:v.id,session:chat.session,reply:ch}
+    let req = RelayClaimReq::{key:claim_key,token:claim_token,surface:surface,scoped_surface:scoped_surf,channel:channel,thread_ts:existing,connect:v.id,session:chat.session,cancelled:cancelled,reply:ch}
     if !job.box.send(Request::RelayClaim(req)) { return Err(refusal(503,"the station is stopping")) }
     wake()
     match ch.recv_timeout(15000L) {
       Ok(Some(Ok(_))) => ()
       Ok(Some(Err(e))) => return Err(fail(e))
       _ => {
+        cancelled.store(1)
         if job.box.send(Request::RelayRelease(claim_key,claim_token)) { wake() }
         return Err(refusal(503,"the station is stopping"))
       }

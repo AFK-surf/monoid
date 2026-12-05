@@ -74,12 +74,40 @@ pub fn feishu_threads_heard_topic(data : String, connect : String, topic : Strin
   feishu_threads_set(data, connect, "topics", topic, root)
 }
 
-// Resolve inbound Feishu message thread_ts aligned with Node `station/src/feishu/surface.ts:329-344`:
+// Shared Feishu topic-group predicate (matches `relay_platforms.pion` and Node `surface.ts` `chatInfo`):
+// recognizes both `group_message_type == "thread"` and `chat_mode == "topic"`.
+pub fn feishu_chat_is_topic(info : base_codec::Json) -> Bool {
+  j_str(info, "group_message_type") == "thread" || j_str(info, "chat_mode") == "topic"
+}
+
+// Lookup/cache whether `chat_id` is a Feishu topic group: caches ONLY successful API answers (`Some(info)`),
+// never caching transient API/network errors (`None`).
+pub fn feishu_chat_topic_cached(
+  cache : Map[String, Bool],
+  chat_id : String,
+  fetch : () -> Option[base_codec::Json],
+  fallback : Bool,
+) -> Bool {
+  match cache.get(chat_id) {
+    Some(v) => v
+    None => match fetch() {
+      Some(info) => {
+        let v = feishu_chat_is_topic(info)
+        cache.set(chat_id, v)
+        v
+      }
+      None => fallback
+    }
+  }
+}
+
+// Resolve inbound Feishu message thread_ts 1:1 with `pion/station-main/packages/station_connects/src/feishu.pion:1353`
+// and Node `station/src/feishu/surface.ts:329-344`:
 // - Topic group (`is_topic_group == true` with `omt_` topic id): keyed by `omt_` topic id, recording root message.
-// - Normal group with thread mode (`thread_mode == true`): keyed by `root_id` (even when Feishu attaches an `omt_`
-//   `thread_id` to replies in the thread), else `mid`.
-// - Flat normal group (`thread_mode == false`): replies follow `root_id`/`parent_id`, and plain messages route to the
-//   chat's current conversation (`chats[chat_id]`).
+// - Normal group with thread mode (`thread_mode == true`): replies inside a thread carry `msg_thread_id` and route to
+//   `root_id` (else `mid`); a quote-reply outside a thread has no `msg_thread_id` and starts a new thread (`mid`).
+// - Flat normal group (`thread_mode == false`): always routes to the chat's current conversation (`chats[chat_id]`),
+//   even when quoting an older message (`root_id`/`parent_id` set without `msg_thread_id`).
 pub fn feishu_inbound_thread_ts(
   data : String,
   connect : String,
@@ -87,9 +115,9 @@ pub fn feishu_inbound_thread_ts(
   mid : String,
   msg_thread_id : String,
   root_id : String,
-  parent_id : String,
   is_topic_group : Bool,
   thread_mode : Bool,
+  is_mention : Bool,
 ) -> String {
   if is_topic_group && msg_thread_id.starts_with("omt_") {
     let root = if root_id != "" { root_id } else { mid }
@@ -97,19 +125,15 @@ pub fn feishu_inbound_thread_ts(
     return msg_thread_id
   }
   if thread_mode {
-    let ts = if msg_thread_id != "" {
-      if root_id != "" { root_id } else { mid }
-    } else if root_id != "" {
-      root_id
-    } else if parent_id != "" {
-      parent_id
-    } else {
-      mid
-    }
-    let _ = feishu_threads_heard_topic(data, connect, ts, ts)
+    let ts = if msg_thread_id != "" { if root_id != "" { root_id } else { mid } } else { mid }
+    if msg_thread_id != "" || is_mention { let _ = feishu_threads_heard_topic(data, connect, ts, ts) }
     return ts
   }
-  if root_id != "" { return root_id }
-  if parent_id != "" { return parent_id }
-  feishu_threads_current(data, connect, chat_id).unwrap_or(mid)
+  match feishu_threads_current(data, connect, chat_id) {
+    Some(cur) => cur
+    None => {
+      if is_mention { let _ = feishu_threads_begin(data, connect, chat_id, mid) }
+      mid
+    }
+  }
 }

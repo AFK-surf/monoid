@@ -217,7 +217,7 @@ test "where a chat goes: places relayed to before first, the latest first, then 
   debug_assert(group_topic_title("  Plan\nnext  ") == "Plan next", group_topic_title("  Plan\nnext  "))
 }
 
-test "claim_relay_slot matches workspace-suffixed surfaces, blocks concurrent duplicates, and guards late timed-out claims" {
+test "claim_relay_slot matches workspace-suffixed surfaces, blocks concurrent duplicates, and guards late timed-out claims with zero residual state" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','c1','thread','claude','p','/w1','t1',1,1,'w2')",[]).is_ok(), "s1")
@@ -226,45 +226,56 @@ test "claim_relay_slot matches workspace-suffixed surfaces, blocks concurrent du
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T1@w2','C1','1700.1',1)",[]).is_ok(), "scoped thread")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s1','c1',1)",[]).is_ok(), "joined s1")
   let claims : Map[String,(String,String)] = Map::new()
-  let cancelled : Map[String,Bool] = Map::new()
   let k1 = relay_claim_key("w2","slack:T1","C1","1700.1","c1")
-  debug_assert(claim_relay_slot(db,claims,cancelled,k1,"tok1","slack:T1","slack:T1@w2","C1","1700.1","c1","s1") == Err("this chat's agent is in that thread already"), "same session on scoped surface")
-  debug_assert(claim_relay_slot(db,claims,cancelled,k1,"tok2","slack:T1","slack:T1@w2","C1","1700.1","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "other session on scoped surface")
+  debug_assert(claim_relay_slot(db,claims,k1,"tok1",AtomicInt::new(0),"slack:T1","slack:T1@w2","C1","1700.1","c1","s1") == Err("this chat's agent is in that thread already"), "same session on scoped surface")
+  debug_assert(claim_relay_slot(db,claims,k1,"tok2",AtomicInt::new(0),"slack:T1","slack:T1@w2","C1","1700.1","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "other session on scoped surface")
   // Concurrent in-flight claim for a new target thread reserves slot atomically before DB commit.
   let k2 = relay_claim_key("w2","slack:T1","C2","1700.2","c1")
-  debug_assert(claim_relay_slot(db,claims,cancelled,k2,"tokA","slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Ok(()), "first claim succeeds")
-  debug_assert(claim_relay_slot(db,claims,cancelled,k2,"tokB","slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Err("this chat's agent is in that thread already"), "concurrent same session blocked")
-  debug_assert(claim_relay_slot(db,claims,cancelled,k2,"tokC","slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "concurrent other session blocked")
-  // Stale/wrong token release never removes another caller's active slot.
-  release_relay_slot(claims,cancelled,k2,"wrong-tok",false)
-  debug_assert(claims.contains(k2), "wrong token must not release active slot")
-  release_relay_slot(claims,cancelled,k2,"tokA",false)
+  debug_assert(claim_relay_slot(db,claims,k2,"tokA",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Ok(()), "first claim succeeds")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokB",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Err("this chat's agent is in that thread already"), "concurrent same session blocked")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokC",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "concurrent other session blocked")
+  // Stale/wrong token release (e.g. after a rejected timed-out claim) never removes another caller's slot and leaves zero state.
+  release_relay_slot(claims,k2,"tokB")
+  debug_assert(claims.contains(k2), "rejected/wrong token must not release active slot")
+  release_relay_slot(claims,k2,"tokA")
   debug_assert(!claims.contains(k2), "matching token releases slot")
-  // Late timed-out claim: timeout sends RelayRelease(k2, "tokLate") BEFORE the actor runs claim_relay_slot.
-  release_relay_slot(claims,cancelled,k2,"tokLate",true)
-  debug_assert(claim_relay_slot(db,claims,cancelled,k2,"tokLate","slack:T1","slack:T1@w2","C2","1700.2","c1","s1").is_err(), "late timed-out claim rejected")
+  // Late timed-out claim: caller sets AtomicInt cancelled=1 before actor runs claim_relay_slot -> skipped cleanly.
+  let late_flag = AtomicInt::new(1)
+  debug_assert(claim_relay_slot(db,claims,k2,"tokLate",late_flag,"slack:T1","slack:T1@w2","C2","1700.2","c1","s1").is_err(), "late timed-out claim rejected")
   debug_assert(!claims.contains(k2), "late timed-out claim must not lock slot")
-  debug_assert(!cancelled.contains("tokLate"), "cancelled token cleaned up")
-  debug_assert(claim_relay_slot(db,claims,cancelled,k2,"tokNext","slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Ok(()), "subsequent caller succeeds")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokNext",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Ok(()), "subsequent caller succeeds")
   db.close()
 }
 
-test "feishu_inbound_thread_ts separates normal threads:true group from topic group and rejects corrupt/unwritable feishu-threads.json" {
+test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on quotes, chat_mode:topic cache, and corrupt feishu-threads.json" {
   let dir = station_sys::tmpdir() + "/host-sessions-feishu-threads-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "dir")
-  // Normal group with threads: true: opening registered by om_open1, reply carries thread_id=omt_xyz and root_id=om_open1.
+  // Topic predicate & cache: recognizes both group_message_type=thread and chat_mode=topic, and never caches failures.
+  let cache : Map[String,Bool] = Map::new()
+  let mut calls = 0
+  let fail_once = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; None },false)
+  debug_assert(!fail_once && calls == 1 && !cache.contains("oc_mode_topic"), "transient failure must not be cached")
+  let ok_topic = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; Some(jp("{\"chat_mode\":\"topic\"}")) },false)
+  debug_assert(ok_topic && calls == 2 && cache.get("oc_mode_topic") == Some(true), "chat_mode:topic recognized and cached")
+  let cached_hit = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; Some(jp("{\"chat_mode\":\"group\"}")) },false)
+  debug_assert(cached_hit && calls == 2, "cached result reused")
+  // Normal group with threads: true: reply inside thread carries omt_+root_id -> keeps root_id; quote outside thread (root_id set, no thread_id) -> starts new thread mid.
   debug_assert(host_connects::feishu_threads_heard_topic(dir,"fei1","om_open1","om_open1").is_ok(), "register normal thread root")
-  let ts_norm = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_norm","om_reply1","omt_xyz","om_open1","om_open1",false,true)
-  debug_assert(ts_norm == "om_open1", "normal threads:true group keeps root_id, not omt_: " + ts_norm)
+  let ts_norm = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_norm","om_reply1","omt_xyz","om_open1",false,true,false)
+  debug_assert(ts_norm == "om_open1", "normal threads:true reply keeps root_id: " + ts_norm)
+  let ts_quote_norm = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_norm","om_quote1","","om_old_quoted",false,true,true)
+  debug_assert(ts_quote_norm == "om_quote1", "normal threads:true quote without thread_id starts new thread: " + ts_quote_norm)
   // Topic group: reply with omt_top1 + root_id=om_troot routes to omt_top1 and records root.
-  let ts_topic = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_top","om_treply","omt_top1","om_troot","om_troot",true,false)
+  let ts_topic = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_top","om_treply","omt_top1","om_troot",true,false,false)
   debug_assert(ts_topic == "omt_top1", "topic group routes to omt_: " + ts_topic)
   debug_assert(host_connects::feishu_threads_topic_root(dir,"fei1","omt_top1") == Some("om_troot"), "topic root recorded")
-  // Flat normal group: follow-up without root/parent routes to chats[oc_flat].
+  // Flat normal group: both plain follow-up AND quote-reply to an older message (root_id set, no thread_id) route to chats[oc_flat].
   debug_assert(host_connects::feishu_threads_begin(dir,"fei1","oc_flat","om_flat0").is_ok(), "begin flat")
-  let ts_flat = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat1","","","",false,false)
+  let ts_flat = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat1","","",false,false,false)
   debug_assert(ts_flat == "om_flat0", "flat group routes to current: " + ts_flat)
+  let ts_flat_quote = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat2","","om_old_before_relay",false,false,false)
+  debug_assert(ts_flat_quote == "om_flat0", "flat group quote-reply still routes to relayed current conversation: " + ts_flat_quote)
   // Corrupt JSON on disk: write must return Err and preserve bytes instead of clobbering with {}.
   let path = dir + "/feishu-threads.json"
   debug_assert(station_sys::write_file_atomic(path,"{corrupt".to_bytes()), "seed corrupt")

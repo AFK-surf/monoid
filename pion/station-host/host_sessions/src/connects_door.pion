@@ -82,12 +82,11 @@ struct ConnectsDoor {
   groups : host_connects::GroupBridge
   asks : Map[Int64,(ConnectsAsker,ConnectsCall)]
   relay_claims : Map[String,(String,String)]
-  relay_cancelled : Map[String,Bool]
   mut next : Int64
 }
 
 fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], groups : host_connects::GroupBridge) -> ConnectsDoor {
-  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),groups:groups,asks:Map::new(),relay_claims:Map::new(),relay_cancelled:Map::new(),next:0L}
+  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),groups:groups,asks:Map::new(),relay_claims:Map::new(),next:0L}
 }
 
 // The routes this door serves (connects.ts, slack.ts, feishu.ts, comma.ts, group.ts, workspace.ts `move`).
@@ -198,7 +197,7 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   match done.relay {
     Some(r) => {
       let res = keep_relay(w,db,owner,home_workspace(w,self.data).unwrap_or(""),r)
-      release_relay_slot(self.relay_claims,self.relay_cancelled,r.claim_key,r.claim_token,false)
+      release_relay_slot(self.relay_claims,r.claim_key,r.claim_token)
       match res { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))]))) }
       return true
     }

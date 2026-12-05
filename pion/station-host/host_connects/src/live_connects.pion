@@ -334,33 +334,32 @@ fn run_feishu_worker(
                     let mid = j_str(msg, "message_id")
                     let msg_thread_id = j_str(msg, "thread_id")
                     let root_id = j_str(msg, "root_id")
-                    let parent_id = j_str(msg, "parent_id")
                     let chat_type = j_str(msg, "chat_type")
+                    let has_mentions = match base_codec::json_get(msg, "mentions") {
+                      Some(Arr(ms)) => ms.length() > 0
+                      _ => false
+                    }
+                    let is_mention = chat_type == "p2p" || has_mentions
                     let is_topic_group = if msg_thread_id.starts_with("omt_") && chat_type != "p2p" {
-                      match chat_topics.get(chat_id) {
-                        Some(v) => v
-                        None => {
-                          let fetched = match http_request_cancel(w, stop, "GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(chat_id), [("Authorization", "Bearer " + tenant_token)], "", 10000) {
-                            Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-                              Ok(cj) => j_str(base_codec::json_get(cj, "data").unwrap_or(base_codec::json_null()), "group_message_type") == "thread"
-                              Err(_) => !cfg.feishu_threads && feishu_threads_topic_root(data_dir, cfg.id, root_id).is_none()
+                      let fallback = !cfg.feishu_threads && feishu_threads_topic_root(data_dir, cfg.id, root_id).is_none()
+                      feishu_chat_topic_cached(chat_topics, chat_id, fn() -> Option[base_codec::Json] {
+                        match http_request_cancel(w, stop, "GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(chat_id), [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+                          Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+                            Ok(cj) => match base_codec::json_get(cj, "code") {
+                              Some(Num(n, _)) if n.to_int() != 0 => None
+                              _ => match base_codec::json_get(cj, "data") { Some(Obj(fs)) => Some(base_codec::json_obj(fs)); _ => None }
                             }
-                            _ => !cfg.feishu_threads && feishu_threads_topic_root(data_dir, cfg.id, root_id).is_none()
+                            _ => None
                           }
-                          chat_topics.set(chat_id, fetched)
-                          fetched
+                          _ => None
                         }
-                      }
+                      }, fallback)
                     } else { false }
-                    let thread_ts = feishu_inbound_thread_ts(data_dir, cfg.id, chat_id, mid, msg_thread_id, root_id, parent_id, is_topic_group, cfg.feishu_threads)
+                    let thread_ts = feishu_inbound_thread_ts(data_dir, cfg.id, chat_id, mid, msg_thread_id, root_id, is_topic_group, cfg.feishu_threads, is_mention)
                     let content_raw = j_str(msg, "content")
                     let text_raw = match base_codec::json_parse(content_raw) {
                       Ok(cj) => j_str(cj, "text")
                       Err(_) => content_raw
-                    }
-                    let has_mentions = match base_codec::json_get(msg, "mentions") {
-                      Some(Arr(ms)) => ms.length() > 0
-                      _ => false
                     }
                     let tenant = j_str(hdr, "tenant_key")
                     let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
@@ -374,7 +373,7 @@ fn run_feishu_worker(
                       message_ts: mid,
                       author: if author != "" { author } else { "feishu-user" },
                       text: strip_feishu_mentions(text_raw),
-                      is_mention: chat_type == "p2p" || has_mentions,
+                      is_mention: is_mention,
                       bind_runtime: cfg.bind_runtime,
                       bind_profile: cfg.bind_profile,
                     }

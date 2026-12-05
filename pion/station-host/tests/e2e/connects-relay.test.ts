@@ -77,6 +77,7 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
   s["/callback/ws/endpoint"] = () => ({ code: 0, data: { URL: `ws://127.0.0.1:${wsPort}/feishu`, ClientConfig: { PingInterval: 120 } } });
   s["/open-apis/im/v1/chats"] = () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } });
   s["/open-apis/im/v1/chats/oc_flat"] = () => ({ code: 0, data: { chat_mode: "group", group_message_type: "chat" } });
+  s["/open-apis/im/v1/chats/oc_topic"] = () => ({ code: 0, data: { chat_mode: "topic" } });
   let feishuMsgN = 0;
   s["/open-apis/im/v1/messages"] = (a) => {
     if (a.method === "GET") {
@@ -221,6 +222,16 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
       return es.some((r: any) => String(r.text).includes("follow up in flat group")) &&
         readdirSync(out).filter((f) => f.startsWith("prompt-")).length > promptsBeforeFollowup;
     }, station.err);
+    // Quoting an older message (root_id/parent_id set, no thread_id) in a flat group still routes to the relayed conversation.
+    const flatQuotePayload = Buffer.from(JSON.stringify({
+      header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_human" } },
+        message: { chat_id: "oc_flat", message_id: "om_quote_flat", root_id: "om_old_before_relay", parent_id: "om_old_before_relay", chat_type: "group", content: JSON.stringify({ text: "quoted old msg in flat group" }) },
+      },
+    }));
+    feishuSockets[0]!.send(encodeFeishuFrame({ seqId: 2n, logId: 2n, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload: flatQuotePayload }));
+    await given("flat group quote-reply still routes to relayed thread", () => rows("SELECT text FROM entries WHERE thread = ?", feiThreadId).some((r: any) => String(r.text).includes("quoted old msg in flat group")), station.err);
 
     // Relaying FROM an existing Feishu topic (`omt_`): resolves root message and replies with reply_in_thread: true (never `/messages/omt_.../reply`).
     const topicDb = new DatabaseSync(join(a.data, "stillfail.db"));
@@ -228,14 +239,28 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     topicDb.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9001,?,'fei-bot',1)").run(key);
     topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9002,'feishu:tk1','oc_topic','omt_fail','Fail Topic',1)").run();
     topicDb.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9002,?,'fei-bot',1)").run(key);
+    topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9003,'feishu:tk1','oc_topic','omt_topic_ws','Topic WS',1)").run();
+    topicDb.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9003,?,'fei-bot',1)").run(key);
     topicDb.close();
+    // Worker entry check: a message in a `chat_mode: "topic"` group with `thread_id: "omt_topic_ws"` routes to topic 9003 and records its root.
+    const topicInbound = Buffer.from(JSON.stringify({
+      header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_human" } },
+        message: { chat_id: "oc_topic", message_id: "om_in_topic", thread_id: "omt_topic_ws", root_id: "om_ws_root", chat_type: "group", content: JSON.stringify({ text: "hello in chat_mode topic" }) },
+      },
+    }));
+    feishuSockets[0]!.send(encodeFeishuFrame({ seqId: 3n, logId: 3n, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload: topicInbound }));
+    await given("chat_mode:topic message routed by omt_ topic id", () => rows("SELECT text FROM entries WHERE thread = 9003").some((r: any) => String(r.text).includes("hello in chat_mode topic")), station.err);
+    const feiThreadsAfterTopic = JSON.parse(readFileSync(join(a.data, "feishu-threads.json"), "utf8"));
+    assert.equal(feiThreadsAfterTopic["fei-bot"]?.topics?.["omt_topic_ws"], "om_ws_root");
     const fromTopic = await ask(owner, "POST", "/threads/9001/relay", { connect: "mock-bot", channel: "C1" });
     assert.equal(fromTopic.status, 200, fromTopic.text);
     assert.equal(p0.of("/open-apis/im/v1/messages/omt_topic1/reply").length, 0, "must never treat omt_ topic ID as message ID");
     const topicReplies = p0.of("/open-apis/im/v1/messages/om_topic_root1/reply");
     assert.equal(topicReplies.length, 1, "must reply to resolved root message");
     assert.equal(topicReplies[0]!.json?.reply_in_thread, true, "must pass reply_in_thread: true");
-    assert.equal(rows("SELECT ts FROM entries WHERE thread = 9001").length, 1, "origin entry kept when reply succeeded");
+    assert.equal(rows("SELECT ts FROM entries WHERE thread = 9001 AND ts = 'om_reply_back1'").length, 1, "origin entry kept when reply succeeded");
 
     // When origin post-back fails, relay still succeeds and does not insert a phantom origin entry.
     const fromFailTopic = await ask(owner, "POST", "/threads/9002/relay", { connect: "mock-bot", channel: "C1" });

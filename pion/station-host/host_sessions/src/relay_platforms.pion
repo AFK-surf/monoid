@@ -79,7 +79,7 @@ fn relay_places_of(w : World, groups : host_connects::GroupBridge, v : RelayVia)
         // (each as Feishu says of it: a direct chat left out, a topic group a topic group; one that cannot be read a group)
         let info = match feishu_get(w,v,token,"/open-apis/im/v1/chats/" + station_common::encode_uri_component(c.0),[]) { Ok(i) => prop(i,"data"); Err(_) => base_codec::json_null() }
         if field(info,"chat_mode") == "p2p" { continue }
-        let topics = field(info,"group_message_type") == "thread" || field(info,"chat_mode") == "topic"
+        let topics = host_connects::feishu_chat_is_topic(info)
         out.push(place_json(c.0,if field(info,"name") != "" { field(info,"name") } else { c.1 },if topics { "topics" } else { "group" },false))
       }
     }
