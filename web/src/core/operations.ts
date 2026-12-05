@@ -150,7 +150,7 @@ export interface OperationParams {
   "screen.location": { screen: string; at?: string | null | undefined };
   "screen.statusBar": { screen: string; tidy: boolean };
   "screen.push": { screen: string; app: string; text: string };
-  "signin.fill": { id: string; login: unknown; keep?: boolean | null | undefined };
+  "signin.fill": { id: string; login: unknown; keep?: boolean | null | undefined; origin?: string | null | undefined };
   "signin.self": { id: string; done?: boolean | null | undefined };
   "signin.deny": { id: string };
   "memory.get": {  };
@@ -228,7 +228,7 @@ export interface OperationParams {
   "admin.workspaceSetHub": { workspace: string; enabled: boolean };
 }
 
-export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
+export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "signin.fill", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
 
 type Call = (name: string, params: Record<string, unknown>) => Promise<unknown>;
 

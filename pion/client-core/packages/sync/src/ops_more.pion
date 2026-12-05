@@ -122,10 +122,22 @@ fn ops_more_request(op : String, params : base_codec::Json) -> OpResult {
       }
       let station = match op_str(params, "station") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
       let id = match p_at(params, "id") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
+      // (trimmed as `ops.ts` reads it: `p.str("origin").trim()`)
+      let origin = match base_codec::json_get(params, "origin") {
+        Some(base_codec::Json::Str(v)) => js_trim(v)
+        _ => ""
+      }
+      let path = if origin.length() > 0 {
+        fields.push(("site", base_codec::json_str(origin)))
+        fields.push(("rule", base_codec::json_obj([("uri", base_codec::json_str(origin)), ("match", base_codec::json_int(1))])))
+        "/browser/sign-ins/" + id + "/fill-for"
+      } else {
+        "/browser/sign-ins/" + id + "/fill"
+      }
       OpResult::Ok(OpRequest::{
         target: OpTarget::Station(station),
         method: "POST",
-        path: "/browser/sign-ins/" + id + "/fill",
+        path: path,
         body: Some(base_codec::json_obj(fields)),
         fallback: None,
         effect: OpEffect::None,
