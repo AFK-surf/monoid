@@ -173,6 +173,7 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
   // + `front_completed(LinkRead)` with a peer FAILED frame (no manual eof_delivered/remove!).
   let store = station_cloud::CloudStore::open("/tmp/empty-front-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
     net: PeerTransport::new(),
     front: Some(fl),
     forwards: Forwards::new(),
@@ -221,6 +222,7 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
   }
   let store = station_cloud::CloudStore::open("/tmp/empty-peer-rig-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -288,6 +290,7 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   fl.control = 10L
   let store = station_cloud::CloudStore::open("/tmp/empty-front-closed", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
     net: PeerTransport::new(),
     front: Some(fl),
     forwards: Forwards::new(),

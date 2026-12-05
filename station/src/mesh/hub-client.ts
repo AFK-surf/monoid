@@ -10,10 +10,10 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { existsSync, readFileSync } from "node:fs";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
+import { STREAMS_V1 } from "../../../shared/hub-stream-frame.ts";
 import { PrivateFile } from "../ops/files.ts";
 import {
-  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type ClientReqIn,
-  type ClientWatch, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
+  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
@@ -81,18 +81,19 @@ export function verifyHubPqSignature(publicKeyB64: string, message: string, sign
   }
 }
 
-/// The socket a client speaks on: a WebSocket's text frames (Node's own `WebSocket`, or a test's in-memory one).
+/// The socket a client speaks on: a WebSocket's text and binary frames (Node's own `WebSocket`, or a test's in-memory one).
 export interface HubSocket {
-  send(text: string): void;
+  send(frame: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
 }
-export type HubSocketEvents = { open: () => void; message: (text: string) => void; close: (code: number, reason: string) => void };
+export type HubSocketEvents = { open: () => void; message: (frame: string | Uint8Array) => void; close: (code: number, reason: string) => void };
 /// Opens a socket to `url`, calling `on`'s handlers as it opens, hears a frame and closes (once, whatever ended it).
 export type HubDial = (url: string, on: HubSocketEvents) => HubSocket;
 
 /// A WebSocket of Node's own (24+), as a HubDial.
 export const nodeDial: HubDial = (url, on) => {
   const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
   let closed = false;
   const close = (code: number, reason: string) => {
     if (closed) return;
@@ -102,12 +103,15 @@ export const nodeDial: HubDial = (url, on) => {
   ws.addEventListener("open", () => on.open());
   ws.addEventListener("message", (ev) => {
     const data = (ev as MessageEvent).data;
-    on.message(typeof data === "string" ? data : Buffer.from(data as ArrayBuffer).toString("utf8"));
+    on.message(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
   });
   ws.addEventListener("close", (ev) => close((ev as CloseEvent).code, (ev as CloseEvent).reason));
   ws.addEventListener("error", () => close(1006, "error"));
   return {
-    send: (text) => ws.send(text),
+    send: (frame) => {
+      if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount >= 32 * 1024 * 1024) throw new HubDown("hub socket unavailable or backlogged");
+      ws.send(typeof frame === "string" ? frame : Buffer.from(frame));
+    },
     close: (code, reason) => {
       try {
         ws.close(code ?? 1000, reason);
@@ -173,12 +177,6 @@ export type HubClientOptions = {
 type Pending = { resolve: (f: any) => void; reject: (e: Error) => void; cancel: () => void };
 type InboxHandler = (msg: InboxMsg) => Promise<void>;
 type AskHandler = (ask: AskIn) => Promise<any>;
-export type ClientReqReply =
-  | { status: number; headers?: [string, string][]; bodyB64?: string }
-  | { code: AskErrCode; error: string };
-type ClientReqHandler = (req: ClientReqIn) => Promise<ClientReqReply>;
-type ClientWatchHandler = (watch: ClientWatch) => void;
-
 /// The answer an inbound `ask.in` handler gives to say a refusal (its `{"error": …, refused: true}`).
 export class AskRefused extends Error {}
 
@@ -221,8 +219,8 @@ export class HubClient {
   #said = "";
   #inbox: InboxHandler | null = null;
   #ask: AskHandler | null = null;
-  #clientReq: ClientReqHandler | null = null;
-  #clientWatch: ClientWatchHandler | null = null;
+  #streams = false;
+  readonly #binaryListeners = new Set<(frame: Uint8Array) => void>();
   /// Counters (tests, metrics): frames sent and heard, connections opened.
   readonly counts = { sent: 0, heard: 0, dials: 0 };
 
@@ -289,45 +287,23 @@ export class HubClient {
   onAskIn(f: AskHandler): void {
     this.#ask = f;
   }
-  /// Who answers member client HTTP requests routed through the hub (`client.req.in`).
-  onClientReq(f: ClientReqHandler | null): void {
-    this.#clientReq = f;
+  onBinaryFrame(f: (frame: Uint8Array) => void): () => void {
+    this.#binaryListeners.add(f);
+    return () => this.#binaryListeners.delete(f);
   }
-  /// Told when a workspace's connected clients change which live channels they are watching on this station.
-  onClientWatch(f: ClientWatchHandler | null): void {
-    this.#clientWatch = f;
-  }
-  /// Publishes a workspace-wide station event once to the hub for fan-out to connected clients.
-  sendStationEvent(workspace: string, event: string, data: any, eventId?: string, key?: string): boolean {
-    if (!this.connected()) return false;
+
+  sendBinary(frame: Uint8Array): boolean {
+    if (!this.#streams || !this.connected()) return false;
     try {
-      this.#write({
-        type: "station.event", workspace, event,
-        ...(eventId !== undefined ? { eventId } : {}),
-        ...(key !== undefined ? { key } : {}),
-        data,
-      });
+      this.#socket!.send(frame);
+      this.counts.sent++;
       return true;
-    } catch (e) {
-      if (e instanceof HubError && e.code === "too_large") return false;
-      throw e;
+    } catch {
+      this.#drop("binary send failed");
+      return false;
     }
   }
-  /// Publishes a focus-gated live event to the hub on `channel` (`open:<key>`, `host`, `job:<id>`).
-  sendStationLive(workspace: string, channel: string, event: string, data: any, eventId?: string): boolean {
-    if (!this.connected()) return false;
-    try {
-      this.#write({
-        type: "station.live", workspace, channel, event,
-        ...(eventId !== undefined ? { eventId } : {}),
-        data,
-      });
-      return true;
-    } catch (e) {
-      if (e instanceof HubError && e.code === "too_large") return false;
-      throw e;
-    }
-  }
+
   #on(k: "connected" | "disconnected" | "state" | "kicked", f: any): () => void {
     const set = (this.#listeners as any)[k] as Set<any>;
     set.add(f);
@@ -424,7 +400,7 @@ export class HubClient {
       const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
       this.#write({
         type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
-        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1],
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
@@ -467,6 +443,7 @@ export class HubClient {
     this.#socket = null;
     this.#helloSent = false;
     this.#welcomed = false;
+    this.#streams = false;
     this.#ping?.();
     this.#ping = null;
     for (const [id, p] of this.#pending) {
@@ -520,9 +497,13 @@ export class HubClient {
     s.send(e.text);
   }
 
-  #heard(text: string): void {
+  #heard(text: string | Uint8Array): void {
     this.counts.heard++;
     this.#heardAt = this.#now();
+    if (typeof text !== "string") {
+      if (this.#streams) for (const listen of this.#binaryListeners) listen(text);
+      return;
+    }
     const f = decodeFromHub(text);
     if (f === null) {
       log.warn("hub", "a frame the hub sent was not understood", { bytes: text.length });
@@ -538,6 +519,7 @@ export class HubClient {
         return;
       case "welcome":
         this.#welcomed = true;
+        this.#streams = Array.isArray(f.caps) && f.caps.includes(STREAMS_V1);
         this.#hubId = f.hubId;
         this.#retryWait = 0;
         this.#keepAlive();
@@ -563,12 +545,6 @@ export class HubClient {
         return;
       case "ask.in":
         this.#askIn(f);
-        return;
-      case "client.req.in":
-        this.#clientReqIn(f);
-        return;
-      case "client.watch":
-        this.#clientWatch?.(f);
         return;
       case "wake.task":
         return;
@@ -753,31 +729,7 @@ export class HubClient {
     handler(a).then((result) => reply({ result: result ?? null }), (e) => reply({ error: (e as Error).message, ...(e instanceof AskRefused || (e as any)?.refused === true ? { refused: true } : {}) }));
   }
 
-  #clientReqIn(req: ClientReqIn): void {
-    const handler = this.#clientReq;
-    const reply = (r: ClientReqReply) => {
-      if (!this.connected()) return;
-      if ("code" in r) {
-        this.#write({ type: "client.res.out", id: req.id, status: r.code === "too_large" ? 413 : 502, code: r.code, error: r.error });
-        return;
-      }
-      try {
-        this.#write({
-          type: "client.res.out",
-          id: req.id,
-          status: r.status,
-          ...(r.headers !== undefined ? { headers: r.headers } : {}),
-          ...(r.bodyB64 !== undefined ? { bodyB64: r.bodyB64 } : {}),
-        });
-      } catch (e) {
-        if (e instanceof HubError && e.code === "too_large") {
-          this.#write({ type: "client.res.out", id: req.id, status: 413, code: "too_large", error: e.message });
-        }
-      }
-    };
-    if (handler === null) return reply({ code: "no_link", error: "station client gateway is not attached" });
-    handler(req).then(reply, (e) => reply({ code: "error", error: (e as Error).message }));
-  }
+
 
   #save(): void {
     if (this.#file === null) return;
