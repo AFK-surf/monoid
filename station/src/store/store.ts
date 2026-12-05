@@ -6183,6 +6183,24 @@ export class Store {
         for (const parent of JSON.parse(String(row.leaders ?? "[]")) as string[]) leaders.add(parent);
       }
       this.#run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", archived ? now : null, archived ? by : null, anchor);
+      if (archived) {
+        const hasPw = this.#one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'") !== undefined;
+        if (hasPw) {
+          const nowSec = Math.floor(now / 1000);
+          for (const sk of targets) {
+            this.#run(
+              "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?) WHERE session = ? AND status = 'pending'",
+              nowSec,
+              sk,
+            );
+            this.#run(
+              "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+              nowSec,
+              sk,
+            );
+          }
+        }
+      }
       if (!archived && by === MANUAL) {
         const birthIds = new Set<number>();
         for (const m of targets) for (const tid of birthThreadsOf(this.db, m)) birthIds.add(tid);

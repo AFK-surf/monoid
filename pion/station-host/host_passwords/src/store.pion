@@ -295,10 +295,10 @@ fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_cod
         }
         if !sess_ok { continue }
         let row_ok = match db.first(
-          "SELECT status, session, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?1",
+          "SELECT status, session, (json_extract(body, '$.revokedAt') IS NULL) AS not_revoked FROM password_requests WHERE id = ?1",
           [base_codec::json_str(id)],
         ) {
-          Ok(Some(row)) => row_text(row, "session") == sess && row_text(row, "status") == "granted" && row_i64(row, "revoked_at").is_none()
+          Ok(Some(row)) => row_text(row, "session") == sess && row_text(row, "status") == "granted" && row_i64(row, "not_revoked") == Some(1L)
           _ => false
         }
         if row_ok { kept_held.push(item) }

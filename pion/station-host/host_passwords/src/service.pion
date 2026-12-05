@@ -620,7 +620,7 @@ pub fn PasswordsService::run(
   }
   let ended_res = session_is_ended(db, session)
   let grant_row_res = db.first(
-    "SELECT status, session, body, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?1",
+    "SELECT status, session, body, (json_extract(body, '$.revokedAt') IS NULL) AS not_revoked FROM password_requests WHERE id = ?1",
     [base_codec::json_str(grant_id)],
   )
   db.close()
@@ -634,7 +634,7 @@ pub fn PasswordsService::run(
   }
   let req_env = match grant_row_res {
     Ok(Some(row)) => {
-      if row_text(row, "session") != session || row_text(row, "status") != "granted" || row_i64(row, "revoked_at").is_some() {
+      if row_text(row, "session") != session || row_text(row, "status") != "granted" || row_i64(row, "not_revoked") != Some(1L) {
         return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
       }
       match base_codec::json_parse(row_text(row, "body")) {

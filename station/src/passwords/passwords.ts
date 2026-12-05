@@ -161,8 +161,27 @@ export class Passwords {
       this.#ownsProxy = true;
     }
     deps.hub.store.subscribe((change) => {
-      if ((change.type === "archived" || change.type === "deleted") && change.key) {
-        this.#keeper.archive(change.key);
+      if (!change.key) return;
+      const ended =
+        change.type === "archived" ||
+        change.type === "deleted" ||
+        (change.type === "session" && (() => {
+          const s = deps.hub.store.getSession(change.key!);
+          return s === null || (s.archivedAt !== null && s.archivedAt !== undefined);
+        })());
+      if (!ended) return;
+      this.#keeper.archive(change.key);
+      const rows = this.#d.db
+        .prepare("SELECT id, body FROM password_requests WHERE session = ? AND status IN ('pending', 'withdrawn')")
+        .all(change.key) as { id: string; body: string }[];
+      for (const row of rows) {
+        this.#keeper.dropBox(row.id);
+        try {
+          const req = JSON.parse(row.body) as PasswordRequest;
+          if (req.status === "withdrawn") this.#closeCard(req, true);
+        } catch {
+          // ignore corrupt body
+        }
       }
     });
   }
