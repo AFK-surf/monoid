@@ -1944,3 +1944,33 @@ test "a 1Password read under way, what it read held for a one-time code, its car
     if t.find("用 1Password 登录") is Option::None { panic("made again, the card asks anew \{at}") }
   }
 }
+
+///|
+test "the system's autofill offering a login that comes once its message no longer waits for a login (filling, a code asked, left, expired): nothing sent; one that comes while it waits, sent once" {
+  let more = fn(status : String) {
+    let p : Array[(String, mbt_compat::MbtJson)] = []
+    if status != "" {
+      p.push(("status", mbt_compat::MbtJson::String(status)))
+    }
+    signin_post_with(more=mbt_compat::ordered_map_from_array(p))
+  }
+  for w in [760.0, 390.0] {
+    for then in ["", "filling", "code", "left", "expired"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let post = signals::signal(more(""))
+      let t = card_new(w, signin_src(calls=calls), fn() { post.get() }, begun=signin_host(.Autofill))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用密码管理器登录")
+      if then != "" {
+        post.set(more(then))
+        t.run_for(1.0)
+      }
+      ui::fake_autofill_picks("github.com", "lin", "pw")
+      t.run_for(ui::move_most_ms)
+      let want = if then == "" { 1 } else { 0 }
+      let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length()
+      if sent != want { panic("sent \{sent}, not \{want}, \{at}") }
+    }
+  }
+}
