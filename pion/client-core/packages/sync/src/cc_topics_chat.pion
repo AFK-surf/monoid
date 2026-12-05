@@ -510,23 +510,31 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let words = present::search_terms(q)
   let station = topic_text(topic, "station")
-  let briefs : Array[views::StationBrief] = []
-  for brief in self.confirmed_station_briefs(ws_scope) {
-    if station.length() == 0 || station == brief.address {
-      briefs.push(brief)
-    }
-  }
+  let briefs = self.confirmed_station_briefs(ws_scope)
   match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words), exclude=topic_text(topic, "exclude")) {
     sql::SqlResult::Ok(j) => {
-      let value = if messages > 0 {
-        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages)
-        base_codec::json_obj([
-          ("items", present::cj_at(local, "items")), ("words", present::cj_at(local, "words")),
-          ("messages", present::cj_at(local, "messages")),
-        ])
-      } else {
-        j
+      let items : Array[base_codec::Json] = []
+      for item in present::cj_arr(j, "items") {
+        items.push(if station.length() > 0 && present::cj_text(item, "station") != Some(station) {
+          present::cj_with(item, "otherStation", base_codec::json_bool(true))
+        } else {
+          item
+        })
       }
+      let mut found = base_codec::json_arr([])
+      if messages > 0 {
+        let message_stations : Array[views::StationBrief] = []
+        for brief in briefs {
+          if station.length() == 0 || station == brief.address {
+            message_stations.push(brief)
+          }
+        }
+        let local = self.with_local_search_messages(j, topic, ws_scope, message_stations, words, messages)
+        found = present::cj_at(local, "messages")
+      }
+      let value = base_codec::json_obj([
+        ("items", base_codec::json_arr(items)), ("words", present::cj_at(j, "words")), ("messages", found),
+      ])
       return Some(protocol::CoreEvent::Value(id, value, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

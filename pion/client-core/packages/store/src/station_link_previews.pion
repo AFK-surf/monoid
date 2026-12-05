@@ -2,8 +2,10 @@ import "base_codec"
 import "sql"
 
 pub fn sql_station_link_previews_prune() -> String {
-  "WITH older AS (SELECT kind FROM station WHERE address = ?1 AND kind >= ?2 AND kind < ?3 ORDER BY confirmed DESC, kind LIMIT -1 OFFSET ?4) " +
-  "DELETE FROM station WHERE address = ?1 AND kind IN older"
+  "DELETE FROM station AS old WHERE old.address = ?1 AND old.kind >= ?2 AND old.kind < ?3 AND (?4 <= 0 OR EXISTS (" +
+  "SELECT 1 FROM station AS recent WHERE recent.address = old.address AND recent.kind >= ?2 AND recent.kind < ?3 " +
+  "AND (recent.confirmed > old.confirmed OR (old.confirmed IS NULL AND recent.confirmed IS NOT NULL) " +
+  "OR (recent.confirmed IS old.confirmed AND recent.kind < old.kind)) LIMIT 1 OFFSET max(0, ?4 - 1)))"
 }
 
 /// Retain the latest confirmations of one station's link-preview documents.

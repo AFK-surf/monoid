@@ -115,7 +115,11 @@ fn ClientCore::discard_observations(self : ClientCore, discard : (StationObserva
 
 /// A workspace's disk observations are no longer from this authorization, including keys never read this run.
 fn ClientCore::fence_station_observations(self : ClientCore, ws : Option[String]) -> Unit {
-  self.station_observation_fences.set(ws.unwrap_or(""), true)
+  match ws {
+    // A revoked workspace cannot be read again until the pending disk purge commits.
+    Some(workspace) if !self.can_read_workspace(workspace) => ()
+    _ => self.station_observation_fences.set(ws.unwrap_or(""), true)
+  }
   self.discard_observations(fn(rec : StationObservation) -> Bool { ws.is_none() || ws == Some(rec.ws) }, false)
 }
 

@@ -241,6 +241,7 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     h.flight = None
     h.asking = 0L
     if h.gen != self.station_gen(h.station) || !self.station_read_open(h.station) || !self.topic_held_now(key) {
+      self.station_searches.drop(key)
       continue
     }
     match reply.answer {

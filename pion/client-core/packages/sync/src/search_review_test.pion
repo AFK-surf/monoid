@@ -194,3 +194,27 @@ test "search review: changes while the first station search is in flight request
   ss_must(ss_gets(remote).length() == 2 && ss_gets(remote)[1].ends_with("&again=1"), "a change noticed before the first result asks again")
   core.stop()
 }
+
+test "search review: chatSearch keeps other stations' chats but restricts its messages to the selected station" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let maple = OPS_WS + "/st1"
+  let elm = OPS_WS + "/st2"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}")
+  review_search_row(core, maple, "maple", 10, 0, "{\"title\":\"deploy on Maple\"}")
+  review_search_row(core, elm, "elm", 11, 0, "{\"title\":\"deploy on Elm\"}")
+  db.said.push((elm, 11, 1, 1, 2000L, "deploy there"))
+  db.said.push((maple, 10, 1, 1, 1000L, "deploy here"))
+  let params = ",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + maple + "\",\"query\":\"deploy\",\"messages\":1"
+  let initial = dp_value(dp_sub(core, 1, "chatSearch", params))
+  let items = present::cj_arr(initial, "items")
+  ss_must(items.length() == 2, "the picker can find both stations' chats")
+  for item in items {
+    ss_must(present::cj_true(item, "otherStation") == (present::cj_text(item, "station") == Some(elm)), "the other station's chat is marked")
+  }
+  let _ = rt.run_ready()
+  let view = ws_search_pushed(core, 1)
+  ss_must(view.contains("deploy here") && !view.contains("deploy there"), "only this station contributes messages")
+  core.stop()
+}
