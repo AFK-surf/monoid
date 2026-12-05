@@ -112,12 +112,14 @@
       "pion/station-main/packages/station_store/src/jobs_store.pion: note_remote_run performs 90-day expiry cleanup matching station/src/store/store.ts:5687-5695",
       "pion/station-main/packages/station_store/src/remote_runs.pion: implemented backfill_remote_runs matching station/src/store/remote-runs.ts:79-104",
       "pion/station-host/host_sessions/src/jobs_ports.pion: wired note_remote_run on first real remote spawn",
-      "pion/station-host/host_sessions/src/member_reads.pion: wired install_remote_runs and bounded backfill_remote_runs in read_indexes"
+      "pion/station-host/host_sessions/src/member_reads.pion: wired O(1) install_remote_runs in read_indexes and cancellable background run_remote_runs_backfill",
+      "pion/station-host/host_main/src/main.pion: spawned run_remote_runs_backfill in station scope"
     ],
     "missing_assertions": [
-      "recursive_triggers ON/OFF randomized mutation fuzz on remote_run_lookup triggers (remote-run-index.test.ts:120)"
+      "recursive_triggers ON/OFF randomized mutation fuzz on remote_run_lookup triggers (remote-run-index.test.ts:120)",
+      "in-process E2E asserting note_remote_run persistence after a real remote spawn in host_sessions unit tests (verified externally via host_main MCP probe)"
     ],
-    "notes": "Startup read_indexes v13 install + bounded backfill_remote_runs, exact 90-day boundary on both sides when done=1, real readops_usage::remote_runs_since grouped results, and EXPLAIN QUERY PLAN on production SQL constants verified on real SQLite (all 5 mutation checks killed)."
+    "notes": "O(1) read_indexes install (done=0 + 503 still-building), >64-row multi-batch backfill_remote_runs convergence to done=1, done=0 and done=1 90-day boundary expiry (independent literal 90*86_400_000), real readops_usage::remote_runs_since grouped results, and EXPLAIN QUERY PLAN on production SQL constants verified on real SQLite."
   },
   {
     "ts_file": "station/test/remote-task-list-bounded.test.ts",

@@ -171,12 +171,13 @@ test "remote-queue-bounded parity: EXPLAIN QUERY PLAN on REMOTE_QUEUE_JOBS_SQL a
 test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day expiry, read_indexes, and usagepage" {
   let st = rps_open()
   let db = st.db
-  let day_ms : Int64 = 24L * 60L * 60L * 1000L
+  let day_ms : Int64 = 86_400_000L
+  let ninety_days_ms : Int64 = 90L * 86_400_000L
   let now : Int64 = 1_800_000_000_000L
   let exp_91d = now - (91L * day_ms)
   let keep_10d = now - (10L * day_ms)
 
-  // 1. Seed legacy v13 DB WITHOUT remote_run_progress: 12 non-expired rows (spanning 3 backfill batches at limit=5) + 1 expired row
+  // 1. Seed legacy v13 DB WITHOUT remote_run_progress: 72 non-expired rows (>2 batches at limit=32) + 1 expired row
   let _ = db.exec(
     "DROP TRIGGER IF EXISTS remote_run_add; DROP TRIGGER IF EXISTS remote_run_drop; DROP TRIGGER IF EXISTS remote_run_change;" +
     "DROP TRIGGER IF EXISTS remote_run_lookup_add; DROP TRIGGER IF EXISTS remote_run_lookup_drop;" +
@@ -185,7 +186,7 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
   )
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO remote_runs VALUES ('old_91d', ?1, 'remote:A:s1:c_old')", [sql_db::int64_to_json(exp_91d)])?
-    for i in 0..<12 {
+    for i in 0..<72 {
       let ws = if i % 2 == 0 { "A" } else { "B" }
       let _ = t.run(
         "INSERT INTO remote_runs VALUES (?1, ?2, ?3)",
@@ -198,20 +199,55 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
     Err(e) => panic("seed legacy remote_runs: " + e.message)
   }
 
-  // 2. Startup read_indexes(db) installs remote_run_progress/lookup and converges backfill to done=1
+  // 2. Startup read_indexes(db) installs tables/triggers in O(1) WITHOUT blocking on synchronous backfill (done=0)
   match read_indexes(db) {
     Ok(_) => ()
     Err(e) => panic("read_indexes failed: " + e)
   }
-  rps_must(rps_count(db, "SELECT done AS n FROM remote_run_progress WHERE id = 1", []) == 1, "read_indexes converges done=1")
-  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_run_lookup", []) == 13, "all 13 legacy rows backfilled into remote_run_lookup")
-  rps_must(rps_count(db, "SELECT n FROM remote_run_counts WHERE ws = 'A'", []) == 7, "ws A count=7 after backfill")
-  rps_must(rps_count(db, "SELECT n FROM remote_run_counts WHERE ws = 'B'", []) == 6, "ws B count=6 after backfill")
-  rps_must(rps_count(db, "SELECT n FROM remote_run_total WHERE id = 1", []) == 13, "total count=13 after backfill")
-
-  // 3. Real production readops_usage::remote_runs_since reads backfilled non-expired rows (kills WHERE 0 AND ws=?1 and backfill AND 0)
+  rps_must(rps_count(db, "SELECT done AS n FROM remote_run_progress WHERE id = 1", []) == 0, "read_indexes must NOT synchronously backfill: done stays 0")
+  // While done=0, production reader reports 503 still-building
   let viewer_a = readops_local::Viewer::{ workspace: "A", home: false }
-  let res_a = match readops_usage::remote_runs_since(db, keep_10d - day_ms, now + day_ms, 0L, Some(viewer_a)) {
+  match readops_usage::remote_runs_since(db, keep_10d - day_ms, now + day_ms, 0L, Some(viewer_a)) {
+    Err(readops_core::ReadError::App(m)) => rps_must(m.length() > 0, "expected non-empty pending message")
+    _ => panic("expected App(REMOTE_RUNS_PENDING) while remote_run_progress.done=0")
+  }
+
+  // 3. Test done=0 branch 90-day expiry cleanup (using independent literal 90 * 86_400_000)
+  let t_building = now - day_ms
+  let _ = db.run("INSERT INTO remote_runs VALUES ('exp_unindexed', ?1, 'remote:A:s1:c_u')", [sql_db::int64_to_json(t_building - ninety_days_ms - 1L)])
+  match station_store::note_remote_run(db, "live_while_building", t_building, "remote:A:s1:c_building") {
+    Ok(_) => ()
+    Err(e) => panic("note_remote_run done=0: " + e.message)
+  }
+  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_runs WHERE job = 'exp_unindexed'", []) == 0, "done=0 branch deletes expired row > 90 days")
+
+  // 4. Incremental bounded backfill_remote_runs (limit=32) takes >= 3 batches to converge > 64 rows to done=1
+  let mut steps = 0
+  let mut done = false
+  while !done {
+    steps = steps + 1
+    match station_store::backfill_remote_runs(db, limit=32) {
+      Ok((d, n)) => {
+        rps_must(n <= 32, "bounded batch <= 32")
+        if steps == 1 {
+          rps_must(!d, "first batch of >64 rows must leave done=0")
+          rps_must(rps_count(db, "SELECT done AS n FROM remote_run_progress WHERE id = 1", []) == 0, "progress.done stays 0 mid-backfill")
+        }
+        done = d
+      }
+      Err(e) => panic("backfill_remote_runs: " + e.message)
+    }
+    rps_must(steps <= 10, "bounded backfill step count")
+  }
+  rps_must(steps >= 3, "72 legacy rows at limit=32 requires >= 3 batches, got " + steps.to_string())
+  rps_must(rps_count(db, "SELECT done AS n FROM remote_run_progress WHERE id = 1", []) == 1, "backfill converges to done=1")
+  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_run_lookup", []) == 74, "72 legacy + old_91d + 1 live_while_building in remote_run_lookup")
+  rps_must(rps_count(db, "SELECT n FROM remote_run_counts WHERE ws = 'A'", []) == 38, "ws A count=38 after backfill")
+  rps_must(rps_count(db, "SELECT n FROM remote_run_counts WHERE ws = 'B'", []) == 36, "ws B count=36 after backfill")
+  rps_must(rps_count(db, "SELECT n FROM remote_run_total WHERE id = 1", []) == 74, "total count=74 after backfill")
+
+  // 5. Real production readops_usage::remote_runs_since reads backfilled non-expired rows (kills WHERE 0 AND ws=?1 and backfill AND 0)
+  let res_a = match readops_usage::remote_runs_since(db, keep_10d - day_ms, keep_10d + day_ms, 0L, Some(viewer_a)) {
     Ok(j) => j
     Err(e) => panic("remote_runs_since A: " + readops_core::read_error_message(e))
   }
@@ -220,15 +256,15 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
       rps_must(items.length() == 1, "expected 1 grouped session for ws A, got " + items.length().to_string())
       let n_val = match base_codec::json_get(items[0], "count") { Some(Num(v, _)) => v.to_int(), _ => -1 }
       let sess = match base_codec::json_get(items[0], "session") { Some(Str(s)) => s, _ => "" }
-      rps_must(sess == "remote:A:s1:c_leg" && n_val == 6, "ws A grouped count=6, got sess=" + sess + " count=" + n_val.to_string())
+      rps_must(sess == "remote:A:s1:c_leg" && n_val == 36, "ws A grouped count=36, got sess=" + sess + " count=" + n_val.to_string())
     }
     _ => panic("expected JSON array from remote_runs_since")
   }
 
-  // 4. Exact 90-day boundary on BOTH sides when done=1 (kills 90d->1d mutation AND kills indexed-branch delete no-op mutation!)
+  // 6. Exact 90-day boundary on BOTH sides when done=1 using independent literal 90 * 86_400_000 (kills 90d->89d, 90d->1d, and indexed-branch no-op!)
   let keep_89d = now - (89L * day_ms)
-  let keep_exact_90d = now - station_store::REMOTE_RUNS_MS
-  let exp_90d_1ms = now - station_store::REMOTE_RUNS_MS - 1L
+  let keep_exact_90d = now - ninety_days_ms
+  let exp_90d_1ms = now - ninety_days_ms - 1L
   let _ = db.run("INSERT INTO remote_runs VALUES ('keep_89d', ?1, 'remote:A:s1:c89')", [sql_db::int64_to_json(keep_89d)])
   let _ = db.run("INSERT INTO remote_runs VALUES ('keep_90d', ?1, 'remote:A:s1:c90')", [sql_db::int64_to_json(keep_exact_90d)])
   let _ = db.run("INSERT INTO remote_runs VALUES ('exp_90d_1ms', ?1, 'remote:A:s1:cexp')", [sql_db::int64_to_json(exp_90d_1ms)])
@@ -236,14 +272,12 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
     Ok(_) => ()
     Err(e) => panic("note_remote_run indexed: " + e.message)
   }
-  // Expired rows (91d and 90d+1ms) MUST be gone from BOTH remote_runs and remote_run_lookup
-  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_runs WHERE job IN ('old_91d', 'exp_90d_1ms')", []) == 0, "expired rows deleted from remote_runs when done=1")
-  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_run_lookup WHERE job IN ('old_91d', 'exp_90d_1ms')", []) == 0, "expired rows deleted from remote_run_lookup when done=1")
-  // Non-expired rows (89d and exact 90d) MUST survive
+  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_runs WHERE job IN ('old_91d', 'exp_90d_1ms')", []) == 0, "91d and 90d+1ms deleted from remote_runs when done=1")
+  rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_run_lookup WHERE job IN ('old_91d', 'exp_90d_1ms')", []) == 0, "91d and 90d+1ms deleted from remote_run_lookup when done=1")
   rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_runs WHERE job IN ('keep_89d', 'keep_90d', 'live_now')", []) == 3, "89d, exact 90d, and live_now survive in remote_runs")
   rps_must(rps_count(db, "SELECT COUNT(*) AS n FROM remote_run_lookup WHERE job IN ('keep_89d', 'keep_90d', 'live_now')", []) == 3, "89d, exact 90d, and live_now survive in remote_run_lookup")
 
-  // 5. EXPLAIN QUERY PLAN directly on production readops_usage::REMOTE_RUNS_OF_SQL and station_store::DELETE_EXPIRED_REMOTE_RUNS_SQL
+  // 7. EXPLAIN QUERY PLAN directly on production readops_usage::REMOTE_RUNS_OF_SQL and station_store::DELETE_EXPIRED_REMOTE_RUNS_SQL
   let plan_of_arr = rps_plan(db, readops_usage::REMOTE_RUNS_OF_SQL, [base_codec::json_str("A"), sql_db::int64_to_json(0L), sql_db::int64_to_json(now), sql_db::int64_to_json(0L)])
   let plan_of = rps_join(plan_of_arr, " | ")
   rps_must(!rps_has_scan(plan_of_arr) && plan_of.contains("PRIMARY KEY (ws=? AND at>? AND at<?)"), "REMOTE_RUNS_OF_SQL plan: " + plan_of)
@@ -252,7 +286,7 @@ test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day
   let plan_del = rps_join(plan_del_arr, " | ")
   rps_must(!rps_has_scan(plan_del_arr) && plan_del.contains("remote_run_by_time USING PRIMARY KEY (at<?)"), "DELETE_EXPIRED_REMOTE_RUNS_SQL plan: " + plan_del)
 
-  // 6. remote-run-bounded: 2000 rows in workspace B, readops_usage::remote_runs_since for workspace A unaffected
+  // 8. remote-run-bounded: 2000 rows in workspace B, readops_usage::remote_runs_since for workspace A unaffected
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for i in 0..<2000 {
       let _ = t.run(

@@ -276,16 +276,7 @@ test "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token
   lpe_must(lpe_count(db, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login='lgbig' AND CAST(n AS TEXT)='9007199254740993'", []) == 1, "64-bit login card key preserved")
   let plan = lpe_plan(db, "SELECT thread, n FROM login_card_keys WHERE login=?1", [base_codec::json_str("lgbig")])
   lpe_must(plan.contains("PRIMARY KEY (login=?)"), "login_card_keys plan: " + plan)
-  // 3. Multi-token card (400 tokens in one card) + SQLite LIKE cross-check (legacy-login-tokens.test.ts)
-  let big_sb = StringBuilder::new()
-  big_sb.write_string("[")
-  for i in 0..<400 {
-    if i > 0 {
-      big_sb.write_string(",")
-    }
-    big_sb.write_string("{\"login\":\"tok" + i.to_string() + "\"}")
-  }
-  big_sb.write_string("]")
+  // 3. Exact 1:1 port of legacy-login-tokens.test.ts: all 13 cards x 5 queries SQLite LIKE cross-check + 400-token card
   let multi_st = lpe_open()
   let mdb = multi_st.db
   lpe_exec(
@@ -297,16 +288,46 @@ test "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token
     "CREATE INDEX login_card_keys_by_ts ON login_card_keys(thread,ts,login) WHERE ts IS NOT NULL;" +
     "CREATE TABLE login_card_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,end_thread INTEGER,end_n INTEGER,cursor_thread INTEGER,cursor_n INTEGER,offset INTEGER) WITHOUT ROWID;",
   )
+  let nul_sb = StringBuilder::new()
+  nul_sb.write_byte(0 as Byte)
+  let nul = nul_sb.to_string()
+  let cards13 : Array[Option[String]] = [
+    None,
+    Some(""),
+    Some("{\"type\":\"login\",\"login\":\"abc123\"}"),
+    Some("{\"type\":\"login\",\"login\":\"other\",\"text\":\"\\\"login\\\":\\\"abc123\\\"\"}"),
+    Some("{\"LOGIN\":\"ABC123\",\"nested\":{\"login\":\"second\"}}"),
+    Some("{\"login\":\"abc123\",\"login\":\"second\"}"),
+    Some("broken \"login\":\"abc123\" and \"login\":\"second\""),
+    Some("{\"login\":\"abc123"),
+    Some("{\"login\" : \"abc123\"}"),
+    Some("{\"login\":\"abc1234\"}"),
+    Some("{\"login\":\"a\\\"b\",\"login\":\"abc123\"}"),
+    Some("before" + nul + "\"login\":\"abc123\""),
+    Some("\"login\":\"abc123\"" + nul + "\"login\":\"second\""),
+  ]
+  for ci in 0..<cards13.length() {
+    let cv = match cards13[ci] {
+      Some(s) => base_codec::json_str(s)
+      None => base_codec::json_null()
+    }
+    let _ = mdb.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,?1,'message','agent','a','m',?2,?1)",
+      [sql_db::int64_to_json((ci + 1).to_int64()), cv],
+    )
+  }
+  let big_sb = StringBuilder::new()
+  for i in 0..<400 {
+    if i > 0 {
+      big_sb.write_string(",")
+    }
+    big_sb.write_string("\"login\":\"old" + i.to_string() + "\"")
+  }
   let _ = mdb.run(
-    "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,1,'message','agent','a','m',?1,1)",
+    "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,14,'message','agent','a','m',?1,14)",
     [base_codec::json_str(big_sb.to_string())],
   )
-  // Edge-case cards: uppercase LOGIN (ASCII case-insensitive LIKE), duplicate token, wildcard token rejected
-  let _ = mdb.run(
-    "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,2,'message','agent','a','m',?1,2)",
-    [base_codec::json_str("{\"LOGIN\":\"UP123\",\"login\":\"tok0\",\"x\":\"\\\"login\\\":\\\"bad_tok\\\"\"}")],
-  )
-  lpe_exec(mdb, "INSERT INTO login_card_meta VALUES(1,1,0,1,2,NULL,NULL,NULL);")
+  lpe_exec(mdb, "INSERT INTO login_card_meta VALUES(1,1,0,1,14,NULL,NULL,NULL);")
   let mut msteps = 0
   let mut mdone = false
   while !mdone {
@@ -318,15 +339,26 @@ test "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token
     lpe_must(msteps <= 20, "bounded multi-token steps")
   }
   lpe_must(msteps >= 6, "400 tokens in one card must span multiple bounded batches, got " + msteps.to_string())
-  lpe_must(lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE thread=1 AND n=1", []) == 400, "all 400 tokens extracted from single card")
-  lpe_must(lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login='tok399' AND thread=1 AND n=1", []) == 1, "last token tok399 indexed")
-  // SQLite LIKE cross-check on tok0, tok399, up123
-  let queries : Array[String] = ["tok0", "tok399", "up123"]
-  for qi in 0..<queries.length() {
-    let q = queries[qi]
-    let like_cnt = lpe_count(mdb, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND card LIKE ?1", [base_codec::json_str("%\"login\":\"" + q + "\"%")])
-    let idx_cnt = lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login=?1", [base_codec::json_str(q)])
-    lpe_must(like_cnt == idx_cnt && idx_cnt > 0, "SQLite LIKE vs login_card_keys mismatch for " + q)
+  lpe_must(lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE thread=1 AND n=14", []) == 400, "all 400 tokens extracted from single card")
+  lpe_must(lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login='old399' AND thread=1 AND n=14", []) == 1, "last token old399 indexed")
+  // All 13 cards x 5 queries SQLite LIKE parity
+  let qpairs : Array[(String, String)] = [("abc123", "abc123"), ("ABC123", "abc123"), ("second", "second"), ("missing", "missing"), ("abc12", "abc12")]
+  for ci in 0..<cards13.length() {
+    let n_idx = (ci + 1).to_int64()
+    for qi in 0..<qpairs.length() {
+      let (q_raw, q_low) = qpairs[qi]
+      let like_ok = lpe_count(
+        mdb,
+        "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND n=?1 AND card LIKE '%\"login\"%' AND card LIKE ?2",
+        [sql_db::int64_to_json(n_idx), base_codec::json_str("%\"login\":\"" + q_raw + "\"%")],
+      ) == 1
+      let idx_ok = lpe_count(
+        mdb,
+        "SELECT COUNT(*) AS n FROM login_card_keys WHERE thread=1 AND n=?1 AND login=?2",
+        [sql_db::int64_to_json(n_idx), base_codec::json_str(q_low)],
+      ) == 1
+      lpe_must(like_ok == idx_ok, "13x5 SQLite LIKE mismatch at card#" + (ci + 1).to_string() + " query=" + q_raw)
+    }
   }
   mdb.close()
   db.close()

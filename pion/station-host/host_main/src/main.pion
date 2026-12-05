@@ -267,6 +267,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       None
     }
     spawn(owners, fn() -> Unit { host_sessions::run_host_load(w,data,plane,token,workload=Some(workload)) })
+    spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w,data + "/stillfail.db",token) })
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     // (the watches of the skills it shares and copies: edits to them followed)
     spawn(owners, fn() -> Unit { host_connects::follow_shared_skills(w,token,share) })
