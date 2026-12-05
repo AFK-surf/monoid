@@ -157,8 +157,7 @@ pub fn ClientCore::mark_chat_read(
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  self.viewer_marks.set_read(target_st, thread, read_seq)
-  self.local_outbox.mark_read(self.rt, thread, read_seq, unread_count, station=Some(target_st))
+  self.read_thread_reconciled(target_st, thread, read_seq, unread_count=unread_count)
 }
 
 /// Configure viewer identity & device metadata used by `views::project_*` and `views::project_safe_mode`.

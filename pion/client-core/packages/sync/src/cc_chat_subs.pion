@@ -280,6 +280,7 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
               self.chat_windows.remove(snap.station + ":t:" + th.to_string())
             }
             self.chat_pages.remove(chat_page_key(snap.station, th))
+            self.close_chat_open_slot(snap.station, th)
           }
         }
         None => ()

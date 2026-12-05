@@ -151,7 +151,9 @@ pub struct CloudSync {
   cred_cache : Map[String, (MemberCredential, Int64)]
   cred_disk_invalidated : Map[String, Bool]
   cred_disk_delete_failed : Map[String, Bool]
+  ws_wake : CloudWsWake
   mut ws_fiber : Option[effect::Fiber[Unit]]
+  mut on_socket_down : Option[(String, Int64) -> Unit]
   mut cred_epoch_getter : Option[(String) -> Int64]
   mut seq_provider : Option[() -> Int64]
   mut has_pending_auth_confirm_getter : Option[(String) -> Bool]
@@ -185,7 +187,9 @@ pub fn CloudSync::new(
     cred_cache: Map::new(),
     cred_disk_invalidated: Map::new(),
     cred_disk_delete_failed: match shared_delete_failed { Some(m) => m; None => Map::new() },
+    ws_wake: CloudWsWake::new(),
     ws_fiber: None,
+    on_socket_down: None,
     cred_epoch_getter: None,
     seq_provider: None,
     has_pending_auth_confirm_getter: None,
@@ -227,6 +231,7 @@ pub fn CloudSync::bind_account_context(
 
 /// Stop only the active `/v1/events` WebSocket fiber so `is_events_ws_running()` becomes `false`.
 pub fn CloudSync::stop_events_ws(self : CloudSync) -> Unit {
+  self.ws_wake.clear()
   match self.ws_fiber {
     Some(f) => {
       self.ws_fiber = None
@@ -234,6 +239,17 @@ pub fn CloudSync::stop_events_ws(self : CloudSync) -> Unit {
     }
     None => ()
   }
+}
+
+/// Register a callback invoked when `/v1/events` fails to open or drops (`status.ts` `socketDown`).
+pub fn CloudSync::set_on_socket_down(self : CloudSync, cb : Option[(String, Int64) -> Unit]) -> Unit {
+  self.on_socket_down = cb
+}
+
+/// Notify `/v1/events` of a `client.wake`: cuts backoff sleep short, and when `suspect` is true while open,
+/// dials a replacement socket beside the open one (`cloud.ts:2612, 2624-2643, 2677`).
+pub fn CloudSync::note_wake(self : CloudSync, suspect : Bool) -> Unit {
+  self.ws_wake.wake(suspect)
 }
 
 pub fn CloudSync::session_gen(self : CloudSync) -> Int64 {
@@ -801,6 +817,16 @@ pub fn CloudSync::start_events_ws(
         None => ()
       }
     }),
+    on_socket_down=Some(fn(msg : String, retry_at : Int64) -> Unit {
+      if !self.context_matches(orig_sub, orig_session, orig_gen) {
+        return
+      }
+      match self.on_socket_down {
+        Some(cb) => cb(msg, retry_at)
+        None => ()
+      }
+    }),
+    ws_wake=Some(self.ws_wake),
   )
   self.ws_fiber = Some(fiber)
 }
@@ -818,6 +844,7 @@ pub fn CloudSync::stop(self : CloudSync) -> Unit {
   // Immediately advance `session_gen` BEFORE interrupting WS so any in-flight forked
   // `/v1/me`, `/v1/workspaces/<id>`, or credential callback is guaranteed to be discarded.
   self.session_gen += 1L
+  self.ws_wake.clear()
   match self.ws_fiber {
     Some(f) => {
       self.ws_fiber = None

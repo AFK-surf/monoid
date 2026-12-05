@@ -45,6 +45,13 @@ fn wire_live_cloud_sync(
   cs.set_has_pending_auth_confirm_getter(fn(ws : String) -> Bool {
     sess.core.membership.has_pending_auth_confirm(ws)
   })
+  cs.set_on_socket_down(Some(fn(msg : String, retry_at : Int64) -> Unit {
+    if sess.stopped || sess.core.membership.is_session_invalidated() {
+      return
+    }
+    sess.core.status_socket_down(msg, retry_at)
+    let _ = drain_and_emit(sess)
+  }))
   cs.set_commit_hooks(
     on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
