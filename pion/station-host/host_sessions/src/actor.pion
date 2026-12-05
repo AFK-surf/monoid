@@ -15,6 +15,7 @@ import "station_drivers"
 
 pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1) -> Result[Unit,String] {
   keep_updates_door(ops.updates)
+  set_active_read_cancel(Some(stop))
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -86,7 +87,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
     let publish = fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
-    let mut last_auto = 0L
+    let auto_timer = AutoArchiveTimer::new()
+    let mut auto_next_at = clock_now_ms(w)
+    let mut seen_bindings_gen = bindings_ready_gen()
+    let mut seen_bindings_fail_gen = bindings_fail_gen()
     let mut last_rig_reconcile = 0L
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     let overview_dirty : Channel[Bool] = Channel::new(64)
@@ -273,11 +277,33 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         awake.sync(w, data, jobs, owner)
         // (a serverless station sleeps only while no turn or job runs here: host_mesh hub_fanout.pion)
         match plane { Some(p) => p.busy_sessions(owner.active.length(), running_jobs(jobs)); None => () }
+        let cur_bgen = bindings_ready_gen()
+        if cur_bgen != seen_bindings_gen {
+          seen_bindings_gen = cur_bgen
+          auto_timer.on_bindings_ready()
+          auto_next_at = now_tick
+        }
+        let cur_bfail = bindings_fail_gen()
+        if cur_bfail != seen_bindings_fail_gen {
+          seen_bindings_fail_gen = cur_bfail
+          auto_timer.on_bindings_failed()
+        }
         let auto_iv = autoarchive_interval_ms(w, data)
-        if auto_iv > 0L && now_tick - last_auto >= auto_iv {
-          last_auto = now_tick
-          autoarchive_pass(w, db, jobs, owner, data, now_tick)
-          drain_archived(w,db,owner,remoting,passwords,connects)
+        if auto_iv > 0L && now_tick >= auto_next_at {
+          let (auto_days, auto_reviewed) = autoarchive_config(w, data)
+          if auto_days > 0.0 && !auto_reviewed {
+            auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
+              enqueue_session_bindings_with_cancel(c)
+            })
+            drain_archived(w,db,owner,remoting,passwords,connects)
+            let next_d = match auto_timer.next_delay_ms {
+              Some(d) => if d < auto_iv { d } else { auto_iv }
+              None => auto_iv
+            }
+            auto_next_at = now_tick + next_d
+          } else {
+            auto_next_at = now_tick + auto_iv
+          }
         }
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,now_tick)
@@ -294,7 +320,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due })
         if remoting.has_active_rig_jobs() && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
-        if auto_iv > 0L && (wait_ms < 0L || auto_iv < wait_ms) { wait_ms = auto_iv }
+        if auto_iv > 0L {
+          let auto_due = if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
+          if wait_ms < 0L || auto_due < wait_ms { wait_ms = auto_due }
+        }
         let signins_wait = signins.delay(w,db,now_tick,box)
         if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
         let (next_outcomes, card_wait) = actor_card_tick(fn(task : () -> Unit) -> Unit { spawn(s, task) }, db, data + "/stillfail.db", now_tick, serving, card_outcomes_ready, card_worker, stop, box)
@@ -816,6 +845,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       connects_reload.close()
       counter.wake.close()
       counter.done.close()
+      auto_timer.stop()
       awake.release(w)
       jobs.detach_all_for_handover()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
@@ -835,6 +865,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     watch.stop()
   })
   let failed = engine.app.host.flags.failed
+  set_active_read_cancel(None)
   engine.close()
   if failed { Err("sessions actor failed") } else { Ok(()) }
 }

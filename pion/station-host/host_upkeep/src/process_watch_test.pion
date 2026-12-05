@@ -149,3 +149,28 @@ test "a look falls due however often a page asks meanwhile, and those asking bet
   lp.due_now(46000L, look)
   debug_assert(lp.due == -1L, "none going once no page asks")
 }
+
+test "production wiring: resolve_session_dir_arguments signals need_session_dir when unready above 32 live sessions" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => { debug_assert(false, e.message); return } }
+  let db = st.db
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<35 {
+      let k = "s-" + i.to_string()
+      let ws = "/tmp/ws-" + i.to_string()
+      let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at) VALUES(?1, 'ember', 'thread', 'claude', 'cc', ?2, ?1, 1, ?3, NULL)", [base_codec::json_str(k), base_codec::json_str(ws), base_codec::json_int(i + 1)])?
+    }
+    Ok(())
+  })
+  let h = ProcessWatchHandle::new(8)
+  let mut triggered = 0
+  let got = resolve_session_dir_arguments(db, ["node /tmp/ws-1/app.js"], "/Users/tester", fn() -> Unit {
+    triggered += 1
+    h.signal_need_session_dir()
+  })
+  debug_assert(got.is_none(), "unready >32 live sessions returns None")
+  debug_assert(triggered == 1, "on_need_dir callback fired once")
+  debug_assert(h.next_need_session_dir(), "signalled need_session_dir on Ok(None)")
+  h.stop()
+  debug_assert(!h.next_need_session_dir(), "closed need_dir channel returns false after stop")
+  db.close()
+}
