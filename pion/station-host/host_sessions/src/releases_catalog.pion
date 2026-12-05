@@ -552,17 +552,36 @@ fn encode_uri_component(s : String) -> String {
   sb.to_string()
 }
 
+fn read_saved_catalog_etag(data : String) -> String {
+  match station_sys::read_file_strict(data + "/model-catalog.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => station_common::json_str_field(j, "etag").unwrap_or("")
+      Err(_) => ""
+    }
+    Err(_) => ""
+  }
+}
+
 fn fetch_model_catalog_once(w : World, data : String, last_etag : String, stop : host_runtime::CancelToken, want_etag : Option[String] = None) -> String {
+  match want_etag {
+    Some(v) if v != "" && v == last_etag => return last_etag
+    _ => ()
+  }
   let origin = cloud_origin(w, data)
   if origin == "" { return last_etag }
   let url = match want_etag {
     Some(v) if v != "" => origin + "/v1/models?v=" + encode_uri_component(v)
     _ => origin + "/v1/models"
   }
-  let (st, body, etag) = match host_connects::http_request_cancel(w, stop, "GET", url, [], "", 8000) {
+  let headers : Array[(String, String)] = [("user-agent", "stillfail-station")]
+  if last_etag != "" {
+    headers.push(("if-none-match", last_etag))
+  }
+  let (st, body, etag) = match host_connects::http_request_cancel(w, stop, "GET", url, headers, "", 8000) {
     Ok(r) => r
     Err(_) => return last_etag
   }
+  // 304 Not Modified or non-200 keeps last_etag.
   if st != 200 || body == "" { return last_etag }
   if etag != "" && etag == last_etag { return last_etag }
   match base_codec::json_parse(body) {
@@ -727,7 +746,12 @@ fn run_catalog_and_feed_watcher(
   let _ = fetch_release_feed(w, data, stop)
   if host_runtime::cancelled(stop) { return }
   let mut last_channel = current_update_channel(w, data)
-  let mut last_etag = fetch_model_catalog_once(w, data, "", stop)
+  let saved_etag = read_saved_catalog_etag(data)
+  let mut last_etag = fetch_model_catalog_once(w, data, saved_etag, stop)
+  if host_runtime::cancelled(stop) { return }
+  if maybe_refresh_model_servers_bg(w, stop, clock_monotonic_us() / 1000L) {
+    let _ = on_change.send(true)
+  }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
   let rig_watch = RigWatchState::{
@@ -756,6 +780,9 @@ fn run_catalog_and_feed_watcher(
       None => ()
     }
     let now_ms = clock_monotonic_us() / 1000L
+    if maybe_refresh_model_servers_bg(w, stop, now_ms) {
+      let _ = on_change.send(true)
+    }
     let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
     let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
     let (should_yield, cloud_changed) = step_rig_watch(
