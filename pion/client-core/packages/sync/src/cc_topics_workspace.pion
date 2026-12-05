@@ -183,14 +183,9 @@ fn ClientCore::profile_station_link(self : ClientCore, st : String) -> Option[Bo
   }
 }
 
-/// The `profilesOverview` topic.
-fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
-  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
-  match views::profiles_overview_items(
+/// Whole account rows used by the pools, usage and fleet. Apply pending profile edits on the live path.
+fn ClientCore::profile_items(self : ClientCore, ws_scope : String, scope_ok : Bool) -> sql::SqlResult[Array[base_codec::Json]] {
+  views::profiles_overview_items(
     self.db,
     ws_scope,
     present::fm_served,
@@ -200,7 +195,17 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
     online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
-  ) {
+  )
+}
+
+/// The `profilesOverview` topic.
+fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
+  match self.profile_items(ws_scope, scope_ok) {
     sql::SqlResult::Ok(items) => {
       let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.choose_now(), self.utc_offset_min)
       return Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))

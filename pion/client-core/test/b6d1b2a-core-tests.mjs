@@ -240,6 +240,83 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("a workspace switch reuses account rows and the account, usage and fleet pages still answer", async () => {
+    const sql = openDb("profiles-workspace-switch.db");
+    const pion = getPion();
+    const email = "lin@example.com";
+    const station = "ws/maple";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email },
+        workspaces: ["ws", "other"].map(id => ({ id, name: id, role: "owner" })),
+      })]);
+      for (const [workspace, name] of [["ws", "Maple"], ["other", "Oak"]]) {
+        sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({
+          id: workspace, name: workspace, role: "owner", stations: [{ id: "maple", name }],
+        })]);
+        sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [workspace + "/maple", JSON.stringify({
+          id: "maple", name, online: true, profiles: [{
+            id: "profile-" + workspace, name: "Claude", email, runtime: "claude", access: { kind: "subscription" },
+            enabled: true, usedBy: [], quota: { state: "ok", windows: [{ label: "Week", kind: "weekly", minutes: 10080, usedPercent: 40 }] },
+          }],
+        })]);
+      }
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email, openAccount: true });
+      const wire = (db, msg) => pion.call(db, "core.wire", { msg });
+      const ask = async (db, id, topic, params = {}) => {
+        const frame = await wire(db, { id, subscribe: { topic, scope: "ws", ...params } });
+        assert.ok("value" in frame, JSON.stringify(frame));
+        return frame.value;
+      };
+      const warm = await ask(sql, 1, "profiles");
+      assert.equal(warm.items[0].profile.id, "profile-ws");
+      await wire(sql, { id: 1, unsubscribe: true });
+      const pick = workspace => wire(sql, { id: 91, call: "prefs.set", params: { workspace } });
+      assert.ok("ok" in await pick("other"));
+      const other = await ask(sql, 2, "profiles", { scope: "other" });
+      assert.equal(other.items[0].profile.id, "profile-other");
+      await wire(sql, { id: 2, unsubscribe: true });
+      const snapshot = () => sql.all("SELECT address,key,rows FROM profile_row ORDER BY address,key");
+      const rows = snapshot();
+      assert.equal(rows.length, 2);
+      assert.ok("ok" in await pick("ws"));
+      const reads = [];
+      const observed = { ...sql, all(query, params) {
+        reads.push(query);
+        return sql.all(query, params);
+      } };
+      pion.ran = [];
+      const kept = await ask(observed, 3, "profiles");
+      assert.equal(JSON.stringify(kept), JSON.stringify(warm));
+      assert.equal(reads.filter(sql => /CASE WHEN r\.rows IS NULL THEN p\.profiled END/.test(sql)).length, 1);
+      assert.equal(writes(pion.ran).length, 0);
+      const key = kept.items[0].key;
+      const profile = await ask(sql, 4, "profile", { key });
+      assert.ok(profile, "the key sent by profiles opens the account page");
+      assert.equal(profile.key, key);
+      assert.ok(profile.members.some(member => member.station === station));
+      for (const [id, topic] of [[5, "usage"], [6, "fleet"]]) {
+        reads.length = 0;
+        const value = await ask(observed, id, topic, topic === "usage" ? { days: 7 } : {});
+        if (topic === "usage") assert.ok(Array.isArray(value.lists));
+        else assert.ok(value && typeof value === "object");
+        assert.equal(reads.filter(sql => /CASE WHEN r\.rows IS NULL THEN p\.profiled END/.test(sql)).length, 1);
+      }
+      assert.deepEqual(snapshot(), rows);
+
+      sql.exec("DELETE FROM profile_row; PRAGMA user_version = 1000; PRAGMA query_only = ON");
+      pion.ran = [];
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email, openAccount: true });
+      const fromNewerDb = await ask(sql, 7, "profiles");
+      assert.equal(JSON.stringify(fromNewerDb), JSON.stringify(warm));
+      assert.equal(writes(pion.ran).length, 0, "a future database is read without preparing rows on disk");
+      assert.deepEqual(snapshot(), []);
+    } finally {
+      sql.close();
+    }
+  });
+
   test("an account list excludes a borrowed profile withheld from the workspace", async () => {
     const sql = openDb("withheld-profile.db");
     try {
