@@ -230,5 +230,60 @@ test "progress_node: indeterminate <-> determinate across sweep period wrap neve
   t4.run_for(motion::progress_known_ms * 0.92)
   part4.set(Option::None)
   t4.draw()
-  t4.run_for(motion::progress_known_ms + motion::progress_sweep_ms * 0.6)
+  t4.run_for(motion::progress_known_ms + 30.0)
+  let resumed_a = progress_drawn(t4)
+  t4.run_for(motion::progress_sweep_ms / 3.0)
+  let resumed_b = progress_drawn(t4)
+  if resumed_b == resumed_a { panic("expected resumed indeterminate sweep to move after mid-morph reversal") }
+}
+
+///|
+test "progress_node: fast Some -> None -> Some reacquisition stays continuous" {
+  let part : signals::Signal[Option[Double]] = signals::signal(Some(0.9), same=fn(a, b) { a == b })
+  let t = progress_tester(part)
+  t.run_for(300.0)
+  part.set(Option::None)
+  t.draw()
+  t.run_for(80.0)
+  let before = progress_drawn(t)
+  part.set(Some(0.1))
+  t.draw()
+  let after = progress_drawn(t)
+  if before.length() != 2 || after.length() != 2 { panic("both fills should be present during fast reacquisition") }
+  let d = before[1].1 - after[1].1
+  if d > 100 || d < -100 { panic("fast reacquisition jumped same-time tenth-pt widths before=\{before[1].1} after=\{after[1].1}") }
+  t.run_for(motion::progress_known_ms + motion::progress_ms + 50.0)
+  { let settled = progress_drawn(t); if !(settled == [(0, 2000), (0, 200)]) { panic("expected settled 10% bar after fast reacquisition") } }
+}
+
+///|
+test "progress_node: custom short sweep period stays continuous across known -> unknown" {
+  let part : signals::Signal[Option[Double]] = signals::signal(Some(0.8), same=fn(a, b) { a == b })
+  let t = ui::Tester::new(fn(_c) { }, w=300.0, h=100.0, loc="src/controls/progress_node_wbtest.mbt:4:11-4:57@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(200.0)), loc="src/controls/progress_node_wbtest.mbt:8:7-8:31@ui") |> ignore
+      progress_node(b, fn() { part.get() }, fn() { ui::tree_theme().line }, fn() { theme().p.accent }, period=160.0, loc="src/controls/progress_node_wbtest.mbt:9:7-9:103@ui").width_share(.Is(1.0), loc="src/controls/progress_node_wbtest.mbt:9:7-11:8@ui")
+      |> ignore
+    }, loc="src/controls/progress_node_wbtest.mbt:7:5-13:7@ui")
+    |> ignore
+  })
+  t.draw()
+  part.set(Option::None)
+  t.draw()
+  let mut prev = progress_drawn(t)
+  for i in 0..<50 {
+    t.run_for(1000.0 / 120.0)
+    let cur = progress_drawn(t)
+    if cur.length() == 2 && prev.length() == 2 && cur[1].1 > 150 && prev[1].1 > 150 {
+      let jump = prev[1].0 - cur[1].0
+      if jump > 200 { panic("visible left edge jump at frame \{i+1}: before=\{prev[1].0} after=\{cur[1].0}") }
+    }
+    prev = cur
+  }
+  let s0 = progress_drawn(t)
+  t.run_for(60.0)
+  let s1 = progress_drawn(t)
+  if s1 == s0 { panic("expected custom short period sweep to run after known -> unknown settles") }
 }

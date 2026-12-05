@@ -87,10 +87,17 @@ test "a phone's size, in its ⋯: its sizes in a sheet; 移动页面 on, said on
   // said on the size key in the ⋯'s place, which stops it at once
   { let __mbt_aa_21 = t.query(.Button, label="停止移动页面") is Some(_); let __mbt_aa_22 : String = "the key says it"; if !(__mbt_aa_21) { panic("assertion failed at service_test.mbt:67: " + __mbt_aa_22) } }
   { let __mbt_aa_23 = t.query(.Button, label="更多操作") is Option::None; let __mbt_aa_24 : String = "in the ⋯'s place"; if !(__mbt_aa_23) { panic("assertion failed at service_test.mbt:68: " + __mbt_aa_24) } }
+  let reload_x_moving = mbt_compat::opt_unwrap(t.query(.Button, label="刷新")).rect.0
   t.click(.Button, label="停止移动页面")
   t.frame()
   { let __mbt_aa_25 = !p.moving.get(); let __mbt_aa_26 : String = "stopped"; if !(__mbt_aa_25) { panic("assertion failed at service_test.mbt:71: " + __mbt_aa_26) } }
   { let __mbt_aa_27 = t.query(.Button, label="更多操作") is Some(_); if !(__mbt_aa_27) { panic("assertion failed at service_test.mbt:72: expected true") } }
+  let reload_x_after_first = mbt_compat::opt_unwrap(t.query(.Button, label="刷新")).rect.0
+  t.run_for(ui::move_most_ms)
+  let reload_x_rest = mbt_compat::opt_unwrap(t.query(.Button, label="刷新")).rect.0
+  if reload_x_rest - reload_x_moving > 15.0 && reload_x_rest - reload_x_after_first < 5.0 {
+    panic("return trip from 停止移动页面 snapped in 1 frame: moving=\{reload_x_moving} first=\{reload_x_after_first} rest=\{reload_x_rest}")
+  }
 }
 
 ///|

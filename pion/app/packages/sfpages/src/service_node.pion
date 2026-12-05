@@ -370,7 +370,10 @@ fn service_foot_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       load_part(load_now(src, p, station, fixed))
     }, least=0.0)
     mark_key_node(row, p, site, tips)
-    row.pick(along_row=true, fn() { p.moving.get() }, fn(k, moving) {
+    let moving_shown = fn() { p.moving.get() }
+    let moving_on = signals::signal(signals::untracked(moving_shown))
+    row.reacts(moving_shown, fn(on) { view::transition(within=row, fn() { moving_on.set(on) }) }, at_start=false)
+    row.pick(along_row=true, fn() { moving_on.get() }, fn(k, moving) {
       k.row(.Is(true), loc="src/sfpages/service_node.mbt:411:7-411:22@stillfail") |> ignore
       if moving {
         size_key_node(k, p, tips)
