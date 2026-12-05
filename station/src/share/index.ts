@@ -457,6 +457,8 @@ export class Sharing {
   private borrowedHostCap = new Map<string, number | null>();
   /// Active borrowed concurrency slots currently held by local sessions, keyed by local session key.
   private borrowedHeldSlots = new Map<string, { host: string; shareId: string; profileId: string }>();
+  /// When each host last answered a share request: a late slot claim failing after it does not mark it unreachable.
+  private heardAt = new Map<string, number>();
   /// Last observed `slotEpoch` per host station (detects host restarts to re-register active slots).
   private hostSlotEpoch = new Map<string, string>();
   /// Hosts whose borrowed slot state has been reconciled once in this process run.
@@ -2358,6 +2360,7 @@ export class Sharing {
   /// borrowed from it: accounts marked unavailable meanwhile (`borrowUnavailable`) would otherwise stay out of the pool
   /// until the next retry, and sessions fall over to accounts paid by use.
   private reachable(host: string) {
+    this.heardAt.set(host, this.time.now());
     if (!this.unreachable.delete(host)) return;
     this.deps.recheck?.(host);
     this.deps.changed();
@@ -2377,6 +2380,7 @@ export class Sharing {
       this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
       return { ok: true, fallback: true };
     }
+    const sentAt = this.time.now();
     const asked = this.deps.ask(host, null, { method: "share.slotClaim", id: shareId, session, ...(force ? { force: true } : {}) });
     let stop = () => {};
     const slow = new Promise<"slow">((resolve) => {
@@ -2388,7 +2392,7 @@ export class Sharing {
       // Start now under the local cap; the late answer or failure is still taken as it comes.
       log.info("share", "host slow to answer concurrency slot claim; starting under the local cap", { profile: profile.id });
       this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
-      void this.claimAnswered(asked, profile, host, shareId, session, true).catch(() => {});
+      void this.claimAnswered(asked, profile, host, shareId, session, sentAt).catch(() => {});
       return { ok: true, fallback: true };
     }
     return this.claimAnswered(asked, profile, host, shareId, session);
@@ -2396,9 +2400,11 @@ export class Sharing {
 
   /// Takes the host's answer to `share.slotClaim`. A `late` one comes after the turn began under the local cap: the
   /// slot is kept only while that turn still holds it, else given back, so a turn ended meanwhile leaves no lease.
-  private async claimAnswered(asked: Promise<Json>, profile: Json, host: string, shareId: string, session: string, late = false): Promise<SlotClaimResult> {
+  private async claimAnswered(asked: Promise<Json>, profile: Json, host: string, shareId: string, session: string, lateFrom: number | null = null): Promise<SlotClaimResult> {
+    const late = lateFrom !== null;
     const hold = () => {
-      if (late && this.borrowedHeldSlots.get(session)?.shareId !== shareId) {
+      const held = this.borrowedHeldSlots.get(session);
+      if (late && (held?.host !== host || held?.shareId !== shareId)) {
         void this.deps.ask(host, null, { method: "share.slotRelease", id: shareId, session }).catch(() => {});
         return;
       }
@@ -2423,6 +2429,8 @@ export class Sharing {
         this.slotUnsupportedHosts.add(host);
         return { ok: true, fallback: true };
       }
+      // A late claim failing after the host answered something newer (it came back meanwhile) says nothing of it now.
+      if (late && (this.heardAt.get(host) ?? -Infinity) > lateFrom) return { ok: true, fallback: true };
       this.unreachable.set(host, this.time.now());
       this.scheduleRetry();
       this.deps.changed();

@@ -1645,9 +1645,9 @@ test("cross-station concurrency slots: a host slow to answer share.slotClaim doe
   const sent: string[] = [];
   (b.sharing as any).deps.ask = (to: string, ws: string | null, req: any) => {
     sent.push(req?.method);
-    const answer = origAsk(to, ws, req);
-    if (req?.method !== "share.slotClaim") return answer;
-    return new Promise((resolve, reject) => held.push(() => answer.then(resolve, reject)));
+    if (req?.method !== "share.slotClaim") return origAsk(to, ws, req);
+    // The claim itself reaches the host only later, after the turn's release.
+    return new Promise((resolve, reject) => held.push(() => origAsk(to, ws, req).then(resolve, reject)));
   };
   const claim = b.sharing.claimBorrowedSlot(bp, "s-slow");
   await time.begun(1);
@@ -1666,6 +1666,24 @@ test("cross-station concurrency slots: a host slow to answer share.slotClaim doe
   (b.sharing as any).deps.ask = origAsk;
   assert.deepEqual(await b.sharing.claimBorrowedSlot(bp, "s-a"), { ok: true });
   assert.deepEqual(await b.sharing.claimBorrowedSlot(bp, "s-b"), { ok: true }, "no slot was left held on the host");
+
+  // A claim stuck on the host's old connection fails late, after the host answered a newer claim: it stays reachable.
+  let failLate: (() => void) | undefined;
+  (b.sharing as any).deps.ask = (to: string, ws: string | null, req: any) => {
+    if (req?.method === "share.slotClaim" && failLate === undefined) return new Promise((_, reject) => (failLate = () => reject(new Error("peer request timed out"))));
+    return origAsk(to, ws, req);
+  };
+  const stuck = b.sharing.claimBorrowedSlot(bp, "s-stuck");
+  await time.begun(2);
+  await time.adjust(3000);
+  assert.deepEqual(await stuck, { ok: true, fallback: true });
+  b.sharing.releaseBorrowedSlot("s-a");
+  b.sharing.releaseBorrowedSlot("s-b");
+  await settle(a, b);
+  assert.deepEqual(await b.sharing.claimBorrowedSlot(bp, "s-new"), { ok: true });
+  failLate!();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(b.sharing.isHostUnreachable(bp), false, "a late failure older than the host's last answer does not mark it unreachable");
 
   await a.sharing.close();
   await b.sharing.close();
