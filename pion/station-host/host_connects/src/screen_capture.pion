@@ -1,13 +1,13 @@
 import "base_codec"
 
-struct ScreenCapture {
-  next : (Bool, Bool) -> Result[Option[ScreenVideo],String]
-  input : (base_codec::Json,base_codec::Json,base_codec::Json) -> Result[Unit,String]
-  screen : String
-  title : String
-  address : String
-  owner : String
-  farview : Bool
+pub struct ScreenCapture {
+  pub next : (Bool, Bool) -> Result[Option[ScreenVideo],String]
+  pub input : (base_codec::Json,base_codec::Json,base_codec::Json) -> Result[Unit,String]
+  pub screen : String
+  pub title : String
+  pub address : String
+  pub owner : String
+  pub farview : Bool
 }
 
 fn ScreenCapture::first_picture(self : ScreenCapture) -> Result[ScreenVideo,String] {

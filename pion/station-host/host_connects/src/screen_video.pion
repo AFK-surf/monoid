@@ -1,9 +1,9 @@
 import "base_codec"
 import "station_common"
 
-struct ScreenVideo {
-  config : String
-  payload : String
+pub struct ScreenVideo {
+  pub config : String
+  pub payload : String
 }
 
 fn screen_video_config(codec : String, width : Int, height : Int, description : Bytes) -> String {
