@@ -209,7 +209,9 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   match base_codec::json_get(params, "builtAt") {
     Some(base_codec::Json::Num(bt, _)) =>
     if bt == bt && bt > 0.0 && bt < 9007199254740992.0 {
-      views::set_own_built_at(bt.floor().to_int64())
+      let bt_i64 = bt.floor().to_int64()
+      self.own_built_at = if bt_i64 > 0L { bt_i64 } else { 0L }
+      self.stale_build_armed_for = 0L
       self.arm_stale_build_wake()
     }
     _ => ()

@@ -1,20 +1,8 @@
 // Over-7-day build detection for the app and stations, 1:1 with `client/core-ts/src/station/oldest.ts`
-// (`STALE_BUILD_MS`, `ownBuiltAt`, `setOwnBuiltAt`, `isBuildStale`).
+// (`STALE_BUILD_MS`, `isBuildStale`). Stateless and pure; per-instance `own_built_at` lives on `ClientCore`.
 
 /// Builds older than 7 days prompt the user to upgrade (`oldest.ts` `STALE_BUILD_MS`).
 pub let STALE_BUILD_MS : Int64 = 604800000L
-
-let g_own_built_at : Array[Int64] = [0L]
-
-/// When this client build was built (`builtAt` from `client.device` or host startup; `0` in dev).
-pub fn own_built_at() -> Int64 {
-  g_own_built_at[0]
-}
-
-/// Set this client build's timestamp in Unix ms (`0` or negative resets to dev `0`).
-pub fn set_own_built_at(ms : Int64) -> Unit {
-  g_own_built_at[0] = if ms > 0L { ms } else { 0L }
-}
 
 /// Whether a build with timestamp `built_at` (Unix ms; `0` for dev) is at least 7 days old at `now_ms`.
 pub fn is_build_stale(built_at : Int64, now_ms : Int64) -> Bool {

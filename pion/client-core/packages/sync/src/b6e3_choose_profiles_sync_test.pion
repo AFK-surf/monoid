@@ -13,6 +13,7 @@ import "base_codec"
 import "effect"
 import "sql"
 import "store"
+import "wire"
 
 struct B6e3HeaderStation {
   asked : Array[(String, String, Array[(String, String)], String, (effect::Exit[HttpReply]) -> Unit)]
@@ -376,4 +377,173 @@ test "b6e3 borrow [2]-[7] & choose auto-station/sessionRuntimeChange: pick other
     ch_text(nc_auto, ["station", "station"]) == addr2,
     "auto-station skips st1 where codex installed:false and picks st2: " + base_codec::json_stringify(nc_auto),
   )
+}
+
+test "b6e3 R2 security & outbox hardening: profile.loginCode direct routing, local_outbox credential rejection, and cold-start changing scrub" {
+  let rt = effect::Runtime::new()
+  let st = B6e3HeaderStation::new()
+  let (sim_db, core) = b6e3_cs_core(rt, st)
+  let addr = ch_st("st1")
+
+  // 1. `profile.loginCode` executes directly over station HTTP without touching SQLite outbox/changing!
+  let _ = b6e3_cs_wire(core, "{\"id\":80,\"call\":\"profile.loginCode\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"p1\",\"code\":\"oauth-sec-99\"}}")
+  let _ = rt.run_ready()
+  let (_, lc_body) = st.answer("POST", "/profiles/p1/login-code", 200, "{\"ok\":true}")
+  b6e3_cs_must(lc_body == "{\"code\":\"oauth-sec-99\"}" && sim_db.outbox_rows.length() == 0, "profile.loginCode sent directly with 0 outbox rows: " + lc_body)
+  let changing_after_lc = match store::list_changing_for_station(core.db, addr) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => []
+  }
+  b6e3_cs_must(changing_after_lc.length() == 0, "0 changing rows after profile.loginCode")
+  let lc_evs = core.drain_pending_wire_events()
+  let mut saw_lc_ok = false
+  for ev in lc_evs {
+    if ev.0.contains("\"id\":80") && ev.0.contains("\"ok\":") {
+      saw_lc_ok = true
+    }
+  }
+  b6e3_cs_must(saw_lc_ok, "profile.loginCode answered ok")
+
+  // 2. `LocalOutbox::apply_op` hard-rejects all 8 credential operations & paths!
+  for item in [
+    ("login.new", "POST", "/logins"),
+    ("login.code", "POST", "/logins/l1/code"),
+    ("login.drop", "DELETE", "/logins/l1"),
+    ("profile.loginCode", "POST", "/profiles/p1/login-code"),
+    ("profile.loginToken", "POST", "/profiles/p1/login-token"),
+    ("profile.newClaudeToken", "POST", "/profiles/claude-token"),
+    ("profile.addModel", "PUT", "/profiles/p1"),
+    ("signin.fill", "POST", "/signin/s1/fill"),
+  ] {
+    let (op_name, method_s, path_s) = item
+    let req = OpRequest::{
+      target: OpTarget::Station(addr),
+      method: method_s,
+      path: path_s,
+      body: Some(base_codec::json_obj([("secret", base_codec::json_str("top-secret-val"))])),
+      fallback: None,
+      effect: OpEffect::None,
+    }
+    match core.local_outbox.apply_op(rt, req, "", op_name, station=Some(addr)) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => b6e3_cs_must(false, "apply_op must reject credential op " + op_name)
+    }
+  }
+  let changing_after_reject = match store::list_changing_for_station(core.db, addr) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => []
+  }
+  b6e3_cs_must(changing_after_reject.length() == 0, "rejected credential ops wrote 0 changing rows")
+
+  // 3. Legacy credential rows in SQLite `changing` are scrubbed on cold-start `load_from_db()` while normal chat ops survive!
+  let _ = core.db.run(
+    sql_changing_put(),
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_int(501),
+      base_codec::json_str("{\"id\":501,\"station\":\"" + addr + "\",\"chat\":\"\",\"kind\":\"profile.loginCode\",\"method\":\"POST\",\"path\":\"/profiles/p1/login-code\",\"body\":{\"code\":\"leaked-oauth\"}}"),
+    ],
+  )
+  let _ = core.db.run(
+    sql_changing_put(),
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_int(502),
+      base_codec::json_str("{\"id\":502,\"station\":\"" + addr + "\",\"chat\":\"c-1\",\"kind\":\"session.rename\",\"method\":\"PATCH\",\"path\":\"/sessions/c-1\",\"body\":{\"title\":\"Safe Title\"}}"),
+    ],
+  )
+  let sim_cold = B6e3HeaderStation::new()
+  let core_cold = ClientCore::new(CH_WS, addr, rt, core.db, sim_cold.transport(), fn() -> Unit { () })
+  let _ = core_cold.local_outbox.load_from_db()
+  let remaining = match store::list_changing_for_station(core.db, addr) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => []
+  }
+  b6e3_cs_must(remaining.length() == 1 && remaining[0].id == 502 && !remaining[0].json.contains("leaked-oauth"), "legacy credential changing row scrubbed while session.rename preserved")
+}
+
+test "b6e3 R2 pre-send fence, partial overview guard, and live overview same-subscription-ID pushes" {
+  let rt = effect::Runtime::new()
+  let st = B6e3HeaderStation::new()
+  let (_, core) = b6e3_cs_core(rt, st)
+  let addr = ch_st("st1")
+
+  // 1. Pre-send capability fence inside `fork_quiet_named` (`cc_calls_choose.pion`):
+  // Queue `login.code` and `profile.loginCode`, revoke/bump workspace auth BEFORE `rt.run_ready()`, verify 0 HTTP requests sent!
+  let _ = b6e3_cs_wire(core, "{\"id\":81,\"call\":\"login.code\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"l1\",\"code\":\"c-fence\"}}")
+  let _ = b6e3_cs_wire(core, "{\"id\":82,\"call\":\"profile.loginCode\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"p1\",\"code\":\"c-fence-2\"}}")
+  let _ = core.auth.bump_workspace(CH_WS)
+  let _ = rt.run_ready()
+  b6e3_cs_must(st.asked.length() == 0, "pre-send fence blocked HTTP requests after authGen bump: " + st.asked.length().to_string())
+  let fence_evs = core.drain_pending_wire_events()
+  let mut err81 = false
+  let mut err82 = false
+  for ev in fence_evs {
+    if ev.0.contains("\"id\":81") && ev.0.contains("\"error\":") { err81 = true }
+    if ev.0.contains("\"id\":82") && ev.0.contains("\"error\":") { err82 = true }
+  }
+  b6e3_cs_must(err81 && err82, "both fenced calls answered with error")
+
+  // 2. Partial overview guard (`Item 9`): response with `profiles` but NO `connects` does NOT clobber stored `connects`!
+  let seeded_ov = "{\"viewer\":{\"via\":\"local\"},\"connects\":[{\"id\":\"conn-slack-1\",\"kind\":\"slack\",\"name\":\"Slack Main\",\"team\":\"Acme\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\"},\"sessions\":0}],\"profiles\":[" +
+  b6e3_cs_profile("p1", "Work", "claude", "[\"claude-opus-5-5\"]") +
+  "],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"slackApps\":[],\"updates\":[],\"logins\":[]}"
+  b6e3_cs_push_overview(core, "st1", seeded_ov)
+  let _ = b6e3_cs_wire(core, "{\"id\":83,\"call\":\"profile.addModel\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"p1\",\"model\":\"claude-sonnet-5-5\"}}")
+  let _ = rt.run_ready()
+  // Station returns partial `{"profiles":[...]}` without `"connects"`:
+  let _ = st.answer("PUT", "/profiles/p1", 200, "{\"profiles\":[" + b6e3_cs_profile("p1", "Work", "claude", "[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]") + "]}")
+  let _ = rt.run_ready()
+  let stored_after_partial = match store::get_station_doc(core.db, addr, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => ""
+  }
+  b6e3_cs_must(stored_after_partial.contains("conn-slack-1"), "partial profiles-only response did NOT clobber stored connects: " + stored_after_partial)
+
+  // 3. Live `overview` subscription on SAME wire ID (`id: 90`): initial value -> SSE `overview` write -> `PendingAuthConfirm` recovery!
+  let sub90 = b6e3_cs_wire(core, "{\"id\":90,\"subscribe\":{\"topic\":\"overview\",\"station\":\"" + addr + "\"}}")
+  b6e3_cs_must(sub90.contains("\"id\":90,\"value\":") && sub90.contains("\"Work\""), "initial overview on id 90: " + sub90)
+  let _ = core.drain_pending_wire_events()
+
+  // Simulate SSE `overview` write via `StationEvents` hook (`wire_station_hooks` -> `on_overview_written`)!
+  core.attach_station_transport(addr, st.transport())
+  let updated_ov = b6e3_cs_base_ov(profiles_json="[" + b6e3_cs_profile("p-sse-99", "SSE Fresh Profile", "claude", "[\"claude-opus-5-5\"]") + "]")
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-1"), name: "overview", data: updated_ov }])
+  let _ = rt.run_ready()
+  let sse_evs = core.drain_pending_wire_events()
+  let mut pushed90_sse = false
+  for ev in sse_evs {
+    if ev.0.contains("\"id\":90,") && ev.0.contains("SSE Fresh Profile") {
+      pushed90_sse = true
+    }
+  }
+  b6e3_cs_must(pushed90_sse, "ordinary SSE overview event pushed update on same subscription id 90")
+
+  // Install `PendingAuthConfirm` -> `id: 90` transitions to waiting, then recovers on `confirm_station_auth_key("chats:" + addr)` on SAME `id: 90`!
+  let pgen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, pgen, 2L)
+  let _ = core.auth.bump_workspace(CH_WS)
+  let wait_evs = core.drain_pending_wire_events()
+  let mut saw_wait90 = false
+  for ev in wait_evs {
+    if ev.0.contains("\"id\":90,") && ev.0.contains("waiting") {
+      saw_wait90 = true
+    }
+  }
+  b6e3_cs_must(saw_wait90, "PendingAuthConfirm pushed waiting on id 90")
+  let next_gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, next_gen, 2L)
+  let _ = core.confirm_cloud_auth_key(CH_WS, "workspace:" + CH_WS, next_gen, captured_cred_epoch=2L)
+  let _ = core.confirm_cloud_auth_key(CH_WS, "stations:" + CH_WS, next_gen, captured_cred_epoch=2L)
+  let _ = core.drain_pending_wire_events()
+  let _ = core.confirm_station_auth_key(CH_WS, "chats:" + addr, next_gen, 2L)
+  let _ = rt.run_ready()
+  let rec_evs = core.drain_pending_wire_events()
+  let mut recovered90 = false
+  for ev in rec_evs {
+    if ev.0.contains("\"id\":90,") && ev.0.contains("\"value\":") && ev.0.contains("SSE Fresh Profile") {
+      recovered90 = true
+    }
+  }
+  b6e3_cs_must(recovered90, "confirm_station_auth_key(chats:<st>) recovered overview Value on same id 90")
 }

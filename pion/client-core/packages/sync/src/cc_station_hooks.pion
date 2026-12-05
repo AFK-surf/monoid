@@ -233,6 +233,9 @@ fn ClientCore::wire_station_hooks(
     self.choose_overview_came(st)
     self.forms_station_changed(st)
     self.station_origin_noted(st)
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "stationUpdates"
+    })
   })
 }
 

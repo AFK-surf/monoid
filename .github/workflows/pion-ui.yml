@@ -2945,6 +2945,13 @@ jobs:
             pion/rules
             pion/app/scripts
             client/core-ts/src/db
+            client/core-ts/src/features.ts
+            client/core-ts/src/picture-relay.ts
+            client/core-ts/src/util.ts
+            client/core-ts/src/station/usage-part.ts
+            client/core-ts/src/lang.zh.json
+            client/core-ts/src/lang.en.json
+            client/i18n/catalog
             pion/ui/packages/sf_assets_data
 
       - uses: ./.github/actions/node
@@ -3035,6 +3042,7 @@ jobs:
             node --test pion/client-core/test/schema-chat-tag.test.mjs
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
             node --test pion/client-core/test/core-perf-gate.test.mjs
+            node --test pion/client-core/test/parity-b6e3-views.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,

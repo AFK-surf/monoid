@@ -9,10 +9,8 @@ import "sql"
 import "store"
 import "views"
 
-let g_long_jobs_wake_gen : Array[Int64] = [0L]
-
 fn ClientCore::briefs_or_overview_fallback(self : ClientCore, ws_scope : String, allow_fallback : Bool) -> Array[views::StationBrief] {
-  let raw = self.confirmed_station_briefs(ws_scope)
+  let raw = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
   if raw.length() > 0 || !allow_fallback {
     return raw
   }
@@ -126,27 +124,31 @@ fn ClientCore::collect_usage_sources(
     let read_val = if !allowed || (online_only_values && !on) {
       present::UsageRead::Unread
     } else {
-      match store::get_station_doc(self.db, b.address, kind="usage") {
-        sql::SqlResult::Ok(Some(row)) => {
-          let doc = cctu_parse_or_null(row.json)
-          if present::cj_is_obj(doc) {
-            match (present::cj_num(doc, "__errStatus"), present::cj_string(doc, "__errMessage")) {
-              (Some(st_n), Some(msg)) => present::UsageRead::Refused(st_n.to_int(), msg)
-              _ => {
-                note_rows(doc)
-                let stamped = if base_codec::json_get(doc, "from").is_some() {
-                  doc
-                } else {
-                  present::cj_with(doc, "from", base_codec::json_int64(0L))
+      match self.usage_error_now(b.address) {
+        Some((err_status, err_msg)) => present::UsageRead::Refused(err_status, err_msg)
+        None =>
+        match store::get_station_doc(self.db, b.address, kind="usage") {
+          sql::SqlResult::Ok(Some(row)) => {
+            let doc = cctu_parse_or_null(row.json)
+            if present::cj_is_obj(doc) {
+              match (present::cj_num(doc, "__errStatus"), present::cj_string(doc, "__errMessage")) {
+                (Some(st_n), Some(msg)) => present::UsageRead::Refused(st_n.to_int(), msg)
+                _ => {
+                  note_rows(doc)
+                  let stamped = if base_codec::json_get(doc, "from").is_some() {
+                    doc
+                  } else {
+                    present::cj_with(doc, "from", base_codec::json_int64(0L))
+                  }
+                  present::UsageRead::Said(stamped)
                 }
-                present::UsageRead::Said(stamped)
               }
+            } else {
+              present::UsageRead::Unread
             }
-          } else {
-            present::UsageRead::Unread
           }
+          _ => present::UsageRead::Unread
         }
-        _ => present::UsageRead::Unread
       }
     }
     sources.push(present::UsageSource::{
@@ -381,9 +383,9 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   } else {
     []
   }
-  let today_day = present::usage_local_day(now_ms, offset)
+  let (_, today_from) = usage_day_of(now_ms, offset)
+  let today_to = today_from + 86400000L
   let synthetic_clock = raw_now < 946684800000L
-  let arch_sql = "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 1 ORDER BY last_active DESC LIMIT ?"
   let fleet_stations : Array[present::FleetStation] = []
   for i in 0..<briefs.length() {
     let b = briefs[i]
@@ -393,46 +395,20 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let mut had_today = false
     let archived_ats : Array[Int64] = []
     if st_ok {
-      match store::query_chat_window(
-        self.db,
-        store::ChatWindowQuery::{
-          stations: [st],
-          mine: false,
-          hidden: 0,
-          watching: true,
-          apart_threads: [],
-          apart_sessions: [],
-          limit: 200,
-        },
-      ) {
-        sql::SqlResult::Ok(wrows) => {
-          for r_i in 0..<wrows.length() {
-            let wrow = wrows[r_i]
-            if wrow.station != st {
-              continue
-            }
-            let cid = wrow.id
-            let last_act_col = wrow.last_active
-            let doc = match store::get_chat_by_key(self.db, st, 0, cid) {
-              sql::SqlResult::Ok(Some(rec)) => cctu_parse_or_null(rec.json)
-              _ => base_codec::Json::Null
-            }
-            let st_s = present::cj_string(doc, "state").unwrap_or("")
-            if st_s == "running" || present::cj_true(doc, "running") {
+      match self.db.all(views::sql_fleet_running(), params=[base_codec::json_str(st)]) {
+        sql::SqlResult::Ok(rrows) => {
+          for r_i in 0..<rrows.length() {
+            let cid = sql::col_text(rrows[r_i], 0)
+            if cid.length() > 0 {
               running_ids.push(cid)
-            }
-            let la = match present::cj_num(doc, "lastActiveAt") {
-              Some(n) => n.floor().to_int64()
-              None => match present::cj_num(doc, "lastActive") {
-                Some(n) => n.floor().to_int64()
-                None => last_act_col
-              }
-            }
-            if la > 0L && (present::usage_local_day(la, offset) == today_day || (synthetic_clock && la < 946684800000L)) {
-              had_today = true
             }
           }
         }
+        _ => ()
+      }
+      let active_from = if synthetic_clock { 1L } else { today_from }
+      match self.db.all(views::sql_fleet_active_today(), params=[base_codec::json_str(st), base_codec::json_int64(active_from), base_codec::json_int64(today_to)]) {
+        sql::SqlResult::Ok(trows) => if trows.length() > 0 { had_today = true }
         _ => ()
       }
       if b.running > running_ids.length() {
@@ -445,33 +421,25 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
           running_ids.push("__live_run_" + ri.to_string())
         }
       }
-      match self.db.all(arch_sql, params=[base_codec::json_str(st), base_codec::json_int(200)]) {
+      let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
+      let off_ms = offset.to_int64() * 60000L
+      match self.db.all(
+        views::sql_fleet_archived_days(),
+        params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
+      ) {
         sql::SqlResult::Ok(arows) => {
           for r_i in 0..<arows.length() {
             let row = arows[r_i]
-            let last_act_col = sql::col_int64(row, 4)
-            let doc = cctu_parse_or_null(sql::col_text(row, 5))
-            let arch_sub = present::cj_at(doc, "archived")
-            let aa = match present::cj_num(arch_sub, "at") {
-              Some(n) => n.floor().to_int64()
-              None => match present::cj_num(doc, "archivedAt") {
-                Some(n) => n.floor().to_int64()
-                None => match present::cj_num(doc, "lastActiveAt") {
-                  Some(n) => n.floor().to_int64()
-                  None => if last_act_col > 0L { last_act_col } else {
-                    match present::cj_num(doc, "lastActive") {
-                      Some(n) => n.floor().to_int64()
-                      None => 0L
-                    }
-                  }
+            match sql::col_opt_int64(row, 0) {
+              Some(day_idx) => {
+                let cnt = sql::col_int(row, 1)
+                let raw_at = day_idx * 86400000L - off_ms + 43200000L
+                let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
+                for _ in 0..<cnt {
+                  archived_ats.push(eff_at)
                 }
               }
-            }
-            if aa > 0L {
-              let eff_aa = if synthetic_clock && aa < 946684800000L { now_ms } else { aa }
-              if now_ms - eff_aa <= 8L * 86400000L {
-                archived_ats.push(eff_aa)
-              }
+              None => ()
             }
           }
         }
@@ -839,7 +807,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
   }
-  let briefs = self.confirmed_station_briefs(ws_scope, key_prefix="jobs:")
+  let briefs = self.confirmed_station_briefs(ws_scope, key_prefix="jobs:", is_online=self.choose.online)
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="jobs:")
     if briefs.length() == 0 {
@@ -908,10 +876,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
     open_list.push((addr, sname_opt, decorated_jobs))
 
-    let held_sc = match self.screens.held.get("screens\n" + addr) {
-      Some(ml) => ml.list
-      None => []
-    }
+    let held_sc = self.station_memory_effective_list("screens", addr)
     screens_list.push(present::HeldScreens::{
       address: addr,
       name: sname_opt,
@@ -919,10 +884,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       own: !multi,
     })
 
-    let held_tm = match self.screens.held.get("terminals\n" + addr) {
-      Some(ml) => ml.list
-      None => []
-    }
+    let held_tm = self.station_memory_effective_list("terminals", addr)
     let dec_tm : Array[base_codec::Json] = []
     for item in held_tm {
       let chat_id = present::cj_string(item, "chat").unwrap_or("")
@@ -1007,21 +969,12 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let now_d = now_ms.to_double()
   match present::long_next(open_list, screens_list, now_d, terminals=terminals_list) {
     Some(wait_d) => {
-      g_long_jobs_wake_gen[0] += 1L
-      let gen = g_long_jobs_wake_gen[0]
-      let epoch = self.account_epoch
-      let delay = if wait_d <= 0.0 { 1 } else if wait_d > 2147483647.0 { 2147483647 } else { wait_d.floor().to_int() }
-      // timer: re-evaluate `longJobs` when the next running job crosses 1h or changes displayed span
-      self.rt.after_with(delay, fn() -> Unit {
-        if g_long_jobs_wake_gen[0] != gen || self.account_epoch != epoch {
-          return
-        }
-        self.device_touch("longJobs")
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
-      }, true, "longJobs:next")
+      let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
+      self.station_usage.long_jobs_deadlines.set(ws_scope, now_ms + delay_ms)
     }
-    None => ()
+    None => self.station_usage.long_jobs_deadlines.remove(ws_scope)
   }
+  self.arm_earliest_long_jobs_wake(now_ms)
 
   let ran_from = fn(sess : String) -> Option[present::JobFrom] {
     let (owner_st, owner_sess) = match present::remote_owner(sess) {
@@ -1065,4 +1018,64 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     terminals=terminals_list,
   )
   Some(protocol::CoreEvent::Value(id, res, None))
+}
+
+fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64) -> Unit {
+  let active_scopes : Array[String] = []
+  for t in self.all_active_topics() {
+    if t.name == "longJobs" {
+      let sc = topic_text(t, "scope")
+      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      if !active_scopes.contains(eff) {
+        active_scopes.push(eff)
+      }
+    }
+  }
+  let mut earliest : Option[Int64] = None
+  let mut armed_still_valid = false
+  for sc in self.station_usage.long_jobs_deadlines.keys() {
+    if active_scopes.length() > 0 && !active_scopes.contains(sc) {
+      self.station_usage.long_jobs_deadlines.remove(sc)
+      continue
+    }
+    match self.station_usage.long_jobs_deadlines.get(sc) {
+      Some(target) =>
+      if target <= now_ms {
+        self.station_usage.long_jobs_deadlines.remove(sc)
+      } else {
+        if target == self.station_usage.long_jobs_armed_at {
+          armed_still_valid = true
+        }
+        earliest = match earliest {
+          None => Some(target)
+          Some(cur) => if target < cur { Some(target) } else { Some(cur) }
+        }
+      }
+      None => ()
+    }
+  }
+  match earliest {
+    None => { self.station_usage.long_jobs_armed_at = 0L }
+    Some(target) => {
+      if armed_still_valid && self.station_usage.long_jobs_armed_at > 0L && self.station_usage.long_jobs_armed_at <= target {
+        return
+      }
+      self.station_usage.long_jobs_armed_at = target
+      self.station_usage.long_jobs_wake_gen += 1L
+      let gen = self.station_usage.long_jobs_wake_gen
+      let epoch = self.account_epoch
+      let wait = target - now_ms
+      let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
+      // timer: earliest `longJobs` deadline across all subscribed workspaces
+      self.rt.after_with(delay, fn() -> Unit {
+        if self.station_usage.long_jobs_wake_gen != gen || self.account_epoch != epoch {
+          return
+        }
+        self.station_usage.long_jobs_armed_at = 0L
+        self.device_touch("longJobs")
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
+        self.arm_earliest_long_jobs_wake(self.rt.now())
+      }, true, "longJobs:next")
+    }
+  }
 }

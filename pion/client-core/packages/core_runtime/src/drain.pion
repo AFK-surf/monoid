@@ -49,6 +49,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_live = false
     let mut refresh_cards = false
     let mut refresh_feedback = false
+    let mut refresh_pending_made = false
     // (the chats' list says whether its stations keep projects, as their overviews say: `#chatsOf`'s `projects`)
     let mut refresh_chats_head = false
     let changed_chat_keys : Array[(String, String)] = []
@@ -153,6 +154,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat_all = true
           // (a `new:` chat's bug reports are its made session's: `routing.ts` `#madeTo`)
           refresh_feedback = true
+          if kind == "pending_made" {
+            refresh_pending_made = true
+            refresh_jobs = true
+          }
         } else if kind == "pending_queue" || kind == "upload" {
           // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message
           // went, `uploadChanged`)
@@ -210,6 +215,11 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
     }
+    if refresh_pending_made {
+      emit_topic_refresh(sess, "chatRow")
+      emit_topic_refresh(sess, "chatPeek")
+      emit_topic_refresh(sess, "imageNear")
+    }
     // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
     if refresh_chats || refresh_stations {
       emit_topic_refresh(sess, "agentCard")
@@ -239,6 +249,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_stations || refresh_lock {
       emit_topic_refresh(sess, "station")
       emit_topic_refresh(sess, "stationPart")
+      emit_topic_refresh(sess, "overview")
       // (an account's page and the stations to add say what safe mode does to each: `unprotected`, `needsLock`)
       emit_topic_refresh(sess, "profile")
       emit_topic_refresh(sess, "joinable")

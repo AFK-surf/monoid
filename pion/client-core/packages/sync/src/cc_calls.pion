@@ -1,7 +1,6 @@
 // Call routing (`handle_request`): local reads, station operations, local calls, router.
 
 import "base_codec"
-import "i18n"
 import "protocol"
 import "views"
 
@@ -97,7 +96,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
-    "login.new" | "login.code" | "login.drop" | "profile.newClaudeToken" | "profile.loginToken" | "profile.addModel" =>
+    "login.new" | "login.code" | "login.drop" | "profile.loginCode" | "profile.newClaudeToken" | "profile.loginToken" | "profile.addModel" =>
     return self.call_direct_profile_login_op(id, call_name, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
@@ -243,8 +242,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "auth.begin" => self.call_auth_begin(req, id, params)
     "auth.complete" => self.call_auth_complete(req, id, params)
     "auth.cancel" => self.call_auth_cancel(req, id)
-    "auth.signOut" if self.is_comma_provider() => self.call_comma_sign_out(id, params)
-    "auth.password" if self.is_comma_provider() => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.comma.sign_in") }))
     "preset.copy" => self.call_preset_copy(req, id, params)
     "prefs.get" => self.call_prefs_get(req, id)
     "prefs.set" => self.call_prefs_set(req, id, params)

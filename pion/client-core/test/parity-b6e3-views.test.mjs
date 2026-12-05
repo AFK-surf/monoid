@@ -1,13 +1,20 @@
-// Static & cross-catalog parity gate for Wave B6e-3:
+// Behavioral & cross-catalog parity gate for Wave B6e-3:
 // - `client/core-ts/test/catalog.test.ts` (all 5 cases across all 5 languages + Pion `catalog_gen*.pion` coverage)
 // - `client/core-ts/test/base-words.test.ts` (`lang.{zh,en}.json` isolation, `{names}` agreement, and catalog coverage)
-// - `client/core-ts/test/made-key.test.ts` (every `session`-addressed topic in `protocol.pion` & `protocol.ts` is in the 7 routed session topics)
+// - `client/core-ts/test/made-key.test.ts` (every `session`-addressed topic in `protocol.pion` + live `parity_cli` `new:<key>` parsing)
+// - `client/core-ts/test/features.test.ts`, `station-updates.test.ts`, `asks.test.ts`, `usage-part.test.ts` (live TS vs Pion `parity_cli` behavioral parity)
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { experimentalItemsOf, experimentalOf, featuresOf, stationHasCapability } from "../../../client/core-ts/src/features.ts";
+import { relayedPicture } from "../../../client/core-ts/src/picture-relay.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
@@ -144,4 +151,142 @@ test("made-key: every session-addressed topic in Pion protocol.pion matches the 
     [...sessionTopics].sort(),
     ["chat", "chatFeedback", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "imageNear"],
   );
+});
+
+function resolvePionc() {
+  if (process.env.PIONC) return process.env.PIONC;
+  const pin = readFileSync(join(ROOT, "pion/app/TOOLCHAIN"), "utf8").trim();
+  const ciToolchain = join(homedir(), ".cache/pion-ui-toolchain", pin, "bin/pionc");
+  if (existsSync(ciToolchain)) return ciToolchain;
+  const shelfShort = join(homedir(), ".cache/shelf", `pion-${pin.slice(0, 10)}`, "out/pionc2");
+  if (existsSync(shelfShort)) return shelfShort;
+  return join(homedir(), ".pion/bin/pionc");
+}
+
+let tmpDir = "";
+let parityBin = "";
+
+before(() => {
+  tmpDir = mkdtempSync(join(tmpdir(), "b6e3-parity-"));
+  parityBin = join(tmpDir, "parity_cli");
+  execFileSync(resolvePionc(), ["build", "-o", parityBin, "pion/client-core/packages/parity_cli"], {
+    cwd: ROOT,
+    stdio: "inherit",
+  });
+});
+
+after(() => {
+  if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function runParityBatch(requests) {
+  const input = `${requests.map((r) => JSON.stringify(r)).join("\n")}\n`;
+  const proc = spawnSync(parityBin, [], { input, encoding: "utf8" });
+  assert.equal(proc.status, 0, `parity_cli exited ${proc.status}: ${proc.stderr}`);
+  const lines = proc.stdout.trim().split("\n").filter(Boolean);
+  assert.equal(lines.length, requests.length, `expected ${requests.length} replies, got ${lines.length}`);
+  return lines.map((line, i) => {
+    const msg = JSON.parse(line);
+    assert.ok(!("err" in msg), `${requests[i].op} failed: ${msg.err}`);
+    return msg.ok;
+  });
+}
+
+test("behavioral differential: features.ts vs Pion store::features_of / experimental_json / station_has_capability", () => {
+  const cases = [
+    { prefs: {}, test: false, overview: {} },
+    { prefs: { experimental: { board: true, selectionIntent: true } }, test: false, overview: { features: ["terminal"] } },
+    {
+      prefs: {
+        chatPage: "nodes",
+        experimental: { board: true, cmdQuote: true, projects: true, terminal: true, chatPage: true, farviewNative: true, bogus: "on" },
+      },
+      test: true,
+      overview: { features: ["terminal", "projects"] },
+    },
+    { prefs: { experimental: { board: false, selectionIntent: null } }, test: true, overview: { features: [] } },
+  ];
+  const replies = runParityBatch(cases.map((c) => ({ op: "features.prefs", args: c })));
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    const expected = {
+      experimental: experimentalOf(c.prefs),
+      features: featuresOf(c.prefs, c.test),
+      experimentalItems: experimentalItemsOf(c.prefs, c.test),
+      terminal: stationHasCapability(c.overview, "terminal"),
+      projects: stationHasCapability(c.overview, "projects"),
+    };
+    assert.deepEqual(replies[i], expected, `case ${i}`);
+  }
+});
+
+test("behavioral differential: parity_cli new:<key> topics, stationUpdate manager gate, ask.update unsigned Linux refusal, usage-part & picture-relay", () => {
+  // 1. All 7 session-addressed topics accept `new:<clientKey>` in Pion `protocol` and preserve station/session identity!
+  const sessionPayloads = [
+    { topic: "chat", station: "ws/st1", session: "new:mk-1" },
+    { topic: "chatRow", station: "ws/st1", session: "new:mk-1" },
+    { topic: "chatPeek", station: "ws/st1", session: "new:mk-1" },
+    { topic: "chatFeedback", station: "ws/st1", session: "new:mk-1" },
+    { topic: "chatJobs", station: "ws/st1", session: "new:mk-1" },
+    { topic: "chatSubchats", station: "ws/st1", session: "new:mk-1", q: "" },
+    { topic: "imageNear", station: "ws/st1", session: "new:mk-1", path: "/a.png" },
+  ];
+  const ovOffered = {
+    updates: [
+      { id: "station", installed: true, version: "0.1.100", latest: "0.1.120", newer: true, channel: "stable", auto: false, updatable: true, state: "idle" },
+    ],
+  };
+  const unsignedModernLinux = {
+    versionCode: 12680,
+    versionName: "0.1.12680",
+    file: "desktop/stillfail-0.1.12680-linux.tar.gz",
+    sha256: "a".repeat(64),
+    size: 10000,
+  };
+  const [
+    ...batchOut
+  ] = runParityBatch([
+    ...sessionPayloads.map((raw) => ({ op: "protocol.parseTopic", args: { raw } })),
+    { op: "looks.stationUpdate", args: { overview: ovOffered, chat: {}, open: true, manager: true, name: "alpha", lang: "en" } },
+    { op: "looks.stationUpdate", args: { overview: ovOffered, chat: {}, open: true, manager: false, name: "alpha", lang: "en" } },
+    { op: "looks.stationUpdate", args: { overview: ovOffered, chat: {}, dismissed: "stable:0.1.120", open: true, manager: true, name: "alpha", lang: "en" } },
+    { op: "ask.update", args: { platform: "linux", version: 12000, raw: unsignedModernLinux, keys: [], time: 1800000000000 } },
+  ]);
+
+  const parsedTopics = batchOut.slice(0, sessionPayloads.length);
+  for (let i = 0; i < sessionPayloads.length; i++) {
+    assert.equal(parsedTopics[i]?.topic, sessionPayloads[i].topic);
+    assert.equal(parsedTopics[i]?.session, "new:mk-1");
+  }
+  const [updManager, updMember, updDismissed, linuxUnsigned] = batchOut.slice(sessionPayloads.length);
+  assert.ok(updManager !== null && updManager.to === "0.1.120" && updManager.canUpdate === true, `manager offered update: ${JSON.stringify(updManager)}`);
+  assert.ok(updMember !== null && updMember.canUpdate === false && updMember.detail === "Ask an admin to update", `non-manager cannot trigger station update: ${JSON.stringify(updMember)}`);
+  assert.equal(updDismissed, null, "dismissed version suppressed");
+  assert.deepEqual(linuxUnsigned, { refused: true }, "Linux >=12680 without Ed25519 signature refused");
+
+  // 2. Behavioral verification on TS `usage-part.ts` and `picture-relay.ts`:
+  const { day, from } = dayOf(1793640600000, 480);
+  assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+  const held = {
+    from: from - 59 * 86_400_000,
+    detailSince: from,
+    rows: [{ day, session: "s1", runtime: "claude", model: "m", calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 50 }],
+    history: { days: [{ day, runtime: "claude", model: "m", tokens: 150, calls: 1 }], cards: 1 },
+  };
+  assert.equal(holdsWhole(held, held.from), true);
+  assert.equal(holdsWhole({ ...held, historyPending: true }, held.from), false);
+  const part = {
+    from,
+    detailSince: from,
+    rows: [{ day, session: "s1", runtime: "claude", model: "m", calls: 3, input: 300, cacheRead: 0, cacheWrite: 0, output: 150 }],
+  };
+  assert.equal(sameDetailCoverage(held, part), true);
+  const merged = withPart(held, part, day, from);
+  assert.equal(merged.rows[0].calls, 3);
+  assert.equal(merged.history.days[0].tokens, 450);
+
+  assert.equal(relayedPicture("https://avatars.slack-edge.com/2026-01-01/123_48.png"), true);
+  assert.equal(relayedPicture("http://avatars.slack-edge.com/2026-01-01/123_48.png"), false);
+  assert.equal(relayedPicture("https://avatars.slack-edge.com:8443/2026-01-01/123_48.png"), false);
+  assert.equal(relayedPicture("https://lh3.googleusercontent.com/a/default-user"), false);
 });

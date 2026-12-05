@@ -580,17 +580,17 @@ fn extract_station_software_ssv(doc : base_codec::Json) -> base_codec::Json {
 
 fn workspace_manages_ssv(db : sql::Sql, ws_scope : String) -> Bool {
   if ws_scope.length() == 0 {
-    return true
+    return false
   }
   match store::get_workspace(db, ws_scope) {
     sql::SqlResult::Ok(Some(wr)) => {
       let ws_doc = parse_json_or_null(wr.json)
       match j_opt_str(ws_doc, "role") {
         Some(role) => role == "owner" || role == "admin"
-        None => true
+        None => false
       }
     }
-    _ => true
+    _ => false
   }
 }
 

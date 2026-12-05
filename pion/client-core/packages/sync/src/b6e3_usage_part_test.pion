@@ -436,3 +436,95 @@ test "b6e3 usage-part & usage-app [E2E]: ClientCore subscribe usage fetches whol
   b6e3_up_must(st.seen.length() == 2, "switching 7d -> 30d reuses merged whole usage with 0 extra fetches")
   b6e3_up_must(sub30.contains("4.25"), "updated part cost $4.25 reflected in usage view: " + sub30)
 }
+
+test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recovery, 4xx doc delete & error, 5xx backoff retry, and fleet consumer" {
+  let rt = effect::Runtime::new()
+  rt.advance(1793640600)
+  let st_a = CarryStation::new()
+  let st_b = CarryStation::new()
+  let core_a = bp_core(rt, st_a)
+  let core_b = bp_core(rt, st_b)
+  let st_addr = OPS_WS + "/st1"
+  core_a.note_station_link(st_addr, ConnectionState::Connected)
+  core_b.note_station_link(st_addr, ConnectionState::Connected)
+
+  // 1. 2-Core isolation + `on_drop` recovery when `auth.bump_workspace` drops an in-flight `GET /usage`:
+  let _ = core_a.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+  let _ = rt.run_ready()
+  b6e3_up_must(st_a.seen.length() == 1 && st_b.seen.length() == 0, "Core A fetch isolated from Core B")
+  let dropped_req = st_a.seen[0]
+  // Bump workspace auth BEFORE station replies -> `on_drop` clears `inflight_seq` so next fetch does NOT hang!
+  let _ = core_a.auth.bump_workspace(OPS_WS)
+  st_a.answer(dropped_req, 200, "{\"from\":1,\"rows\":[]}")
+  let _ = rt.run_ready()
+  core_a.fetch_station_usage(st_addr)
+  let _ = rt.run_ready()
+  b6e3_up_must(st_a.seen.length() == 2, "on_drop cleared inflight_seq so fresh GET /usage was issued: " + st_a.seen.join(" | "))
+
+  // 2. 403 refusal deletes stored `station(kind="usage")` doc and surfaces `wait.failing` on `usage`!
+  let _ = store::upsert_station_doc(core_a.db, st_addr, "usage", "{\"from\":1,\"rows\":[]}", confirmed=Some(rt.now()))
+  st_a.answer(st_a.seen[1], 403, "{\"error\":\"forbidden by policy\"}")
+  let _ = rt.run_ready()
+  let doc_after_403 = match store::get_station_doc(core_a.db, st_addr, kind="usage") {
+    sql::SqlResult::Ok(opt) => opt
+    sql::SqlResult::Err(_) => None
+  }
+  b6e3_up_must(doc_after_403.is_none(), "403 deleted stale SQLite station usage doc")
+  let sub_err = match core_a.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6e3_up_must(sub_err.contains("forbidden by policy"), "403 refusal surfaced in UsageView.wait.failing: " + sub_err)
+
+  // 3. 503 transient failure backs off (`1000ms`) and retries automatically while `fleet` (without `usage`!) is subscribed!
+  let _ = core_b.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = rt.run_ready()
+  b6e3_up_must(st_b.seen.length() == 1 && st_b.seen[0].starts_with("GET /usage?from="), "fleet subscription alone triggers GET /usage: " + st_b.seen.join(" | "))
+  st_b.answer(st_b.seen[0], 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  rt.advance(999)
+  let _ = rt.run_ready()
+  b6e3_up_must(st_b.seen.length() == 1, "still backing off at 999ms")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  b6e3_up_must(st_b.seen.length() == 2, "retried GET /usage at 1000ms backoff: " + st_b.seen.join(" | "))
+
+  let (today_day, today_from) = usage_day_of(rt.now(), core_b.utc_offset_min)
+  let from_ms = today_from - 59L * USAGE_DAY_MS
+  let ok_body = base_codec::json_stringify(base_codec::json_obj([
+    ("from", base_codec::json_int64(from_ms)),
+    ("rows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("day", base_codec::json_str(today_day)),
+        ("session", base_codec::json_str("s-fleet")),
+        ("person", base_codec::json_str("lin@example.com")),
+        ("profile", base_codec::json_str("p1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("calls", base_codec::json_int(4)),
+        ("cost", base_codec::json_num(9.5)),
+        ("input", base_codec::json_int(400)),
+        ("cacheRead", base_codec::json_int(0)),
+        ("cacheWrite", base_codec::json_int(0)),
+        ("output", base_codec::json_int(200)),
+      ]),
+    ])),
+    ("history", base_codec::json_obj([("days", base_codec::json_arr([])), ("cards", base_codec::json_int(0))])),
+  ]))
+  let _ = core_b.drain_pending_wire_events()
+  st_b.answer(st_b.seen[1], 200, ok_body)
+  let _ = rt.run_ready()
+  let fleet_evs = core_b.drain_pending_wire_events()
+  let mut fleet_pushed = false
+  for ev in fleet_evs {
+    if ev.0.contains("\"id\":10,") {
+      fleet_pushed = true
+    }
+  }
+  b6e3_up_must(fleet_pushed, "fleet subscription received live push when GET /usage completed")
+
+  // SSE `event: usage` while ONLY `fleet` is subscribed also triggers incremental `GET /usage`!
+  core_b.station_memory_told(st_addr, "usage", base_codec::json_obj([("from", base_codec::json_int64(today_from))]))
+  let _ = rt.run_ready()
+  b6e3_up_must(st_b.seen.length() == 3 && !st_b.seen[2].contains("history=1"), "SSE usage refreshed incremental part for fleet subscriber")
+}

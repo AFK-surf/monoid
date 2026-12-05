@@ -529,9 +529,24 @@ pub fn project_usage(
 
 /// `format.ts` `dateClock`: 10月26日 04:12.
 fn fleet_date_clock_fuv(ms : Int64, utc_offset_min : Int, lang : String) -> String {
-  let (_, month, day, h, m, _) = local_parts(ms, utc_offset_min)
+  let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
   let two = fn(n : Int) { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
   i18n::tr(lang, "core-logic.format.date_time", [("date", format_month_day(month, day, lang)), ("time", two(h) + ":" + two(m))])
+}
+
+/// Indexed `chat` query for running chats on `station` (`chat-reads.ts` `atWork` running arm; `chat_listed` covering index, zero row limit).
+pub fn sql_fleet_running() -> String {
+  "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.state IS 'run'"
+}
+
+/// Indexed `chat` existence probe for whether any chat on `station` was active in `[from, to)` (`chat-reads.ts` `atWork` today arm; `chat_listed` covering index).
+pub fn sql_fleet_active_today() -> String {
+  "SELECT 1 FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.last_active >= ?2 AND c.last_active < ?3 LIMIT 1"
+}
+
+/// Indexed `chat` day-grouped count of archived chats on `station` since `from` (`chat-reads.ts` `archivedCount` day arm).
+pub fn sql_fleet_archived_days() -> String {
+  "SELECT CAST((c.archived_at + ?2) / ?3 AS INTEGER) AS day, count(*) FROM chat AS c WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND c.archived_at >= ?4 GROUP BY day"
 }
 
 /// Project `fleet` topic (`fleet.ts`): active chats, active devices, 7-day usage & remote tasks.

@@ -179,3 +179,69 @@ test "runtime: drain emits zero non-protocol event: frames and targets only touc
   dc_must(emitted("\"event\":") == 0, "still zero raw event: frames: " + emitted_text())
   dc_must(emitted("\"id\":50") == 1 && emitted("reply 42") >= 1, "subscribed chat 42 refreshed: " + emitted_text())
 }
+
+test "runtime: drain refreshes overview subscription on OverlayApplied(overview) and refreshes chatRow/chatPeek/chatJobs on pending_made under same IDs" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.overviews.set(station, rsp_overview(0, 10))
+  pion_rt_test_emitted_clear()
+
+  // Subscribe `overview` as id 60 -> initial value -> SSE overview write pushes on id 60!
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"overview\",\"station\":\"" + station + "\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"id\":60,\"value\":{") == 1, "initial overview emitted on id 60: " + emitted_text())
+  h.overviews.set(station, rsp_overview(3, 95))
+  sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, "overview", "overview"))
+  let _ = drain_and_emit(sess)
+  dc_must(base_codec::json_stringify(emitted_view(60L)).contains("\"running\":3"), "overview pushed on same id 60: " + emitted_text())
+
+  // Subscribe `chatRow` (61), `chatPeek` (62), `chatJobs` (63) to `new:rt-mk` -> `pending_made` refreshes all 3 on same IDs!
+  let key = "new:rt-mk"
+  match sess.core.local_outbox.ask_new_chat(h.rt, key, base_codec::json_obj([("runtime", base_codec::json_str("codex"))]), 1L, station) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat: " + e)
+  }
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":61,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  send(h, sess, "{\"id\":62,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  send(h, sess, "{\"id\":63,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"id\":61,\"value\":null") == 1 && emitted("\"id\":62,\"value\":null") == 1, "initial null chatRow & chatPeek")
+
+  let made_row = "{\"id\":\"c-rt-99\",\"session\":\"c-rt-99\",\"thread\":99,\"title\":\"Runtime Made Row\",\"agents\":[{\"id\":\"a1\",\"jobs\":[{\"id\":\"j-rt\",\"session\":\"c-rt-99\",\"name\":\"Srv\",\"state\":\"running\",\"port\":8080,\"command\":\"run\"}]}]}"
+  let canned_chat_row = [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-rt-99"), base_codec::json_str(made_row),
+    ]),
+  ]
+  h.canned.set(store::sql_chat_by_session(), canned_chat_row)
+  h.canned.set(store::sql_chat_by_session_any(), canned_chat_row)
+  h.canned.set(store::sql_chat_by_thread(), canned_chat_row)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(99), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Runtime Made Row\"}"),
+    ]),
+  ])
+  match sess.core.local_outbox.pending_of(key) {
+    Some(op) => {
+      op.made = Some(("c-rt-99", 99))
+      op.making = false
+    }
+    None => panic("missing pending op")
+  }
+  sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, key, "pending_made"))
+  let _ = drain_and_emit(sess)
+  dc_must(
+    base_codec::json_stringify(emitted_view(61L)).contains("Runtime Made Row") &&
+    base_codec::json_stringify(emitted_view(62L)).contains("Runtime Made Row") &&
+    base_codec::json_stringify(emitted_view(63L)).contains("j-rt"),
+    "chatRow, chatPeek, and chatJobs all refreshed on same IDs 61..63: " + emitted_text(),
+  )
+}

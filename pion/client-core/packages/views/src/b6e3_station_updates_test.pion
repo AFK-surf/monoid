@@ -95,6 +95,25 @@ test "b6e3 station-updates [1],[2]: owner and admin offered manual release; memb
   let (_, db_member) = b6e3_su_open("member")
   let v_member = b6e3_su_read(db_member, 1800000000000L)
   b6e3_su_must(j_arr(v_member, "items").length() == 0 && j_str(v_member, "labelText") == "", "member gets empty items & empty label")
+
+  // R2 strict role guard: empty `ws_scope`, missing workspace row, and workspace JSON without `"role"` all return empty!
+  match project_station_updates(db_owner, "", 1800000000000L, lang="zh") {
+    sql::SqlResult::Ok(j) => b6e3_su_must(j_arr(j, "items").length() == 0 && j_str(j, "labelText") == "", "empty ws_scope returns empty")
+    sql::SqlResult::Err(e) => panic("empty ws_scope failed: " + e.to_string())
+  }
+  match project_station_updates(db_owner, "ws-missing", 1800000000000L, lang="zh") {
+    sql::SqlResult::Ok(j) => b6e3_su_must(j_arr(j, "items").length() == 0 && j_str(j, "labelText") == "", "missing workspace returns empty")
+    sql::SqlResult::Err(e) => panic("missing workspace failed: " + e.to_string())
+  }
+  let fake_norole = Batch3FakeDb::new()
+  fake_norole.workspaces.push(("ws", "{\"id\":\"ws\",\"stations\":[{\"id\":\"a\",\"name\":\"alpha\"}]}"))
+  fake_norole.stations.push(("ws/a", "overview", b6e3_su_overview(Some(b6e3_su_own()))))
+  let db_norole = match sql::Sql::open(fake_norole.shell, "b6e3-su-norole") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let v_norole = b6e3_su_read(db_norole, 1800000000000L)
+  b6e3_su_must(j_arr(v_norole, "items").length() == 0 && j_str(v_norole, "labelText") == "", "missing role field defaults to non-manager")
 }
 
 test "b6e3 station-updates [3],[4]: updating percent rounding & handover, failed detail, offline/auto/updatable/legacy-no-auto" {

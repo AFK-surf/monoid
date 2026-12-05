@@ -364,6 +364,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
         let _ = self.keep_pending(op)
       }
       self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_made"))
+      (self.on_pending_made)(op.station, op.client_key)
     }
     _ => self.pending_failed(op, "no_new_session", false)
   }
@@ -714,3 +715,24 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
 /// The start of a refusal of `retry_message` / `discard_message` where what it changes could not be kept (a read-only
 /// database or a failed write); the rest is its words.
 pub let OUTBOX_STORAGE : String = "storage: "
+
+/// Credential-bearing operations that must execute directly over mounted station transport and never enter SQLite `changing`.
+pub fn is_credential_changing_op(op_kind : String) -> Bool {
+  op_kind == "login.new" ||
+  op_kind == "login.code" ||
+  op_kind == "login.drop" ||
+  op_kind == "profile.loginCode" ||
+  op_kind == "profile.loginToken" ||
+  op_kind == "profile.newClaudeToken" ||
+  op_kind == "profile.addModel" ||
+  op_kind == "signin.fill"
+}
+
+pub fn is_credential_changing_path(path : String) -> Bool {
+  path == "/logins" ||
+  path.starts_with("/logins/") ||
+  path.ends_with("/login-code") ||
+  path.ends_with("/login-token") ||
+  path == "/profiles/claude-token" ||
+  path == "/signin/fill"
+}

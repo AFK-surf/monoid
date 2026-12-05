@@ -32,7 +32,7 @@ fn b6e3_mk_wire(core : ClientCore, msg : String) -> String {
   }
 }
 
-test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, chatFeedback, chatJobs, chatSubchats, imageNear) resolve new:<key> -> op.made" {
+test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, chatFeedback, chatJobs, chatSubchats, imageNear) push updates on the SAME subscription IDs when POST /sessions completes" {
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sim = SimAccountDb::new(rt)
@@ -43,18 +43,25 @@ test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, ch
   let st = ChStation::new()
   let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
   let _ = store::upsert_workspace(
     core.db,
     CH_WS,
     "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
   )
   let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
   let pend_key = "new:mk-1"
 
-  // Seed a pending chat op `new:mk-1` on `ws-choose/st1` before the station creates it.
-  let _ = core.local_outbox.create_pending_chat(rt, pend_key, "Pending Title", 1L, station=Some(station_addr))
+  // Ask for a new chat `new:mk-1` on `st1` so a real `POST /sessions` request is in flight!
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/sessions") == 1, "POST /sessions in flight")
 
-  // Before `op.made`: `chat` and `chatJobs` follow `new:mk-1`, `OF_A_SESSION` (`chatRow`, `chatPeek`, `chatFeedback`) return null/empty without error!
+  // Subscribe IDs 1..7 BEFORE `POST /sessions` answers: `OF_A_SESSION` (`chatRow`, `chatPeek`, `chatFeedback`) return null/empty with 0 `GET /sessions/` cold fetches!
   let pre_row = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
   let pre_peek = b6e3_mk_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
   let pre_fb = b6e3_mk_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"chatFeedback\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
@@ -63,20 +70,23 @@ test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, ch
   let pre_img = b6e3_mk_wire(core, "{\"id\":6,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"path\":\"/a.png\"}}")
   let pre_sub = b6e3_mk_wire(core, "{\"id\":7,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"q\":\"\"}}")
 
+  let mut cold_session_gets = 0
+  for i in 0..<st.asked.length() {
+    if st.asked[i].0 == "GET" && st.asked[i].1.starts_with("/sessions/") {
+      cold_session_gets += 1
+    }
+  }
   b6e3_mk_must(pre_row.contains("\"value\":null"), "pre-made chatRow null: " + pre_row)
-  b6e3_mk_must(pre_peek.contains("\"value\":null") && st.asked.length() == 0, "pre-made chatPeek null with 0 cold HTTP fetches: " + pre_peek)
+  b6e3_mk_must(pre_peek.contains("\"value\":null") && cold_session_gets == 0, "pre-made chatPeek null with 0 cold HTTP fetches: " + pre_peek)
   b6e3_mk_must(pre_fb.contains("\"reports\":[]"), "pre-made chatFeedback empty: " + pre_fb)
   b6e3_mk_must(pre_chat.contains("\"value\":"), "pre-made chat value: " + pre_chat)
   b6e3_mk_must(pre_jobs.contains("\"hasJobs\":false"), "pre-made chatJobs empty: " + pre_jobs)
   b6e3_mk_must(pre_img.contains("\"value\":"), "pre-made imageNear value: " + pre_img)
   b6e3_mk_must(pre_sub.contains("\"value\":"), "pre-made chatSubchats value: " + pre_sub)
+  let _ = core.drain_pending_wire_events()
 
-  // Station now creates the chat as `(made_session = "c-made-77", thread = 77)` with a row, feedback report, and running job!
-  match core.local_outbox.pending_of(pend_key) {
-    Some(op) => op.made = Some(("c-made-77", 77))
-    None => panic("missing pending op")
-  }
-  let chat_doc = "{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Made Chat Title\",\"agents\":[{\"id\":\"a1\",\"jobs\":[{\"id\":\"j-77\",\"session\":\"c-made-77\",\"name\":\"Dev Server\",\"state\":\"running\",\"port\":3000,\"command\":\"npm start\"}]}]}"
+  // Seed station's created chat row, subchat child row, thread 77, image entry, and feedback report, then answer `POST /sessions`!
+  let chat_doc = "{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Made Chat Title\",\"opened\":[{\"session\":\"c-child-78\",\"station\":\"st1\"}],\"agents\":[{\"id\":\"a1\",\"key\":\"c-made-77\",\"jobs\":[{\"id\":\"j-77\",\"session\":\"c-made-77\",\"name\":\"Dev Server\",\"state\":\"running\",\"port\":3000,\"command\":\"npm start\"}]}]}"
   let chat_key = station_addr + ":0:c-made-77"
   sim.chat_order.push(chat_key)
   sim.chats.set(chat_key, SimChatRow::{
@@ -93,11 +103,35 @@ test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, ch
     asks: 0,
     json: chat_doc,
   })
+  sim.lists.set(station_addr, true)
+  let child_doc = "{\"id\":\"c-child-78\",\"session\":\"c-child-78\",\"thread\":78,\"title\":\"Child Subchat\",\"opener\":{\"session\":\"c-made-77\",\"led\":true},\"agents\":[]}"
+  let child_key = station_addr + ":0:c-child-78"
+  sim.chat_order.push(child_key)
+  sim.chats.set(child_key, SimChatRow::{
+    station: station_addr,
+    archived: 0,
+    id: "c-child-78",
+    ord: 1800000001.0,
+    thread: Some(78),
+    session: Some("c-child-78"),
+    pinned_at: None,
+    last_active: 1800000001L,
+    unread: 0,
+    tone: None,
+    asks: 0,
+    json: child_doc,
+  })
   let _ = store::put_thread_json(
     core.db,
     station_addr,
     77,
     "{\"id\":77,\"session\":\"c-made-77\",\"title\":\"Made Chat Title\",\"last\":1}",
+  )
+  sim.put_entry_row(
+    station_addr,
+    77,
+    1,
+    "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t1\",\"text\":\"![](/a.png)\\n![](/b.png)\",\"at\":1800000000,\"attachments\":[{\"path\":\"/a.png\",\"name\":\"a.png\",\"owner\":\"c-made-77\",\"mime\":\"image/png\"},{\"path\":\"/b.png\",\"name\":\"b.png\",\"owner\":\"c-made-77\",\"mime\":\"image/png\"}]}",
   )
   let _ = store::put_workspace_pref(
     core.db,
@@ -106,22 +140,38 @@ test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, ch
     "{\"feedback\":[{\"id\":\"f1\",\"number\":12,\"station\":\"st1\",\"session\":\"c-made-77\",\"title\":\"Broken\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"Fixed in main\",\"created_at\":1790000000}]}]}",
   )
 
-  // Re-subscribing with the SAME `session: "new:mk-1"` resolves all 7 topics to `"c-made-77"` / thread `77`!
-  let post_row = b6e3_mk_wire(core, "{\"id\":11,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
-  let post_peek = b6e3_mk_wire(core, "{\"id\":12,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
-  let post_fb = b6e3_mk_wire(core, "{\"id\":13,\"subscribe\":{\"topic\":\"chatFeedback\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
-  let post_chat = b6e3_mk_wire(core, "{\"id\":14,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
-  let post_jobs = b6e3_mk_wire(core, "{\"id\":15,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
-  let post_img = b6e3_mk_wire(core, "{\"id\":16,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"path\":\"/a.png\"}}")
-  let post_sub = b6e3_mk_wire(core, "{\"id\":17,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"q\":\"\"}}")
+  st.answer("POST", "/sessions", 200, "{\"key\":\"c-made-77\",\"thread\":{\"id\":77}}")
+  let _ = rt.run_ready()
 
-  b6e3_mk_must(post_row.contains("Made Chat Title"), "post-made chatRow resolves new: -> c-made-77: " + post_row)
-  b6e3_mk_must(post_peek.contains("Made Chat Title"), "post-made chatPeek resolves new: -> c-made-77: " + post_peek)
-  b6e3_mk_must(post_fb.contains("Fixed in main"), "post-made chatFeedback resolves new: -> c-made-77: " + post_fb)
-  b6e3_mk_must(post_chat.contains("c-made-77"), "post-made chat includes madeAs c-made-77: " + post_chat)
-  b6e3_mk_must(post_jobs.contains("\"hasJobs\":true") && post_jobs.contains("j-77"), "post-made chatJobs resolves new: -> thread 77: " + post_jobs)
-  b6e3_mk_must(post_img.contains("\"value\":"), "post-made imageNear value: " + post_img)
-  b6e3_mk_must(post_sub.contains("\"value\":"), "post-made chatSubchats value: " + post_sub)
+  // Verify the ORIGINAL subscription IDs 1..7 ALL received pushed wire frames without re-subscribing!
+  let pushed = core.drain_pending_wire_events()
+  let mut got1 = false
+  let mut got2 = false
+  let mut got3 = false
+  let mut got4 = false
+  let mut got5 = false
+  let mut got6 = false
+  let mut got7 = false
+  for ev in pushed {
+    let t = ev.0
+    if t.contains("\"id\":1,") && t.contains("Made Chat Title") { got1 = true }
+    if t.contains("\"id\":2,") && t.contains("Made Chat Title") { got2 = true }
+    if t.contains("\"id\":3,") && t.contains("Fixed in main") { got3 = true }
+    if t.contains("\"id\":4,") && t.contains("c-made-77") { got4 = true }
+    if t.contains("\"id\":5,") && t.contains("j-77") { got5 = true }
+    if t.contains("\"id\":6,") && t.contains("/b.png") { got6 = true }
+    if t.contains("\"id\":7,") && t.contains("c-child-78") { got7 = true }
+  }
+  let dump : Array[String] = []
+  for ev in pushed {
+    dump.push(if ev.0.length() > 220 { ev.0.slice(0, 220) } else { ev.0 })
+  }
+  b6e3_mk_must(
+    got1 && got2 && got3 && got4 && got5 && got6 && got7,
+    "all 7 original subscription IDs 1..7 pushed on pending_made (" +
+    got1.to_string() + "," + got2.to_string() + "," + got3.to_string() + "," + got4.to_string() + "," +
+    got5.to_string() + "," + got6.to_string() + "," + got7.to_string() + "): " + dump.join(" || "),
+  )
 }
 
 test "b6e3 station-updates reactive clock: advancing runtime clock past 7d flips subscribed stationUpdates to stale: true" {

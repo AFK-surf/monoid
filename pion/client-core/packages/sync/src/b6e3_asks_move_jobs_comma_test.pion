@@ -6,7 +6,6 @@
 // - `client/core-ts/test/long-jobs.test.ts` (2-member folding + `chat_agent` 2nd agent `whereText` vs 1-member non-folding)
 // - `client/core-ts/test/own-picture.test.ts` (`account.setPicture` -> `/v1/me` `own_picture: true` -> `workspaces` `ownPicture: true` -> `account.removePicture`)
 // - `client/core-ts/test/use-counts.test.ts` (all 5 tests: 30s burst batching, regex filtering, `client.reports` off drop, own-origin/sink guard, 503 retry + signed-out hold)
-// - `client/core-ts/test/comma.test.ts` (all 7 tests: `comma_me_of`/`comma_workspace_of`/`comma_credential_of`, bearer session, app transport without token, SSE `station`/`stations`/heartbeat, 1d credential cache & offline expiry, cloud ops vs `unsupported`, `auth.signOut` & 401 cleanup)
 // - `client/core-ts/test/usage-workload.test.ts` `[5]` (`usageWorkload` refreshes on initial show, `workload` SSE, and `7d -> 30d` window switch, ignoring 6x `session`/`job` SSE bursts)
 
 import "base_codec"
@@ -472,228 +471,7 @@ test "b6e3 use-counts: 30s burst batching, regex filtering, client.reports off d
   b6e3_am_must(b5.length() == 2 && b6e3_am_int(present::cj_at(present::cj_arr(b5[1], "batch")[0], "properties"), "count") == 2, "503 retry merged count=2")
 }
 
-// ── 6. comma.test.ts (all 7 tests) ──
-
-test "b6e3 comma: shapes, bearer & app-transport sessions, SSE station/stations, 1d credential cache & offline expiry, unsupported guards, and signOut/401" {
-  let origin = "https://comma.test"
-  let me_raw = b6e3_am_parse("{\"user\":{\"id\":\"usr_1\",\"email\":\"a@x.com\",\"name\":\"Ada\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}")
-
-  // Test 1: pure shape mappers (`meOf`, `workspaceOf`, `credentialOf`)
-  let me_shaped = present::comma_me_of(me_raw).unwrap_or(base_codec::Json::Null)
-  b6e3_am_must(b6e3_am_str(present::cj_at(me_shaped, "user"), "id") == "usr_1" && b6e3_am_str(me_shaped, "relay_url") == "https://relay.comma.test", "comma_me_of")
-  b6e3_am_must(present::comma_me_of(b6e3_am_parse("{\"workspaces\":[]}")).is_none(), "me_of without user -> None")
-  let ws_shaped = present::comma_workspace_of("ws1", b6e3_am_parse("{\"stations\":[{\"id\":\"st\",\"name\":\"s\"},{\"name\":\"no id\"}]}"), me_shaped)
-  b6e3_am_must(b6e3_am_str(ws_shaped, "name") == "Team" && present::cj_arr(ws_shaped, "stations").length() == 1, "comma_workspace_of")
-  match present::comma_credential_of(b6e3_am_parse("{\"credential\":\"c\",\"issued_at\":1,\"expires_at\":2,\"relay_urls\":[\"https://r\"]}")) {
-    Ok(cj) => b6e3_am_must(b6e3_am_str(cj, "credential") == "c" && b6e3_am_str(cj, "relay_url") == "https://r", "comma_credential_of ok")
-    Err(e) => b6e3_am_must(false, e)
-  }
-  b6e3_am_must(present::comma_credential_of(b6e3_am_parse("{\"credential\":\"c\"}")).is_err(), "comma_credential_of rejects missing times")
-
-  // Rig helper for Tests 2..7
-  let make_comma = fn(use_transport : Bool, shared_store : Map[String, Bytes], tok_cell : Array[Option[String]], up_cell : Array[Bool]) -> (effect::Runtime, ClientCore, Array[(String, String, Array[(String, String)])], Array[(Bytes) -> Unit], Array[Int]) {
-    let rt = effect::Runtime::new()
-    rt.advance(1800000000)
-    let sim = SimAccountDb::new(rt)
-    let db = match sql::Sql::open(sim.sh, "acct-comma") {
-      sql::SqlResult::Ok(d) => d
-      sql::SqlResult::Err(_) => panic("open failed")
-    }
-    let core = ClientCore::new("ws1", "ws1/st", rt, db, core_offline_transport(), fn() -> Unit {})
-    let core_sent : Array[(String, String, Array[(String, String)])] = []
-    let sse_push : Array[(Bytes) -> Unit] = []
-    let cred_asked : Array[Int] = [0]
-
-    let get_hdr = fn(hs : Array[(String, String)], name : String) -> String {
-      for h in hs { if h.0 == name { return h.1 } }
-      ""
-    }
-
-    let handle_fetch = fn(method : String, url : String, hs : Array[(String, String)], _body : Option[Bytes], k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
-      core_sent.push((method, url, hs))
-      if !up_cell[0] {
-        k(Err("connection refused"))
-        return
-      }
-      let eff_auth = if use_transport {
-        match tok_cell[0] { Some(t) => "Bearer " + t; None => "" }
-      } else {
-        get_hdr(hs, "authorization")
-      }
-      let want_auth = match tok_cell[0] { Some(t) => "Bearer " + t; None => "NONE" }
-      if eff_auth != want_auth {
-        k(Ok((401, "{\"error\":\"unauthorized\"}".to_bytes())))
-        return
-      }
-      let path = url.slice(origin.length(), url.length())
-      let key = method + " " + path
-      if key == "GET /v1/comma/stations/me" {
-        k(Ok((200, base_codec::json_stringify(me_raw).to_bytes())))
-      } else if key == "GET /v1/comma/workspaces/ws1/stations" {
-        k(Ok((200, "{\"stations\":[{\"id\":\"st\",\"name\":\"studio\",\"version\":\"0.1.9\",\"online\":false,\"enrolled_at\":1,\"enrolled_by\":\"usr_1\"}]}".to_bytes())))
-      } else if key == "POST /v1/comma/workspaces/ws1/station-credential" {
-        cred_asked[0] += 1
-        let now_s = rt.now() / 1000L
-        k(Ok((200, ("{\"credential\":\"c" + cred_asked[0].to_string() + "\",\"issued_at\":" + now_s.to_string() + ",\"expires_at\":" + (now_s + 30L * 86400L).to_string() + ",\"relay_urls\":[\"https://relay.comma.test\"]}").to_bytes())))
-      } else if key == "POST /v1/comma/workspaces/ws1/stations/enrollments" {
-        k(Ok((200, ("{\"token\":\"t\",\"command\":\"curl -fsSL " + origin + "/stations/install.sh | sh -s -- t\",\"expires_at\":1}").to_bytes())))
-      } else if key == "PATCH /v1/comma/workspaces/ws1/stations/st" || key == "DELETE /v1/comma/workspaces/ws1/stations/st" {
-        k(Ok((200, "{}".to_bytes())))
-      } else {
-        k(Ok((404, "{\"error\":\"not_found\"}".to_bytes())))
-      }
-    }
-
-    let bearer_opt : Option[((Result[String, String]) -> Unit) -> Unit] = if use_transport {
-      None
-    } else {
-      Some(fn(cb : (Result[String, String]) -> Unit) -> Unit {
-        match tok_cell[0] {
-          Some(t) => cb(Ok(t))
-          None => cb(Err("signed out"))
-        }
-      })
-    }
-
-    core.attach_comma_provider(CommaHost::{
-      origin,
-      bearer_k: bearer_opt,
-      fetch_k: handle_fetch,
-      stream_k: Some(fn(url : String, hs : Array[(String, String)], on_chunk : (Bytes) -> Unit, _on_end : () -> Unit) -> Unit {
-        core_sent.push(("SSE", url, hs))
-        sse_push.push(on_chunk)
-      }),
-      storage_get: fn(k : String) -> Option[Bytes] { shared_store.get(k) },
-      storage_set: fn(k : String, v : Bytes) -> Unit { shared_store.set(k, v) },
-      storage_delete: fn(k : String) -> Unit { shared_store.remove(k) },
-    })
-    (rt, core, core_sent, sse_push, cred_asked)
-  }
-
-  // Test 2 & 4: bearer session, persisted `comma/account`, SSE `station` in-place vs `stations` reload & `: heartbeat`
-  let store1 : Map[String, Bytes] = Map::new()
-  let tok1 : Array[Option[String]] = [Some("sess-1")]
-  let up1 : Array[Bool] = [true]
-  let (_, c1, sent1, sse1, cred_n1) = make_comma(false, store1, tok1, up1)
-  b6e3_am_must(c1.auth_store.accounts.length() == 1 && c1.auth_store.accounts[0].sub == "usr_1" && store1.get(present::COMMA_ACCOUNT_KEY).is_some(), "bearer account mounted & stored")
-  for req in sent1 {
-    let mut auth_v = ""
-    for h in req.2 { if h.0 == "authorization" { auth_v = h.1 } }
-    b6e3_am_must(auth_v == "Bearer sess-1", "bearer header sent on " + req.1)
-  }
-  let count_stations_get = fn() -> Int {
-    let mut cnt = 0
-    for r in sent1 { if r.0 == "GET" && r.1.ends_with("/v1/comma/workspaces/ws1/stations") { cnt += 1 } }
-    cnt
-  }
-  let before_st = count_stations_get()
-  sse1[0]("event: station\ndata: {\"id\":\"st\",\"online\":true}\n\n".to_bytes())
-  b6e3_am_must(count_stations_get() == before_st, "SSE station updates online in place without GET")
-  match store::get_workspace(c1.db, "ws1") {
-    sql::SqlResult::Ok(Some(wrow)) => b6e3_am_must(wrow.json.contains("\"online\":true"), "station online patched")
-    _ => b6e3_am_must(false, "ws1 missing")
-  }
-  sse1[0]("event: stations\ndata: {}\n\n".to_bytes())
-  b6e3_am_must(count_stations_get() == before_st + 1, "SSE stations triggers GET /stations")
-  sse1[0](": heartbeat\n\n".to_bytes())
-
-  // Test 5: 1-day credential cache, offline fallback before expiry, offline failure after expiry, refresh when back up
-  let got_cred : Array[String] = [""]
-  c1.comma_credential_k("ws1", "dev", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    match r { Ok(j) => got_cred[0] = b6e3_am_str(j, "credential"); Err(e) => got_cred[0] = "ERR:" + e.code }
-  })
-  b6e3_am_must(got_cred[0] == "c1" && cred_n1[0] == 1, "c1 fetched")
-  c1.comma_credential_k("ws1", "dev", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    match r { Ok(j) => got_cred[0] = b6e3_am_str(j, "credential"); Err(e) => got_cred[0] = "ERR:" + e.code }
-  })
-  b6e3_am_must(got_cred[0] == "c1" && cred_n1[0] == 1, "c1 reused within 1 day")
-
-  let now_s = c1.rt.now() / 1000L
-  store1.set("credential/usr_1/ws1", ("{\"credential\":\"old\",\"issued_at\":" + (now_s - 2L * 86400L).to_string() + ",\"expires_at\":" + (now_s + 86400L).to_string() + ",\"relay_url\":\"https://r\"}").to_bytes())
-  up1[0] = false
-  c1.comma_credential_k("ws1", "dev", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    match r { Ok(j) => got_cred[0] = b6e3_am_str(j, "credential"); Err(e) => got_cred[0] = "ERR:" + e.code }
-  })
-  b6e3_am_must(got_cred[0] == "old", "offline serves unexpired cached credential")
-
-  store1.set("credential/usr_1/ws1", ("{\"credential\":\"old\",\"issued_at\":" + (now_s - 3L * 86400L).to_string() + ",\"expires_at\":" + (now_s - 1L).to_string() + ",\"relay_url\":\"https://r\"}").to_bytes())
-  c1.comma_credential_k("ws1", "dev", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    match r { Ok(j) => got_cred[0] = b6e3_am_str(j, "credential"); Err(e) => got_cred[0] = "ERR:" + e.code }
-  })
-  b6e3_am_must(got_cred[0].starts_with("ERR:"), "expired offline credential rejected")
-  up1[0] = true
-  c1.comma_credential_k("ws1", "dev", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    match r { Ok(j) => got_cred[0] = b6e3_am_str(j, "credential"); Err(e) => got_cred[0] = "ERR:" + e.code }
-  })
-  b6e3_am_must(got_cred[0] == "c2", "online refreshes c2")
-
-  // Test 6: supported cloud ops (`workspace.enroll`, `workspace.renameStation`, `workspace.removeStation`) vs `unsupported` (`workspace.invite`, `auth.begin`)
-  let _ = store::upsert_workspace(c1.db, "ws1", "{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\",\"locked\":false,\"members\":[{\"sub\":\"usr_1\",\"email\":\"a@x.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st\",\"name\":\"studio\"}]}")
-  let _ = c1.drain_pending_wire_events()
-  let _ = c1.handle_wire("{\"id\":61,\"call\":\"workspace.enroll\",\"params\":{\"account\":\"usr_1\",\"workspace\":\"ws1\",\"name\":\"mini\"}}")
-  let _ = c1.handle_wire("{\"id\":62,\"call\":\"workspace.renameStation\",\"params\":{\"account\":\"usr_1\",\"workspace\":\"ws1\",\"station\":\"st\",\"name\":\"studio 2\"}}")
-  let _ = c1.handle_wire("{\"id\":63,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"usr_1\",\"workspace\":\"ws1\",\"station\":\"st\"}}")
-  let _ = c1.handle_wire("{\"id\":64,\"call\":\"workspace.invite\",\"params\":{\"account\":\"usr_1\",\"workspace\":\"ws1\",\"role\":\"member\",\"email\":\"b@x.com\"}}")
-  let auth_ans = match c1.handle_wire("{\"id\":65,\"call\":\"auth.begin\",\"params\":{\"redirect_uri\":\"https://x/auth/callback\",\"return_to\":\"/\"}}") {
-    Some((txt, _)) => txt
-    None => ""
-  }
-  b6e3_am_must(auth_ans.contains("\"code\":\"unsupported\""), "auth.begin unsupported: " + auth_ans)
-  let op_evs = c1.drain_pending_wire_events()
-  let mut ok61 = false
-  let mut ok62 = false
-  let mut ok63 = false
-  let mut unsup64 = false
-  for ev in op_evs {
-    if ev.0.contains("\"id\":61") && ev.0.contains("\"token\":\"t\"") { ok61 = true }
-    if ev.0.contains("\"id\":62") && ev.0.contains("\"ok\":{}") { ok62 = true }
-    if ev.0.contains("\"id\":63") && ev.0.contains("\"ok\":{}") { ok63 = true }
-    if ev.0.contains("\"id\":64") && ev.0.contains("\"code\":\"unsupported\"") { unsup64 = true }
-  }
-  b6e3_am_must(ok61 && ok62 && ok63 && unsup64, "supported ops ok & invite unsupported")
-
-  // Test 3: app transport mode (`use_transport = true`) sends zero `authorization` headers from core
-  let store_tr : Map[String, Bytes] = Map::new()
-  let (_, c_tr, sent_tr, _, _) = make_comma(true, store_tr, [Some("sess-tr")], [true])
-  b6e3_am_must(c_tr.auth_store.accounts.length() == 1, "transport account mounted")
-  for req in sent_tr {
-    for h in req.2 {
-      b6e3_am_must(h.0 != "authorization", "core sent no authorization header in transport mode")
-    }
-  }
-
-  // Test 7: 401 on restart clears kept `comma/account`, and `auth.signOut` clears account
-  let store401 : Map[String, Bytes] = Map::new()
-  store401.set(present::COMMA_ACCOUNT_KEY, "{\"sub\":\"usr_1\",\"email\":\"a@x.com\",\"name\":\"Ada\",\"picture\":\"\"}".to_bytes())
-  let (_, c401, _, _, _) = make_comma(false, store401, [None], [true])
-  // Wait: `None` bearer -> signed out; test explicit stale bearer -> 401!
-  let _ = c401
-  store401.set(present::COMMA_ACCOUNT_KEY, "{\"sub\":\"usr_1\",\"email\":\"a@x.com\",\"name\":\"Ada\",\"picture\":\"\"}".to_bytes())
-  let rt401 = effect::Runtime::new()
-  let sim401 = SimAccountDb::new(rt401)
-  let db401 = match sql::Sql::open(sim401.sh, "acct-comma401") {
-    sql::SqlResult::Ok(d) => d
-    sql::SqlResult::Err(_) => panic("open failed")
-  }
-  let core401 = ClientCore::new("ws1", "ws1/st", rt401, db401, core_offline_transport(), fn() -> Unit {})
-  core401.attach_comma_provider(CommaHost::{
-    origin,
-    bearer_k: Some(fn(cb : (Result[String, String]) -> Unit) -> Unit { cb(Ok("stale-tok")) }),
-    fetch_k: fn(_m : String, _u : String, _hs : Array[(String, String)], _b : Option[Bytes], k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
-      k(Ok((401, "{\"error\":\"unauthorized\"}".to_bytes())))
-    },
-    stream_k: None,
-    storage_get: fn(k : String) -> Option[Bytes] { store401.get(k) },
-    storage_set: fn(k : String, v : Bytes) -> Unit { store401.set(k, v) },
-    storage_delete: fn(k : String) -> Unit { store401.remove(k) },
-  })
-  b6e3_am_must(core401.auth_store.accounts.length() == 0 && store401.get(present::COMMA_ACCOUNT_KEY).is_none(), "401 wiped kept comma/account")
-
-  let _ = c1.handle_wire("{\"id\":70,\"call\":\"auth.signOut\",\"params\":{}}")
-  b6e3_am_must(c1.auth_store.accounts.length() == 0 && store1.get(present::COMMA_ACCOUNT_KEY).is_none(), "auth.signOut cleared comma account")
-}
-
-// ── 7. usage-workload.test.ts `[5]` (`usageWorkload` refreshes on initial show, `workload` SSE, and `7d -> 30d` window switch, ignoring `session`/`job` SSE) ──
+// ── 6. usage-workload.test.ts `[5]` (`usageWorkload` refreshes on initial show, `workload` SSE, and `7d -> 30d` window switch, ignoring `session`/`job` SSE) ──
 
 test "b6e3 usage-workload [5]: live ClientCore fetches workload once on show, ignores session/job SSE bursts, refreshes on workload SSE and 30d window switch" {
   let rt = effect::Runtime::new()
@@ -753,4 +531,190 @@ test "b6e3 usage-workload [5]: live ClientCore fetches workload once on show, ig
   let _ = rt.run_ready()
   b6e3_am_must(count_workload_gets() == 3, "30d window switch fetches once: " + count_workload_gets().to_string())
   answer_pending_workload()
+}
+
+// ── 7. R2 regressions: `move.*` pre-send fence, `longJobs` cold-open + `authGen` + multi-workspace timer, and `fleet` >200 chats SQL aggregation ──
+
+test "b6e3 R2 move pre-send fence, longJobs cold-open & authGen & 2-workspace timer, and fleet >200 chats SQL aggregation" {
+  // A. `cc_calls_ops.pion` pre-send capability fence on `move.start`:
+  let rt_m = effect::Runtime::new()
+  let st_m = ChStation::new()
+  let core_m = ch_core(rt_m, st_m)
+  let addr_m = ch_st("st1")
+  core_m.attach_station_transport(addr_m, st_m.transport())
+  let _ = core_m.drain_pending_wire_events()
+  let sync_ans = core_m.handle_wire("{\"id\":1,\"call\":\"move.start\",\"params\":{\"station\":\"" + addr_m + "\",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"k5\"}}")
+  b6e3_am_must(sync_ans.is_none(), "move.start deferred onto runtime fiber")
+  let _ = core_m.auth.bump_workspace(CH_WS)
+  let _ = rt_m.run_ready()
+  b6e3_am_must(st_m.asked.length() == 0, "move.start pre-send fence blocked HTTP write after authGen bump")
+  let m_evs = core_m.drain_pending_wire_events()
+  let mut saw_m_err = false
+  for ev in m_evs {
+    if ev.0.contains("\"id\":1,") && ev.0.contains("\"error\":") {
+      saw_m_err = true
+    }
+  }
+  b6e3_am_must(saw_m_err, "move.start returned error after fence")
+
+  // B. `longJobs` cold-open triggers `GET /screens` + `GET /terminals`, hides stale `screens` after `authGen` bump,
+  //    and schedules earliest deadline across 2 workspaces without later workspace cancelling earlier timer!
+  let rt_lj = effect::Runtime::new()
+  rt_lj.advance(1800000000)
+  let st_lj1 = ChStation::new()
+  let st_lj2 = ChStation::new()
+  let sim_lj = SimAccountDb::new(rt_lj)
+  let db_lj = match sql::Sql::open(sim_lj.sh, "acct-r2-lj") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let ws_a = "ws-lj-a"
+  let ws_b = "ws-lj-b"
+  let st_a = ws_a + "/st1"
+  let st_b = ws_b + "/st2"
+  let core_lj = ClientCore::new(ws_a, st_a, rt_lj, db_lj, st_lj1.transport(), fn() -> Unit {})
+  let _ = core_lj.set_db_account_sub("u-alice")
+  match core_lj.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(ws_a, "Alpha", "owner"), (ws_b, "Beta", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => b6e3_am_must(false, "me committed")
+  }
+  core_lj.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(core_lj.db, ws_a, "{\"id\":\"" + ws_a + "\",\"name\":\"Alpha\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"A1\"}]}")
+  let _ = store::upsert_workspace(core_lj.db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"Beta\",\"role\":\"owner\",\"stations\":[{\"id\":\"st2\",\"name\":\"B2\"}]}")
+  core_lj.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt_lj.now() })
+  core_lj.set_online(true)
+  core_lj.attach_station_transport(st_a, st_lj1.transport(), workspace=ws_a)
+  core_lj.attach_station_transport(st_b, st_lj2.transport(), workspace=ws_b)
+
+  // Cold-open `longJobs` on `ws_a` triggers `GET /screens` and `GET /terminals` via `fanout.pion` (`owed_scope_reads_of`)!
+  let _ = core_lj.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\"}}")
+  let _ = rt_lj.run_ready()
+  b6e3_am_must(st_lj1.count("GET", "/screens") == 1 && st_lj1.count("GET", "/terminals") == 1, "longJobs cold-open issued GET /screens & GET /terminals")
+  st_lj1.answer(
+    "GET",
+    "/screens",
+    200,
+    "{\"screens\":[{\"id\":\"sc-live-1\",\"title\":\"Prod Browser\",\"since\":" +
+    (rt_lj.now() - 3L * 3600000L).to_string() +
+    ",\"closable\":true,\"views\":[{\"id\":\"v1\",\"name\":\"我\",\"device\":\"MacBook\",\"at\":" +
+    (rt_lj.now() - 2L * 3600000L).to_string() +
+    ",\"may\":true,\"mine\":true}]}]}",
+  )
+  st_lj1.answer("GET", "/terminals", 200, "{\"terminals\":[]}")
+  let _ = rt_lj.run_ready()
+  let lj_with_screen = match core_lj.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6e3_am_must(lj_with_screen.contains("sc-live-1"), "longJobs shows fetched screen sc-live-1: " + lj_with_screen)
+
+  // Bump `ws_a` `authGen` -> stale `screens.held` entry from prior `authGen` MUST NOT leak into `longJobs`!
+  let _ = core_lj.auth.bump_workspace(ws_a)
+  let lj_after_bump = match core_lj.handle_wire("{\"id\":12,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6e3_am_must(!lj_after_bump.contains("sc-live-1"), "longJobs respects authGen and hides unconfirmed screen after bump: " + lj_after_bump)
+
+  // Multi-workspace timer isolation: `ws_a` has a running job reaching 1h in 10s, `ws_b` has a running job reaching 1h in 60s.
+  // Evaluating `ws_b` AFTER `ws_a` must NOT cancel `ws_a`'s 10s wake!
+  let now_lj = rt_lj.now()
+  let start_a = now_lj - 3600000L + 10000L
+  let start_b = now_lj - 3600000L + 60000L
+  core_lj.events.authoritative_jobs_by_id.clear()
+  core_lj.events.authoritative_jobs_order.clear()
+  core_lj.events.authoritative_jobs_by_id.set("ja", b6e3_am_parse("{\"id\":\"ja\",\"session\":\"ca\",\"name\":\"Job A\",\"state\":\"running\",\"port\":null,\"startedAt\":" + start_a.to_string() + "}"))
+  core_lj.events.authoritative_jobs_order.push("ja")
+  core_lj.events.authoritative_jobs_loaded = true
+  match core_lj.extra_events.get(st_b) {
+    Some(ev_b) => {
+      ev_b.authoritative_jobs_by_id.clear()
+      ev_b.authoritative_jobs_order.clear()
+      ev_b.authoritative_jobs_by_id.set("jb", b6e3_am_parse("{\"id\":\"jb\",\"session\":\"cb\",\"name\":\"Job B\",\"state\":\"running\",\"port\":null,\"startedAt\":" + start_b.to_string() + "}"))
+      ev_b.authoritative_jobs_order.push("jb")
+      ev_b.authoritative_jobs_loaded = true
+    }
+    None => b6e3_am_must(false, "missing extra_events for st_b")
+  }
+  let sub_a = match core_lj.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\"}}") { Some((t, _)) => t; None => "" }
+  let sub_b = match core_lj.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_b + "\"}}") { Some((t, _)) => t; None => "" }
+  b6e3_am_must(!sub_a.contains("Job A") && !sub_b.contains("Job B"), "neither job is >= 1h yet")
+  let _ = core_lj.drain_pending_wire_events()
+  rt_lj.advance(10001)
+  let pushed_10s = core_lj.drain_pending_wire_events()
+  let mut surfaced_a = false
+  for ev in pushed_10s {
+    if ev.0.contains("\"id\":20,") && ev.0.contains("Job A") {
+      surfaced_a = true
+    }
+  }
+  b6e3_am_must(surfaced_a, "ws_a 10s deadline fired on schedule despite ws_b 60s evaluation!")
+
+  // C. `fleet` with 250 chats (> 200 old window cap) counts all 250 running + archived chats accurately via indexed SQL!
+  let rt_fl = effect::Runtime::new()
+  rt_fl.advance(1800000000)
+  let st_fl = ChStation::new()
+  let sim_fl = SimAccountDb::new(rt_fl)
+  let db_fl = match sql::Sql::open(sim_fl.sh, "acct-r2-fleet250") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let ws_fl = "ws-fl-250"
+  let addr_fl = ws_fl + "/st1"
+  let core_fl = ClientCore::new(ws_fl, addr_fl, rt_fl, db_fl, st_fl.transport(), fn() -> Unit {})
+  let _ = core_fl.set_db_account_sub("u-alice")
+  match core_fl.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(ws_fl, "BigFleet", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => b6e3_am_must(false, "me committed")
+  }
+  core_fl.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(core_fl.db, ws_fl, "{\"id\":\"" + ws_fl + "\",\"name\":\"BigFleet\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Node1\"}]}")
+  core_fl.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let now_fl = rt_fl.now()
+  let _ = store::upsert_station_doc(core_fl.db, addr_fl, "usage", "{\"from\":1,\"rows\":[]}", confirmed=Some(now_fl))
+  // Seed 250 active running chats AND 250 archived-today chats (500 total > 200 old cap!)
+  for i in 0..<250 {
+    let cid = "c-run-" + i.to_string()
+    let ckey = addr_fl + ":0:" + cid
+    sim_fl.chat_order.push(ckey)
+    sim_fl.chats.set(ckey, SimChatRow::{
+      station: addr_fl,
+      archived: 0,
+      id: cid,
+      ord: (250 - i).to_double(),
+      thread: Some(i + 1),
+      session: Some(cid),
+      pinned_at: None,
+      last_active: now_fl - 1000L,
+      unread: 0,
+      tone: Some("running"),
+      asks: 0,
+      json: "{\"id\":\"" + cid + "\",\"session\":\"" + cid + "\",\"state\":\"run\",\"running\":true,\"lastActive\":" + (now_fl - 1000L).to_string() + ",\"agents\":[{\"id\":\"a\",\"running\":true}]}",
+    })
+    let aid = "c-arch-" + i.to_string()
+    let akey = addr_fl + ":1:" + aid
+    sim_fl.chat_order.push(akey)
+    sim_fl.chats.set(akey, SimChatRow::{
+      station: addr_fl,
+      archived: 1,
+      id: aid,
+      ord: (250 - i).to_double(),
+      thread: Some(1000 + i),
+      session: Some(aid),
+      pinned_at: None,
+      last_active: now_fl - 2000L,
+      unread: 0,
+      tone: None,
+      asks: 0,
+      json: "{\"id\":\"" + aid + "\",\"session\":\"" + aid + "\",\"archived\":{\"at\":" + (now_fl - 2000L).to_string() + "},\"archivedAt\":" + (now_fl - 2000L).to_string() + ",\"lastActive\":" + (now_fl - 2000L).to_string() + ",\"agents\":[]}",
+    })
+  }
+  let fl_wire = match core_fl.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + ws_fl + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6e3_am_must(
+    fl_wire.contains("\"chats\":250") && fl_wire.contains("\"devices\":1") && fl_wire.contains("250"),
+    "fleet SQL aggregation counts all 250 running chats and 250 archivedToday without 200-row truncation: " + fl_wire,
+  )
 }

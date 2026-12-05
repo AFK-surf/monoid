@@ -194,6 +194,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.machine_logins_shown(topic)
   } else if views::owed_read_of(topic.name).is_some() {
     self.station_memory_shown(topic)
+  } else if views::owed_scope_reads_of(topic.name).length() > 0 {
+    self.scope_memory_shown(topic)
   } else if topic.name == "driveBrowse" {
     self.browse_held.started(topic_text(topic, "place"))
   } else if topic.name == "drive" {
@@ -246,7 +248,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 {
       self.read_station_presets(st)
     }
-  } else if topic.name == "usage" {
+  } else if topic.name == "usage" || topic.name == "fleet" {
     self.usage_topic_shown(topic)
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
@@ -336,8 +338,6 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     }
   } else if name == "screens" || name == "terminals" {
     self.station_memory_said(name, st, data)
-    self.device_touch("longJobs")
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
   } else if name == "rigs" || name == "devices" {
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {

@@ -138,9 +138,9 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
           }
           OpEffect::Overview | OpEffect::Connect(_) | OpEffect::Slack => {
             let inline_ov : Option[base_codec::Json] = match present::cj_get(parsed, "overview") {
-              Some(ov) => if present::cj_is_obj(ov) { Some(ov) } else { None }
+              Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() { Some(ov) } else { None }
               None =>
-              if present::cj_is_obj(parsed) && present::cj_get(parsed, "profiles").is_some() {
+              if present::cj_is_obj(parsed) && present::cj_get(parsed, "connects").is_some() && present::cj_get(parsed, "profiles").is_some() {
                 Some(parsed)
               } else {
                 None
@@ -169,6 +169,11 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     fk(effect::Exit::Succeeded(()))
   }
   let _ = self.rt.fork_quiet_named("choose:" + st + ":" + name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !still() {
+      k(Err(match self.write_refused(st) { Some(e) => e; None => self.gate_err() }))
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
     (transport.request_k)(req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) =>

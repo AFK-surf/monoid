@@ -567,38 +567,41 @@ pub fn usage_with_part(
   base_codec::json_obj(final_fields)
 }
 
-// ── Reactive zero-polling `prefs.staleBuild` rollover wake ──
+// ── Reactive zero-polling `prefs.staleBuild` rollover wake (per-`ClientCore` instance, zero module globals) ──
 
-let g_stale_build_armed_for : Array[Int64] = [0L]
+/// Read this `ClientCore` instance's own build timestamp (`0` in dev).
+pub fn ClientCore::own_built_at(self : ClientCore) -> Int64 {
+  self.own_built_at
+}
 
-/// Arm a single one-shot `effect::sleep_ms` wake when `own_built_at() > 0` has not yet crossed `STALE_BUILD_MS`.
+/// Arm a single one-shot `effect::sleep_ms` wake when `self.own_built_at > 0` has not yet crossed `STALE_BUILD_MS`.
 /// Spawns zero timers in dev (`builtAt == 0`) or when already stale.
 pub fn ClientCore::arm_stale_build_wake(self : ClientCore) -> Unit {
-  let built = views::own_built_at()
+  let built = self.own_built_at
   if built <= 0L {
-    g_stale_build_armed_for[0] = 0L
+    self.stale_build_armed_for = 0L
     return
   }
   let now = self.rt.now()
   let deadline = built + views::STALE_BUILD_MS
   if now >= deadline {
-    g_stale_build_armed_for[0] = 0L
+    self.stale_build_armed_for = 0L
     return
   }
-  if g_stale_build_armed_for[0] == built {
+  if self.stale_build_armed_for == built {
     return
   }
-  g_stale_build_armed_for[0] = built
+  self.stale_build_armed_for = built
   let wait = deadline - now
   let delay = if wait < 1L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
   let account = self.account_epoch
   // timer: the app's own build crosses STALE_BUILD_MS by the clock, no station saying so (`#moments.reached`)
   self.rt.after_with(delay, fn() -> Unit {
-    if self.account_epoch != account {
+    if self.stale_build_armed_for == 0L || self.account_epoch != account {
       return
     }
-    if views::own_built_at() == built && views::is_build_stale(built, self.rt.now()) {
-      g_stale_build_armed_for[0] = 0L
+    if self.own_built_at == built && views::is_build_stale(built, self.rt.now()) {
+      self.stale_build_armed_for = 0L
       self.device_touch("prefs")
       let frames = self.refresh_topic_wire("prefs")
       for i in 0..<frames.length() {
@@ -609,10 +612,10 @@ pub fn ClientCore::arm_stale_build_wake(self : ClientCore) -> Unit {
   }, true, "prefs:stale-build")
 }
 
-/// Update `own_built_at`, arm any future 7-day rollover wake, and refresh active `prefs` subscribers.
+/// Update `self.own_built_at`, arm any future 7-day rollover wake, and refresh active `prefs` subscribers.
 pub fn ClientCore::set_own_built_at(self : ClientCore, built_at : Int64) -> Unit {
-  views::set_own_built_at(built_at)
-  g_stale_build_armed_for[0] = 0L
+  self.own_built_at = if built_at > 0L { built_at } else { 0L }
+  self.stale_build_armed_for = 0L
   self.arm_stale_build_wake()
   self.device_touch("prefs")
   let frames = self.refresh_topic_wire("prefs")
