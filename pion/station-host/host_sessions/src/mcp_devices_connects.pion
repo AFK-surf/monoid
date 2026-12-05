@@ -139,28 +139,7 @@ fn call_devices_or_connects_tool(
       return Some(Some(text_result("workspace required", true)))
     }
     if name == "phone_use" {
-      let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
-      let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
-      if is_done {
-        return Some(Some(text_result("{\"status\":\"released\"}", false)))
-      }
-      let reason = field(args, "reason").trim()
-      let assignee = session_created_by(db, session)
-      let adb_fields : Array[(String, base_codec::Json)] = [
-        ("reason", base_codec::json_str(reason)),
-        ("status", base_codec::json_str("pending")),
-      ]
-      if reask { adb_fields.push(("reask", base_codec::json_bool(true))) }
-      let adb_obj = base_codec::json_obj(adb_fields)
-      let card = base_codec::json_obj([
-        ("type", base_codec::json_str("adb")),
-        ("adb", adb_obj),
-        ("assignee", base_codec::json_str(assignee)),
-      ])
-      return Some(Some(match post_system_card(w, db, session, if reason != "" { reason } else { "Request phone access" }, base_codec::json_stringify(card)) {
-        Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"status\":\"pending\",\"reask\":" + (if reask { "true" } else { "false" }) + "}", false)
-        Err(e) => text_result(e, true)
-      }))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args)))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -360,6 +339,7 @@ fn call_devices_or_connects_tool(
           _ => None
         }
         let session_connect = match sess_row { Some(r) => text_column(r, "connect"); None => "" }
+        let session_runtime = match sess_row { Some(r) => text_column(r, "runtime"); None => "" }
         let identity = match sess_row {
           Some(r) => base_codec::json_stringify(base_codec::json_obj([
             ("model", sql_db::row_val(r, "model")),
@@ -374,18 +354,27 @@ fn call_devices_or_connects_tool(
         let bot_arg = field(args, "bot").trim()
         let save_files = match base_codec::json_get(args, "save_files") { Some(Bool(true)) => true; _ => false }
         let is_slack = name == "slack_api"
-        let wanted_id = if explicit_id != "" {
-          explicit_id
-        } else if is_slack && bot_arg != "" {
-          bot_arg
-        } else if session_connect != "" && session_connect != "chat" {
-          session_connect
+        let to_connect = if is_slack {
+          let to_arg = field(args, "to").trim()
+          if to_arg != "" {
+            match db.first("SELECT m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'slack:%' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(to_arg)]) {
+              Ok(Some(r)) => text_column(r, "connect")
+              _ => ""
+            }
+          } else { "" }
+        } else { "" }
+        let resolved_cfg = if is_slack {
+          let eff_explicit = if to_connect != "" { to_connect } else { explicit_id }
+          match host_connects::find_slack_connect_cfg(data, eff_explicit, bot_arg, session_connect, session_runtime, want_ws, home_ws) {
+            Ok(c) => c
+            Err(e) => return Some(Some(text_result(e, true)))
+          }
         } else {
-          ""
-        }
-        let resolved_cfg = match host_connects::find_connect_cfg(w, data, if is_slack { "slack" } else { "feishu" }, wanted_id, want_ws, home_ws) {
-          Ok(c) => c
-          Err(e) => return Some(Some(text_result(e, true)))
+          let wanted_id = if explicit_id != "" { explicit_id } else if session_connect != "" && session_connect != "chat" { session_connect } else { "" }
+          match host_connects::find_connect_cfg(w, data, "feishu", wanted_id, want_ws, home_ws) {
+            Ok(c) => c
+            Err(e) => return Some(Some(text_result(e, true)))
+          }
         }
         let method_arg = field(args, "method").trim()
         let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
@@ -401,6 +390,7 @@ fn call_devices_or_connects_tool(
           stop: stop,
           data: data,
           session: session,
+          workspace_dir: session_workspace_dir(db, session),
           connect_id: resolved_cfg.id,
           want_ws: want_ws,
           home_ws: home_ws,
@@ -425,6 +415,161 @@ fn call_devices_or_connects_tool(
   None
 }
 
+fn unique_upload_dest(dir : String, name : String, used : Map[String, Bool]) -> String {
+  let first = dir + "/" + name
+  if !used.contains(first) && station_sys::lstat_raw(first).is_none() {
+    used.set(first, true)
+    return first
+  }
+  let mut dot = -1
+  for i in 0..<name.length() {
+    if name.code_unit_at(i) == 46 { dot = i }
+  }
+  let (stem, ext) = if dot > 0 { (name.slice(0, dot), name.slice(dot, name.length())) } else { (name, "") }
+  let mut n = 1
+  while n < 10000 {
+    let cand = dir + "/" + stem + "-" + n.to_string() + ext
+    if !used.contains(cand) && station_sys::lstat_raw(cand).is_none() {
+      used.set(cand, true)
+      return cand
+    }
+    n = n + 1
+  }
+  first
+}
+
+fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> Int {
+  let mut closed = 0
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let rows = t.all(
+      "SELECT thread, n FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"type\":\"adb\"%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",
+      [base_codec::json_str(session)],
+    )?
+    for r in rows {
+      let _ = t.run(
+        "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+        [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)],
+      )?
+      closed = closed + 1
+    }
+    Ok(())
+  })
+  closed
+}
+
+// P1-6: real phone_use done (revokes active grants + withdraws pending adb cards) and reask (reuses existing request).
+fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json) -> base_codec::Json {
+  let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+  let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
+  let now = clock_now_ms(w)
+  if is_done {
+    let mut released = 0
+    match db.all("SELECT id, owner FROM adb_requests WHERE session=?1 AND status IN ('pending','granted')", [base_codec::json_str(session)]) {
+      Ok(rows) => {
+        for r in rows {
+          let rid = text_column(r, "id")
+          let owner = text_column(r, "owner")
+          if rid != "" {
+            let _ = svc.revoke_phone_grant(rid, owner, ws)
+            let _ = db.run("UPDATE adb_requests SET status='ended' WHERE id=?1 AND status IN ('pending','granted')", [base_codec::json_str(rid)])
+            released = released + 1
+          }
+        }
+      }
+      Err(_) => ()
+    }
+    let closed = close_session_adb_cards(db, session, now)
+    if released == 0 && closed == 0 {
+      return text_result("This chat holds no phone grant or request: nothing to hand back.", false)
+    }
+    return text_result(
+      "{\"status\":\"released\",\"released\":" + released.to_string() + ",\"closedCards\":" + closed.to_string() + "}",
+      false,
+    )
+  }
+  let reason = field(args, "reason").trim()
+  let assignee = session_created_by(db, session)
+  if reask {
+    // Look up an existing pending request for this session in adb_requests or latest adb card.
+    let mut existing_id = ""
+    let mut existing_reason = reason
+    match db.first("SELECT id, body FROM adb_requests WHERE session=?1 AND status='pending' ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(session)]) {
+      Ok(Some(r)) => {
+        existing_id = text_column(r, "id")
+        if existing_reason == "" {
+          match base_codec::json_parse(text_column(r, "body")) {
+            Ok(b) => { let br = field(b, "reason").trim(); if br != "" { existing_reason = br } }
+            Err(_) => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    if existing_id == "" {
+      match db.first("SELECT card FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"type\":\"adb\"%' ORDER BY n DESC LIMIT 1", [base_codec::json_str(session)]) {
+        Ok(Some(r)) => match base_codec::json_parse(text_column(r, "card")) {
+          Ok(c) => {
+            let adb = prop(c, "adb")
+            let rid = field(adb, "requestId")
+            if rid != "" { existing_id = rid }
+            if existing_reason == "" {
+              let br = field(adb, "reason").trim()
+              if br != "" { existing_reason = br }
+            }
+          }
+          Err(_) => ()
+        }
+        _ => ()
+      }
+    }
+    if existing_id == "" {
+      return text_result("No pending phone request to reask: call phone_use with a reason first.", true)
+    }
+    let _ = close_session_adb_cards(db, session, now)
+    let card = base_codec::json_obj([
+      ("type", base_codec::json_str("adb")),
+      ("adb", base_codec::json_obj([
+        ("requestId", base_codec::json_str(existing_id)),
+        ("reason", base_codec::json_str(existing_reason)),
+        ("status", base_codec::json_str("pending")),
+        ("reask", base_codec::json_bool(true)),
+      ])),
+      ("assignee", base_codec::json_str(assignee)),
+    ])
+    return match post_system_card(w, db, session, if existing_reason != "" { existing_reason } else { "Request phone access" }, base_codec::json_stringify(card)) {
+      Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"requestId\":" + base_codec::json_stringify(base_codec::json_str(existing_id)) + ",\"status\":\"pending\",\"reask\":true}", false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  // Fresh request: delegate to host_devices phone grant actor, then post card referencing its requestId.
+  let grant_res = svc.ask_phone_grant_mcp_json(session, ws, assignee, base_codec::json_stringify(args), now)
+  let req_id = match grant_res {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      Ok(v) => {
+        let st = field(v, "status")
+        if st == "granted" { return text_result(raw, false) }
+        let id = field(v, "id")
+        if id != "" { id } else { "adb-" + station_sys::random_hex(6).unwrap_or(now.to_string()) }
+      }
+      Err(_) => "adb-" + station_sys::random_hex(6).unwrap_or(now.to_string())
+    }
+    Err(e) => return text_result(e, true)
+  }
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("adb")),
+    ("adb", base_codec::json_obj([
+      ("requestId", base_codec::json_str(req_id)),
+      ("reason", base_codec::json_str(reason)),
+      ("status", base_codec::json_str("pending")),
+    ])),
+    ("assignee", base_codec::json_str(assignee)),
+  ])
+  match post_system_card(w, db, session, if reason != "" { reason } else { "Request phone access" }, base_codec::json_stringify(card)) {
+    Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"requestId\":" + base_codec::json_stringify(base_codec::json_str(req_id)) + ",\"status\":\"pending\",\"reask\":false}", false)
+    Err(e) => text_result(e, true)
+  }
+}
+
 fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String {
   let parsed = match base_codec::json_parse(resp) { Ok(Obj(fs)) => fs; _ => return resp }
   let files_raw : Array[base_codec::Json] = []
@@ -441,8 +586,11 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   }
   let saved : Array[base_codec::Json] = []
   let not_saved : Array[String] = []
-  let dir = job.data + "/sessions/" + job.session + "/workspace/uploads"
-  if files_raw.length() > 0 { let _ = station_sys::mkdir_mode(dir, mode=448) }
+  // P1-8: write into session's real workspace dir (with collision-free filenames).
+  let ws_base = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
+  let dir = ws_base + "/uploads"
+  if files_raw.length() > 0 { let _ = station_sys::mkdir_p(dir) }
+  let used : Map[String, Bool] = Map::new()
   for f in files_raw {
     let raw_name = { let n = field(f, "name").trim(); if n != "" { n } else { field(f, "id").trim() } }
     let name = if raw_name == "" { "file" } else { raw_name.replace("/", "_").replace("\\", "_") }
@@ -450,7 +598,7 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
     if url == "" { continue }
     match host_connects::slack_download_private(w, job.data, job.connect_id, job.want_ws, job.home_ws, url) {
       Ok(data_str) => {
-        let dest = dir + "/" + name
+        let dest = unique_upload_dest(dir, name, used)
         let bytes = data_str.to_bytes()
         if station_sys::write_file_atomic(dest, bytes, mode=384) {
           saved.push(base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(dest)), ("size", base_codec::json_int(bytes.length()))]))

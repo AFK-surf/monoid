@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -207,13 +208,13 @@ fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
 }
 
 // A member's request of the profiles (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}) -> Option[Option[host_http::Reply]] {
+fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}, pool : Option[WaitPool] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if ask.method == "GET" && path == "/overview" { return Some(Some(reply(200,base_codec::json_stringify(overview())))) }
   if ask.method == "POST" && path.starts_with("/skills/") && path.ends_with("/share") { return self.skill_share(w,ask,path) }
   if path == "/logins" || path.starts_with("/logins/") {
-    return self.pending_login_route(w,ask,path,publish)
+    return self.pending_login_route(w,pool,connects,ask,path,publish)
   }
   if ask.method != "POST" && ask.method != "DELETE" { return None }
   if !path.starts_with("/profiles/") { return None }

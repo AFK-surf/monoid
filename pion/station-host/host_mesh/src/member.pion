@@ -417,7 +417,7 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
     Ok((viewer,lock_id,named,exp,iat,sid)) => {
       door.viewer = Some(viewer)
       door.lock_id = lock_id
-      self.members.seen.saw(self.client.store.data,secs,viewer,base_codec::json_get(asked,"lock"))
+      self.members.seen.saw(self.client.store.data,secs,viewer,base_codec::json_get(asked,"lock"),verify_fn=self.client.store.verify_fn,sync_persist=false)
       self.streams_held(door)
       door.named = named
       door.exp = exp
@@ -574,6 +574,11 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
           }
           match frame.head {
             Some(head) => {
+              let rpath = match base_codec::json_get(head,"path") { Some(Str(p)) => p; _ => "" }
+              if (rpath == "/admin/api/lock/device-keys" || rpath == "/lock/device-keys") && frame.body().length() > 8192 {
+                self.member_reject_early(door,sid,413,"{\"error\":\"pre-registration payload is too large\"}")
+                return true
+              }
               if !frame.floor_checked {
                 frame.floor_checked = true
                 match door.viewer {
@@ -599,6 +604,11 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
         None => {
           match frame.head {
             Some(head) => {
+              let rpath = match base_codec::json_get(head,"path") { Some(Str(p)) => p; _ => "" }
+              if (rpath == "/admin/api/lock/device-keys" || rpath == "/lock/device-keys") && frame.body().length() > 8192 {
+                self.member_reject_early(door,sid,413,"{\"error\":\"pre-registration payload is too large\"}")
+                return true
+              }
               if !frame.floor_checked {
                 frame.floor_checked = true
                 match door.viewer {

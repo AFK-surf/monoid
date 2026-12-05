@@ -22,6 +22,7 @@ struct ProfileLogin {
   runtime : String
   home : String
   fresh : Bool
+  workspace : String
   mut state : String
   mut url : Option[String]
   mut user_code : Option[String]
@@ -306,14 +307,14 @@ fn login_path(path : String, shims : String, no_keychain : Option[String]) -> St
   match no_keychain { Some(dir) => dir + ":" + base; None => base }
 }
 
-fn ProfileLogins::start_login(self : ProfileLogins, body : String) -> host_http::Reply {
+fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "") -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
   let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
-  self.launch_login(id,field(parsed,"runtime").trim(),self.data+"/homes/"+id,true)
+  self.launch_login(id,field(parsed,"runtime").trim(),self.data+"/homes/"+id,true,workspace=workspace)
 }
 
-fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool) -> host_http::Reply {
+fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "") -> host_http::Reply {
   if runtime != "codex" && runtime != "claude" && runtime != "grok" {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
@@ -386,6 +387,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
         runtime: runtime,
         home: home,
         fresh:fresh,
+        workspace: workspace,
         state: "starting",
         url: None,
         user_code: None,

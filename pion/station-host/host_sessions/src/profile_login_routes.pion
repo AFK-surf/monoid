@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_upkeep"
@@ -11,25 +12,45 @@ fn profile_login_words(words : host_upkeep::Words, ask : host_mesh::MemberAsk) -
   }
 }
 
-fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, path : String, publish : () -> Unit) -> Option[Option[host_http::Reply]] {
+fn profile_login_same_workspace(p : ProfileLogin, ws : String) -> Bool {
+  p.workspace == "" || ws == "" || p.workspace == ws
+}
+
+fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, pool : Option[WaitPool], connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String, publish : () -> Unit) -> Option[Option[host_http::Reply]] {
+  if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }
+  let ws = ask.viewer.workspace
   if ask.method == "POST" && path == "/logins" {
-    let r = self.logins.start_login(ask.body)
+    let r = self.logins.start_login(ask.body,workspace=ws)
     if r.status == 200 { publish() }
     return Some(Some(r))
   }
   let parts = path.split("/")
   if parts.length() < 3 { return None }
   let id = http::url_decode(parts[2].replace("+","%2B"))
-  let pending = match self.logins.pending.get(id) { Some(p) => p.fresh; None => false }
+  let owned = match self.logins.pending.get(id) { Some(p) => p.fresh && profile_login_same_workspace(p,ws); None => false }
   if ask.method == "POST" && parts.length() >= 4 && parts[3] == "code" {
-    if !pending { return Some(Some(said(404,"no route POST "+path))) }
+    if !owned { return Some(Some(said(404,"no route POST "+path))) }
     let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
     let (r,changed) = self.logins.submit_code(id,ask.body,words=Some(words))
     if changed { publish() }
     return Some(Some(r))
   }
+  if ask.method == "POST" && parts.length() >= 4 && parts[3] == "browser" {
+    if !owned { return Some(Some(said(404,"no route POST "+path))) }
+    let url = match self.logins.pending.get(id) {
+      Some(p) => match p.url { Some(u) if u != "" => u; _ => return Some(Some(said(409,"no sign-in page to open yet"))) }
+      None => return Some(Some(said(404,"no route POST "+path)))
+    }
+    match (pool, connects) {
+      (Some(wp), Some(svc)) => {
+        let job = LoginBrowserJob::{connects:svc,url:url,ask:ask}
+        return if wp.submit(Job::LoginBrowser(job)) { Some(None) } else { Some(Some(said(503,"the station's browser is busy"))) }
+      }
+      _ => return Some(Some(said(409,"station browser is not available")))
+    }
+  }
   if ask.method == "DELETE" && parts.length() == 3 {
-    if !pending { return Some(Some(said(404,"no route DELETE "+path))) }
+    if !owned { return Some(Some(said(404,"no route DELETE "+path))) }
     let r = self.logins.drop_login(id)
     if r.status == 200 { publish() }
     return Some(Some(r))

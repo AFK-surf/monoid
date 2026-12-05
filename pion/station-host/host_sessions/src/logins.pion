@@ -50,7 +50,8 @@ struct LoginPeer {
 enum LoginTell {
   // A session here (none: only the cards posted for it): the login, whether it ended, the words, its workspace.
   Here(String,String,Bool,String,String)
-  There(LoginPeer,String,Bool,String)
+  // Another station's agent: (peer, login_id, ended, text, from_login_id).
+  There(LoginPeer,String,Bool,String,String)
 }
 
 struct Logins {
@@ -66,6 +67,8 @@ struct Logins {
   // The logins this station's agents started on other stations (`login.call`), by id: whose they are, the only
   // station that tells of each (`login.told`).
   sent : Map[String,LoginPeer]
+  // Recently ended remote logins kept so `again` replacement notices (`from`) can register the new id in `sent`.
+  ended_sent : Map[String,LoginPeer]
   mut next_event : Int64
   // What to tell agents, said by the actor once it may (`take_tells`).
   mut tells : Array[LoginTell]
@@ -80,7 +83,7 @@ fn open_logins(data : String) -> Logins {
     }
     Err(_) => ()
   }
-  Logins::{data:data,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),next_event:LOGIN_EVENTS,tells:[]}
+  Logins::{data:data,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),next_event:LOGIN_EVENTS,tells:[]}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }
@@ -285,7 +288,7 @@ fn Logins::told(self : Logins, view : station_devices::LoginView, id : String) -
 // Tells the agent a login is for (here, or on its station) `text`; `ended`: it ended, its cards are closed.
 fn Logins::tell(self : Logins, id : String, view : station_devices::LoginView, text : String, ended : Bool) -> Unit {
   match self.peers.get(id) {
-    Some(p) => self.tells.push(There(p,id,ended,text))
+    Some(p) => self.tells.push(There(p,id,ended,text,""))
     None => {
       let ws = view.workspace.unwrap_or("")
       match view.chat { Some(chat) => self.tells.push(Here(chat,id,ended,text,ws)); None => if ended { self.tells.push(Here("",id,ended,text,ws)) } }
@@ -406,6 +409,10 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
   let started = match self.start(cmd_words,None,starter,peer) { Ok(v) => v; Err(e) => return Err((409,e)) }
   self.manager.link_again(id,started.id)
   self.set_history_again(id,started.id)
+  match peer {
+    Some(p) => self.tells.push(There(p,started.id,false,"The login " + self.place(started.id) + " (" + id + ") was started again as " + started.id + ".",id))
+    None => ()
+  }
   Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
 }
 
@@ -428,16 +435,22 @@ fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspa
   let peer = self.peers.get(id)
   let started = match self.start(by_code,None,starter,peer,paste_on_open=true) { Ok(v) => v; Err(e) => return Err((409,e)) }
   self.manager.link_again(id,started.id)
+  match peer {
+    Some(p) => self.tells.push(There(p,started.id,false,"The login " + self.place(started.id) + " (" + id + ") switched to code-pasting login " + started.id + ".",id))
+    None => ()
+  }
   self.cancel(id,Some(by))
   Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
 }
 
-fn Logins::open_browser(self : Logins, id : String, inws : station_devices::InWorkspace) -> Result[String,(Int,String)] {
+fn Logins::browser_url(self : Logins, id : String, inws : station_devices::InWorkspace) -> Result[String,(Int,String)] {
   let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
   let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
   if !run.active() { return Err((409,"this login has ended")) }
-  if view.url.is_none() { return Err((409,"no login page to open yet")) }
-  Err((409,"station browser is not available"))
+  match view.url {
+    Some(u) if u != "" => Ok(u)
+    _ => Err((409,"no login page to open yet"))
+  }
 }
 
 // A login as a person's client reads it (index.ts `Login`); `kept`: as the history keeps it.

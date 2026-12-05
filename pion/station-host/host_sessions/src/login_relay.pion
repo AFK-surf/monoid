@@ -1,0 +1,359 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "station_common"
+import "station_devices"
+import "station_sys"
+
+// Loopback callback listener ownership verification (P1-1, matching Node station/src/logins/relay.ts + platform/unix.ts),
+// raw HTTP/1.1 loopback relay preserving response headers (P2-2) and retrying IPv6 ONLY on pre-connect failure (P1-4),
+// plus station browser tab opening for login URLs (P1-5).
+
+let CALLBACK_BODY_MOST : Int = 1000000
+
+fn parse_ascii_int(s : String) -> Option[Int] {
+  if s == "" { return None }
+  let mut v = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    v = v * 10 + (c - 48)
+  }
+  Some(v)
+}
+
+fn parse_hex_int(s : String) -> Option[Int] {
+  if s == "" { return None }
+  let mut v = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let d = if c >= 48 && c <= 57 {
+      c - 48
+    } else if c >= 65 && c <= 70 {
+      c - 55
+    } else if c >= 97 && c <= 102 {
+      c - 87
+    } else {
+      return None
+    }
+    v = v * 16 + d
+  }
+  Some(v)
+}
+
+fn proc_stat_ppid(pid : Int) -> Option[Int] {
+  let raw = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/stat") {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let mut rparen = -1
+  for i in 0..<raw.length() {
+    if raw.code_unit_at(i) == 41 { rparen = i }
+  }
+  if rparen < 0 || rparen + 2 >= raw.length() { return None }
+  let rest = raw.slice(rparen + 2, raw.length()).trim()
+  let toks : Array[String] = []
+  for t in rest.split(" ") {
+    if t != "" { toks.push(t) }
+  }
+  // After ") ": toks[0] = state, toks[1] = ppid.
+  if toks.length() < 2 { return None }
+  parse_ascii_int(toks[1])
+}
+
+// Collects root_pid and all its descendant PIDs via Linux /proc.
+fn proc_descendants(root_pid : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  if root_pid <= 0 { return out }
+  if station_sys::read_dir("/proc/" + root_pid.to_string()).is_none() { return out }
+  let entries = match station_sys::read_dir("/proc") {
+    Some(xs) => xs
+    None => return [root_pid]
+  }
+  let children : Map[Int, Array[Int]] = Map::new()
+  for name in entries {
+    match parse_ascii_int(name) {
+      Some(pid) => match proc_stat_ppid(pid) {
+        Some(ppid) => match children.get(ppid) {
+          Some(arr) => arr.push(pid)
+          None => children.set(ppid, [pid])
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let queue : Array[Int] = [root_pid]
+  let mut head = 0
+  while head < queue.length() {
+    let cur = queue[head]
+    head = head + 1
+    if !out.contains(cur) {
+      out.push(cur)
+      match children.get(cur) {
+        Some(cs) => { for c in cs { if !out.contains(c) { queue.push(c) } } }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+fn proc_tcp_addr_label(hex_addr : String, is_v6 : Bool) -> String {
+  let lo = station_common::ascii_lower(hex_addr)
+  if !is_v6 {
+    if lo == "00000000" { return "0.0.0.0" }
+    if lo == "0100007f" { return "127.0.0.1" }
+    return "127.0.0.1"
+  }
+  if lo == "00000000000000000000000000000000" { return "*" }
+  if lo == "00000000000000000000000001000000" { return "::1" }
+  if lo.starts_with("0000000000000000ffff0000") { return "127.0.0.1" }
+  "::1"
+}
+
+fn collect_proc_net_listen_inodes(proc_path : String, is_v6 : Bool, port : Int, out : Map[String, String]) -> Unit {
+  let raw = match station_sys::read_file_strict(proc_path) {
+    Ok(b) => b.to_string()
+    Err(_) => return
+  }
+  let mut first = true
+  for line in raw.split("\n") {
+    if first { first = false; continue }
+    let cols : Array[String] = []
+    for tok in line.trim().split(" ") {
+      if tok != "" { cols.push(tok) }
+    }
+    if cols.length() < 10 { continue }
+    if cols[3] != "0A" { continue } // TCP_LISTEN
+    let local = cols[1]
+    let colon = local.index_of(":")
+    if colon <= 0 { continue }
+    let hex_ip = local.slice(0, colon)
+    let hex_port = local.slice(colon + 1, local.length())
+    match parse_hex_int(hex_port) {
+      Some(p) if p == port => {
+        let inode = cols[9]
+        if inode != "" && inode != "0" {
+          out.set(inode, proc_tcp_addr_label(hex_ip, is_v6))
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+// Verifies that `root_pid` or one of its descendant processes owns a listening TCP socket on `port`.
+// Fails closed (409) when /proc cannot be inspected or no matching process listens on `port`.
+fn login_listener_addresses(root_pid : Int, port : Int) -> Result[Array[String], (Int, String)] {
+  if root_pid <= 0 {
+    return Err((409, "the login command does not listen on port " + port.to_string() + " (it has ended)"))
+  }
+  if station_sys::read_dir("/proc/self/fd").is_none() {
+    return Err((409, "this machine cannot tell which program listens on the port: the callback is not relayed"))
+  }
+  let pids = proc_descendants(root_pid)
+  if pids.length() == 0 {
+    return Err((409, "the login command does not listen on port " + port.to_string() + " (it has ended)"))
+  }
+  let listen_inodes : Map[String, String] = Map::new()
+  collect_proc_net_listen_inodes("/proc/net/tcp", false, port, listen_inodes)
+  collect_proc_net_listen_inodes("/proc/net/tcp6", true, port, listen_inodes)
+  let addrs : Array[String] = []
+  for pid in pids {
+    let fd_dir = "/proc/" + pid.to_string() + "/fd"
+    match station_sys::read_dir(fd_dir) {
+      Some(fds) => {
+        for fd in fds {
+          match station_sys::readlink(fd_dir + "/" + fd) {
+            Some(target) if target.starts_with("socket:[") && target.ends_with("]") => {
+              let inode = target.slice(8, target.length() - 1)
+              match listen_inodes.get(inode) {
+                Some(addr) => if !addrs.contains(addr) { addrs.push(addr) }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if addrs.length() == 0 {
+    return Err((409, "the login command does not listen on port " + port.to_string()))
+  }
+  Ok(addrs)
+}
+
+fn login_callback_order(addrs : Array[String]) -> Array[String] {
+  let has_v6_only = addrs.contains("::1") && !addrs.contains("127.0.0.1") && !addrs.contains("*") && !addrs.contains("0.0.0.0")
+  if has_v6_only { ["::1", "127.0.0.1"] } else { ["127.0.0.1", "::1"] }
+}
+
+struct RelayResponse {
+  status : Int
+  headers : Array[(String, String)]
+  body : Bytes
+}
+
+fn decode_chunked_bytes(raw : Bytes, limit : Int) -> Bytes {
+  let s = raw.to_string()
+  let out = StringBuilder()
+  let mut pos = 0
+  let n = s.length()
+  while pos < n {
+    let crlf = s.slice(pos, n).index_of("\r\n")
+    if crlf < 0 { break }
+    let size_line = s.slice(pos, pos + crlf)
+    let semi = size_line.index_of(";")
+    let hex = (if semi >= 0 { size_line.slice(0, semi) } else { size_line }).trim()
+    let chunk_len = match parse_hex_int(hex) { Some(v) => v; None => break }
+    pos = pos + crlf + 2
+    if chunk_len == 0 { break }
+    let end = if pos + chunk_len <= n { pos + chunk_len } else { n }
+    let piece = s.slice(pos, end)
+    if out.to_string().length() + piece.length() <= limit {
+      out.write_string(piece)
+    }
+    pos = end + 2
+  }
+  out.to_string().to_bytes()
+}
+
+fn parse_raw_http_response(raw : Bytes) -> Result[RelayResponse, String] {
+  let text = raw.to_string()
+  let sep = text.index_of("\r\n\r\n")
+  let (head_s, body_start) = if sep >= 0 {
+    (text.slice(0, sep), sep + 4)
+  } else {
+    let lf = text.index_of("\n\n")
+    if lf >= 0 { (text.slice(0, lf), lf + 2) } else { return Err("malformed HTTP response from login command") }
+  }
+  let lines = head_s.split("\n")
+  if lines.length() == 0 { return Err("empty HTTP response") }
+  let status_line = lines[0].trim()
+  let sp1 = status_line.index_of(" ")
+  if sp1 < 0 { return Err("invalid HTTP status line") }
+  let after1 = status_line.slice(sp1 + 1, status_line.length()).trim()
+  let sp2 = after1.index_of(" ")
+  let code_str = if sp2 >= 0 { after1.slice(0, sp2) } else { after1 }
+  let status = match parse_ascii_int(code_str) { Some(v) => v; None => 502 }
+  let hdr_map : Map[String, String] = Map::new()
+  let hdr_order : Array[String] = []
+  let mut is_chunked = false
+  for i in 1..<lines.length() {
+    let line = lines[i].trim()
+    if line == "" { continue }
+    let colon = line.index_of(":")
+    if colon <= 0 { continue }
+    let k = station_common::ascii_lower(line.slice(0, colon).trim())
+    let v = line.slice(colon + 1, line.length()).trim()
+    if k == "transfer-encoding" && station_common::ascii_lower(v).contains("chunked") {
+      is_chunked = true
+    }
+    if station_devices::is_login_hop_header(k) { continue }
+    match hdr_map.get(k) {
+      Some(prev) => hdr_map.set(k, prev + ", " + v)
+      None => { hdr_order.push(k); hdr_map.set(k, v) }
+    }
+  }
+  let headers : Array[(String, String)] = []
+  for k in hdr_order {
+    match hdr_map.get(k) { Some(v) => headers.push((k, v)); None => () }
+  }
+  let raw_body = if body_start < text.length() { text.slice(body_start, text.length()).to_bytes() } else { Bytes::new(0) }
+  let body = if is_chunked { decode_chunked_bytes(raw_body, CALLBACK_BODY_MOST) } else { raw_body }
+  Ok(RelayResponse::{ status: status, headers: headers, body: body })
+}
+
+// Sends a single HTTP/1.1 request over raw loopback TCP.
+// Retries the second address in `order` ONLY when `sock_dial` fails before any bytes are sent (P1-4).
+// Once connected, any write/read/parse error is final (never re-sent).
+fn login_callback_send(
+  w : World,
+  stop : host_runtime::CancelToken,
+  order : Array[String],
+  port : Int,
+  method : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : String,
+) -> Result[RelayResponse, String] {
+  if host_runtime::cancelled(stop) { return Err("cancelled") }
+  let wake = host_runtime::subscribe(stop)
+  if wake < 0 { return Err("cancel subscribe failed") }
+  let mut sock : Int64 = -1L
+  let mut dial_host = ""
+  let mut last_err = "cannot connect"
+  for i in 0..<order.length() {
+    let addr = order[i]
+    match host_native::sock_dial(addr, port, wake, 30000) {
+      Ok(h) => { sock = h; dial_host = addr; break }
+      Err(e) => { last_err = e }
+    }
+  }
+  if sock < 0L {
+    host_runtime::unsubscribe(w, stop, wake)
+    return Err(last_err)
+  }
+  // Connected: from this point on, NEVER retry on another address.
+  let host_hdr = if dial_host.contains(":") { "[" + dial_host + "]:" + port.to_string() } else { dial_host + ":" + port.to_string() }
+  let req = StringBuilder()
+  req.write_string(method + " " + path + " HTTP/1.1\r\n")
+  let mut has_host = false
+  for kv in headers {
+    if kv.0 == "host" { has_host = true }
+    req.write_string(kv.0 + ": " + kv.1 + "\r\n")
+  }
+  if !has_host { req.write_string("host: " + host_hdr + "\r\n") }
+  let body_bytes = body.to_bytes()
+  if body_bytes.length() > 0 {
+    req.write_string("content-length: " + body_bytes.length().to_string() + "\r\n")
+  }
+  req.write_string("connection: close\r\n\r\n")
+  if body_bytes.length() > 0 { req.write_string(body) }
+  match host_native::sock_write(sock, req.to_string().to_bytes(), wake, 30000) {
+    Err(e) => {
+      host_native::sock_close(sock)
+      host_runtime::unsubscribe(w, stop, wake)
+      return Err(e)
+    }
+    Ok(_) => ()
+  }
+  let acc = StringBuilder()
+  let mut total = 0
+  let mut read_err : Option[String] = None
+  while total <= CALLBACK_BODY_MOST + 65536 {
+    match host_native::sock_read(sock, wake, 30000) {
+      Ok(chunk) => {
+        if chunk.length() == 0 { break }
+        total = total + chunk.length()
+        if total <= CALLBACK_BODY_MOST + 65536 {
+          acc.write_string(chunk.to_string())
+        }
+      }
+      Err(e) => { read_err = Some(e); break }
+    }
+  }
+  host_native::sock_close(sock)
+  host_runtime::unsubscribe(w, stop, wake)
+  match read_err {
+    Some(e) => Err(e)
+    None => parse_raw_http_response(acc.to_string().to_bytes())
+  }
+}
+
+struct LoginBrowserJob {
+  connects : host_connects::ConnectsHandle
+  url : String
+  ask : host_mesh::MemberAsk
+}
+
+fn LoginBrowserJob::run(self : LoginBrowserJob) -> Unit {
+  let body = base_codec::json_stringify(base_codec::json_obj([("url", base_codec::json_str(self.url))]))
+  let reply = self.connects.open_browser_screen("/screens/browser", body)
+  self.ask.answer(reply.status, "application/json", reply.body)
+}

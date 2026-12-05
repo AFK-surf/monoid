@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "form"
 import "station_cloud"
 import "station_mesh"
@@ -27,22 +28,51 @@ test "SeenDevices records devices, absorbs endpoint-only rows, filters by role a
   let _ = station_sys::mkdir_mode(dir, mode=448)
   let seen = SeenDevices::new()
   let now = 1700000000L
+  let mk_base_proof = fn(seed_n : Int, ws : String, ep : String) -> (String, String) {
+    let seed = test_seed(seed_n)
+    let pk = match crypto::ed25519_public_key(seed) { Ok(k) => base_codec::hex_encode(k); Err(_) => panic("pk") }
+    let sig = match crypto::ed25519_sign(seed, endpoint_signed_bytes(ws, ep)) { Ok(s) => base_codec::hex_encode(s); Err(_) => panic("sig") }
+    (pk, sig)
+  }
+  let (base_a, proof_a) = mk_base_proof(11, "ws1", "ep-1")
+  let (base_b, proof_b) = mk_base_proof(12, "ws1", "ep-2")
+  let (base_c, proof_c) = mk_base_proof(13, "ws2", "ep-3")
   let alice_v1 = test_viewer("ws1", "alice", "owner", "ep-1")
   seen.saw(dir, now, alice_v1, Some(base_codec::json_obj([("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Alice Mac"))])))
-  let alice_v2 = test_viewer("ws1", "alice", "owner", "ep-1", base=Some("base-a"))
+  // P1-2: unverified / forged lock_proof must NOT record `base`.
+  let alice_forged = test_viewer("ws1", "alice", "owner", "ep-1", base=Some(base_a), proof=Some(proof_b))
+  seen.saw(dir, now + 5L, alice_forged, None)
+  match seen.of_json(dir, "ws1", now + 6L, "alice", true) {
+    form::Json::Arr(rows) => {
+      debug_assert(rows.length() == 1, "forged proof keeps endpoint-only row")
+      debug_assert(form_str_field(rows[0], "base") == "", "forged proof must not set base")
+    }
+    _ => panic("expected array")
+  }
+  // P1-2: real Ed25519 verified endpointProof records `base` and absorbs endpoint-only row.
+  let alice_v2 = test_viewer("ws1", "alice", "owner", "ep-1", base=Some(base_a), proof=Some(proof_a))
   seen.saw(dir, now + 10L, alice_v2, None)
-  let bob_v = test_viewer("ws1", "bob", "member", "ep-2", base=Some("base-b"))
-  seen.saw(dir, now + 20L, bob_v, Some(base_codec::json_obj([("kind", base_codec::json_str("web"))])))
-  let other_ws = test_viewer("ws2", "carol", "owner", "ep-3", base=Some("base-c"))
+  // P2-1: sync_persist=false defers disk write until flush() / of_json().
+  let bob_v = test_viewer("ws1", "bob", "member", "ep-2", base=Some(base_b), proof=Some(proof_b))
+  seen.saw(dir, now + 20L, bob_v, Some(base_codec::json_obj([("kind", base_codec::json_str("web"))])), sync_persist=false)
+  debug_assert(seen.dirty, "sync_persist=false leaves dirty=true without blocking handshake")
+  let before_flush = SeenDevices::new()
+  match before_flush.of_json(dir, "ws1", now + 21L, "alice", true) {
+    form::Json::Arr(rows) => debug_assert(rows.length() == 1, "disk does not yet have bob before flush")
+    _ => panic("expected array")
+  }
+  seen.flush(dir)
+  debug_assert(!seen.dirty, "flush clears dirty")
+  let other_ws = test_viewer("ws2", "carol", "owner", "ep-3", base=Some(base_c), proof=Some(proof_c))
   seen.saw(dir, now + 30L, other_ws, None)
 
   // Reload from disk into a fresh SeenDevices instance.
   let reloaded = SeenDevices::new()
   match reloaded.of_json(dir, "ws1", now + 40L, "alice", true) {
     form::Json::Arr(rows) => {
-      debug_assert(rows.length() == 2, "owner sees both ws1 devices (absorbed ep-1 into base-a)")
+      debug_assert(rows.length() == 2, "owner sees both ws1 devices (absorbed ep-1 into base_a)")
       debug_assert(form_str_field(rows[0], "sub") == "alice", "sorted by sub asc")
-      debug_assert(form_str_field(rows[0], "base") == "base-a", "base absorbed")
+      debug_assert(form_str_field(rows[0], "base") == base_a, "base absorbed")
       debug_assert(form_str_field(rows[1], "sub") == "bob", "bob second")
     }
     _ => panic("expected array")
@@ -98,6 +128,24 @@ test "Plane lock_logs/heads/given/devices/device-keys routes enforce methods, un
   debug_assert(st_dk_put == 403, "PUT /lock/device-keys without proof must 403")
   let (st_dk_del, _) = plane.lock_device_keys_route(owner, "DELETE", "{}", now)
   debug_assert(st_dk_del == 403, "DELETE /lock/device-keys without proof must 403")
+
+  // P1-9: read-only viewer holding a VALID self Ed25519 endpointProof must STILL be rejected with 403 on PUT/DELETE.
+  let ro_seed = test_seed(99)
+  let ro_pk = match crypto::ed25519_public_key(ro_seed) { Ok(k) => base_codec::hex_encode(k); Err(_) => panic("pk") }
+  let ro_proof = match crypto::ed25519_sign(ro_seed, endpoint_signed_bytes("ws1", "ep-ro")) { Ok(s) => base_codec::hex_encode(s); Err(_) => panic("sig") }
+  let ro_viewer = test_viewer("ws1", "bob", "viewer", "ep-ro", base=Some(ro_pk), proof=Some(ro_proof))
+  let ro_body = base_codec::json_stringify(base_codec::json_obj([
+    ("base", base_codec::json_str(ro_pk)),
+    ("sign_key", base_codec::json_str("ed25519:" + ro_pk)),
+    ("endpoint", base_codec::json_str("ep-ro")),
+    ("endpointProof", base_codec::json_str(ro_proof)),
+  ]))
+  let (st_ro_put, _) = plane.lock_device_keys_route(ro_viewer, "PUT", ro_body, now)
+  debug_assert(st_ro_put == 403, "P1-9: read-only viewer with valid proof must get 403 on PUT /lock/device-keys")
+  let (st_ro_del, _) = plane.lock_device_keys_route(ro_viewer, "DELETE", ro_body, now)
+  debug_assert(st_ro_del == 403, "P1-9: read-only viewer with valid proof must get 403 on DELETE /lock/device-keys")
+  let (st_after_ro, b_after_ro) = plane.lock_device_keys_route(owner, "GET", "", now)
+  debug_assert(st_after_ro == 200 && b_after_ro == "{\"devices\":[],\"revoked\":[]}", "P1-9: zero mutation after read-only rejection")
 
   // GET /lock/devices returns recorded devices.
   plane.members.seen.saw(dir, now, owner, None)

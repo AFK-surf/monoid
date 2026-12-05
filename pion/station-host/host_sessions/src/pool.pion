@@ -139,6 +139,7 @@ enum Job {
   PeerRename(PeerProjectRename)
   ProjectManage(ProjectManageJob)
   LoginCallback(LoginCallbackJob)
+  LoginBrowser(LoginBrowserJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -206,6 +207,7 @@ struct ConnectApiJob {
   stop : host_runtime::CancelToken
   data : String
   session : String
+  workspace_dir : String
   connect_id : String
   want_ws : String
   home_ws : String
@@ -333,6 +335,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRename(job)) => job.run(w)
           Some(ProjectManage(job)) => job.run(w)
           Some(LoginCallback(job)) => job.run(w)
+          Some(LoginBrowser(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -395,6 +398,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRename(j) => j.ask.answer(Err("station stopping"))
     ProjectManage(j) => answer(j.id, Err("station stopping"), j.done)
     LoginCallback(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    LoginBrowser(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 

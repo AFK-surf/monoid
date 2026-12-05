@@ -88,10 +88,11 @@ struct SeenDevices {
   mut loaded_data : Option[String]
   rows : Map[String, SeenDevice]
   order : Array[String]
+  mut dirty : Bool
 }
 
 fn SeenDevices::new() -> SeenDevices {
-  SeenDevices::{ loaded_data: None, rows: Map::new(), order: [] }
+  SeenDevices::{ loaded_data: None, rows: Map::new(), order: [], dirty: false }
 }
 
 fn SeenDevices::path_of(data : String) -> String {
@@ -150,7 +151,21 @@ fn SeenDevices::ensure_loaded(self : SeenDevices, data : String) -> Unit {
   if merged { self.persist(data) }
 }
 
-fn SeenDevices::saw(self : SeenDevices, data : String, at : Int64, viewer : Viewer, said : Option[base_codec::Json]) -> Unit {
+fn SeenDevices::flush(self : SeenDevices, data : String) -> Unit {
+  if !self.dirty { return }
+  self.dirty = false
+  self.persist(data)
+}
+
+fn SeenDevices::saw(
+  self : SeenDevices,
+  data : String,
+  at : Int64,
+  viewer : Viewer,
+  said : Option[base_codec::Json],
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  sync_persist : Bool = true,
+) -> Unit {
   self.ensure_loaded(data)
   let kind_opt = match said {
     Some(s) => match base_codec::json_get(s, "kind") { Some(Str(k)) if k == "app" || k == "web" => Some(k); _ => None }
@@ -163,7 +178,16 @@ fn SeenDevices::saw(self : SeenDevices, data : String, at : Int64, viewer : View
     }
     None => None
   }
-  let base_opt = match viewer.lock_base { Some(b) if b != "" => Some(b); _ => None }
+  // P1-2: Only record `base` when cryptographically verified by `endpointProof` (serve.ts:906).
+  let base_opt = match (viewer.lock_base, viewer.lock_proof) {
+    (Some(b), Some(p)) if b != "" && p != "" && viewer.device != "" =>
+    if station_rules_bridge::endpoint_proof_with(viewer.workspace, b, viewer.device, p, verify_fn) {
+      Some(b)
+    } else {
+      None
+    }
+    _ => None
+  }
   let by_base = match base_opt { Some(b) => Some(seen_key(viewer.workspace, viewer.sub, viewer.device, Some(b))); None => None }
   let by_endpoint = seen_key(viewer.workspace, viewer.sub, viewer.device, None)
   let mut was_key = match by_base { Some(k) => k; None => by_endpoint }
@@ -219,11 +243,13 @@ fn SeenDevices::saw(self : SeenDevices, data : String, at : Int64, viewer : View
     let oldest = self.order[0]
     self.remove_row(oldest)
   }
-  self.persist(data)
+  self.dirty = true
+  if sync_persist { self.flush(data) }
 }
 
 fn SeenDevices::of_json(self : SeenDevices, data : String, ws : String, at : Int64, sub : String, manages : Bool) -> form::Json {
   self.ensure_loaded(data)
+  self.flush(data)
   let cutoff = at - SEEN_DEVICES_TTL_SECS
   let matched : Array[SeenDevice] = []
   for k in self.order {
@@ -479,6 +505,10 @@ fn Plane::lock_device_keys_route(self : Plane, viewer : Viewer, method : String,
   }
   if method != "PUT" && method != "DELETE" {
     return lock_said(405, [("error", form::Json::Str("GET, PUT or DELETE"))])
+  }
+  // P1-9: Read-only viewers cannot mutate `/lock/device-keys`, even with a valid self endpointProof.
+  if viewer.read_only() {
+    return lock_said(403, [("error", form::Json::Str("a viewer reads, and changes nothing here"))])
   }
   // Copy-on-write transactional commit: mutate candidate and write disk BEFORE swapping committed state.
   let cand = holder.store.clone()
