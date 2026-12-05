@@ -188,6 +188,13 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     let wid = t.windows_beside()[0].0
     let closes = fn() { mbt_compat::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length() }
     let closed = closes()
+    // (on Windows, its own buttons in its top row: 移回主窗口 clear of them, no way back at the bar's start)
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    let faults = mbt_compat::ref_new(([], false))
+    t.in_window(wid, fn() { faults.v = (t.window_keys_faults(), t.query(.Button, label=sf::t("common.back")) is Some(_)) })
+    if faults.v.0 != [] { panic("\{mode}: window keys faults") }
+    if faults.v.1 { panic("\{mode}: a way back in a window of its own") }
     let pressed = mbt_compat::ref_new(false)
     t.in_window(wid, fn() {
       t.move_to(600.0, 300.0)

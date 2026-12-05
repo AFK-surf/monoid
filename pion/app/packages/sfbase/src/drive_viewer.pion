@@ -179,14 +179,15 @@ pub fn reader_key(at : DriveAt) -> String {
 /// left, how it is read and saved).
 /// `back_label`: what back says, where it is not its folder's name (a window of its own's: 移回主窗口); `window`: 在新窗口打开
 /// in its bar while its first says so.
-pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back : () -> Unit, back_label? : () -> String, window? : Option[(() -> Bool, () -> Unit)]) -> Unit {
+pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back : () -> Unit, back_label? : () -> String, window? : Option[(() -> Bool, () -> Unit)], back_to_main? : Option[() -> Unit]) -> Unit {
+  let back_to_main = match back_to_main { Some(f) => f, None => Option::None }
   let back_label = match back_label { Some(l) => l, None => fn() { viewer_folder_label(src, at.station, at.root.unwrap_or(""), dv_parent(at.path)) } }
   let window = match window { Some(w) => w, None => Option::None }
   let file = signals::untracked(fn() { drive_viewer_file(src, at) })
   // (its folder, as listed, held while it is read: the folder's page under it at rest, its listing not let go of, as
   // what is gone back to shows)
   parent.reacts(fn() { dv_entries(src, at.station, at.root.unwrap_or(""), dv_parent(at.path)) is Some(_) }, fn(_) { }) |> ignore
-  sf::reader_node(parent, reader_key(at), file, markdown=sf::reads_as_markdown(file.name), back_label=back_label, on_back=back, window=window, loc="src/sfbase/drive_viewer.mbt:211:3-218:4@stillfail")
+  sf::reader_node(parent, reader_key(at), file, markdown=sf::reads_as_markdown(file.name), back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, loc="src/sfbase/drive_viewer.mbt:211:3-218:4@stillfail")
   |> ignore
 }
 
@@ -198,7 +199,8 @@ pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back :
 /// clear of their column down the window's trailing edge, its stage's ground on under it, as a chat's film is
 /// (viewer_tree.mbt); filling the window beside them (@sf.player_fills_native), edge to edge.
 /// `back_label` and `window` as drive_reader_node's.
-pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back : () -> Unit, go : (DriveAt) -> Unit, back_label? : () -> String, window? : () -> Option[() -> Unit]) -> Unit {
+pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back : () -> Unit, go : (DriveAt) -> Unit, back_label? : () -> String, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit]) -> Unit {
+  let back_to_main = match back_to_main { Some(f) => f, None => Option::None }
   let root = at.root.unwrap_or("")
   let dir = dv_parent(at.path)
   let back_label = match back_label { Some(l) => l, None => fn() { viewer_folder_label(src, at.station, root, dir) } }
@@ -219,7 +221,7 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
     r.over(.Is(true), loc="src/sfbase/drive_viewer.mbt:245:5-245:21@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.mbt:245:5-245:35@stillfail").padding(.By(fn() { (0.0, 0.0, parent.window_w() - width(), 0.0) }), loc="src/sfbase/drive_viewer.mbt:245:5-245:102@stillfail") |> ignore
   }, loc="src/sfbase/drive_viewer.mbt:244:14-246:5@stillfail")
   let stage = room.box(fn(s) { s.grow(.Is(1.0), loc="src/sfbase/drive_viewer.mbt:247:32-247:47@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.mbt:247:15-247:60@stillfail")
-  sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.mbt:248:3-261:4@stillfail")
+  sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.mbt:248:3-261:4@stillfail")
   |> ignore
 }
 

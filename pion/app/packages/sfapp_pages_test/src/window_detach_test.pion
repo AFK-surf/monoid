@@ -14,11 +14,12 @@ import "ui"
 ///|
 /// A desktop's app over fixture `mode`'s drive page (a film played, a text read), `w` wide, windows of this run opening,
 /// its frames `fps` a second.
-fn wd_desk_drive(mode : String, fps : Double, w? : Double) -> ui::Tester {
+fn wd_desk_drive(mode : String, fps : Double, w? : Double, platform? : Int) -> ui::Tester {
   let w = w.unwrap_or(1440.0)
+  let platform = platform.unwrap_or(0)
   sfapp::new_run()
   let src = sffixture::fixture(mode)
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=0)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=platform, window_inset=platform == 3, window_corner=if platform == 3 { 8.0 } else { 0.0 })
   t.set_frame_period(1000.0 / fps)
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -243,16 +244,10 @@ test "小屏 on a desktop: a web service's page of its own sent to a window of i
   t.in_window(wid, fn() { there.v = t.holes().length() })
   if there.v == 0 { panic("its page not drawn in the window") }
   if t.holes().length() > holes_here { panic("its page drawn here too") }
-  let jump = t.get(.Button, label=sf::t("web-pages.window.jump")).rect
-  // (the Tester's made-up host hands a finger to any native view laid out under it, whichever window that view is in:
-  // the site view, in the window beside now at 0, 92 → 1120, 800, takes a press over this window's 跳转到窗口, as a real
-  // host, one view a window, never does. Its press shown to land there, then asked as the keyboard asks it)
   t.click(.Button, label=sf::t("web-pages.window.jump"))
-  if !t.views().contains("finger \{site} down \{mbt_compat::double_to_string(jump.0 + jump.2 / 2.0)} \{mbt_compat::double_to_string(jump.1 + jump.3 / 2.0)}") { panic("the press not taken by the other window's view: \{wd_listed(t.views())}") }
-  t.try_act(.Button, .Activate, label=sf::t("web-pages.window.jump")) |> ignore
   t.run_for(ui::move_most_ms)
   if t.window_ids_fronted() != [wid] { panic("跳转到窗口 brought no window to the front") }
-  t.try_act(.Button, .Activate, label=sf::t("web-pages.window.takeBack")) |> ignore
+  t.click(.Button, label=sf::t("web-pages.window.takeBack"))
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] { panic("the window still open") }
   if wd_site_of("j-web") != site || opened() != 1 || t.views().contains("close \{site}") { panic("not the same site view once back") }
@@ -322,4 +317,36 @@ test "大屏: a drive's film in a window of its own, another page put over its o
   if wd_held_here(t) { panic("still said to be elsewhere") }
   if sf::player_is_moving(sfbase::reader_key(drive)) { panic("its move never taken") }
   if !physical_equal(sf::playing_for(sfbase::reader_key(drive)).media, media) { panic("another player") }
+}
+
+///|
+test "大屏 on a Mac and on Windows: a drive's text read and its film played in a window of their own have no way back at their bar's start, 移回主窗口 at its end, clear of Windows' own buttons; nothing the audit finds" {
+  for platform in [0, 3] {
+    for mode in ["reader", "player-video"] {
+      let at = "\{mode} on platform \{platform}"
+      let t = wd_desk_drive(mode, 60.0, platform=platform)
+      t.click(.Button, label=sf::t("web-pages.screen.window"))
+      t.run_for(ui::move_most_ms)
+      let wid = t.windows_beside()[0].0
+      t.set_window_inset_of(wid, platform == 3)
+      t.run_for(ui::move_most_ms)
+      wd_reveal(t, wid)
+      let got = mbt_compat::ref_new((false, false, [], []))
+      t.in_window(wid, fn() {
+        got.v = (
+          t.query(.Button, label=sf::t("web-pages.window.backToMain")) is Some(_),
+          t.query(.Button, label=sf::t("common.back")) is Some(_),
+          t.audit(),
+          t.window_keys_faults(),
+        )
+      })
+      if !got.v.0 { panic("\{at}: no 移回主窗口") }
+      if got.v.1 { panic("\{at}: a way back in a window of its own") }
+      if got.v.2 != [] { panic("\{at}: audit \{wd_listed(got.v.2)}") }
+      if got.v.3 != [] { panic("\{at}: window keys \{wd_listed(got.v.3)}") }
+      if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) { panic("\{at}: 移回主窗口 not pressed") }
+      t.run_for(ui::move_most_ms)
+      if t.windows_beside() != [] { panic("\{at}: the window still open") }
+    }
+  }
 }
