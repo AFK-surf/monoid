@@ -97,12 +97,12 @@ pub fn fetch_public(start : String, accept : String, limit : BodyLimit) -> Resul
   let deadline = host_shim::wall_ms() + LINK_TIMEOUT_MS
   let mut at = match url::Url::parse(start) { Ok(u) => u; Err(e) => return Err(e.to_string()) }
   for _ in 0..<LINK_HOPS {
-    let _ = remaining_ms(deadline, host_shim::wall_ms())?
+    let dns_ms = remaining_ms(deadline, host_shim::wall_ms())?
     if at.scheme() != "https" && at.scheme() != "http" { return Ok(None) }
     let addresses : Array[String] = match at.host() {
       Some(url::Host::Ipv4(ip)) => [ip.to_string()]
       Some(url::Host::Ipv6(ip)) => [ip.to_string()]
-      Some(url::Host::Domain(name)) => host_native::lookup_all(name).unwrap_or([])
+      Some(url::Host::Domain(name)) => host_native::lookup_all_timeout(name, dns_ms)?
       None => []
     }
     let _ = remaining_ms(deadline, host_shim::wall_ms())?

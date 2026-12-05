@@ -16,11 +16,15 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #else
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -300,6 +304,137 @@ int host_lookup_all(const char *host, char *out, int cap) {
   WSACleanup();
 #endif
   return count;
+}
+
+// Bounded-timeout DNS lookup: runs `host_lookup_all` on a detached helper thread and returns -2 on timeout
+// without blocking the caller indefinitely.
+struct lookup_job {
+  char *host;
+  char *buf;
+  int cap;
+  int result;
+  int done;
+  int abandoned;
+#ifdef _WIN32
+  CRITICAL_SECTION mu;
+  HANDLE ev;
+#else
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+#endif
+};
+
+static void lookup_job_free(struct lookup_job *j) {
+#ifdef _WIN32
+  CloseHandle(j->ev);
+  DeleteCriticalSection(&j->mu);
+#else
+  pthread_cond_destroy(&j->cv);
+  pthread_mutex_destroy(&j->mu);
+#endif
+  free(j->host);
+  free(j->buf);
+  free(j);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI lookup_worker(LPVOID arg) {
+  struct lookup_job *j = (struct lookup_job *)arg;
+  int rc = host_lookup_all(j->host, j->buf, j->cap);
+  int should_free = 0;
+  EnterCriticalSection(&j->mu);
+  j->result = rc;
+  j->done = 1;
+  should_free = j->abandoned;
+  SetEvent(j->ev);
+  LeaveCriticalSection(&j->mu);
+  if (should_free) lookup_job_free(j);
+  return 0;
+}
+#else
+static void *lookup_worker(void *arg) {
+  struct lookup_job *j = (struct lookup_job *)arg;
+  int rc = host_lookup_all(j->host, j->buf, j->cap);
+  int should_free = 0;
+  pthread_mutex_lock(&j->mu);
+  j->result = rc;
+  j->done = 1;
+  should_free = j->abandoned;
+  pthread_cond_signal(&j->cv);
+  pthread_mutex_unlock(&j->mu);
+  if (should_free) lookup_job_free(j);
+  return NULL;
+}
+#endif
+
+int host_lookup_all_timeout(const char *host, char *out, int cap, int ms) {
+  if (!host || !*host || !out || cap < 2) return -1;
+  if (ms <= 0) return -2;
+  out[0] = '\0';
+  struct lookup_job *j = (struct lookup_job *)calloc(1, sizeof *j);
+  if (!j) return -1;
+  size_t hlen = strlen(host);
+  j->host = (char *)malloc(hlen + 1);
+  j->buf = (char *)malloc((size_t)cap);
+  if (!j->host || !j->buf) { free(j->host); free(j->buf); free(j); return -1; }
+  memcpy(j->host, host, hlen + 1);
+  j->buf[0] = '\0';
+  j->cap = cap;
+#ifdef _WIN32
+  InitializeCriticalSection(&j->mu);
+  j->ev = CreateEventA(NULL, TRUE, FALSE, NULL);
+  if (!j->ev) { DeleteCriticalSection(&j->mu); free(j->host); free(j->buf); free(j); return -1; }
+  HANDLE th = CreateThread(NULL, 0, lookup_worker, j, 0, NULL);
+  if (!th) { lookup_job_free(j); return -1; }
+  CloseHandle(th);
+  DWORD w = WaitForSingleObject(j->ev, (DWORD)ms);
+  int rc = -2;
+  int should_free = 0;
+  EnterCriticalSection(&j->mu);
+  if (j->done) {
+    rc = j->result;
+    if (rc > 0) memcpy(out, j->buf, (size_t)cap);
+    should_free = 1;
+  } else {
+    j->abandoned = 1;
+    rc = (w == WAIT_TIMEOUT) ? -2 : -1;
+  }
+  LeaveCriticalSection(&j->mu);
+  if (should_free) lookup_job_free(j);
+  return rc;
+#else
+  pthread_mutex_init(&j->mu, NULL);
+  pthread_cond_init(&j->cv, NULL);
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t th;
+  int created = pthread_create(&th, &attr, lookup_worker, j);
+  pthread_attr_destroy(&attr);
+  if (created != 0) { lookup_job_free(j); return -1; }
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_sec += ms / 1000;
+  ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+  int rc = -2;
+  int should_free = 0;
+  pthread_mutex_lock(&j->mu);
+  while (!j->done) {
+    if (pthread_cond_timedwait(&j->cv, &j->mu, &ts) == ETIMEDOUT) break;
+  }
+  if (j->done) {
+    rc = j->result;
+    if (rc > 0) memcpy(out, j->buf, (size_t)cap);
+    should_free = 1;
+  } else {
+    j->abandoned = 1;
+    rc = -2;
+  }
+  pthread_mutex_unlock(&j->mu);
+  if (should_free) lookup_job_free(j);
+  return rc;
+#endif
 }
 
 // One shell operation run to its end within `ms` (0: none) unless `wake` is readable first: its answer's JSON (malloc'd,

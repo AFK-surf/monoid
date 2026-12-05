@@ -93,14 +93,17 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
 // The station's installer of the latest release planned (release.ts `planUpdate`), handed what a delta made of the
 // release this one runs (`takeDelta`), and started apart from the station.
 fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
-  let ports = build_host_cli_ports(w, data, app)
+  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
+  let ports = build_host_cli_ports(w, data, app, stop=Some(stop))
   let env : Map[String, String] = Map::new()
   match env_get(w, "STILLFAIL_RELEASE_KEYS") { Some(v) if v != "" => env.set("STILLFAIL_RELEASE_KEYS", v); _ => () }
   let plan = match station_cli::plan_update(base, channel, app, installed, override_meta, station_cli::trusted_release_keys(env), station_ops::I18nState::{ lang: lang, product: product }, ports) {
     Ok(p) => p
     Err(e) => return Err(host_upkeep::Said::Text(e))
   }
+  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let handed = station_cli::take_delta(plan, app, ports)
+  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
   for kv in plan.env { given.push(kv) }
   for kv in handed { given.push(kv) }
@@ -110,8 +113,10 @@ fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app 
 // `backStation`: the release to go back to planned and its archive downloaded and checked (host_upkeep `install_back`,
 // which holds updating by itself as it goes back and starts its installer).
 fn start_back(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, at : Int64, _was_auto : Bool) -> Result[StartedUpdate, host_upkeep::Said] {
+  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let src = match host_upkeep::release_source(w, data, app, channel) { Some(x) => x; None => return Err(said("station.updates.notJoined", [])) }
   let plan = match host_upkeep::plan_back(w, src, stop, app, version, station_ops::installer_lang_code(lang)) { Ok(p) => p; Err(e) => return Err(host_upkeep::Said::Text(e)) }
+  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let from = station_version_in(w, app)
   match host_upkeep::install_back(w, data, plan, stop) {
     Ok(_) => Ok(StartedUpdate::{ version: version, from: from, at: at })
@@ -131,9 +136,18 @@ fn default_win_task(data : String) -> String {
   if leaf == ".monoid" { "Monoid station" } else { "still.fail station" }
 }
 
-/// PowerShell wrapper run by `<task> update` (station/src/platform/windows.ts `windowsUpdateScript`).
+fn ps_utf8_bom() -> String {
+  let b = Bytes::new(3)
+  b[0] = (0xEF).to_byte()
+  b[1] = (0xBB).to_byte()
+  b[2] = (0xBF).to_byte()
+  b.to_string()
+}
+
+/// PowerShell wrapper run by `<task> update` (station/src/platform/windows.ts `windowsUpdateScript`), prefixed with UTF-8 BOM.
 fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
   let sb = StringBuilder()
+  sb.write_string(ps_utf8_bom())
   sb.write_string("$ErrorActionPreference = 'Continue'\r\n")
   for kv in given {
     sb.write_string("$env:" + kv.0 + " = " + ps_q(kv.1) + "\r\n")

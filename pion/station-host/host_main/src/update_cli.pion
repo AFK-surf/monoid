@@ -252,7 +252,24 @@ fn host_wait_for_file(w : World, ops_fs : station_ops::OpsFs, path : String, wai
   }
 }
 
-fn build_host_cli_ports(w : World, data : String, default_app : String, process_start_ms : Int64 = 0L, create_identity : Bool = false) -> station_cli::CliPorts {
+fn cli_http_cancel(w : World, stop : host_runtime::CancelToken, req : station_cli::CliHttpRequest) -> Result[station_cli::CliHttpResponse, String] {
+  if host_runtime::cancelled(stop) { return Err(req.url + ": cancelled") }
+  let timeout = match req.timeout_ms { Some(ms) if ms > 0L && ms < 2147483647L => ms.to_int(); _ => 30000 }
+  let body_str = match req.body { Some(b) => b.to_string(); None => "" }
+  match host_connects::http_request_cancel(w, stop, req.method, req.url, req.headers, body_str, timeout) {
+    Ok((status, body, header_lines)) => {
+      let headers : Array[(String, String)] = []
+      for line in header_lines.split("\n") {
+        let colon = line.index_of(":")
+        if colon > 0 { headers.push((station_common::ascii_lower(line.slice(0, colon).trim()), line.slice(colon + 1, line.length()).trim())) }
+      }
+      Ok(station_cli::CliHttpResponse::{ status: status, headers: headers, body: body.to_bytes() })
+    }
+    Err(e) => Err(req.url + ": " + e)
+  }
+}
+
+fn build_host_cli_ports(w : World, data : String, default_app : String, process_start_ms : Int64 = 0L, create_identity : Bool = false, stop : Option[host_runtime::CancelToken] = None) -> station_cli::CliPorts {
   let ops_fs = build_host_ops_fs(w)
   let cloud_fs = station_cli::cloud_fs_from_ops(ops_fs)
   let base_key_fs = station_cli::key_fs_from_ops(ops_fs, fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) })
@@ -287,7 +304,12 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     fs: ops_fs,
     cloud_fs: cloud_fs,
     key_fs: key_fs,
-    http: fn(req : station_cli::CliHttpRequest) -> Result[station_cli::CliHttpResponse, String] { cli_http_via_curl(entry, req) },
+    http: fn(req : station_cli::CliHttpRequest) -> Result[station_cli::CliHttpResponse, String] {
+      match stop {
+        Some(tok) => cli_http_cancel(w, tok, req)
+        None => cli_http_via_curl(entry, req)
+      }
+    },
     now_ms: fn() -> Int64 { clock_now_ms(w) },
     pid_alive: fn(pid : Int) -> Bool {
       if pid <= 0 { return false }

@@ -14,6 +14,7 @@ extern "C" fn host_sock_end(h : Int64) -> Unit
 extern "C" fn host_sock_close(h : Int64) -> Unit
 extern "C" fn host_sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Int
 extern "C" fn host_lookup_all(host : Ptr, out : Ptr, cap : Int) -> Int
+extern "C" fn host_lookup_all_timeout(host : Ptr, out : Ptr, cap : Int, ms : Int) -> Int
 extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
 
 fn handle(id : Int64, what : String) -> Result[Int64, String] {
@@ -79,6 +80,21 @@ pub fn sock_close(h : Int64) -> Unit { host_sock_close(h) }
 /// `a` and `b` carried into each other until both ended; neither is closed.
 pub fn sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Result[Unit, String] {
   if host_sock_pipe(a, b, wake, ms) == 1 { Ok(()) } else { Err("tunnel stopped") }
+}
+
+/// Every address `host` resolves to, numeric and each once, bounded by `ms` milliseconds.
+pub fn lookup_all_timeout(host : String, ms : Int) -> Result[Array[String], String] {
+  if ms <= 0 { return Err("link preview timed out") }
+  let cap = 4096
+  let buf = ptr_alloc(cap.to_int64())
+  let n = host_lookup_all_timeout(host.as_cstr(), buf, cap, ms)
+  let text = if n > 0 { cstr_in(buf, cap) } else { "" }
+  ptr_free(buf)
+  if n == -2 { return Err("link preview timed out") }
+  if n < 0 { return Err("too many addresses for " + host) }
+  let out : Array[String] = []
+  for line in text.split("\n") { if line != "" { out.push(line) } }
+  Ok(out)
 }
 
 /// Every address `host` resolves to, numeric and each once (the system's resolver, as Node's `dns.lookup` with `all`).

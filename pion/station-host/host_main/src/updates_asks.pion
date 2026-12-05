@@ -182,6 +182,7 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
   if !item.repairable { return Err((400, words.tr("station.updates.codexRepairUnavailable", []))) }
   let path = host_upkeep::MachineLogins::new().command_path(w, "codex")
   let found = match find_command(path, "codex") { Some(f) => f; None => return Err((400, words.tr("station.updates.codexRepairUnavailable", []))) }
+  if !can_switch_codex(w, found) { return Err((400, words.tr("station.updates.codexRepairUnavailable", []))) }
   let npm = match npm_of(w, path, found, "Codex") {
     Ok(p) => p
     Err(Plan::Unable(k, args)) => return Err((400, words.tr(k, args)))
