@@ -74,7 +74,7 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", ...env }),
+    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_TEST_LOAD_SAMPLE_MS: "200", ...env }),
   });
   children.push(child);
   mcp.close();
@@ -740,10 +740,10 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
       const r = await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" });
       assert.equal(r.status, 200, JSON.stringify(r.body));
       assert.equal(r.body.sessions, true);
-      return r.body.load && typeof r.body.load === "object" && "gpus" in r.body.load ? r.body : null;
+      return r.body.load?.unavailable === "first sample pending" ? null : r.body;
     });
-    assert.ok("gpus" in described.load, JSON.stringify(described.load));
-    const busy = await within("the CPUs' busy share", 15_000, async () => (await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" })).body.load.cpuBusy ?? null);
+    assert.ok(described.load && typeof described.load === "object" && "gpus" in described.load, JSON.stringify(described.load));
+    const busy = await within("the CPUs' busy share", 10_000, async () => (await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" })).body.load.cpuBusy ?? null);
     assert.ok(busy.share >= 0 && busy.share <= 1, JSON.stringify(busy));
 
     // ── a sandbox: listed, its task's directory copied there, run there by the far side's own Node, what it brings
