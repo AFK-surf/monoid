@@ -225,7 +225,7 @@ fn spawn_rig_host_bridge(
         }
         Some(host_devices::RigHostOp::ForwardRigGrant(ws, rig_id, req_json, reply)) => {
           let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
-          let res = match plane.ask(Some(ws), rig_id, req_j, None, allow_rig=true) {
+          let res = match plane.ask_rig(Some(ws), rig_id, req_j) {
             Ok(ans) => Ok(ans.result)
             Err(e) => Err(e)
           }
