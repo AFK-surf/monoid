@@ -366,6 +366,18 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
     }
     false
   }
+  let to_pump : Array[(String, Int)] = []
+  let push_pump = fn(st : String, th : Int) -> Unit {
+    if th <= 0 {
+      return
+    }
+    for i in 0..<to_pump.length() {
+      if to_pump[i].0 == st && to_pump[i].1 == th {
+        return
+      }
+    }
+    to_pump.push((st, th))
+  }
   for i in 0..<batch.length() {
     let item = batch[i]
     match self.remove_queued_pending(item.station, item.client_key) {
@@ -387,17 +399,25 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
       }
     }
     self.outbox.tell(CoreEvent::OverlayApplied(item.station, item.chat_id, "pending_resolved"))
-    if added_any && self.online {
-      match rt {
-        Some(r) => self.pump_thread(r, item.station, item.thread)
-        None => ()
-      }
+    if added_any {
+      push_pump(item.station, item.thread)
     }
   }
   for i in 0..<entry_batch.length() {
     let (st, th, ck, server_n) = entry_batch[i]
-    let _ = self.remove_queued_message(st, ck)
+    let _ = self.remove_queued_message_in_thread(st, th, ck)
     self.outbox.tell(CoreEvent::OutboxResolved(st, th, ck, server_n))
+    push_pump(st, th)
+  }
+  if self.online {
+    match rt {
+      Some(r) => {
+        for i in 0..<to_pump.length() {
+          self.pump_thread(r, to_pump[i].0, to_pump[i].1)
+        }
+      }
+      None => ()
+    }
   }
 }
 
@@ -1038,10 +1058,25 @@ fn LocalOutbox::outbox_entry(self : LocalOutbox, station : String, thread : Int,
 
 /// `chat.retry` (`views/calls.ts` `chatRetry`): an entry not yet the station's sent again, by the same idempotency
 /// key. `Err("no_outbox")` for none, `Err("refused_for_good")` for one its station refused for good.
-pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, station : String, thread : Int, id : String) -> Result[Unit, String] {
+pub fn LocalOutbox::retry_message(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  station : String,
+  thread : Int,
+  id : String,
+  legacy_station : Option[String] = None,
+) -> Result[Unit, String] {
   let m = match self.outbox_entry(station, thread, id) {
     Some(m) => m
-    None => return Err("no_outbox")
+    None =>
+    match legacy_station {
+      Some(short) if short != station =>
+      match self.outbox_entry(short, thread, id) {
+        Some(m) => m
+        None => return Err("no_outbox")
+      }
+      _ => return Err("no_outbox")
+    }
   }
   if m.final_failed {
     return Err("refused_for_good")
@@ -1050,16 +1085,30 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
     Some(e) => return Err(OUTBOX_STORAGE + e.message)
     None => ()
   }
+  let row_st = m.station
+  let target_st = if row_st != station && self.in_flight_threads.get(thread_flight_key(row_st, thread)).is_none() {
+    station
+  } else {
+    row_st
+  }
   // (written first; what it was put back where the write fails)
-  let (was_state, was_unreached, was_error) = (m.state, m.unreached, m.error)
+  let (was_station, was_state, was_unreached, was_error) = (m.station, m.state, m.unreached, m.error)
+  m.station = target_st
   m.state = "sending"
   m.unreached = false
   m.error = None
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, station, thread)
+    if was_station != target_st {
+      match self.write_thread_outbox_in_burst(b, was_station, thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    self.write_thread_outbox_in_burst(b, target_st, thread)
   }) {
     sql::SqlResult::Err(e) => {
+      m.station = was_station
       m.state = was_state
       m.unreached = was_unreached
       m.error = was_error
@@ -1067,9 +1116,9 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
     }
     sql::SqlResult::Ok(_) => ()
   }
-  self.outbox.tell(CoreEvent::OutboxQueued(station, thread, m.client_key, m.text))
+  self.outbox.tell(CoreEvent::OutboxQueued(target_st, thread, m.client_key, m.text))
   if self.online {
-    self.pump_thread(rt, station, thread)
+    self.pump_thread(rt, target_st, thread)
   }
   Ok(())
 }
@@ -1077,14 +1126,36 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
 /// `chat.discard` (`views/calls.ts` `chatDiscard`): an entry taken back. Refused while its POST is out and not
 /// answered (`discard_sending`: the station may take it) and once out and never answered (`discard_unsure`,
 /// `looks.ts` `outboxUnsure`: only sent again); one not there is gone already.
-pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, station : String, thread : Int, id : String) -> Result[Unit, String] {
+pub fn LocalOutbox::discard_message(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  station : String,
+  thread : Int,
+  id : String,
+  legacy_station : Option[String] = None,
+) -> Result[Unit, String] {
   let m = match self.outbox_entry(station, thread, id) {
     Some(m) => m
-    None => return Ok(())
+    None =>
+    match legacy_station {
+      Some(short) if short != station =>
+      match self.outbox_entry(short, thread, id) {
+        Some(m) => m
+        None => return Ok(())
+      }
+      _ => return Ok(())
+    }
   }
-  match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+  let row_st = m.station
+  match self.in_flight_threads.get(thread_flight_key(row_st, thread)) {
     Some(ck) => if ck == m.client_key { return Err("discard_sending") }
     None => ()
+  }
+  if row_st != station {
+    match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+      Some(ck) => if ck == m.client_key { return Err("discard_sending") }
+      None => ()
+    }
   }
   // (failed as its POST got no answer: the station may have it)
   if m.state == "failed" && m.unreached && !m.final_failed && m.error == Some("network_error") {
@@ -1099,10 +1170,10 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   for q in self.queued_messages {
     before.push(q)
   }
-  let _ = self.remove_queued_message(station, m.client_key)
+  let _ = self.remove_queued_message_in_thread(row_st, thread, m.client_key)
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, station, thread)
+    self.write_thread_outbox_in_burst(b, row_st, thread)
   }) {
     sql::SqlResult::Err(e) => {
       self.queued_messages.clear()
@@ -1118,7 +1189,10 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
   // (what waited behind it goes now)
   if self.online {
-    self.pump_thread(rt, station, thread)
+    self.pump_thread(rt, row_st, thread)
+    if row_st != station {
+      self.pump_thread(rt, station, thread)
+    }
   }
   Ok(())
 }

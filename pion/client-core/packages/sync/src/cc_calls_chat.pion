@@ -42,7 +42,10 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  let target_st = self.canonical_write_station(raw_target_st)
+  let target_st = match self.canonical_write_station(raw_target_st) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
   if !self.can_read_station(target_st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
@@ -149,7 +152,10 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  let target_st = self.canonical_write_station(raw_target_st)
+  let target_st = match self.canonical_write_station(raw_target_st) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
   if !self.can_read_station(target_st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
@@ -260,7 +266,10 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  let target_st = self.canonical_write_station(raw_target_st)
+  let target_st = match self.canonical_write_station(raw_target_st) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
   if !self.can_read_station(target_st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }

@@ -37,7 +37,7 @@ pub fn sql_changing_delete() -> String {
 }
 
 pub struct OutboxMessage {
-  pub station : String
+  pub mut station : String
   pub id : String
   pub client_key : String
   pub thread : Int
@@ -427,19 +427,19 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
 }
 
 fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
-  let mut pend_err = false
+  let mut all_pending_ok = false
   let prows = match store::list_all_pending(self.db) {
-    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Ok(rs) => {
+      all_pending_ok = true
+      rs
+    }
     sql::SqlResult::Err(_) =>
     match store::list_pending_for_station(self.db, self.station) {
       sql::SqlResult::Ok(rs) => rs
-      sql::SqlResult::Err(_) => {
-        pend_err = true
-        []
-      }
+      sql::SqlResult::Err(_) => []
     }
   }
-  self.pending_load_failed = pend_err
+  self.pending_load_failed = !all_pending_ok
   for i in 0..<prows.length() {
     let pr = prows[i]
     let mut dup = false
@@ -644,16 +644,17 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   }
 }
 
-fn LocalOutbox::remove_queued_message(
+fn LocalOutbox::remove_queued_message_in_thread(
   self : LocalOutbox,
   station : String,
+  thread : Int,
   client_key : String,
 ) -> Option[OutboxMessage] {
   let mut found : Option[OutboxMessage] = None
   let kept : Array[OutboxMessage] = []
   for i in 0..<self.queued_messages.length() {
     let m = self.queued_messages[i]
-    if m.station == station && m.client_key == client_key && found.is_none() {
+    if m.station == station && m.thread == thread && m.client_key == client_key && found.is_none() {
       found = Some(m)
     } else {
       kept.push(m)
@@ -846,7 +847,7 @@ pub fn LocalOutbox::send_message(
     self.write_thread_outbox_in_burst(b, st, thread)
   }) {
     sql::SqlResult::Err(e) => {
-      let _ = self.remove_queued_message(st, client_key)
+      let _ = self.remove_queued_message_in_thread(st, thread, client_key)
       return sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(_) => ()
@@ -1044,7 +1045,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else if reply.status >= 400 && reply.status < 500 {
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
             let (code, recovery) = parse_station_error(reply.body, reply.status)
-            let _ = self.remove_queued_message(msg.station, msg.client_key)
+            let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
             let burst = sql::Burst::new(self.db)
             let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
               self.write_thread_outbox_in_burst(b, msg.station, msg.thread)

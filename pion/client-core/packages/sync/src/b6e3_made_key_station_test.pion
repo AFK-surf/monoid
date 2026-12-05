@@ -864,3 +864,226 @@ test "b6e3 R6 P1-1 & Sol P2-1: outbox ack write failure rolls back Burst without
   let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
   b6e3_mk_must(reopened.local_outbox.pending_message_count() == 1, "reopened core reloads only unacknowledged message A")
 }
+
+test "b6e3 R7 Sol P2 + Astra P2-1: failed list_all_pending with successful single-station fallback still recovers secondary station pending on listing" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r7-sec") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"},{\"id\":\"st2\",\"name\":\"mini\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+  let pend_key = "new:mk-1"
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  let sent = bp_call(core, 81, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"text\":\"first message\"}")
+  b6e3_mk_must(sent.contains("\"ok\""), "wire response: " + sent)
+  core.stop()
+
+  // Reopen with primary `st2` while `list_all_pending` fails (so single-station fallback for `st2` succeeds with `[]`):
+  // `pending_load_failed` MUST stay `true` so `st1`'s `StationEvents::apply_snapshot` still recovers `new:mk-1` via `sql_pending_one`!
+  sim.fail_sql_contains = store::sql_pending_all()
+  let reopened = ClientCore::new(CH_WS, ch_st("st2"), rt, db, st.transport(), fn() -> Unit { () })
+  sim.fail_sql_contains = ""
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  reopened.set_online(true)
+  reopened.attach_station_transport(station_addr, st.transport())
+  b6e3_mk_must(
+    reopened.local_outbox.pending_of(pend_key).is_none() && sim.pending_rows.get(station_addr + ":" + pend_key).is_some(),
+    "durable row on st1 still present after st2 single-station fallback",
+  )
+  let row = b6e3_mk_parse("[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}]")
+  let evs = match reopened.station_events(station_addr) { Some(v) => v; None => panic("secondary station not attached") }
+  match evs.apply_snapshot(row) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    sim.pending_rows.get(station_addr + ":" + pend_key).is_none() &&
+    sim.outbox_rows.get(station_addr + ":77").unwrap_or("").contains("first message") &&
+    reopened.local_outbox.pending_message_count() == 1 &&
+    st.count("POST", "/threads/77/messages") == 1,
+    "secondary station snapshot recovered pending queue into outbox and dispatched POST",
+  )
+}
+
+test "b6e3 R7 Sol P1 + Astra P2-2 + Astra P2-3: commit_staged_pending pumps queued successor after recovered entry ack, wakes newly transferred msg after 503 head ack, and removes per-thread" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r7-pump") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // 1. Astra R6 #2 (`queued successor after recovered message acknowledgement`):
+  for i in 1..<3 {
+    let n = i.to_string()
+    let sent = bp_call(core, 90 + i, "chat.send", "{\"station\":\"" + station_addr + "\",\"thread\":77,\"text\":\"message " + n + "\",\"idem\":\"idem-" + n + "\"}")
+    b6e3_mk_must(sent.contains("\"ok\""), "send accepted: " + sent)
+  }
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/threads/77/messages") == 1, "one active before first ACK")
+  sim.fail_sql_contains = sql_outbox_put()
+  st.answer("POST", "/threads/77/messages", 200, "{\"n\":1,\"clientKey\":\"idem-1\"}")
+  let _ = rt.run_ready()
+  sim.fail_sql_contains = ""
+  let page = b6e3_mk_parse("{\"entries\":[{\"thread\":77,\"n\":1,\"clientKey\":\"idem-1\"}]}")
+  match core.events.apply_snapshot(page) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let _ = rt.run_ready()
+  let stored = sim.outbox_rows.get(station_addr + ":77").unwrap_or("")
+  b6e3_mk_must(!stored.contains("idem-1") && stored.contains("idem-2") && core.local_outbox.pending_message_count() == 1, "first acknowledged and successor remains queued")
+  b6e3_mk_must(st.count("POST", "/threads/77/messages") == 2, "recovered entry ACK immediately pumped successor POST #2")
+  st.answer("POST", "/threads/77/messages", 200, "{\"n\":2,\"clientKey\":\"idem-2\"}")
+  let _ = rt.run_ready()
+
+  // 2. Sol P1 (`same-batch 503 head-of-line ack + newly transferred pending message wakes thread`):
+  let send_503 = bp_call(core, 95, "chat.send", "{\"station\":\"" + station_addr + "\",\"thread\":99,\"text\":\"head 503\",\"idem\":\"idem-503\"}")
+  b6e3_mk_must(send_503.contains("\"ok\""), send_503)
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/threads/99/messages") == 1, "initial POST on 99")
+  st.answer("POST", "/threads/99/messages", 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  let pend_99 = "new:mk-sol-99"
+  match core.local_outbox.ask_new_chat(rt, pend_99, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 5L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let send_new = bp_call(core, 96, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_99 + "\",\"text\":\"transferred behind 503\"}")
+  b6e3_mk_must(send_new.contains("\"ok\""), send_new)
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: Some("s-1"), name: "chat-shared", data: "{\"id\":\"c-made-99\",\"session\":\"c-made-99\",\"thread\":99,\"title\":\"Row 99\",\"clientKey\":\"new:mk-sol-99\",\"said\":{}}" },
+    wire::Event::{ id: Some("s-2"), name: "thread", data: "{\"id\":99,\"entries\":[{\"thread\":99,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"head 503\",\"clientKey\":\"idem-503\",\"at\":10}]}" },
+  ])
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/threads/99/messages") == 2, "ack of 503 head + pending transfer in same SSE batch dispatched transferred message immediately")
+
+  // 3. Astra R6 #4 (`one thread acknowledgement retains the other thread's queue item with same idem`):
+  core.set_online(false)
+  for th in [177, 188] {
+    let p = "{\"station\":\"" + station_addr + "\",\"thread\":" + th.to_string() + ",\"text\":\"thread " + th.to_string() + "\",\"idem\":\"same-local-id\"}"
+    let ans = bp_call(core, th, "chat.send", p)
+    b6e3_mk_must(ans.contains("\"ok\""), ans)
+  }
+  let ack188 = b6e3_mk_parse("{\"entries\":[{\"thread\":188,\"n\":1,\"clientKey\":\"same-local-id\"}]}")
+  match core.events.apply_snapshot(ack188) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  b6e3_mk_must(
+    sim.outbox_rows.get(station_addr + ":177").is_some() &&
+    sim.outbox_rows.get(station_addr + ":188").is_none() &&
+    core.local_outbox.outbox_entry(station_addr, 177, "same-local-id").is_some() &&
+    core.local_outbox.outbox_entry(station_addr, 188, "same-local-id").is_none(),
+    "acknowledging thread 188 retained thread 177 queue item both on disk and in memory",
+  )
+}
+
+test "b6e3 R7 Astra P1-1 & P1-2: legacy bare-station outbox retry/discard parity, and explicit ambiguous bare station never falls back to default station" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r7-legacy") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // 1. Astra R6 #3 (`retry and discard of a legacy bare-station outbox row`):
+  core.set_online(false)
+  match core.local_outbox.send_message(rt, 77, "old-77", "me", "old queued message", 100L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 88, "old-88", "me", "old direct discard", 101L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.stop()
+
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  reopened.attach_station_transport(station_addr, st.transport())
+  b6e3_mk_must(reopened.local_outbox.pending_message_count() == 2, "restored 2 legacy bare-station rows")
+
+  // Offline retry -> discard (exact Astra R6 #3 probe):
+  let p77 = "{\"station\":\"st1\",\"thread\":77,\"id\":\"old-77\"}"
+  let retry77 = bp_call(reopened, 91, "chat.retry", p77)
+  let discard77 = bp_call(reopened, 92, "chat.discard", p77)
+  b6e3_mk_must(retry77.contains("\"ok\"") && discard77.contains("\"ok\""), "legacy retry=" + retry77 + " discard=" + discard77)
+  b6e3_mk_must(
+    sim.outbox_rows.get("st1:77").is_none() &&
+    sim.outbox_rows.get(station_addr + ":77").is_none() &&
+    reopened.local_outbox.pending_message_count() == 1,
+    "legacy row 77 cleanly retried and discarded from both SQLite and memory",
+  )
+
+  // Direct discard on legacy bare row without retry first:
+  let p88 = "{\"station\":\"st1\",\"thread\":88,\"id\":\"old-88\"}"
+  let discard88 = bp_call(reopened, 93, "chat.discard", p88)
+  b6e3_mk_must(
+    discard88.contains("\"ok\"") &&
+    sim.outbox_rows.get("st1:88").is_none() &&
+    reopened.local_outbox.pending_message_count() == 0,
+    "legacy row 88 directly discarded from both SQLite and memory",
+  )
+
+  // 2. Astra P1-1: Enroll a second workspace `ULID_WS2` that ALSO owns bare `"st1"`, making `"st1"` ambiguous!
+  // Explicit `"station":"st1"` on `chat.send` (thread & session), `chat.create`, and `chat.retry` MUST fail closed (`Err`), NEVER falling back to `reopened.station`!
+  let _ = reopened.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(CH_WS, "CH", "owner"), (ULID_WS2, "W2", "owner")]), req_seq=10L)
+  let _ = reopened.commit_cloud_workspace(mt_make_ws(CH_WS, "CH", "owner", ["st1"]), req_seq=11L)
+  let _ = reopened.commit_cloud_workspace(mt_make_ws(ULID_WS2, "W2", "owner", ["st1"]), req_seq=12L)
+  b6e3_mk_must(reopened.membership.is_ambiguous_bare_station("st1"), "st1 is now an ambiguous bare station")
+
+  let ambig_send_th = bp_call(reopened, 101, "chat.send", "{\"station\":\"st1\",\"thread\":77,\"text\":\"must not hit default station\"}")
+  let ambig_send_sess = bp_call(reopened, 102, "chat.send", "{\"station\":\"st1\",\"session\":\"c-made-77\",\"text\":\"must not hit default station\"}")
+  let ambig_create = bp_call(reopened, 103, "chat.create", "{\"station\":\"st1\",\"runtime\":\"claude\"}")
+  let ambig_retry = bp_call(reopened, 104, "chat.retry", "{\"station\":\"st1\",\"thread\":77,\"id\":\"old-77\"}")
+  b6e3_mk_must(
+    ambig_send_th.contains("\"error\"") &&
+    ambig_send_sess.contains("\"error\"") &&
+    ambig_create.contains("\"error\"") &&
+    ambig_retry.contains("\"error\"") &&
+    reopened.local_outbox.pending_message_count() == 0 &&
+    sim.outbox_rows.get(station_addr + ":77").is_none(),
+    "explicit ambiguous bare station failed closed across all write calls without falling back to default station",
+  )
+}
