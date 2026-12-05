@@ -318,7 +318,8 @@ fn ClientCore::station_stream_opened(
   let open_gen = self.auth.workspace_auth_gen(ws)
   let was_reached = self.stars_reached(st)
   let read_personal_now = fn(had_person : Bool) -> Unit {
-    if self.account_epoch == open_epoch && self.auth.workspace_auth_gen(ws) == open_gen && (!was_reached || self.stars_reached(st)) && self.adb_owner_at(st).is_some() {
+    let auth_ok = self.auth.workspace_auth_gen(ws) == open_gen
+    if self.account_epoch == open_epoch && (auth_ok || had_person) && (!was_reached || self.stars_reached(st)) && self.adb_owner_at(st).is_some() {
       self.personal_read_soon(Some(st), join=!had_person)
     }
   }

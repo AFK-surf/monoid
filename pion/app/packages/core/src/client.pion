@@ -3273,6 +3273,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.aggregate_auth_gen = 1
   self.workspace_auth_gen.clear()
   self.vault_gen.clear()
+  self.vaults_all_gen.clear()
   self.vault_global_gen = 0
   self.awaiting_auth_sync = false
   self.mask_entries.clear()

@@ -659,7 +659,11 @@ fn ClientCore::keep_to_person_remove_k(
   idx : Int,
   did_any : Bool,
 ) -> Unit {
-  if self.account_epoch != epoch || self.is_bound_busy(sub) {
+  if self.account_epoch != epoch {
+    return
+  }
+  if self.is_bound_busy(sub) {
+    self.lock_writes.keeping.remove(key)
     return
   }
   if idx >= gone.length() {
@@ -668,8 +672,14 @@ fn ClientCore::keep_to_person_remove_k(
   }
   let gid = gone[idx]
   self.lock_append_k(fence, "device.remove", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+    if self.account_epoch != epoch {
+      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+    }
+    if self.is_bound_busy(sub) {
+      return Err(protocol::CoreError::{ code: "keep_interrupted", message: "" })
+    }
     // Re-verify live at sign time: never remove a device that rejoined the personal lock meanwhile.
-    if self.account_epoch != epoch || self.is_bound_busy(sub) || self.personal_root() != Some(root) || self.personal_standing() != "member" {
+    if self.personal_root() != Some(root) || self.personal_standing() != "member" {
       return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
     }
     if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
@@ -688,14 +698,21 @@ fn ClientCore::keep_to_person_remove_k(
     }
     Ok(form::Json::Obj([("id", form::Json::Str(gid))]))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let mut interrupted = false
     let next_did = match r {
       Ok(_) => true
       Err(e) => {
+        if e.code == "keep_interrupted" {
+          interrupted = true
+        }
         if e.code != "keep_skip" && self.account_epoch == epoch {
           self.lock_writes.keeping.remove(key)
         }
         did_any
       }
+    }
+    if interrupted {
+      return
     }
     self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, idx + 1, next_did)
   })
@@ -713,7 +730,11 @@ fn ClientCore::keep_to_person_put_k(
   idx : Int,
   did_any : Bool,
 ) -> Unit {
-  if self.account_epoch != epoch || self.is_bound_busy(sub) {
+  if self.account_epoch != epoch {
+    return
+  }
+  if self.is_bound_busy(sub) {
+    self.lock_writes.keeping.remove(key)
     return
   }
   if idx >= to_put.length() {
@@ -722,9 +743,15 @@ fn ClientCore::keep_to_person_put_k(
     }
     return
   }
-  let (did, lbl, sk, from_personal) = to_put[idx]
+  let (did, _, _, _) = to_put[idx]
   self.lock_append_k(fence, "device", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-    if self.account_epoch != epoch || self.is_bound_busy(sub) || self.personal_root() != Some(root) || self.personal_standing() != "member" {
+    if self.account_epoch != epoch {
+      return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+    }
+    if self.is_bound_busy(sub) {
+      return Err(protocol::CoreError::{ code: "keep_interrupted", message: "" })
+    }
+    if self.personal_root() != Some(root) || self.personal_standing() != "member" {
       return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
     }
     if st.disabled || st.moved.is_some() || st.persons.get(sub) != Some(root) {
@@ -735,12 +762,19 @@ fn ClientCore::keep_to_person_put_k(
       return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
     }
     let live_now = self.pair_now_secs()
+    // Recompute candidate sign key from the latest verified state at sign time so an in-flight
+    // personal-lock key rotation never signs a stale pre-async `sk`.
+    let live_sks = self.keep_person_sign_keys(ws, sub, root, st.devices, live_now)
+    let (live_lbl, live_sk, live_from_personal) = match live_sks.get(did) {
+      Some(v) => v
+      None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+    }
     match st.devices.get(did) {
       Some(d) => if lock_dev_live(d, live_now) {
-        if from_personal && d.sign_key.is_some() {
+        if live_from_personal && d.sign_key.is_some() {
           return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
         }
-        if d.sign_key == Some(sk) {
+        if d.sign_key == Some(live_sk) {
           return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
         }
       }
@@ -750,18 +784,25 @@ fn ClientCore::keep_to_person_put_k(
       ("id", form::Json::Str(did)),
       ("sub", form::Json::Str(sub)),
       ("kind", form::Json::Str("app")),
-      ("label", form::Json::Str(lbl)),
-      ("sign_key", form::Json::Str(sk)),
+      ("label", form::Json::Str(live_lbl)),
+      ("sign_key", form::Json::Str(live_sk)),
     ]))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let mut interrupted = false
     let next_did = match r {
       Ok(_) => true
       Err(e) => {
+        if e.code == "keep_interrupted" {
+          interrupted = true
+        }
         if e.code != "keep_skip" && self.account_epoch == epoch {
           self.lock_writes.keeping.remove(key)
         }
         did_any
       }
+    }
+    if interrupted {
+      return
     }
     self.keep_to_person_put_k(fence, ws, sub, root, key, epoch, to_put, idx + 1, next_did)
   })

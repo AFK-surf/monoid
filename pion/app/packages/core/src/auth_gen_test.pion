@@ -637,3 +637,21 @@ test "an operator's admin.* call carries no workspace scope, its account still (
     panic("a workspace's call scoped to it: " + other)
   }
 }
+
+///|
+test "r4 P2-3: Client::reset clears vaults_all_gen so new handshake vaultGlobal=1 is not overshadowed by old vaultsAll" {
+  let (c, _) = auth_client()
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{},\"vaultsAll\":{\"W\":5}}}") {
+    panic("old handshake")
+  }
+  if c.vault_gen_of("W", vault="V") != 5 {
+    panic("expected vault_gen_of(W, V) == 5 before reset")
+  }
+  c.reset()
+  if !c.receive("{\"auth\":{\"conn\":2,\"global\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{},\"vaultsAll\":{}}}") {
+    panic("new handshake after reset")
+  }
+  if c.vault_gen_of("W", vault="V") != 1 {
+    panic("expected vault_gen_of(W, V) == 1 after reset, got " + c.vault_gen_of("W", vault="V").to_string())
+  }
+}

@@ -370,7 +370,7 @@ fn schedule_ws_confirm_backoff_retry(
   }
   match retry_after_ms {
     Some(ra) => if ra > delay {
-      delay = if ra > 60000 { 60000 } else { ra }
+      delay = ra
     }
     None => ()
   }

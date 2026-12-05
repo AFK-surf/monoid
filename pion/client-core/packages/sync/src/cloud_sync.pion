@@ -150,6 +150,7 @@ pub struct CloudSync {
   mut session_gen : Int64
   cred_cache : Map[String, (MemberCredential, Int64)]
   cred_disk_invalidated : Map[String, Bool]
+  cred_disk_delete_failed : Map[String, Bool]
   mut ws_fiber : Option[effect::Fiber[Unit]]
   mut cred_epoch_getter : Option[(String) -> Int64]
   mut seq_provider : Option[() -> Int64]
@@ -182,6 +183,7 @@ pub fn CloudSync::new(
     session_gen: 1L,
     cred_cache: Map::new(),
     cred_disk_invalidated: Map::new(),
+    cred_disk_delete_failed: Map::new(),
     ws_fiber: None,
     cred_epoch_getter: None,
     seq_provider: None,
@@ -363,13 +365,24 @@ pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : Stri
     }
   }
   self.cred_disk_invalidated.set(ws_id, true)
-  let _ = store::delete_account_doc(self.db, cred_doc_name(ws_id))
+  match store::delete_account_doc(self.db, cred_doc_name(ws_id)) {
+    sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(ws_id)
+    sql::SqlResult::Err(_) => {
+      // Fallback: try overwriting with empty marker so a cold restart won't parse the stale cred;
+      // if that also fails, keep `cred_disk_delete_failed` across `switch_db` so remount stays fail-closed.
+      match store::put_account_doc(self.db, cred_doc_name(ws_id), "") {
+        sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(ws_id)
+        sql::SqlResult::Err(_) => self.cred_disk_delete_failed.set(ws_id, true)
+      }
+    }
+  }
 }
 
 /// Evict all cached member credentials (e.g. on session invalidation / sign-out).
 pub fn CloudSync::clear_all_credentials(self : CloudSync) -> Unit {
   self.cred_cache.clear()
   self.cred_disk_invalidated.clear()
+  self.cred_disk_delete_failed.clear()
 }
 
 /// Clear the in-memory bearer token on logout / session invalidation.
@@ -385,6 +398,16 @@ pub fn CloudSync::switch_db(self : CloudSync, new_db : sql::Sql) -> Unit {
   self.cred_cache.clear()
   self.cred_disk_invalidated.clear()
   self.db = new_db
+  // Re-attempt any previously failed `cred:<ws>` deletions on the newly mounted DB,
+  // keeping `cred_disk_invalidated` fail-closed if deletion still fails.
+  let fks = self.cred_disk_delete_failed.keys()
+  for i in 0..<fks.length() {
+    let ws = fks[i]
+    match store::delete_account_doc(new_db, cred_doc_name(ws)) {
+      sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(ws)
+      sql::SqlResult::Err(_) => self.cred_disk_invalidated.set(ws, true)
+    }
+  }
 }
 
 pub fn CloudSync::fetch_me_k(
@@ -474,7 +497,10 @@ fn CloudSync::load_persisted_cred(self : CloudSync, ws_id : String, device : Str
 fn CloudSync::save_persisted_cred(self : CloudSync, ws_id : String, device : String, session : String, c : MemberCredential) -> Unit {
   let raw = encode_kept_member_credential_text(device, session, c)
   match store::put_account_doc(self.db, cred_doc_name(ws_id), raw) {
-    sql::SqlResult::Ok(_) => self.cred_disk_invalidated.remove(ws_id)
+    sql::SqlResult::Ok(_) => {
+      self.cred_disk_invalidated.remove(ws_id)
+      self.cred_disk_delete_failed.remove(ws_id)
+    }
     sql::SqlResult::Err(_) => ()
   }
 }

@@ -290,3 +290,294 @@ test "r3 P1-4: keep_person_sign_keys enforces last-said on personal chain and ne
     None => panic("expected last-said sign_key B for device without existing signer")
   }
 }
+
+test "r4 P1-1: background keep_to_person device.remove interrupted by bound_enter retries and commits once after bound_leave" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "r4-p1-1", k, Some(k.a1_sign), st)
+  let _ = store::upsert_workspace(
+    core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+
+  let a1_id = lw_pub_hex(k.a1_base)
+  let a1_key = ed25519_key_id(k.a1_sign)
+  let ph = PlHost::new(k.a1_sign)
+  ph.id = Some(a1_key)
+  core.set_personal_host(ph.host())
+  let old_dev_id = lw_pub_hex(lw_seed(88))
+  let old_dev_key = ed25519_key_id(lw_seed(89))
+
+  // Personal chain: genesis has a1, seq 1 adds old_dev, seq 2 removes old_dev.
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(a1_id)),
+      ("key", lw_s(a1_key)),
+      ("label", lw_s("A1")),
+      ("sign_key", lw_s(a1_key)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let p1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(old_dev_id)),
+    ("key", lw_s(old_dev_key)),
+    ("label", lw_s("OldDev")),
+  ]))
+  let p2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(old_dev_key)),
+  ]))
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1, p2]), "u-alice"), "pin personal log")
+
+  // Workspace lock: genesis + person bind + old_dev still present on workspace lock.
+  let g = lw_genesis(k, LW_WS)
+  let d_old = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(old_dev_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("OldDev")),
+  ]))
+  let bind_e = lw_entry(k.a1_sign, LW_WS, 2, Some(lw_hash(d_old)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(root)),
+  ]))
+  match core.apply_lock_chain([g, d_old, bind_e], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply chain: " + e)
+  }
+
+  let cloud_posts : Array[String] = []
+  core.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "POST" {
+      let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
+      cloud_posts.push(b)
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+    } else {
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg, p1, p2]))]) }))
+    }
+  })
+
+  // Hold the workspace lock turn so `keep_to_person`'s `device.remove` queues behind it.
+  let holder : Array[() -> Unit] = [fn() -> Unit {}]
+  core.in_lock_turn(LW_WS, fn(release : () -> Unit) -> Unit { holder[0] = release })
+  core.keep_to_person(LW_WS)
+  let _ = rt.run_ready()
+
+  // Foreground operation enters `bound_enter` while background `device.remove` is still queued.
+  core.bound_enter("u-alice")
+  // Release lock turn -> queued `device.remove` sees `is_bound_busy`, returns `keep_interrupted`,
+  // commits nothing, and releases its dedup key in `lock_writes.keeping`.
+  (holder[0])()
+  let _ = rt.run_ready()
+  r3_must(cloud_posts.length() == 0, "interrupted device.remove must not commit while bound_busy")
+
+  // Foreground finishes with no lock mutation and calls `bound_leave` -> triggers retry via `keep_to_person`,
+  // which must commit the `device.remove` for `old_dev_id` exactly once!
+  core.bound_leave("u-alice")
+  rt.advance(10)
+  let _ = rt.run_ready()
+  let mut rm_count = 0
+  for i in 0..<cloud_posts.length() {
+    if cloud_posts[i].contains("\"kind\":\"device.remove\"") && cloud_posts[i].contains(old_dev_id) {
+      rm_count += 1
+    }
+  }
+  r3_must(rm_count == 1, "expected exactly 1 device.remove commit after bound_leave, got " + rm_count.to_string())
+}
+
+test "r4 P1-2: keep_to_person_put_k recomputes latest rotated personal sign_key at sign time instead of signing stale key A" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "r4-p1-2", k, Some(k.a1_sign), st)
+  let _ = store::upsert_workspace(
+    core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+
+  let a1_id = lw_pub_hex(k.a1_base)
+  let a1_key = ed25519_key_id(k.a1_sign)
+  let ph = PlHost::new(k.a1_sign)
+  ph.id = Some(a1_key)
+  core.set_personal_host(ph.host())
+  let dev2_id = lw_pub_hex(lw_seed(92))
+  let dev2_pkey = ed25519_key_id(lw_seed(93))
+  let key_a = ed25519_key_id(k.a2_sign)
+  let key_b = ed25519_key_id(k.b_sign)
+
+  // Initial personal chain: genesis has a1, seq 1 adds dev2 with sign_key = key_a.
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(a1_id)),
+      ("key", lw_s(a1_key)),
+      ("label", lw_s("A1")),
+      ("sign_key", lw_s(a1_key)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let p1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("key", lw_s(dev2_pkey)),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_a)),
+  ]))
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1]), "u-alice"), "pin initial personal log with key A")
+
+  // Workspace lock: genesis + person bind (dev2 has no sign_key yet on workspace lock).
+  let g = lw_genesis(k, LW_WS)
+  let bind_e = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(root)),
+  ]))
+  match core.apply_lock_chain([g, bind_e], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply chain: " + e)
+  }
+
+  let cloud_posts : Array[String] = []
+  let cloud_personal : Array[base_codec::Json] = [lw_codec([pg, p1])]
+  core.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "POST" {
+      let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
+      cloud_posts.push(b)
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+    } else {
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]) }))
+    }
+  })
+
+  // Hold workspace lock turn; `keep_to_person` queues a `device` write initially seeing `key_a`.
+  let holder : Array[() -> Unit] = [fn() -> Unit {}]
+  core.in_lock_turn(LW_WS, fn(release : () -> Unit) -> Unit { holder[0] = release })
+  core.keep_to_person(LW_WS)
+  let _ = rt.run_ready()
+
+  // While queued, personal lock rotates dev2's sign_key from `key_a` to `key_b`!
+  let p2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("key", lw_s(dev2_pkey)),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_b)),
+  ]))
+  cloud_personal[0] = lw_codec([pg, p1, p2])
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1, p2]), "u-alice"), "pin rotated personal log with key B")
+
+  // Release workspace lock turn -> sign callback must recompute live key B and NEVER sign stale key A!
+  (holder[0])()
+  let _ = rt.run_ready()
+  r3_must(cloud_posts.length() >= 1, "expected device entry commit to cloud")
+  let mut saw_b = false
+  let mut saw_a = false
+  for i in 0..<cloud_posts.length() {
+    if cloud_posts[i].contains(dev2_id) {
+      if cloud_posts[i].contains(key_b) { saw_b = true }
+      if cloud_posts[i].contains(key_a) { saw_a = true }
+    }
+  }
+  r3_must(saw_b && !saw_a, "must commit rotated sign_key B and never stale key A")
+}
+
+test "r4 P2-1: failed disk cred delete stays fail-closed across switch_db remount" {
+  let rt = effect::Runtime::new()
+  let docs : Map[String, String] = Map::new()
+  let fail_writes : Array[Bool] = [false]
+  let db_sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.close" {
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      let stmt = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let params = match base_codec::json_get(args, "params") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => []
+      }
+      let p0 = if params.length() > 0 { match params[0] { base_codec::Json::Str(s) => s; _ => "" } } else { "" }
+      let p1 = if params.length() > 1 { match params[1] { base_codec::Json::Str(s) => s; _ => "" } } else { "" }
+      if stmt == store::sql_account_doc_one() {
+        match docs.get(p0) {
+          Some(v) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_str(v)])]))
+          None => return shell::AskResult::Ok(base_codec::json_arr([]))
+        }
+      }
+      if stmt == store::sql_account_doc_put() {
+        if fail_writes[0] {
+          return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+        }
+        docs.set(p0, p1)
+        return shell::AskResult::Ok(base_codec::json_int(1))
+      }
+      if stmt == store::sql_account_doc_delete() {
+        if fail_writes[0] {
+          return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+        }
+        docs.remove(p0)
+        return shell::AskResult::Ok(base_codec::json_int(1))
+      }
+      shell::AskResult::Ok(base_codec::json_arr([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(db_sh, "acct-r4-p21") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db failed: " + e.to_string())
+  }
+  let pending : Array[(Int64, String, base_codec::Json)] = []
+  let net_sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _b : Option[Bytes]) -> Unit {
+      pending.push((id, op, args))
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_arr([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let ws_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let cs = CloudSync::new(net_sh, db, "https://cloud.example", token="tok-1", bound_sub="u-alice", bound_session="sess-1")
+
+  // 1. Fetch and persist initial credential.
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs.fetch_member_credential_k(ws_id, "dev-1", 1000L, fn(_ : effect::Exit[MemberCredential]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  net_sh.answer(
+    pending[0].0,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some("{\"credential\":\"cred-old\",\"issued_at\":1000,\"expires_at\":5000,\"relay_url\":\"https://r1.example\"}".to_bytes()),
+  )
+  let _ = rt.run_ready()
+  r3_must(docs.get("cred:" + ws_id).is_some(), "cred-old persisted")
+
+  // 2. Disk becomes read-only/full during `invalidate_workspace_credential` -> delete & overwrite both fail!
+  fail_writes[0] = true
+  cs.invalidate_workspace_credential(ws_id)
+  r3_must(docs.get("cred:" + ws_id).is_some(), "stale cred remains on disk after write failure")
+
+  // 3. Remount DB via `switch_db` while disk still refuses delete -> must stay fail-closed and hit Cloud!
+  cs.switch_db(db)
+  let mut got_after_remount = ""
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs.fetch_member_credential_k(ws_id, "dev-1", 1200L, fn(ex : effect::Exit[MemberCredential]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(c) => got_after_remount = c.credential
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    }, fresh=false)
+  })
+  let _ = rt.run_ready()
+  r3_must(pending.length() == 2, "must hit cloud instead of reusing undeleted stale disk cred after switch_db")
+  r3_must(got_after_remount == "", "must not synchronously return stale cred-old")
+}

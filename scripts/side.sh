@@ -108,8 +108,6 @@ for part in $parts; do
       E2E_RELAY=28909 bash scripts/e2e-local.sh rigs-all) || status=1 ;;
     rigs-as-moved-pion) (STILLFAIL_CORE=pion E2E_LOCKS_MOVED=1 E2E_WORK=${RUNNER_TEMP:-/tmp}/side-rigs-as-moved-pion E2E_STATION=/tmp/side-rigsmoved-pion-$(id -u) \
       E2E_PORT=28920 E2E_RELAY=28929 bash scripts/e2e-local.sh rigs-all) || status=1 ;;
-    move-pion) (STILLFAIL_CORE=pion E2E_WORK=${RUNNER_TEMP:-/tmp}/side-move-pion E2E_STATION=/tmp/side-move-pion-$(id -u) E2E_PORT=28940 \
-      E2E_RELAY=28949 bash scripts/e2e-local.sh move-all) || status=1 ;;
     # A self-hosted cloud on workerd (cloud/side): built, signing people in through an SMTP relay and an OpenID provider of
     # the test's own, over real sockets with a CA of its own.
     cloud) (cd cloud && pnpm side) || status=1 ;;

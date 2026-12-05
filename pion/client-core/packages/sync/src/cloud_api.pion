@@ -61,8 +61,8 @@ fn parse_retry_after_ms(headers : Array[(String, String)]) -> Option[Int] {
           let c = trimmed[j]
           if c >= 48 && c <= 57 {
             secs = secs * 10 + (c - 48)
-            if secs > 300 {
-              secs = 300
+            if secs > 86400 {
+              secs = 86400
               break
             }
           } else {
