@@ -341,13 +341,13 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 23
+            pass: 25
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
               pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/vault-plain.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
               pion/station-host/tests/e2e/xshare-workspaces.test.ts
-              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts
+              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/rescue.test.ts
               station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves
             pass: 28
@@ -404,7 +404,7 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
@@ -415,6 +415,7 @@ jobs:
           STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
+            STILLFAIL_RESCUE_BIN="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1 || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           at "suites ended"
