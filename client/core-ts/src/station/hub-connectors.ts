@@ -222,7 +222,7 @@ export class HubConnectors {
       const station = (id: string, stage: string, body: Summary) => this.#core.stations.requests.call(
         target, "POST", `/connects/${encodeURIComponent(id)}/hub/${stage}`, body, { guard: current },
       );
-      const work = op.action === "toHub" ? moveToHub(hub, station, op.id) :
+      const work = op.action === "toHub" ? moveToHub(hub, station, op.id, target.station) :
         op.action === "toStation" ? moveToStation(hub, station, op.id, op.revision) :
           station(op.id, op.resume, { resume: true }).pipe(Effect.mapError((error) =>
             error.status === 409 && error.message === "Prepare this connector move again"

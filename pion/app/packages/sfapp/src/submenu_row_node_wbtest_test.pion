@@ -162,7 +162,7 @@ test "a submenu row as nodes: Escape closes its menu alone; Right, the focus bac
     { let __mbt_aa_24 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_25 : String = "\{about}: Escape: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲一", "说明文字"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24) { panic("assertion failed at submenu_row_node_wbtest.mbt:151: " + __mbt_aa_25) } }
     t.key(ui::key_code_right)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26 = sub_has(t, "甲一"); let __mbt_aa_27 : String = "\{about}: Right: \{mbt_compat::mbt_debug_render(match (t.focused()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_26) { panic("assertion failed at submenu_row_node_wbtest.mbt:154: " + __mbt_aa_27) } }
+    { let __mbt_aa_26 = sub_has(t, "甲一"); let __mbt_aa_27 : String = "\{about}: Right: \{mbt_compat::mbt_debug_render(match (t.focused()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_sem_node(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_26) { panic("assertion failed at submenu_row_node_wbtest.mbt:154: " + __mbt_aa_27) } }
     t.key(ui::key_code_left)
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_28 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_29 : String = "\{about}: Left"; if !(__mbt_aa_28) { panic("assertion failed at submenu_row_node_wbtest.mbt:157: " + __mbt_aa_29) } }

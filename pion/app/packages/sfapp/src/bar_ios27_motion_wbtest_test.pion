@@ -134,7 +134,7 @@ test "bar ios27: leftmost <-> rightmost cross-tab taps stay strictly inside caps
   t.tree_frames_from_now()
   t.run_for(ios27_flight_check_ms)
   for f in t.tree_frames() {
-    { let __mbt_aa_9 = f.laid; let __mbt_aa_10 = 0; let __mbt_aa_11 : String = "L->R flight caused relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:124" + ": " + __mbt_aa_11) } }
+    { let __mbt_aa_9 = f.laid; let __mbt_aa_10 = 0; let __mbt_aa_11 : String = "L->R flight caused relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:124" + ": " + __mbt_aa_11) } }
   }
   to_bar_rest(t)
   { let __mbt_aa_12 = bar.tap_lens_at(t.time()); let __mbt_aa_13 = 0.0; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:127") } }
@@ -172,7 +172,7 @@ test "bar ios27: leftmost <-> rightmost cross-tab taps stay strictly inside caps
   t.tree_frames_from_now()
   t.run_for(ios27_flight_check_ms)
   for f in t.tree_frames() {
-    { let __mbt_aa_20 = f.laid; let __mbt_aa_21 = 0; let __mbt_aa_22 : String = "R->L flight caused relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:165" + ": " + __mbt_aa_22) } }
+    { let __mbt_aa_20 = f.laid; let __mbt_aa_21 = 0; let __mbt_aa_22 : String = "R->L flight caused relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:165" + ": " + __mbt_aa_22) } }
   }
   to_bar_rest(t)
   { let __mbt_aa_23 = bar.tap_lens_at(t.time()); let __mbt_aa_24 = 0.0; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:168") } }
@@ -235,7 +235,7 @@ test "bar ios27: continuous horizontal drag has no midpoint jump, caps past-edge
   let past = bar.ball_x.to - final_cs[3]
   { let __mbt_aa_38 = past > 6.0 && past <= 12.01; let __mbt_aa_39 : String = "rubber-band offset \{mbt_compat::double_to_string(past)}pt out of (6, 12.01]"; if !(__mbt_aa_38) { panic("assertion failed at bar_ios27_motion_wbtest.mbt:232: " + __mbt_aa_39) } }
   let felt = ({ let __mbt_sl_40 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_40, before, __mbt_sl_40.length()) })
-  { let __mbt_aa_41 = felt.contains(ui::TextHandleMove); let __mbt_aa_42 : String = "expected TextHandleMove haptic during drag, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = felt; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_41) { panic("assertion failed at bar_ios27_motion_wbtest.mbt:234: " + __mbt_aa_42) } }
+  { let __mbt_aa_41 = felt.contains(ui::TextHandleMove); let __mbt_aa_42 : String = "expected TextHandleMove haptic during drag, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = felt; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_haptic(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_41) { panic("assertion failed at bar_ios27_motion_wbtest.mbt:234: " + __mbt_aa_42) } }
   t.release(xs[3] + 60.0, y)
   to_bar_rest(t)
 }
@@ -420,7 +420,7 @@ test "bar ios27: cross-tab tap 0 -> 3 exhibits biphasic jelly stretch -> landing
   })
   { let __mbt_aa_81 = saw_still_lens; let __mbt_aa_82 : String = "mid-flight tap lens must emit the Role 4 lens with no optical zoom (-64.0)"; if !(__mbt_aa_81) { panic("assertion failed at bar_ios27_motion_wbtest.mbt:426: " + __mbt_aa_82) } }
   for f in t.tree_frames() {
-    { let __mbt_aa_83 = f.laid; let __mbt_aa_84 = 0; let __mbt_aa_85 : String = "cross-tab tap jelly caused relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_83 == __mbt_aa_84) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:428" + ": " + __mbt_aa_85) } }
+    { let __mbt_aa_83 = f.laid; let __mbt_aa_84 = 0; let __mbt_aa_85 : String = "cross-tab tap jelly caused relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_83 == __mbt_aa_84) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:428" + ": " + __mbt_aa_85) } }
   }
   to_bar_rest(t)
   let rest_a = bar_ball_at(t.time())

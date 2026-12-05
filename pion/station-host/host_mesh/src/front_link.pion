@@ -246,6 +246,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_forget(id)
     }
     "conn.closed" => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))])
+    "conn.paths" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
     "conn.acceptBi" => {
       let queued=f.incoming.get(id).unwrap_or([])
       if queued.length()>0 {
@@ -258,6 +259,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
         f.takers.set(id,t)
       }
     }
+    "istream.mediaDatagrams" => self.front_ask(serial,"mediaDatagrams",[("stream",base_codec::json_int64(id)),("token",base_codec::json_get(call.args,"token").unwrap_or(base_codec::json_null()))])
     "istream.read" => match f.socks.get(id) {
       None => self.deliver(serial,"the stream is gone",base_codec::json_obj([]),None)
       Some(s) => { s.waiting=serial; self.sock_give(id,s) }
@@ -546,6 +548,7 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   let ok=base_codec::json_get(said,"ok").unwrap_or(base_codec::json_null())
   match asked.op {
     "relayStatus" => self.deliver(asked.serial,"",base_codec::json_obj([("value",ok)]),None)
+    "mediaDatagrams" => self.deliver(asked.serial,"",base_codec::json_bool(ok is Bool(true)),None)
     "bind" => self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(0L)),("sockets",base_codec::json_get(ok,"sockets").unwrap_or(base_codec::json_arr([])))]),None)
     "accept" | "connect" => {
       let conn=station_common::json_int64_field(ok,"conn").unwrap_or(-1L)

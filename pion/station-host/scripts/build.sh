@@ -91,7 +91,7 @@ case "$target" in
     cc_extra=(-ffunction-sections -fdata-sections)
     part="shell-apple-station"
     libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation
-      -framework Foundation -liconv -lobjc -lpthread -lm -Wl,-dead_strip)
+      -framework Foundation -framework CoreGraphics -framework ImageIO -liconv -lobjc -lpthread -lm -Wl,-dead_strip)
     ;;
   linux-x64|linux-arm64)
     zig="$(ensure_zig)" || exit 1

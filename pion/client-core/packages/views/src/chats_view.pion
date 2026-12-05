@@ -515,6 +515,24 @@ fn build_listed_chat(
     }
   }
 
+  if overlay.hidden_override.is_some() {
+    hidden = overlay.hidden_override
+  }
+  let cards = if overlay.dismissed.length() == 0 {
+    raw
+  } else {
+    let mut patched = raw
+    for key in ["card", "decision", "need"] {
+      match base_codec::json_get(raw, key) {
+        Some(card) => match j_opt_int(card, "seq") {
+          Some(n) if overlay.dismissed.contains(n) => patched = nv_set(patched, key, nv_set(card, "dismissed", base_codec::json_bool(true)))
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    patched
+  }
   let raw_agents = j_arr(raw, "agents")
   let listed_agents : Array[base_codec::Json] = []
   for ai in 0..<raw_agents.length() {
@@ -530,7 +548,7 @@ fn build_listed_chat(
   let tone_opt = match j_opt_str(raw, "tone") {
     Some(t) => Some(t)
     None => {
-      if decision_for_viewer(raw, me_json).is_some() {
+      if decision_for_viewer(cards, me_json).is_some() {
         Some("wait")
       } else {
         match state_opt {
@@ -687,7 +705,7 @@ fn build_listed_chat(
   let kept = j_bool(raw, "archiveReminderDismissed")
   let mut settled_out = j_opt_bool(raw, "settled")
   if state_text_out.is_none() && state_lead_out.is_none() {
-    let has_pending_card = decision_for_viewer(raw, me_json).is_some()
+    let has_pending_card = decision_for_viewer(cards, me_json).is_some()
     let mut all_done_ending = raw_agents.length() > 0
     for ai in 0..<raw_agents.length() {
       let ending = match base_codec::json_get(raw_agents[ai], "lastTurn") {

@@ -85,14 +85,15 @@ pub fn ClientCore::attach_station_transport(
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
-  let transport = transport.with_build(self.build_said)
+  self.forget_station_contact(station)
+  let transport = self.with_station_contact(station, transport.with_build(self.build_said))
   let event_stream = match event_stream {
     Some(es) => Some(es.with_build(self.build_said))
     None => None
   }
   self.local_outbox.register_station_transport(station, transport)
   match streams {
-    Some(x) => self.station_streams.set(station, x.with_build(self.build_said))
+    Some(x) => self.station_streams.set(station, x.with_build(self.build_said).with_decoded_streams(self.db.shell))
     None => self.station_streams.remove(station)
   }
   if station == self.station {
@@ -591,6 +592,13 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+  self.forget_station_contact(station)
+  self.chat_move_reads.remove(station)
+  self.profile_pace_reads.remove(station)
+  match self.software_batches.get(station) {
+    Some(batch) => self.software_batch_stale(batch)
+    None => ()
+  }
   self.local_outbox.unregister_station_transport(station)
   self.station_streams.remove(station)
   self.station_admitted_epochs.remove(station)
@@ -656,6 +664,7 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
+  self.resume_station_contacts()
   self.arm_jobs_prune()
   self.arm_pending_made_hook()
   self.events.start(self.rt)
@@ -672,6 +681,10 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   self.drive_folders.clear()
+  self.software_batches_stop()
+  self.pause_station_contacts()
+  self.chat_move_reads.clear()
+  self.profile_pace_reads.clear()
   self.cache_usage_requests.clear()
   self.chat_pages.clear()
   self.md_ahead_reset()

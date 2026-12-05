@@ -132,7 +132,7 @@ test "chat composer finger selection shows liquid-glass editing bar, runs select
   t.run_for(ui::long_press_ms + ui::frame_period_default)
   t.release(wx2, wy2)
   t.run_for(motion::pop_ms)
-  { let __mbt_aa_25 = t.find(cut_label) is Some(_); let __mbt_aa_26 : String = "menu=\{mbt_compat::mbt_debug_render(match (ui::field_menu_now()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })} wx2=\{mbt_compat::double_to_string(wx2)} wy2=\{mbt_compat::double_to_string(wy2)}"; if !(__mbt_aa_25) { panic("assertion failed at web_finger_paste_test.mbt:133: " + __mbt_aa_26) } }
+  { let __mbt_aa_25 = t.find(cut_label) is Some(_); let __mbt_aa_26 : String = "menu=\{mbt_compat::mbt_debug_render(match (ui::field_menu_now()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_field_menu_now(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })} wx2=\{mbt_compat::double_to_string(wx2)} wy2=\{mbt_compat::double_to_string(wy2)}"; if !(__mbt_aa_25) { panic("assertion failed at web_finger_paste_test.mbt:133: " + __mbt_aa_26) } }
   t.tap(195.0, 200.0)
   t.run_for(motion::pop_out_ms)
   { let __mbt_aa_27 = t.find(cut_label) is Option::None; if !(__mbt_aa_27) { panic("assertion failed at web_finger_paste_test.mbt:139: expected true") } }

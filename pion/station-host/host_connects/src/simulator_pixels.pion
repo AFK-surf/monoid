@@ -1,0 +1,154 @@
+import "base_codec"
+
+extern "C" fn hc_sim_pdf_size(path : Ptr, size : Ptr) -> Int
+extern "C" fn hc_sim_pdf_pixels(path : Ptr, width : Int, height : Int) -> Ptr
+extern "C" fn hc_sim_png(pixels : Ptr, width : Int, height : Int, length : Ptr) -> Ptr
+
+struct SimSize { width : Double; height : Double }
+struct SimRect { x : Double; y : Double; size : SimSize }
+struct SimPixels { width : Int; height : Int; bytes : Bytes }
+
+fn sim_size(width : Double, height : Double) -> SimSize { SimSize::{width,height} }
+fn sim_rect(x : Double, y : Double, width : Double, height : Double) -> SimRect {
+  SimRect::{x,y,size:sim_size(width,height)}
+}
+
+fn sim_pdf_size(path : String) -> Option[SimSize] {
+  if path == "" { return None }
+  let out = ptr_alloc(8L)
+  let valid = hc_sim_pdf_size(path.as_cstr(),out) != 0
+  let _ = path.length()
+  let result = if valid {
+    Some(sim_size(ptr_read_i32(out,0L).to_double()/1000.0,ptr_read_i32(out,4L).to_double()/1000.0))
+  } else { None }
+  ptr_free(out)
+  result
+}
+
+fn sim_round(n : Double) -> Int {
+  let rounded = n+0.5
+  let truncated = rounded.to_int()
+  if rounded < truncated.to_double() { truncated-1 } else { truncated }
+}
+
+fn SimPixels::blank(width : Int, height : Int) -> Result[SimPixels,String] {
+  if width <= 0 || height <= 0 || width > 8192 || height > 8192 || width*height > 16777216 {
+    return Err("invalid simulator picture size")
+  }
+  Ok(SimPixels::{width,height,bytes:Bytes::new(width*height*4)})
+}
+
+fn sim_pdf_pixels(path : String, width : Int, height : Int) -> Result[SimPixels,String] {
+  let buffer = hc_sim_pdf_pixels(path.as_cstr(),width,height)
+  let _ = path.length()
+  if ptr_is_null(buffer) { return Err("could not draw the simulator device art") }
+  let bytes = bytes_from_ptr(buffer,width*height*4)
+  ptr_free(buffer)
+  Ok(SimPixels::{width,height,bytes})
+}
+
+fn SimPixels::dark(self : SimPixels, x : Int, y : Int) -> Bool {
+  if x < 0 || y < 0 || x >= self.width || y >= self.height { return false }
+  let at = (y*self.width+x)*4
+  self.bytes[at+3].to_int() > 200 && self.bytes[at].to_int() < 30 &&
+  self.bytes[at+1].to_int() < 30 && self.bytes[at+2].to_int() < 30
+}
+
+fn sim_pdf_opening(path : String, size : SimSize) -> Option[SimRect] {
+  let image = match sim_pdf_pixels(path,sim_round(size.width),sim_round(size.height)) {
+    Ok(image) => image
+    Err(_) => return None
+  }
+  let (cx,cy) = (image.width/2,image.height/2)
+  if !image.dark(cx,cy) { return None }
+  let mut left = cx
+  let mut right = cx
+  let mut top = cy
+  let mut bottom = cy
+  while image.dark(left-1,cy) { left -= 1 }
+  while image.dark(right+1,cy) { right += 1 }
+  while image.dark(cx,top-1) { top -= 1 }
+  while image.dark(cx,bottom+1) { bottom += 1 }
+  Some(sim_rect(left.to_double(),top.to_double(),(right-left+1).to_double(),(bottom-top+1).to_double()))
+}
+
+fn SimPixels::paint(self : SimPixels, over : SimPixels, x : Int, y : Int, width : Int, height : Int) -> Unit {
+  if width <= 0 || height <= 0 { return }
+  for row in 0..<height {
+    let py = y+row
+    if py < 0 || py >= self.height { continue }
+    for col in 0..<width {
+      let px = x+col
+      if px < 0 || px >= self.width { continue }
+      let src = (row*over.height/height*over.width+col*over.width/width)*4
+      let dst = (py*self.width+px)*4
+      let alpha = over.bytes[src+3].to_int()
+      if alpha == 0 { continue }
+      for k in 0..<4 {
+        let color = over.bytes[src+k].to_int()+(self.bytes[dst+k].to_int()*(255-alpha)+127)/255
+        self.bytes[dst+k] = color.to_byte()
+      }
+    }
+  }
+}
+
+fn SimPixels::cut(self : SimPixels, mask : Option[SimPixels], x : Int, y : Int, width : Int, height : Int) -> Unit {
+  for row in 0..<height {
+    let py = y+row
+    if py < 0 || py >= self.height { continue }
+    for col in 0..<width {
+      let px = x+col
+      if px < 0 || px >= self.width { continue }
+      let at = (py*self.width+px)*4
+      let remain = match mask { Some(image) => 255-image.bytes[(row*width+col)*4+3].to_int(); None => 0 }
+      for k in 0..<4 { self.bytes[at+k] = ((self.bytes[at+k].to_int()*remain+127)/255).to_byte() }
+    }
+  }
+}
+
+fn SimPixels::fill_black(self : SimPixels, x : Int, y : Int, width : Int, height : Int) -> Unit {
+  for row in 0..<height {
+    let py = y+row
+    if py < 0 || py >= self.height { continue }
+    for col in 0..<width {
+      let px = x+col
+      if px < 0 || px >= self.width { continue }
+      self.bytes[(py*self.width+px)*4+3] = 255.to_byte()
+    }
+  }
+}
+
+fn SimPixels::turned(self : SimPixels, turns : Int) -> Result[SimPixels,String] {
+  if turns == 0 { return Ok(self) }
+  let image = if turns == 2 { SimPixels::blank(self.width,self.height)? } else { SimPixels::blank(self.height,self.width)? }
+  for y in 0..<self.height {
+    for x in 0..<self.width {
+      let (px,py) = match turns {
+        1 => (self.height-1-y,x)
+        2 => (self.width-1-x,self.height-1-y)
+        _ => (y,self.width-1-x)
+      }
+      let src = (y*self.width+x)*4
+      let dst = (py*image.width+px)*4
+      for k in 0..<4 { image.bytes[dst+k] = self.bytes[src+k] }
+    }
+  }
+  Ok(image)
+}
+
+fn SimPixels::png(self : SimPixels, turns : Int) -> Result[String,String] {
+  let image = self.turned(turns)?
+  let raw = image.bytes.to_string()
+  let out = ptr_alloc(4L)
+  let png = hc_sim_png(raw.as_cstr(),image.width,image.height,out)
+  let _ = raw.length()
+  let len = if ptr_is_null(png) { 0 } else { ptr_read_i32(out,0L) }
+  ptr_free(out)
+  if len <= 0 {
+    if !ptr_is_null(png) { ptr_free(png) }
+    return Err("could not encode the simulator device art")
+  }
+  let bytes = bytes_from_ptr(png,len)
+  ptr_free(png)
+  Ok(base_codec::base64_encode(bytes))
+}

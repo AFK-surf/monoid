@@ -151,7 +151,7 @@ fn ChromeHost::login_tab_view(self : ChromeHost, w : World, process : ChromeProc
     if let Ok(rows) = chrome_tabs(w,process,tab.context) {
       for row in rows {
         if tab_string(row,"targetId") != id { continue }
-        return Some(BrowserViewOpen::{ws:process.ws,stop:tab.stop,target:id,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(tab.workspace),frame_port:0})
+        return Some(BrowserViewOpen::{ws:process.ws,stop:tab.stop,target:id,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(tab.workspace),passkeys:Some(tab.passkeys),frame_port:0})
       }
     }
   }

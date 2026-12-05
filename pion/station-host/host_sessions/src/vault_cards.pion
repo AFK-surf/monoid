@@ -202,7 +202,7 @@ fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller,
 
 // A request decided by a member's app (a route of `/vault/...` that decides one): its card no longer waits, and its
 // chat's agent is told what came of it (`#settle`: `withdrawCard`, `hub.notify`).
-fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String) -> Unit {
+fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String, browser_use : Bool = false, browser : Option[host_connects::BrowserVault] = None) -> Unit {
   let decided = match self.door.decided(ws, id) { Some(d) => d; None => return }
   let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
   match decided.card {
@@ -216,7 +216,13 @@ fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String
     None => ()
   }
   signin_save_decided(w,db,self.box,ws,decided.session,id)
-  match decided.text {
+  let notice = if browser_use {
+    match self.install_browser_use(w,ws,id,decided.session,browser) {
+      Ok(_) => decided.text
+      Err(_) => Some("The sign-in request "+id+" was approved, but its state could not be put into this chat's browser. Ask again when the browser is available.")
+    }
+  } else { decided.text }
+  match notice {
     Some(text) => {
       notify_session(w, db, decided.session, text)
       if self.box.try_send(Request::Notified(decided.session)) { wake() }

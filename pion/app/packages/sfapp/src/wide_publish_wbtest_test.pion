@@ -84,7 +84,7 @@ test "wide: a vault request's outcome line has its dot in the middle of its word
   // (the words as the theme sets a meta line: the dot by that line's middle, not by a line of a height of its own; the
   // chat's own line under the picture's too)
   let lines = mbt_compat::arr_filter(t.text_runs(), fn(r) { r.text.contains("本对话内") })
-  { let __mbt_aa_23 = lines.length() > 0 && mbt_compat::arr_all(lines, fn(r) { r.text == "已允许使用 Axiom 查询 token · 本对话内" }); let __mbt_aa_24 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23) { panic("assertion failed at wide_publish_wbtest.mbt:73: " + __mbt_aa_24) } }
+  { let __mbt_aa_23 = lines.length() > 0 && mbt_compat::arr_all(lines, fn(r) { r.text == "已允许使用 Axiom 查询 token · 本对话内" }); let __mbt_aa_24 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = lines; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_text_run(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23) { panic("assertion failed at wide_publish_wbtest.mbt:73: " + __mbt_aa_24) } }
   for r in lines {
     let mid = (r.top + r.bottom) / 2.0
     let dots = mbt_compat::arr_filter(t.boxes_held(), fn(b) { b.w == 6.0 && b.h == 6.0 && b.x < r.x0 && b.y >= r.top - 6.0 && b.y <= r.bottom })

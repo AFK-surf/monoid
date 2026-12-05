@@ -74,7 +74,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_vault/src/ask.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Chrome and Farview sessions, browser screens and site sign-ins with vault save run. Browser-mode vault grant use, expiry and revocation remain open.",
+        "reason": "Chrome and Farview sessions, screen views, site sign-in save and browser-mode grants run. Grants scope state by chat and site; expiry and revocation remove it. Encrypted renewal and live Chrome handover remain partial.",
     },
     "cloud": {
         "counterparts": [
@@ -313,11 +313,13 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
         "counterparts": [
             "pion/station-host/host_main/src/admin_screens_browser.pion",
             "pion/station-host/host_connects/src/simulator_screens.pion",
+            "pion/station-host/host_connects/src/android_screens.pion",
+            "pion/station-host/host_connects/src/simulator_recording.pion",
             "pion/station-host/host_connects/src/desktop_frames.pion",
             "pion/station-host/host_sessions/src/mcp_devices_connects.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Native desktop and iOS simulator capture and input, browser shares and screen view events run. Simulator recording and logs, Android screen sources and desktop audio and clipboard remain open.",
+        "reason": "Native desktop and simulator capture and input, Android screen sources, simulator logs and recording, browser shares and view events run. Simulator chrome and desktop audio and clipboard remain open.",
     },
     "search": {
         "counterparts": [

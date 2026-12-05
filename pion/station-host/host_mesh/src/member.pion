@@ -211,23 +211,6 @@ struct Door {
   mut sid : String
 }
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); ReverseOpen(Int64); Closing }
-
-// Inbound stream being drained and discarded after an early reply (413 / build floor) so sequential senders do not
-// block on QUIC receive flow control and the shell releases the stream handle cleanly once both halves end.
-struct DiscardStream {
-  conn : Int64
-  mut bytes : Int64
-  mut read_done : Bool
-  mut reply_done : Bool
-  mut aborted : Bool
-}
-
-struct MemberCall {
-  conn : Int64
-  step : MemberStep
-}
-
 struct MemberAsked {
   conn : Int64
   stream : Int64
@@ -264,6 +247,7 @@ struct Members {
   mut sink : Option[(MemberQueue,Int64)]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
+  mut authority : Option[RosterLatch]
   // The people whose own lock could not be kept on disk (member_person.pion `PersonKept`).
   quarantined : Map[String,Array[form::Json]]
   // Per-device release builds and moved-workspace floor cache (member_builds.pion).
@@ -276,12 +260,7 @@ struct Members {
   device_keys : DeviceKeysHolder
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new()} }
-
-fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
-  let id = self.issue(call)
-  self.members.calls.set(id,MemberCall::{conn:conn,step:step})
-}
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new()} }
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
@@ -530,6 +509,8 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
     DuplexRead(token) => { self.duplex_read_done(token,d.bytes,d.error); return true }
     DuplexWrite(token) => { self.duplex_write_done(token,d.error == ""); return true }
     DuplexEnd(token) => { self.duplex_end_done(token,d.error == ""); return true }
+    DuplexMedia(token,answer) => { self.duplex_media_done(token,answer,d.error == "" && decoded(d.json) is Bool(true)); return true }
+    DuplexPathsReply(answer) => { let _ = answer.send(if d.error == "" { d.json } else { "[]" }); return true }
     ReverseOpen(req_id) => { self.reverse_open_done(w,req_id,read_handle(decoded(d.json)),d.error); return true }
     StreamZstdOpen(token) => { self.stream_zstd_opened(token, d); return true }
     StreamZstdPush(token, finishing) => { self.stream_zstd_pushed(token, finishing, d); return true }
@@ -687,7 +668,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
     StreamZstdOpen(_) | StreamZstdPush(_, _) => ()
     StreamWrite(token) => self.stream_written(door,token,d.error == "")
     StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => { self.stream_close_zstd(st); door.state.finish_request_stream(st.sid) }; None => () }; let _ = self.members.streams.remove(token) }
-    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | ReverseOpen(_) => ()
+    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | DuplexMedia(_,_) | DuplexPathsReply(_) | ReverseOpen(_) => ()
   }
   true
 }

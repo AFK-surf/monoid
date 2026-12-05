@@ -147,11 +147,20 @@ fn VaultDoor::route_with(
     ("POST", "/plain/grants") => {
       let rid = field(body, "request").trim()
       let grant_scope = match field(body, "scope") { "" => "once"; s => s }
-      let d = match grant_scope {
-        "once" => Decision::Once
-        "hour" => Decision::Fixed("hour", 3600)
-        "chat" => Decision::Fixed("chat", 86400)
-        _ => Decision::Once
+      if scope_rank(grant_scope) == 0 { return said(409,"vault_refused","scope is once, hour or chat") }
+      let d = match base_codec::json_get(body,"timeout") {
+        None => if grant_scope == "once" { Decision::Once } else { Decision::UntilScope(grant_scope) }
+        Some(timeout) => {
+          let seconds = integer(timeout,"seconds").unwrap_or(0L)
+          if grant_scope == "once" || seconds < 1L || seconds > 2592000L {
+            return said(409,"vault_refused","invalid grant timeout")
+          }
+          match field(timeout,"kind") {
+            "fixed" => Decision::Fixed(grant_scope,seconds.to_int())
+            "idle" => Decision::Idle(grant_scope,seconds.to_int())
+            _ => return said(409,"vault_refused","invalid grant timeout")
+          }
+        }
       }
       let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
       return match res { Ok(_) => (200, "{\"ok\":true}"); Err(e) => said(409, "vault_refused", grant_error(e)) }

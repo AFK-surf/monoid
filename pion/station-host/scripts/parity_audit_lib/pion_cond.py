@@ -237,7 +237,7 @@ _ATOM_PATH = re.compile(r"^" + _PATH_V + r"\s*(==|!=)\s*" + _STR + r"$")
 _ATOM_PREFIX = re.compile(r"^" + _PATH_V + r"\.starts_with\(\s*" + _STR + r"\s*\)$")
 _ATOM_SEG = re.compile(r"^(\w+)\[(\d+)\]\s*(==|!=)\s*" + _STR + r"$")
 _ATOM_LEN = re.compile(r"^(\w+)(\.length\(\))?\s*(==|!=|>=|>|<=|<)\s*(\d+)$")
-_ATOM_CONTAINS = re.compile(r"^\[([^\]]*)\]\.contains\(\s*(\w+)\[(\d+)\]\s*\)$")
+_ATOM_CONTAINS = re.compile(r"^\[([^\]]*)\]\.contains\(\s*(\w+)(?:\[(\d+)\])?\s*\)$")
 _ATOM_ALIAS = re.compile(r"^(\w+)\s*(==|!=)\s*" + _STR + r"$")
 _ATOM_NONEMPTY = re.compile(r'^(\w+)\s*!=\s*""$')
 _ATOM_CALL = re.compile(r"^(\w+)\(([^()]*)\)$")
@@ -282,8 +282,15 @@ def atom_cons(atom: str, neg: bool, scope: Scope, depth: int = 0) -> list[Cons] 
             return [Cons(min_length=idx + 1)]
         return [Cons()]
     m = _ATOM_CONTAINS.match(a)
-    if m and m.group(2) in scope.parts and not neg:
-        idx = int(m.group(3)) - scope.parts[m.group(2)]
+    if m and not neg:
+        arr, raw_idx = m.group(2), m.group(3)
+        if raw_idx is None:
+            arr, raw_idx = scope.aliases.get(arr, ("", -1))
+        if arr not in scope.parts:
+            return [Cons()]
+        idx = int(raw_idx) - scope.parts[arr]
+        if idx < 0:
+            return [Cons()]
         vals = frozenset(re.findall(_STR, m.group(1)))
         return [Cons(segs=((idx, vals),), min_length=idx + 1)] if vals else [Cons()]
     m = _ATOM_LEN.match(a)

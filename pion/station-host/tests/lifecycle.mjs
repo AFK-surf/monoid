@@ -15,6 +15,11 @@ const run = promisify(execFile);
 const binary = process.argv[2];
 const data = await mkdtemp(join(tmpdir(), "host-life-"));
 const active = new Set();
+const chromePath = process.env.STILLFAIL_TEST_CHROME_HANDOVER;
+const chromeFixture = chromePath ? await import("./chrome_handover_fixture.mjs") : null;
+const farviewRelease = process.env.STILLFAIL_TEST_FARVIEW_HANDOVER;
+const farviewFixture = farviewRelease ? (await import("./farview_handover_fixture.mjs")).farviewHandoverFixture(data, farviewRelease) : null;
+let chrome;
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
 
 async function start(env = {}) {
@@ -65,6 +70,8 @@ try {
   assert.ok(ids.every(id => id === expected));
 
   await writeFile(join(data, "BUILD"), "");
+  if (chromeFixture || farviewFixture) await writeFile(join(data, "config.json"), JSON.stringify({ browser: { binary: chromePath, farview: farviewRelease },
+    profiles: [{ id: "local", runtime: "claude", home: join(data, "account"), access: { kind: "subscription" } }] }));
   const gpuBin = join(data, "gpu-bin");
   await mkdir(gpuBin);
   await writeFile(join(gpuBin, "nvidia-smi"), "#!/bin/sh\nprintf '%s\\n' 'Fixture NVIDIA, 8192, 1024, 17'\n", { mode: 0o700 });
@@ -100,6 +107,8 @@ try {
   assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
   assert.equal(await cli("channel", "beta"), "beta");
   assert.equal(await cli("channel"), "beta");
+  if (chromeFixture) chrome = await chromeFixture.chromeHandoverBefore(local, data);
+  await farviewFixture?.open(local);
 
   const carry = { "live.plans": [["a", 3]], "live.tails": [1], vault: { queued: [] } };
   a.send({ op: "carried", carried: carry });
@@ -110,6 +119,8 @@ try {
   assert.deepEqual(await a.ended, [0, null]);
   b.send({ op: "carried", carried: carry });
   assert.equal(await b.next("serving"), "admin");
+  if (chromeFixture) await chromeFixture.chromeHandoverAfter(`http://127.0.0.1:${b.mcpPort}`, data, chrome);
+  await farviewFixture?.adopted(`http://127.0.0.1:${b.mcpPort}`);
   b.send({ op: "drain" });
   assert.equal(await b.next("drained"), "idle");
   // A station taking over writes its own in run/ before this one has gone (a Node one's ports.json as it starts, its
@@ -129,6 +140,7 @@ try {
   await access(join(runDir, "status.sock"));
 
   // On its own, it leaves nothing of its own in run/ as it stops.
+  await farviewFixture?.nodeAdopted();
   const alone = await mkdtemp(join(tmpdir(), "host-alone-"));
   try {
     await writeFile(join(alone, "BUILD"), "");
@@ -152,5 +164,9 @@ try {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await ended;
   }
-  await rm(data, { recursive: true, force: true });
+  try {
+    await farviewFixture?.close();
+    if (chromeFixture) await chromeFixture.closeFixtureChrome(chrome);
+  }
+  finally { await rm(data, { recursive: true, force: true }); }
 }

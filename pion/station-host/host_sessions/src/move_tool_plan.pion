@@ -488,6 +488,10 @@ fn MoveHandle::spawn_remote_tool(self : MoveHandle, w : World, s : Scope, lang :
 
 // GET /moved (api/routes/hub.ts): the chats of the viewer's workspace handed to other stations and shown there, a page
 // at a time by session (`after`, `limit` at most 500), each with where it went and when.
+fn moved_page_json(out : Array[base_codec::Json], limit : Int) -> base_codec::Json {
+  base_codec::json_obj([("moved", base_codec::json_arr(out)), ("complete", base_codec::json_bool(out.length() < limit))])
+}
+
 fn moved_list(data : String, plane : host_mesh::PlaneInbox, asked : String, q : String) -> host_http::Reply {
   let (_, home0) = here_of(plane)
   let home = if asked == "" { home0 } else { asked }
@@ -495,7 +499,7 @@ fn moved_list(data : String, plane : host_mesh::PlaneInbox, asked : String, q : 
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500, e.message) }
   let rows = moved_rows(db, home, home0, query_of(q, "after"), limit)
   db.close()
-  match rows { Err(e) => move_error(500, e); Ok(out) => move_reply(200, base_codec::json_obj([("moved", base_codec::json_arr(out))])) }
+  match rows { Err(e) => move_error(500, e); Ok(out) => move_reply(200, moved_page_json(out, limit)) }
 }
 
 fn moved_rows(db : sql_db::Db, ws : String, home : String, after : String, limit : Int) -> Result[Array[base_codec::Json], String] {

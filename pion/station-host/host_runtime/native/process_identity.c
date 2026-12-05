@@ -152,6 +152,7 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
 
 #ifdef __APPLE__
 #include <libproc.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -181,9 +182,16 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
     size_t at = sizeof argc;
     while (at < size && raw[at] != '\0') at++;
     while (at < size && raw[at] == '\0') at++;
+    size_t argv_at = at;
     for (int i = 0; i < argc && at < size; i++) {
         while (at < size && raw[at] != '\0') at++;
         at++;
+    }
+    if (what == 2) {
+        if (at > size || at - argv_at > (size_t)cap) { free(raw); return -1; }
+        memcpy(buf, raw + argv_at, at - argv_at);
+        free(raw);
+        return (int)(at - argv_at);
     }
     /* (the environment after argv, past any padding) */
     while (at < size && raw[at] == '\0') at++;
@@ -221,3 +229,51 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
 #endif
 }
 #endif
+
+int host_proc_is_live(int pid) {
+    if (pid <= 1) return 0;
+#ifdef _WIN32
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!process) return 0;
+    DWORD state = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return state == WAIT_TIMEOUT;
+#elif defined(__APPLE__)
+    struct proc_bsdinfo info;
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof info) == (int)sizeof info &&
+        info.pbi_status != SZOMB;
+#else
+    char path[64], stat[4096];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    size_t len = fread(stat, 1, sizeof stat - 1, file);
+    fclose(file);
+    stat[len] = '\0';
+    char *comm_end = strrchr(stat, ')');
+    return comm_end && comm_end[1] == ' ' && comm_end[2] != '\0' &&
+        comm_end[2] != 'Z' && comm_end[2] != 'X' && comm_end[2] != 'x';
+#endif
+}
+
+/* Verify exactly one argument without handing argv (which can contain credentials) to the caller. */
+int host_proc_has_arg(int pid, const char *wanted) {
+#ifdef __APPLE__
+    if (!wanted || !*wanted) return 0;
+    char *args = malloc(65536);
+    if (!args) return 0;
+    int n = host_proc_said(pid, 2, args, 65536);
+    int found = 0;
+    if (n > 0 && args[n - 1] == '\0') {
+        for (int i = 0; i < n; i += (int)strlen(args + i) + 1) {
+            if (strcmp(args + i, wanted) == 0) { found = 1; break; }
+        }
+    }
+    free(args);
+    return found;
+#else
+    (void)pid;
+    (void)wanted;
+    return 0;
+#endif
+}

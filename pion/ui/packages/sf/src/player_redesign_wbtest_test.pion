@@ -379,7 +379,7 @@ test "wave27 V1: cue_node paint-layer offset has laid == 0 on fade-out and mid-f
   t.tree_frames_from_now()
   t.run_for(sleep_ms / 2.0)
   for f in t.tree_frames() {
-    { let __mbt_aa_113 = f.laid; let __mbt_aa_114 = 0; let __mbt_aa_115 : String = "cue fade-out must have laid == 0: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at player_redesign_wbtest.mbt:387" + ": " + __mbt_aa_115) } }
+    { let __mbt_aa_113 = f.laid; let __mbt_aa_114 = 0; let __mbt_aa_115 : String = "cue fade-out must have laid == 0: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at player_redesign_wbtest.mbt:387" + ": " + __mbt_aa_115) } }
   }
   let y_mid = mbt_compat::opt_unwrap(t.find("第一行字幕")).1
   { let __mbt_aa_116 = y_mid > y_up + 5.0; let __mbt_aa_117 : String = "cue moved down mid-fade: y_up=\{mbt_compat::double_to_string(y_up)}, y_mid=\{mbt_compat::double_to_string(y_mid)}"; if !(__mbt_aa_116) { panic("assertion failed at player_redesign_wbtest.mbt:390: " + __mbt_aa_117) } }
@@ -388,7 +388,7 @@ test "wave27 V1: cue_node paint-layer offset has laid == 0 on fade-out and mid-f
   t.tree_frames_from_now()
   t.run_for(player::media_wake_ms + 10.0)
   for f in t.tree_frames() {
-    { let __mbt_aa_118 = f.laid; let __mbt_aa_119 = 0; let __mbt_aa_120 : String = "cue mid-fade reversal must have laid == 0: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_118 == __mbt_aa_119) { panic("assert_eq failed at player_redesign_wbtest.mbt:396" + ": " + __mbt_aa_120) } }
+    { let __mbt_aa_118 = f.laid; let __mbt_aa_119 = 0; let __mbt_aa_120 : String = "cue mid-fade reversal must have laid == 0: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_118 == __mbt_aa_119) { panic("assert_eq failed at player_redesign_wbtest.mbt:396" + ": " + __mbt_aa_120) } }
   }
   let y_back = mbt_compat::opt_unwrap(t.find("第一行字幕")).1
   { let __mbt_aa_121 = (y_back - y_up).abs() < 1.0; let __mbt_aa_122 : String = "cue returned smoothly to raised position: \{mbt_compat::double_to_string(y_back)} vs \{mbt_compat::double_to_string(y_up)}"; if !(__mbt_aa_121) { panic("assertion failed at player_redesign_wbtest.mbt:399: " + __mbt_aa_122) } }
