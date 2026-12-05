@@ -846,7 +846,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let now_ms_of = fn() -> Int64 {
           match self.events.woke.wall_now {
             Some(f) => f()
-            None => self.events.heard_at
+            None => effect::now()
           }
         }
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {

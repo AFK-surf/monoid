@@ -912,6 +912,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
         return
       }
+      // 2xx response headers mean the stream open succeeded (`requests.ts:473`): end open span immediately!
+      opened_box[0] = true
+      emit_open_span(1, false)
       match header_said(resp_headers, BUILD_HEADER) {
         Some(b) => self.note_station_build(b)
         None => ()
@@ -978,9 +981,52 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             None => ()
           }
         }
+      } else if self.link.state == "reconnecting" {
+        // Live SSE data arrived after mesh `healthChange(false)` marked the link reconnecting (`link.ts:1124-1129`):
+        // restore Connected immediately without re-running initial snapshot / `on_connected`.
+        self.link.opened()
+        self.set_state(ConnectionState::Connected)
       }
       match parser.feed(chunk) {
-        wire::FeedResult::Ok(evs) => {
+        wire::FeedResult::Ok(raw_evs) => {
+          // Coalesce the entire incoming chunk BEFORE slicing (`link.ts:1132`), never crossing `event: lock`.
+          let evs : Array[wire::Event] = []
+          let seg : Array[wire::Event] = []
+          let flush_seg = fn() -> Unit {
+            if seg.length() == 0 { return }
+            let coalesced = coalesce_sse_burst(seg)
+            let mut last_kept = -1
+            for ci in 0..<coalesced.length() {
+              match coalesced[ci] {
+                Some(e) => {
+                  evs.push(e)
+                  last_kept = ci
+                }
+                None => ()
+              }
+            }
+            // If trailing dropped events carried a newer cursor id, preserve cursor monotonicity.
+            let mut tail_id : Option[String] = None
+            for ci in (last_kept + 1)..<seg.length() {
+              if seg[ci].id.is_some() {
+                tail_id = seg[ci].id
+              }
+            }
+            match tail_id {
+              Some(tid) => evs.push(wire::Event::{ id: Some(tid), name: "", data: "" })
+              None => ()
+            }
+            seg.clear()
+          }
+          for ri in 0..<raw_evs.length() {
+            if raw_evs[ri].name == "lock" {
+              flush_seg()
+              evs.push(raw_evs[ri])
+            } else {
+              seg.push(raw_evs[ri])
+            }
+          }
+          flush_seg()
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
             aborted[0] = true
@@ -1002,6 +1048,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           } else {
             for i in 0..<evs.length() {
               pending_evs.push(evs[i])
+            }
+            if pending_evs.length() > self.woke.burst_max_queue_len {
+              self.woke.burst_max_queue_len = pending_evs.length()
             }
             if !burst_draining[0] {
               burst_draining[0] = true
@@ -1040,22 +1089,19 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           ck(effect::Exit::Interrupted)
         }
         effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
-          let is_eof = match ex {
+          match ex {
             effect::Exit::Failed(e) => {
               if !opened_box[0] {
                 emit_open_span(2, false)
               }
               ended_err[0] = Some(e)
-              false
             }
-            _ => {
-              if !opened_box[0] { emit_open_span(1, false) }
-              true
-            }
+            _ => if !opened_box[0] { emit_open_span(1, false) }
           }
           let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
-          if is_eof && burst_draining[0] && pending_head[0] < pending_evs.length() && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
-            // Normal EOF while a burst is still draining asynchronously: wait for `drain_sse_burst_k` to finish!
+          if burst_draining[0] && pending_head[0] < pending_evs.length() && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch {
+            // Transport ended (EOF or I/O read error) while complete received events are still draining:
+            // finish draining queued events in order before signalling `done_sig` to reconnect!
             eof_pending[0] = Some(reconnect)
           } else {
             let _ = done_sig.succeed(reconnect)

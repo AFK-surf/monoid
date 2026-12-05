@@ -227,8 +227,8 @@ test "b6c1 event-burst [4]: 4096-event burst drains in O(N) slices and interleav
     None => panic("stream did not open")
   }
   let yields = [0]
-  let chat_evaluated_at = [-1]
-  core.events.set_burst_slice(256, fn(told : Int, _h : Option[String]) -> Unit {
+  let live_cursor_at_open : Array[Option[String]] = [None]
+  core.events.set_burst_slice(256, fn(_told : Int, _h : Option[String]) -> Unit {
     yields[0] += 1
     if yields[0] == 1 {
       let _ = rt.fork_quiet_named("real-chat-open", fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -237,7 +237,7 @@ test "b6c1 event-burst [4]: 4096-event burst drains in O(N) slices and interleav
           params: [("station", base_codec::json_str("ws/st-eb4k")), ("thread", base_codec::json_int(7))],
         }
         let _ = core.evaluate_chat_topic(1L, topic)
-        chat_evaluated_at[0] = told
+        live_cursor_at_open[0] = core.events.last_event_id
         ck(effect::Exit::Succeeded(()))
       })
     }
@@ -248,8 +248,124 @@ test "b6c1 event-burst [4]: 4096-event burst drains in O(N) slices and interleav
     rt.advance(1)
     let _ = rt.run_ready()
   }
-  b6c1_eb_must(chat_evaluated_at[0] == 256, "real ClientCore evaluate_chat_topic ran after first slice (256), got " + chat_evaluated_at[0].to_string())
+  b6c1_eb_must(live_cursor_at_open[0] == Some("big.256"), "real ClientCore evaluate_chat_topic ran mid-burst at live cursor big.256 (< 4096), got " + live_cursor_at_open[0].unwrap_or("none"))
   b6c1_eb_must(core.events.last_event_id == Some("big.4096"), "all 4096 events drained in O(N)")
   core.stop()
+  let _ = rt.run_ready()
+}
+
+test "b6c1 event-burst r4-review: last complete burst before transport failure drains all 60 events" {
+  let rt = effect::Runtime::new()
+  let (db, _) = b6c1_eb_make_db(rt, "review-io-fail")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, k) -> Unit {
+      on_chunk(b6c1_eb_thread_burst(60, 4, "r1"))
+      k(effect::Exit::Failed(effect::EffectError::IoError("read failed")))
+    },
+  }
+  let ev = StationEvents::new("ws", "ws/s", db, ob, tr)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  for _ in 0..<10 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  let heard = ev.last_event_id.unwrap_or("no_cursor")
+  ev.stop()
+  b6c1_eb_must(heard == "r1.60", "expected r1.60 after transport failure, got " + heard)
+}
+
+test "b6c1 event-burst [5]: whole-chunk coalesce collapses 40 overview-patches to 1 SQL write under slice=16" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let ov_writes : Array[Int] = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.run" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) if s.contains("INTO station ") => ov_writes[0] += 1
+          _ => ()
+        }
+      }
+      sim.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "b6c1-eb-40ov") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let stream_on_chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { stream_on_chunk[0] = Some(on_chunk) },
+  }
+  let ev = StationEvents::new("ws", "ws/st-eb40ov", db, ob, tr)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match stream_on_chunk[0] {
+    Some(f) => f
+    None => panic("stream did not open")
+  }
+  // Seed initial overview so patches apply cleanly
+  on_chunk("id: op.0\nevent: overview\ndata: {\"counts\":{\"sessions\":0,\"running\":0}}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  ov_writes[0] = 0
+  // Send 40 overview-patches in ONE chunk under default slice=16 -> whole-chunk coalesce must produce 1 SQL write!
+  let sb = StringBuilder::new()
+  for i in 1..<41 {
+    sb.write_string("id: op." + i.to_string() + "\n")
+    sb.write_string("event: overview-patch\n")
+    sb.write_string("data: {\"set\":{\"counts\":{\"sessions\":" + i.to_string() + ",\"running\":1}},\"del\":[]}\n\n")
+  }
+  on_chunk(sb.to_string().to_bytes())
+  let _ = rt.run_ready()
+  for _ in 0..<5 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  b6c1_eb_must(ov_writes[0] == 1, "40 overview-patches in one chunk must write SQL once, got " + ov_writes[0].to_string())
+  b6c1_eb_must(ev.last_event_id == Some("op.40"), "cursor reached op.40")
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "b6c1 event-burst [6]: sustained non-empty 1040-event stream compacts prefix and bounds backing array" {
+  let rt = effect::Runtime::new()
+  let (db, _sim) = b6c1_eb_make_db(rt, "b6c1-eb-compact")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let stream_on_chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { stream_on_chunk[0] = Some(on_chunk) },
+  }
+  let ev = StationEvents::new("ws", "ws/st-eb-cmp", db, ob, tr)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match stream_on_chunk[0] {
+    Some(f) => f
+    None => panic("stream did not open")
+  }
+  // Initial 32 events so queue stays non-empty across ticks
+  on_chunk(b6c1_eb_thread_burst(32, 1, "s0"))
+  let _ = rt.run_ready()
+  // Feed 64 more chunks of 16 events (1,024 more = 1,056 total) while queue never drains to empty
+  for c in 1..<65 {
+    on_chunk(b6c1_eb_thread_burst(16, 32 + (c - 1) * 16 + 1, "s" + c.to_string()))
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  for _ in 0..<10 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  b6c1_eb_must(ev.last_event_id == Some("s64.16"), "all 1056 events drained to s64.16")
+  b6c1_eb_must(ev.burst_max_queue_len() < 128, "backing queue length stayed bounded (< 128), got " + ev.burst_max_queue_len().to_string())
+  ev.stop()
   let _ = rt.run_ready()
 }

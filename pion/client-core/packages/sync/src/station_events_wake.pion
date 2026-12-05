@@ -87,6 +87,7 @@ struct StreamWoke {
   mut shared_delta_written : Int
   // burst slicing for real async yield-boundary cursor flush + stale check (`event-burst.test.ts`)
   mut burst_slice_limit : Int
+  mut burst_max_queue_len : Int
   mut is_page_waiting : Option[() -> Bool]
   mut on_burst_yield : Option[(Int, Option[String]) -> Unit]
   // its latest stream's number, handed over or not (`Link.stream`, of `g_streams_opened`); 0 until one opens
@@ -105,7 +106,12 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+}
+
+/// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
+pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
+  self.woke.burst_max_queue_len
 }
 
 /// Clear all closure fields on `StreamWoke` during teardown (`dispose()`).
@@ -604,6 +610,21 @@ fn StationEvents::drain_sse_burst_k(
     }
   }
   if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit) {
+    // Amortized O(1) prefix compaction: keep backing array memory strictly O(current backlog) under sustained streams.
+    if pending_head[0] >= 64 && pending_head[0] * 2 >= pending_evs.length() {
+      let tail : Array[wire::Event] = []
+      for i in pending_head[0]..<pending_evs.length() {
+        tail.push(pending_evs[i])
+      }
+      pending_evs.clear()
+      for i in 0..<tail.length() {
+        pending_evs.push(tail[i])
+      }
+      pending_head[0] = 0
+    }
+    if pending_evs.length() > self.woke.burst_max_queue_len {
+      self.woke.burst_max_queue_len = pending_evs.length()
+    }
     match self.woke.on_burst_yield {
       Some(cb) => cb(burst_told[0], store::heard_read(self.db, self.workspace, self.heard_address()))
       None => ()

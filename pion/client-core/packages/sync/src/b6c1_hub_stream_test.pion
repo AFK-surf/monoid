@@ -292,7 +292,7 @@ test "b6c1 #10279-2 lifecycle: expired old stream ending late does not kill new 
   let _ = rt.run_ready()
 }
 
-test "b6c1 stream-span production wiring: ClientCore wires stream span exporter automatically" {
+test "b6c1 stream-span core collector wiring: ClientCore wires stream span exporter automatically" {
   let rt = effect::Runtime::new()
   let db = b6c1_make_db(rt, "b6c1-core-span")
   let hanging_tr = StationTransport::{
@@ -315,4 +315,82 @@ test "b6c1 stream-span production wiring: ClientCore wires stream span exporter 
   b6c1_must(core.recorded_stream_spans().length() == 1, "ClientCore recorded 1 stream span")
   b6c1_must(exported[0].0 == "ws/st-core-span", "exported station matches")
   b6c1_must(exported[0].1.status_code == 2 && exported[0].1.interrupted && exported[0].1.stream, "span carries status=2, interrupted=true, stream=true")
+}
+
+test "b6c1 #10279-2 r4-review: live SSE data restores contact after mesh health says down without re-running on_connected" {
+  let rt = effect::Runtime::new()
+  let db = b6c1_make_db(rt, "b6c1-hub-restore")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let open_count : Array[Int] = [0]
+  let conn_count : Array[Int] = [0]
+  let health_cb : Array[Option[(effect::Exit[Bool]) -> Unit]] = [None]
+  let serving_uid : Array[Int] = [10]
+  let push_chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let dummy_tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _on_chunk, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let mesh_ev_stream = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_p, _h, on_headers, on_chunk, _k) -> Unit {
+      open_count[0] = open_count[0] + 1
+      on_headers([])
+      push_chunk[0] = Some(on_chunk)
+      on_chunk("event: workload\ndata: {}\n\n".to_bytes())
+    },
+  }
+  let ev = StationEvents::new("ws", "ws/st2", db, ob, dummy_tr)
+  ev.set_hooks(
+    fn(_b, _th, _n, _ck) -> Unit {},
+    fn(_b, _cid, _ck) -> Unit {},
+    fn() -> Unit { conn_count[0] += 1 },
+    fn(_j) -> Unit {},
+  )
+  ev.set_event_stream(Some(mesh_ev_stream))
+  ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (serving_uid[0], 1L) }))
+  ev.set_mesh_health_watcher(fn(_up : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+    health_cb[0] = Some(k)
+  })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  b6c1_must(open_count[0] == 1 && conn_count[0] == 1, "mesh stream opened and on_connected ran once")
+  match health_cb[0] {
+    Some(cb) => cb(effect::Exit::Succeeded(false))
+    None => b6c1_must(false, "health_cb missing")
+  }
+  let _ = rt.run_ready()
+  b6c1_must(ev.link.state == "reconnecting", "health down -> reconnecting")
+  match push_chunk[0] {
+    Some(send) => send("event: workload\ndata: {}\n\n".to_bytes())
+    None => panic("no stream")
+  }
+  let _ = rt.run_ready()
+  b6c1_must(ev.link.state == "online", "live SSE event restored link.state == online, got " + ev.link.state)
+  b6c1_must(conn_count[0] == 1, "on_connected NOT re-triggered on health recovery, got " + conn_count[0].to_string())
+  ev.stop()
+}
+
+test "b6c1 stream-span r4-review: open span ends on success headers before any payload" {
+  let rt = effect::Runtime::new()
+  let db = b6c1_make_db(rt, "r4-headers")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _chunk, _k) -> Unit {},
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_p, _h, head, _chunk, _k) -> Unit { head([]) },
+  }
+  let ev = StationEvents::new("ws", "ws/s", db, ob, tr)
+  let spans : Array[StreamSpanRecord] = []
+  ev.set_on_stream_span(fn(r : StreamSpanRecord) -> Unit { spans.push(r) })
+  ev.set_event_stream(Some(es))
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let count_at_headers = spans.length()
+  ev.stop()
+  let _ = rt.run_ready()
+  let state = if spans.length() == 0 { "none" } else { spans[0].status_code.to_string() }
+  b6c1_must(count_at_headers == 1 && state == "1", "expected 1 successful span at headers, got " + count_at_headers.to_string() + " then status " + state)
 }
