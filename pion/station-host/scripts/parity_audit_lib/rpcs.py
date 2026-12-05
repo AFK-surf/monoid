@@ -25,8 +25,8 @@ from .common import blank_comments, pion_prod_files, read_text, rel, ts_prod_fil
 
 _NAME = r"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*[A-Za-z0-9_]"
 _TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\.)?(?:method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
-_PION_ARM = re.compile(r'"(' + _NAME + r')"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"(' + _NAME + r')"\s*(?:=>|\|(?!\|))')
-_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)\s*==\s*"(' + _NAME + r')"')
+_PION_ARM = re.compile(r'(?:Str\(\s*)?"(' + _NAME + r')"\s*\)*\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*(?:Str\(\s*)?"(' + _NAME + r')"\s*\)*\s*(?:=>|\|(?!\|))')
+_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m|k)\s*==\s*"(' + _NAME + r')"')
 # A hub frame's type, dotted or not, dispatched on in a hub file.
 _HUB_ARM = re.compile(r'"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|==\s*"([a-z][a-z.]*)"')
 _DOTTED = re.compile(r'"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*"')
@@ -56,6 +56,8 @@ def _kind_of(source: str, name: str) -> str:
         return "device_bridge"
     if source.startswith("station/src/mesh/hub-"):
         return "hub_protocol"
+    if source.startswith("station/src/cloud/"):
+        return "lock_entry"
     return "peer_rpc"
 
 
@@ -227,6 +229,9 @@ def audit_rpcs(repo: Path) -> dict[str, Any]:
             text = blank_comments(raw, ts=True)
             written |= set(re.findall(r'\btype:\s*"([a-z][a-z.]*)"', text))
             inbound |= set(re.findall(r'\bcase\s+"([a-z][a-z.]*)"\s*:', text))
-            inbound |= set(re.findall(r'\.type\s*===\s*"([a-z][a-z.]*)"', text))
+            inbound |= set(re.findall(r'(?<!command)\.type\s*===\s*"([a-z][a-z.]*)"', text))
+        elif source == "station/src/connects/hub.ts":
+            text = blank_comments(raw, ts=True)
+            written |= set(re.findall(r'\btype:\s*"([a-z][a-z.]*)"', text))
     pion = pion_served((rel(repo, p), read_text(p)) for p in pion_prod_files(repo))
     return compare(node, pion, frames, inbound & set(frames), written & set(frames))
