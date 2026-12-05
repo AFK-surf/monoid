@@ -128,6 +128,14 @@ fn main() -> Unit {
         _ => ""
       }
     }
+    // (MBUI_FILM_WINDOWS_HERE=1: a desktop whose windows open in this run, as a Mac's: what offers a window of its
+    // own shown, one opened (a chat sent to one by the drive) registered as window 1 beside the first)
+    if native_env("MBUI_FILM_WINDOWS_HERE") == "1" {
+      h.window_opens = fn() { true }
+      h.windows_in_process = fn() { true }
+      h.window_open_id = fn(_) { 1 }
+      h.window_front_id = fn(_) { true }
+    }
     (sfapp::app_tree(src_fn()))(root)
   }
 

@@ -340,6 +340,15 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         sf::icon_node(s, "spawned", kind_glyph, .By(fn() { t().p.subtle }), loc="src/sfpages/chat_row_node.mbt:347:11-347:77@stillfail") |> ignore
         sf::tip_node(tips, s, said, within=true) |> ignore
       }, loc="src/sfpages/chat_row_node.mbt:338:9-349:11@stillfail")
+      // shown in a window of its own (sfbase's window_chat.pion): marked so, its words on it; pressed, that window to
+      // the front (open_page's window_front)
+      h.show(fn() { sfbase::window_has_chat(item().station, item().session) && !renaming() }, along_row=true, fn(s) {
+        sf::style_node(s, fn() { kind_slot }, in_row=true)
+        let said = fn() { sf::t("web-pages.chatWindow.inWindow") }
+        s.says(.By(fn() { Some(view::said(.Image, label=said())) })) |> ignore
+        sf::icon_node(s, "external", kind_glyph, .By(fn() { t().p.subtle })) |> ignore
+        sf::tip_node(tips, s, said, within=true) |> ignore
+      })
       // the station it runs on, by its mark: last, in the same column at every row's end
       // (as big as its kind of mark is: made again where another chat's is of another, the row taken for that one)
       h.pick(fn() {

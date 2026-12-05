@@ -1130,6 +1130,13 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       }
       Some(sfbase::Page::Terminal(at)) => Some((sfbase::Page::Terminal(at), 0))
       Some(.SideTab(f)) => Some((sfbase::Page::SideTab(f), 0))
+      // (a chat: its workspace's owner's as it opened, as a screen's, never another account's after a switch)
+      Some(.Chat(r)) =>
+      match sfbase::window_here_owner_state(wid, r.station) {
+        .Matched => Some((sfbase::Page::Chat(r), 0))
+        .Waiting => Some((sfbase::Page::Chat(r), 1))
+        .Denied => Some((sfbase::Page::Chat(r), 2))
+      }
       _ => None
     }
   }, fn(q, shown) {
@@ -1158,6 +1165,24 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // that bar keeps itself (sf's viewer_bar_node), its 移到侧边 putting it back beside the chat and closing the
       // window: sfdesk's tab_window_node)
       Some((.SideTab(f), _)) => sfdesk::tab_window_node(q, src, f, top=fn() { 0.0 }, on_close=fn() { lone_closed(q) })
+      // (a chat: its messages, its composer and its bar, the window's whole, 移回主窗口 in its bar: sfdesk's
+      // chat_window_node; while its workspace's owner is not known yet, waiting; another's, said so, the window closed
+      // by its button there)
+      Some((.Chat(r), 0)) => {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        sfdesk::chat_window_node(q, src, r)
+      }
+      Some((.Chat(_), 1)) => {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        sf::waiting_node(q, fn(_) { })
+      }
+      Some((.Chat(_), _)) => {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+        sf::empty_state_node(q, "external", fn() { sf::t("web-pages.chatWindow.denied") }, action=fn(a) {
+          sf::button_node(a, fn() { sf::t("common.close") }, fn() { lone_closed(q) }, tone=.Primary) |> ignore
+        })
+        |> ignore
+      }
       Some(_) => ()
       None => ()
     }
@@ -1208,6 +1233,16 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       true
     })
     |> ignore
+    // (its own attention told the core by its id as the host says of it alone (sfbase's attend_window): shown or not,
+    // in front or not, and the workspace its page is of (a chat's, a screen's), else the first window's)
+    root.reacts(fn() {
+      let ws = match sfbase::window_here_page(wid) {
+        Some(.Chat(r)) => settings::workspace_of(r.station)
+        Some(sfbase::Page::Screen(at)) => settings::workspace_of(at.station)
+        _ => sfbase::attention_workspace()
+      }
+      (ui::window_visible_of(wid), ui::window_focused_of(wid), ws)
+    }, fn(a) { sfbase::attend_window(src, wid, a.2) })
     root.box(fn(v) {
       v.grow(.Is(1.0), loc="src/sfapp/app.mbt:1246:7-1246:22@stillfail") |> ignore
       lone_tree(v, src)
