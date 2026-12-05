@@ -23,6 +23,7 @@ struct InputBatch {
   // The last message a person can see (never a letter between stations): the live status follows it.
   mut live_thread : base_codec::Json
   mut trigger_ts : String
+  mut person : Option[String]
   mut notices_upto : Int64
 }
 
@@ -36,6 +37,10 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
   if !mark.letter && seen != "" {
     self.live_thread = mark.thread
     self.trigger_ts = seen
+  }
+  if !mark.letter && text_column(row,"incoming_kind") == "person" {
+    let author = text_column(row,"incoming_author")
+    if author != "" { self.person = Some(author) }
   }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
   self.messages.push("<message thread=\""+address+"\">\n"+text_column(row,"incoming")+"\n</message>")
@@ -81,7 +86,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
 }
 
 fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let rows = db.all("WITH pending AS (SELECT session,thread,n,0 letter FROM deliveries WHERE delivered_at IS NULL UNION ALL SELECT session,thread,n,1 letter FROM letter_deliveries WHERE delivered_at IS NULL) SELECT s.*,p.letter,p.thread,p.n,t.channel,t.thread_ts,m.ts AS trigger_ts,CASE p.letter WHEN 1 THEN l.text ELSE m.text END incoming FROM pending p JOIN sessions s ON s.key=p.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LEFT JOIN entries m ON p.letter=0 AND m.thread=p.thread AND m.n=p.n LEFT JOIN letters l ON p.letter=1 AND l.thread=p.thread AND l.n=p.n ORDER BY COALESCE(l.at,m.at),p.n",[])?
+  let rows = db.all("WITH pending AS (SELECT session,thread,n,0 letter FROM deliveries WHERE delivered_at IS NULL UNION ALL SELECT session,thread,n,1 letter FROM letter_deliveries WHERE delivered_at IS NULL) SELECT s.*,p.letter,p.thread,p.n,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,CASE p.letter WHEN 1 THEN l.text ELSE m.text END incoming FROM pending p JOIN sessions s ON s.key=p.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LEFT JOIN entries m ON p.letter=0 AND m.thread=p.thread AND m.n=p.n LEFT JOIN letters l ON p.letter=1 AND l.thread=p.thread AND l.n=p.n ORDER BY COALESCE(l.at,m.at),p.n",[])?
   let by_key : Map[String,InputBatch] = Map::new()
   let ordered : Array[InputBatch] = []
   for row in rows {
@@ -89,7 +94,7 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
     let batch = match by_key.get(key) {
       Some(b) => b
       None => {
-        let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",notices_upto:0L}
+        let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
         by_key.set(key,b)
         ordered.push(b)
         b
@@ -104,7 +109,7 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
     }
     match row {
       Some(s) => {
-        let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",notices_upto:0L}
+        let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
         b.add_notices(notices.pending[key])
         ordered.push(b)
       }
@@ -177,7 +182,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         }
         let turn = new_id(w)
         if turn == "" { return Err("cannot allocate turn id") }
-        let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",batch.trigger)])
+        let by_fields : Array[(String,base_codec::Json)] = [("profile",sql_db::row_val(row,"profile")),("thread",batch.trigger)]
+        match batch.person { Some(p) => by_fields.push(("person",base_codec::json_str(p))); None => () }
+        let by = base_codec::json_obj(by_fields)
         let kind = if batch.deliveries.length()==0 { "input" } else { "message" }
         let _ = owner.nudging.remove(key)
         cancel_waiting(owner,key)

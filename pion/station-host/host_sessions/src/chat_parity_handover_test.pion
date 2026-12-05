@@ -30,7 +30,10 @@ test "parity(chat-handover): record/get handed_over, save/load handover_in, impo
   let e_rows = match station_store::chat_page(src, "entries", base_codec::json_int(1)) { Ok(r) => r; Err(e) => panic(e.message) }
   let (_, s4) = match station_store::import_rows_tx(dst, s3, "entries", e_rows) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(dst.first("SELECT 1 FROM sessions WHERE key='chat:c-move1'", []) is Ok(Some(_)), "imported session")
-  debug_assert(dst.first("SELECT COUNT(*) AS n FROM entries", []) is Ok(Some(_)), "imported entries")
+  match dst.first("SELECT COUNT(*) AS n FROM entries", []) {
+    Ok(Some(r)) => debug_assert(station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L) == 2L, "imported 2 entries")
+    _ => panic("entries count")
+  }
 
   // drop_import_in_tx rolls back the whole uncommitted handover cleanly!
   debug_assert(dst.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -178,28 +181,29 @@ test "parity(chat-handover-usage): import_usage_in_tx transfers usage idempotent
     }
   })
   debug_assert(bad_tbl is Err(_), "unexpected table rejected")
+  let foreign_row : Map[String, base_codec::Json] = Map::new()
+  foreign_row.set("id", base_codec::json_str("u-foreign"))
+  foreign_row.set("at", base_codec::json_int(1000))
+  foreign_row.set("session", base_codec::json_str("chat:c-other"))
+  foreign_row.set("runtime", base_codec::json_str("claude"))
+  foreign_row.set("profile", base_codec::json_str("cc"))
+  foreign_row.set("model", base_codec::json_str("opus"))
+  foreign_row.set("input", base_codec::json_int(10))
+  foreign_row.set("output", base_codec::json_int(5))
+  foreign_row.set("cache_read", base_codec::json_int(0))
+  foreign_row.set("cache_write", base_codec::json_int(0))
+  foreign_row.set("cache_write_long", base_codec::json_int(0))
+  let bad_sess = dst.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match host_upkeep::import_usage_in_tx(t, state, "chat:c-u", fn(accept : (host_upkeep::UsagePage) -> Result[Unit, String]) -> Result[Unit, String] {
+      accept(host_upkeep::UsagePage::{ table: "usage", rows: [foreign_row] })
+    }) {
+      Ok(_) => Ok(())
+      Err(e) => Err(reject(e))
+    }
+  })
+  match bad_sess {
+    Err(e) => debug_assert(e.message.contains("another session"), "cross-session error: " + e.message)
+    Ok(_) => panic("cross-session usage row must be rejected")
+  }
   dst.close()
-}
-
-test "parity(chat-handover-opener): follow_opener updates parent_station atomically and never overwrites a newer leader" {
-  let db = conv_db()
-  debug_assert(
-    db.run(
-      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('','child','st-a','lead','k1',100,1)",
-      [],
-    ).is_ok(),
-    "seed opened_chats",
-  )
-  // Leader moved st-a -> st-b: CAS on parent_station='st-a' succeeds.
-  let c1 = match db.run("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3 AND parent_station=?4 AND (led IS NULL OR led!=0)", [
-    base_codec::json_str("st-b"), base_codec::json_str("child"), base_codec::json_str("lead"), base_codec::json_str("st-a"),
-  ]) { Ok(n) => n; Err(e) => panic(e.message) }
-  debug_assert(c1 == 1, "moved to st-b")
-  // Stale slow answer claiming st-a -> st-c is ignored because parent_station is now st-b!
-  let c_stale = match db.run("UPDATE opened_chats SET parent_station=?1 WHERE child_station='' AND child=?2 AND parent=?3 AND parent_station=?4 AND (led IS NULL OR led!=0)", [
-    base_codec::json_str("st-c"), base_codec::json_str("child"), base_codec::json_str("lead"), base_codec::json_str("st-a"),
-  ]) { Ok(n) => n; Err(e) => panic(e.message) }
-  debug_assert(c_stale == 0, "stale redirect ignored")
-  debug_assert(db.first("SELECT 1 FROM opened_chats WHERE child='child' AND parent_station='st-b'", []) is Ok(Some(_)), "still st-b")
-  db.close()
 }

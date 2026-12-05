@@ -29,7 +29,7 @@ fn parity_words() -> host_upkeep::Words {
   host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
 }
 
-test "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, and null-link title" {
+test "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, null-link title, and production opening_named/opening_from surface wiring" {
   let link = "https://app.still.fail/o/ws/st/fs%3Aoc_g%3Aom_a"
   for surface in ["slack:cl:T1", "slack:cl"] {
     let got = chat_named(surface, "构建 <a> & b|c", Some(link))
@@ -41,8 +41,15 @@ test "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, and
   }
   for surface in ["chat", "slack:cl:T1", "feishu:fs", "comma:cm", "group:gp"] {
     debug_assert(chat_named(surface, "安卓构建", None) == "安卓构建", surface + " none")
-    debug_assert(chat_named(surface, "安卓构建", Some("")) == "安卓构建", surface + " empty")
   }
+  // Production callers opening_named / opening_from format with the target thread's real surface (Slack vs chat).
+  let words = parity_words()
+  let slack_hdr = opening_named(words, "构建 <a> & b|c", link, surface="slack:cl:T1")
+  debug_assert(slack_hdr.contains("<" + link + "|构建 &lt;a&gt; &amp; b/c>"), "opening_named slack: " + slack_hdr)
+  let slack_led = opening_from(words, "构建 <a> & b|c", link, base_codec::json_int(1), surface="slack:cl:T1")
+  debug_assert(slack_led.contains("<" + link + "|构建 &lt;a&gt; &amp; b/c>"), "opening_from slack: " + slack_led)
+  let chat_hdr = opening_named(words, "[安卓] 构建", link, surface="chat")
+  debug_assert(chat_hdr.contains("[安卓 构建](" + link + ")"), "opening_named chat: " + chat_hdr)
 }
 
 test "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter" {
@@ -88,9 +95,25 @@ test "parity(chat-create-opener): chat_create opens for latest non-automated tur
     _ => panic("opened child missing")
   }
 
-  // When no turn has a person (all NULL / system:auto), fallback to parent's created_by (starter).
+  // pending_batches extracts the incoming person author (U2) for ordinary message turns.
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,created_by,home) VALUES(100,'chat','CHAT','100.1',100,'thread-starter@example.com','parent')", []).is_ok(), "parent thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(100,'parent','ember',100)", []).is_ok(), "parent join")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(100,1,'message','100.1','person','u2@example.com','build android',200)", []).is_ok(), "u2 entry")
+  debug_assert(db.run("INSERT INTO deliveries(session,thread,n) VALUES('parent',100,1)", []).is_ok(), "u2 delivery")
+  let batches = match pending_batches(db, InboxNotices::new()) { Ok(bs) => bs; Err(e) => panic("pending_batches: " + e.message) }
+  let mut saw_u2 = false
+  for b in batches {
+    if text_column(b.session, "key") == "parent" && b.person == Some("u2@example.com") { saw_u2 = true }
+  }
+  debug_assert(saw_u2, "pending_batches extracted u2@example.com")
+
+  // When no turn has a person, resolve_chat_opener prefers thread.created_by, then session.created_by, then "local".
   debug_assert(db.run("UPDATE turns SET person=NULL WHERE session_key='parent'", []).is_ok(), "clear persons")
   debug_assert(latest_turn_person(db, "parent") is Ok(None), "no turn person")
+  debug_assert(resolve_chat_opener(db, "parent", base_codec::json_str("starter@example.com")) is Ok("thread-starter@example.com"), "thread.created_by preferred")
+  debug_assert(db.run("UPDATE threads SET created_by=NULL WHERE id=100", []).is_ok(), "clear thread created_by")
+  debug_assert(resolve_chat_opener(db, "parent", base_codec::json_str("starter@example.com")) is Ok("starter@example.com"), "session.created_by fallback")
+  debug_assert(resolve_chat_opener(db, "parent", base_codec::json_null()) is Ok("local"), "local final fallback")
   let args2 = match base_codec::json_parse("{\"for\":\"me\",\"key\":\"ios\",\"text\":\"build ios\"}") {
     Ok(v) => v
     Err(e) => panic(e)
@@ -221,6 +244,36 @@ test "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat
     Ok(_) => panic("archived cross-workspace shared chat")
   }
   debug_assert(db.first("SELECT 1 FROM sessions WHERE key='foreign' AND archived_at IS NULL", []) is Ok(Some(_)), "foreign untouched")
+
+  // P1-1 regression: non-anchor member in a shared conversation home cannot archive its own conversation;
+  // explicit home ws ('w1') caller can archive legacy NULL-ws home session.
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv) VALUES('conv_a','ember','thread','claude','cc','.','ta',1,1,'w1','conv_a'),('conv_b','ember','thread','claude','cc','.','tb',2,2,'w1','conv_a'),('legacy_home','ember','legacy_home','claude','cc','.','tl',1,1,NULL,NULL)",
+      [],
+    ).is_ok(),
+    "conv + legacy sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(8,'chat','CHAT','8.1',1,'conv_a'),(9,'chat','CHAT','9.1',1,'legacy_home')",
+      [],
+    ).is_ok(),
+    "conv + legacy threads",
+  )
+  debug_assert(
+    db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(8,'conv_a','ember',1),(8,'conv_b','ember',2),(9,'legacy_home','ember',1)", []).is_ok(),
+    "conv + legacy joins",
+  )
+  match archive_chat_tool_at(db, jobs, owner, cloud, "conv_b", "CHAT/8.1", 7000L) {
+    Err(e) => debug_assert(e.message.contains("not your own"), e.message)
+    Ok(_) => panic("non-anchor member archived its own shared conversation")
+  }
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='conv_a' AND archived_at IS NULL", []) is Ok(Some(_)), "conv_a untouched")
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "CHAT/9.1", 7000L) {
+    Ok(msg) => debug_assert(msg.starts_with("Archived "), msg)
+    Err(e) => panic("explicit home caller archiving legacy NULL-ws home failed: " + e.message)
+  }
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

@@ -127,8 +127,8 @@ fn Remoting::opener_not_told(self : Remoting, turn : String, child : String, err
 
 fn chat_named(surface : String, title : String, link : Option[String]) -> String {
   let url = match link {
-    Some(s) if s != "" => s
-    _ => return title
+    Some(s) => s
+    None => return title
   }
   if surface.starts_with("slack:") {
     return "<" + url + "|" + title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "/") + ">"
@@ -136,19 +136,19 @@ fn chat_named(surface : String, title : String, link : Option[String]) -> String
   "[" + title.replace("[", "").replace("]", "") + "](" + url + ")"
 }
 
-fn opening_chat_name(title : String, link : String) -> String {
-  chat_named("chat", title, optional(link))
+fn opening_chat_name(title : String, link : String, surface : String = "chat") -> String {
+  chat_named(surface, title, optional(link))
 }
 
-fn opening_named(lang : host_upkeep::Words, title : String, link : String) -> String {
-  lang.tr("station.session.from",[("from",opening_chat_name(title,link))])
+fn opening_named(lang : host_upkeep::Words, title : String, link : String, surface : String = "chat") -> String {
+  lang.tr("station.session.from",[("from",opening_chat_name(title,link,surface=surface))])
 }
 
-fn opening_from(lang : host_upkeep::Words, title : String, link : String, led : base_codec::Json) -> String {
+fn opening_from(lang : host_upkeep::Words, title : String, link : String, led : base_codec::Json, surface : String = "chat") -> String {
   let key = match led {
     Num(n,_) if n==1.0 => "station.session.ledBy"
     Num(n,_) if n==0.0 => "station.session.openedForYou"
     _ => "station.session.openedBy"
   }
-  lang.tr(key,[("from",opening_chat_name(title,link))])
+  lang.tr(key,[("from",opening_chat_name(title,link,surface=surface))])
 }

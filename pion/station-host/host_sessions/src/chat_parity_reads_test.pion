@@ -41,8 +41,8 @@ test "parity(chat-list-recent-bounded & index-reader): recentChatList workspace 
   make(5L, "legacy-home", Some("missing"), ["agent"], 103L, Some(50L))
   make(6L, "legacy-member", None, ["legacy"], 104L, Some(60L))
   make(7L, "no-members", None, [], 105L, Some(70L))
-  make(8L, "edited", None, ["agent"], 99L, Some(30L))
-  debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(8,2,'edit',1,'person','person','edited words',500)", []).is_ok(), "edit 8")
+  make(8L, "mutable-chat", None, ["agent"], 99L, Some(30L))
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(8,2,'edit',1,'person','person','patched-body',500)", []).is_ok(), "edit 8")
   make(9L, "İSTANBUL", None, ["agent"], 97L, Some(30L))
 
   // Prepare builders_recent for workspace "here" (home="home").
@@ -81,9 +81,9 @@ test "parity(chat-list-recent-bounded & index-reader): recentChatList workspace 
     ("ws", base_codec::json_str("here")),
     ("home", base_codec::json_str("home")),
     ("limit", base_codec::json_int(5)),
-    ("query", base_codec::json_str("edited")),
+    ("query", base_codec::json_str("patched-body")),
   ])
-  debug_assert(values(prop(s_ed, "threads")).length() == 1, "edited text matched")
+  debug_assert(values(prop(s_ed, "threads")).length() == 1, "edited body text matched without title hit")
   db.close()
 }
 
@@ -191,6 +191,15 @@ test "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isol
   let marks = conv_read(db, "chatMarks", [("viewer", viewer), ("scope", sc_obj)], now=10000L)
   debug_assert(values(prop(marks, "dismissed")).length() == 1, "scoped dismissed has only thread 1")
   debug_assert(values(prop(marks, "kept")).length() == 1, "scoped kept has only thread 1")
+
+  // openJobs scoped to workspace returns only active jobs with their own chats.
+  debug_assert(
+    db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-k','k','srv','echo','/w','tok-jk','running',100,'/tmp/j.log'),('j-done','s0','old','echo','/w','tok-jd','exited',100,'/tmp/j2.log')", []).is_ok(),
+    "seed jobs",
+  )
+  let ojobs = conv_read(db, "openJobs", [("viewer", viewer)], now=10000L)
+  let jlist = match ojobs { Arr(xs) => xs; _ => values(prop(ojobs, "jobs")) }
+  debug_assert(jlist.length() == 1 && field(jlist[0], "id") == "j-k", "openJobs returns only running job j-k")
   db.close()
 }
 

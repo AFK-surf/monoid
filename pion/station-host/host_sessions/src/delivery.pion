@@ -257,15 +257,16 @@ fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::Pe
     }
     let attachments = claims.attachments
     let now = clock_now_ms(w)
+    let surface = text_column(row,"surface")
     match opener {
       Some(o) => {
-        let text = opening_from(lang,title,link,sql_db::row_val(o,"led"))+"\n\n"+text
+        let text = opening_from(lang,title,link,sql_db::row_val(o,"led"),surface=surface)+"\n\n"+text
         let files = match attachments { Str(s) => Some(s); _ => None }
         let msg = station_store::NewMessage::{thread:row_id(row,"id")?,ts:None,author_kind:"agent",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
         let _ = station_store::insert_message_in_tx(t,msg,deliver_to=targets)?
       }
       None => {
-        let n = append_letter(t,tid,author,opening_named(lang,title,link)+"\n\n"+text,"in",title,now,attachments=attachments,link=link)?
+        let n = append_letter(t,tid,author,opening_named(lang,title,link,surface=surface)+"\n\n"+text,"in",title,now,attachments=attachments,link=link)?
         for key in targets { let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])? }
       }
     }

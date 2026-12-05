@@ -111,6 +111,12 @@ test "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): glo
   // Top 3 should be threads 11 (said=1100), 10 (said=1000), 8 (said=800); total = 12.
   let (ids, total) = page_ids(db, None, None, 3)
   debug_assert(total == 12 && ids.length() == 3 && ids[0] == 11L && ids[1] == 10L && ids[2] == 8L, "global top 3 order")
+  // P1-4 regression: page size 0 returns empty; negative page size is rejected across global/workspace/home.
+  let (z_ids, z_total) = page_ids(db, None, None, 0)
+  debug_assert(z_ids.length() == 0 && z_total == 0, "zero page size")
+  debug_assert(builders_recent::page(db, None, None, -1) is Err(_), "negative global limit rejected")
+  debug_assert(builders_recent::page(db, Some("w1"), Some("home"), -5) is Err(_), "negative workspace limit rejected")
+  debug_assert(builders_recent::page(db, Some("home"), Some("home"), -1) is Err(_), "negative home limit rejected")
 
   // Updating entry timestamp marks thread dirty and moves thread 1 to the top after re-step.
   debug_assert(db.run("UPDATE entries SET at=9999 WHERE thread=1 AND n=1", []).is_ok(), "update entry at")

@@ -5,6 +5,7 @@ import "host_native"
 import "reader_data"
 import "readops_core"
 import "sql_db"
+import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -47,6 +48,7 @@ fn conv_read(db : sql_db::Db, op : String, args : Array[(String, base_codec::Jso
     }
   }
   host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   match out { Some(v) => v; None => panic("read " + op + " exhausted retries") }
 }
 
@@ -426,7 +428,10 @@ test "parity(conversation-handover): chat_page preserves conv; tolerant import d
   for r in p_cl { rows.push(r) }
   for r in p_gpt { rows.push(r) }
   let state1 = match station_store::import_rows_tx(dst, state0, "sessions", rows) { Ok((_, s)) => s; Err(e) => panic("import sessions: " + e.message) }
-  debug_assert(dst.first("SELECT COUNT(*) AS n FROM sessions", []) is Ok(Some(_)), "imported")
+  match dst.first("SELECT COUNT(*) AS n FROM sessions", []) {
+    Ok(Some(r)) => debug_assert(station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L) == 2L, "imported 2 sessions")
+    _ => panic("sessions count")
+  }
   let t_rows = match station_store::chat_page(src, "threads", base_codec::json_int(1)) { Ok(r) => r; Err(e) => panic(e.message) }
   let state2 = match station_store::import_rows_tx(dst, state1, "threads", t_rows) { Ok((_, s)) => s; Err(e) => panic("import threads: " + e.message) }
   let ts_rows = match station_store::chat_page(src, "thread_sessions", base_codec::json_int(1), keys=["slack:cl:C1:1.0", "slack:gpt:C1:1.0"]) { Ok(r) => r; Err(e) => panic(e.message) }
