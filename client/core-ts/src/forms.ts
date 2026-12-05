@@ -799,13 +799,8 @@ export class ConnectFlows {
         const r = weixinRegistrationOf(overview, w);
         if (get(r, "state") === "done") {
           const connectId = str(get(r, "connectId"));
-          const botId = str(get(r, "botId"));
-          const saved = connectId !== "" ? connectId
-            : w.rebind !== null && get(r, "rebindConnectId") === w.rebind ? w.rebind
-            : botId !== "" ? str(get(arr(get(overview, "connects")).find((c) => get(c, "kind") === "weixin" && get(get(c, "weixin"), "botId") === botId), "id"))
-            : "";
-          if (saved !== "") {
-            w.connect = saved;
+          if (connectId !== "") {
+            w.connect = connectId;
             d.value.step = "done";
             this.#store.invalidate(topic);
             return false;
@@ -979,14 +974,16 @@ function weixinView(w: J, overview: J, pending: boolean): J {
   const url = str(get(reg, "url"));
   const needsVerify = state === "verify";
   const code = str(w.code);
+  const regErr = str(get(reg, "error"));
+  const effErr = w.error ?? (state === "done" && regErr !== "" ? regErr : null);
   const stateText =
     reg === null ? null
       : state === "waiting" ? t("core-misc.connect.weixin.waiting")
       : state === "scanned" ? t("core-misc.connect.weixin.scanned")
       : state === "verify" ? t("core-misc.connect.weixin.verify")
-      : state === "done" ? (w.error === null ? t("core-misc.connect.weixin.made") : t("core-misc.connect.weixin.made_failed"))
+      : state === "done" ? (effErr === null ? t("core-misc.connect.weixin.made") : t("core-misc.connect.weixin.made_failed"))
       : state === "expired" ? t("core-misc.connect.weixin.expired")
-      : str(get(reg, "error")) !== "" ? t("core-misc.connect.weixin.failed_because", { error: str(get(reg, "error")) })
+      : regErr !== "" ? t("core-misc.connect.weixin.failed_because", { error: regErr })
       : t("core-misc.connect.weixin.failed");
   const out: J = {
     rebind: typeof w.rebind === "string" ? w.rebind : null,
@@ -995,7 +992,7 @@ function weixinView(w: J, overview: J, pending: boolean): J {
     canVerify: !pending && needsVerify && code.trim() !== "",
     failed: state === "expired" || state === "failed",
     creating: w.creating === true,
-    error: w.error ?? null,
+    error: effErr,
     connect: w.connect ?? null,
   };
   if (reg !== null) out.registration = reg;

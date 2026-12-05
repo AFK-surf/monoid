@@ -246,33 +246,14 @@ fn ClientCore::forms_flow_ready(self : ClientCore, station : String, form : Stri
     let w = present::cj_at(d.value, "weixin")
     let r = present::fm_weixin_registration_of(overview, w)
     if cj_string(r, "state") == Some("done") {
-      let existing : Option[String] = match cj_string(r, "connectId") {
-        Some(cid) => Some(cid)
-        None => match cj_string(w, "rebind") {
-          Some(rid) => Some(rid)
-          None => {
-            let bot_id = present::fm_str(r, "botId")
-            let mut found : Option[String] = None
-            if bot_id.length() > 0 {
-              let connects = present::cj_arr(overview, "connects")
-              for i in 0..<connects.length() {
-                let c = connects[i]
-                if cj_string(c, "kind") == Some("weixin") && cj_string(present::cj_at(c, "weixin"), "botId") == Some(bot_id) {
-                  found = cj_string(c, "id")
-                  break
-                }
-              }
-            }
-            found
-          }
-        }
-      }
-      match existing {
+      match cj_string(r, "connectId") {
         Some(cid) => {
-          d.value = present::cj_with(d.value, "weixin", present::cj_with(w, "connect", base_codec::json_str(cid)))
-          d.value = present::cj_with(d.value, "step", base_codec::json_str("done"))
-          self.forms_changed()
-          return false
+          if cid.length() > 0 {
+            d.value = present::cj_with(d.value, "weixin", present::cj_with(w, "connect", base_codec::json_str(cid)))
+            d.value = present::cj_with(d.value, "step", base_codec::json_str("done"))
+            self.forms_changed()
+            return false
+          }
         }
         None => ()
       }

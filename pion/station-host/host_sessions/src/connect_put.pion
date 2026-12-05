@@ -3,6 +3,7 @@ import "host_connects"
 import "host_mesh"
 import "host_upkeep"
 import "station_common"
+import "station_connects"
 import "station_drivers"
 
 // A connect added through the pages, as every kind's route adds one (api/routes/connects.ts `connectEdits`,
@@ -232,11 +233,89 @@ fn group_entry(words : host_upkeep::Words, given : base_codec::Json, had : base_
   Ok(Some(made))
 }
 
+fn weixin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Option[base_codec::Json],Refusal] {
+  let g = prop(given,"weixin")
+  if !(g is Obj(_)) { return Ok(None) }
+  let old = prop(had,"weixin")
+  let had_tok = {
+    let t = field(old,"token")
+    if t != "" { t } else { field(old,"botToken") }
+  }
+  let new_tok = {
+    let t = field(g,"token").trim()
+    if t != "" { t } else { field(g,"botToken").trim() }
+  }
+  let token = if new_tok != "" { new_tok } else { had_tok }
+  let had_base = {
+    let b = field(old,"baseUrl").trim()
+    if b != "" { b } else { station_connects::WEIXIN_DEFAULT_BASE_URL }
+  }
+  let raw_base = field(g,"baseUrl").trim()
+  let next_base = if raw_base != "" {
+    match station_connects::validate_trusted_ilink_url(raw_base) {
+      Ok(u) => u
+      Err(e) => return Err(refusal(400, e))
+    }
+  } else {
+    had_base
+  }
+  let had_cdn = {
+    let b = field(old,"cdnBaseUrl").trim()
+    if b != "" { b } else { station_connects::WEIXIN_DEFAULT_CDN_BASE_URL }
+  }
+  let raw_cdn = field(g,"cdnBaseUrl").trim()
+  let next_cdn = if raw_cdn != "" {
+    match station_connects::validate_trusted_weixin_cdn_url(raw_cdn) {
+      Ok(u) => u
+      Err(e) => return Err(refusal(400, e))
+    }
+  } else {
+    had_cdn
+  }
+  if had_tok != "" && new_tok == "" {
+    let old_base_o = station_connects::weixin_url_origin_key(had_base, station_connects::WEIXIN_DEFAULT_BASE_URL)
+    let new_base_o = station_connects::weixin_url_origin_key(next_base, station_connects::WEIXIN_DEFAULT_BASE_URL)
+    if old_base_o != new_base_o {
+      return Err(refusal(400, "changing weixin baseUrl requires rebinding with a new token"))
+    }
+    let old_cdn_o = station_connects::weixin_url_origin_key(had_cdn, station_connects::WEIXIN_DEFAULT_CDN_BASE_URL)
+    let new_cdn_o = station_connects::weixin_url_origin_key(next_cdn, station_connects::WEIXIN_DEFAULT_CDN_BASE_URL)
+    if old_cdn_o != new_cdn_o {
+      return Err(refusal(400, "changing weixin cdnBaseUrl requires rebinding with a new token"))
+    }
+  }
+  let bot_id = { let b = field(g,"botId").trim(); if b != "" { b } else { field(old,"botId") } }
+  let user_id = { let u = field(g,"userId").trim(); if u != "" { u } else { field(old,"userId") } }
+  let route_tag = { let r = field(g,"routeTag").trim(); if r != "" { r } else { field(old,"routeTag") } }
+  let bot_name = { let n = field(g,"botName").trim(); if n != "" { n } else { field(old,"botName") } }
+  let binding_id = {
+    let b = field(g,"bindingId").trim()
+    if b != "" { b } else {
+      let r = field(g,"registration").trim()
+      if r != "" { r } else {
+        let ob = field(old,"bindingId")
+        if ob != "" { ob } else { field(old,"registration") }
+      }
+    }
+  }
+  let out : Array[(String,base_codec::Json)] = []
+  if token != "" { out.push(("token", base_codec::json_str(token))) }
+  if bot_id != "" { out.push(("botId", base_codec::json_str(bot_id))) }
+  if user_id != "" { out.push(("userId", base_codec::json_str(user_id))) }
+  if next_base != "" { out.push(("baseUrl", base_codec::json_str(next_base))) }
+  if next_cdn != "" { out.push(("cdnBaseUrl", base_codec::json_str(next_cdn))) }
+  if route_tag != "" { out.push(("routeTag", base_codec::json_str(route_tag))) }
+  if bot_name != "" { out.push(("botName", base_codec::json_str(bot_name))) }
+  if binding_id != "" { out.push(("bindingId", base_codec::json_str(binding_id))) }
+  Ok(Some(base_codec::json_obj(out)))
+}
+
 // A kind's part, as `deps.entry` makes it (None: a kind this station does not know, kept as it was).
 fn kind_entry(words : host_upkeep::Words, kind : String, given : base_codec::Json, had : base_codec::Json) -> Result[Option[base_codec::Json],Refusal] {
   match kind {
     "slack" => Ok(slack_entry(given,had))
     "feishu" => Ok(feishu_entry(given,had))
+    "weixin" => weixin_entry(given,had)
     "comma" => Ok(comma_entry(given,had))
     "group" => group_entry(words,given,had)
     _ => Ok(None)

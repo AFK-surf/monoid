@@ -1,17 +1,22 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AddressInfo } from "node:net";
 import {
+  DEFAULT_BASE_URL,
+  DEFAULT_CDN_BASE_URL,
+  type FetchLike,
   ITEM_TYPE,
   MESSAGE_TYPE,
   SESSION_EXPIRED_ERRCODE,
+  WeixinApiError,
   WeixinClient,
   WeixinSessionExpiredError,
   aesEcbPaddedSize,
+  assertTrustedIlinkUrl,
+  assertTrustedRedirectHost,
+  assertTrustedWeixinCdnUrl,
   decryptAesEcb,
   encryptAesEcb,
   filterWeixinMarkdown,
@@ -27,65 +32,92 @@ import {
   parseWeixinMessage,
   splitWeixinText,
 } from "../src/weixin/surface.ts";
-import { makeWeixin } from "../src/weixin/index.ts";
+import { makeWeixin, weixinStateKey } from "../src/weixin/index.ts";
 import { weixinEntry, weixinRoutes } from "../src/api/routes/weixin.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { NameBook } from "../src/connects/names.ts";
 import type { ChatEvent } from "../src/sessions/chat.ts";
+import { settle, testClock } from "./hub-fakes.ts";
 
 type FakeState = {
   qrCount: number;
   qrStatuses: Array<Record<string, unknown>>;
   verifyCodesSeen: string[];
-  updatesQueue: Array<Record<string, unknown>>;
+  updatesQueue: Array<Record<string, unknown> | ((cursor: string) => Record<string, unknown>)>;
+  updatesCursors: string[];
   sentMessages: Array<Record<string, unknown>>;
   typingCalls: Array<Record<string, unknown>>;
   uploadedBlobs: Map<string, Buffer>;
   downloadBlobs: Map<string, Buffer>;
+  uploadFullUrlOverride: string | null;
   notifyStartCalls: number;
   notifyStopCalls: number;
+  customHandler: ((url: URL, init?: RequestInit) => Response | Promise<Response> | null) | null;
 };
 
-async function startFakeIlink() {
+/// In-memory trusted-origin iLink/CDN transport (zero sockets, zero timers).
+function makeFakeIlink() {
   const state: FakeState = {
     qrCount: 0,
     qrStatuses: [],
     verifyCodesSeen: [],
     updatesQueue: [],
+    updatesCursors: [],
     sentMessages: [],
     typingCalls: [],
     uploadedBlobs: new Map(),
     downloadBlobs: new Map(),
+    uploadFullUrlOverride: null,
     notifyStartCalls: 0,
     notifyStopCalls: 0,
+    customHandler: null,
   };
   let uploadSeq = 0;
+  let updatesWaiters: Array<() => void> = [];
 
-  const readBody = (req: IncomingMessage): Promise<Buffer> =>
-    new Promise((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-      req.on("end", () => resolve(Buffer.concat(chunks)));
-      req.on("error", reject);
+  const wakeUpdates = () => {
+    const list = updatesWaiters;
+    updatesWaiters = [];
+    for (const w of list) w();
+  };
+
+  const json = (status: number, data: unknown, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: { "Content-Type": "application/json", ...headers },
     });
 
-  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    const body = await readBody(req);
-    const json = (status: number, data: unknown, headers: Record<string, string> = {}) => {
-      res.writeHead(status, { "Content-Type": "application/json", ...headers });
-      res.end(JSON.stringify(data));
-    };
+  const doFetch: FetchLike = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+    const method = (init?.method ?? "GET").toUpperCase();
 
-    if (url.pathname === "/ilink/bot/get_bot_qrcode" && req.method === "POST") {
+    if (state.customHandler) {
+      const custom = await state.customHandler(url, init);
+      if (custom) return custom;
+    }
+
+    const bodyText =
+      typeof init?.body === "string"
+        ? init.body
+        : init?.body instanceof Uint8Array
+          ? Buffer.from(init.body).toString("utf8")
+          : "";
+    const bodyBuf =
+      init?.body instanceof Uint8Array
+        ? Buffer.from(init.body)
+        : typeof init?.body === "string"
+          ? Buffer.from(init.body, "utf8")
+          : Buffer.alloc(0);
+
+    if (url.pathname === "/ilink/bot/get_bot_qrcode" && method === "POST") {
       state.qrCount += 1;
       return json(200, {
         qrcode: `qr-code-${state.qrCount}`,
         qrcode_img_content: `https://weixin.qq.com/x/qr-${state.qrCount}`,
       });
     }
-    if (url.pathname === "/ilink/bot/get_qrcode_status" && req.method === "GET") {
+    if (url.pathname === "/ilink/bot/get_qrcode_status" && method === "GET") {
       const vc = url.searchParams.get("verify_code");
       if (vc !== null) state.verifyCodesSeen.push(vc);
       const next = state.qrStatuses.shift() ?? { status: "wait" };
@@ -100,20 +132,46 @@ async function startFakeIlink() {
       return json(200, { ret: 0 });
     }
     if (url.pathname === "/ilink/bot/getupdates") {
+      const parsed = bodyText ? (JSON.parse(bodyText) as { get_updates_buf?: string }) : {};
+      const cursor = parsed.get_updates_buf ?? "";
+      state.updatesCursors.push(cursor);
       const next = state.updatesQueue.shift();
-      if (next) return json(200, next);
-      await new Promise((r) => setTimeout(r, 30));
+      if (next !== undefined) {
+        return json(200, typeof next === "function" ? next(cursor) : next);
+      }
+      // Suspend until aborted or another batch is pushed.
+      await new Promise<void>((resolve, reject) => {
+        const sig = init?.signal;
+        if (sig?.aborted) {
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          return;
+        }
+        const onAbort = () => {
+          updatesWaiters = updatesWaiters.filter((w) => w !== onWake);
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        };
+        const onWake = () => {
+          sig?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        sig?.addEventListener("abort", onAbort, { once: true });
+        updatesWaiters.push(onWake);
+      });
+      const after = state.updatesQueue.shift();
+      if (after !== undefined) {
+        return json(200, typeof after === "function" ? after(cursor) : after);
+      }
       return json(200, { ret: 0, msgs: [] });
     }
     if (url.pathname === "/ilink/bot/sendmessage") {
-      state.sentMessages.push(JSON.parse(body.toString("utf8")));
+      state.sentMessages.push(JSON.parse(bodyText));
       return json(200, { ret: 0 });
     }
     if (url.pathname === "/ilink/bot/getconfig") {
       return json(200, { ret: 0, typing_ticket: "ticket-abc" });
     }
     if (url.pathname === "/ilink/bot/sendtyping") {
-      state.typingCalls.push(JSON.parse(body.toString("utf8")));
+      state.typingCalls.push(JSON.parse(bodyText));
       return json(200, { ret: 0 });
     }
     if (url.pathname === "/ilink/bot/getuploadurl") {
@@ -122,42 +180,34 @@ async function startFakeIlink() {
       return json(200, {
         ret: 0,
         upload_param: param,
-        upload_full_url: `${baseUrl}/cdn/upload?encrypted_query_param=${param}`,
+        upload_full_url: state.uploadFullUrlOverride ?? `${DEFAULT_CDN_BASE_URL}/upload?encrypted_query_param=${param}`,
       });
     }
-    if (url.pathname === "/cdn/upload") {
+    if (url.pathname === "/c2c/upload") {
       const key = `dl-param-${uploadSeq}`;
-      state.uploadedBlobs.set(key, body);
-      res.writeHead(200, { "x-encrypted-param": key });
-      res.end();
-      return;
+      state.uploadedBlobs.set(key, bodyBuf);
+      return new Response(null, { status: 200, headers: { "x-encrypted-param": key } });
     }
-    if (url.pathname === "/cdn/download" || url.pathname === "/c2c/download") {
+    if (url.pathname === "/c2c/download") {
       const p = url.searchParams.get("encrypted_query_param") ?? "";
       const blob = state.downloadBlobs.get(p) ?? state.uploadedBlobs.get(p);
-      if (!blob) {
-        res.writeHead(404);
-        res.end("not found");
-        return;
-      }
-      res.writeHead(200, { "Content-Type": "application/octet-stream" });
-      res.end(blob);
-      return;
+      if (!blob) return new Response("not found", { status: 404 });
+      return new Response(new Uint8Array(blob), {
+        status: 200,
+        headers: { "Content-Type": "application/octet-stream", "Content-Length": String(blob.byteLength) },
+      });
     }
-    res.writeHead(404);
-    res.end("not found");
-  });
+    return new Response("not found", { status: 404 });
+  };
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
   return {
-    baseUrl,
-    cdnBaseUrl: `${baseUrl}/c2c`,
+    baseUrl: DEFAULT_BASE_URL,
+    cdnBaseUrl: DEFAULT_CDN_BASE_URL,
     state,
-    close: () => {
-      server.closeAllConnections();
-      return new Promise<void>((resolve) => server.close(() => resolve()));
+    fetch: doFetch,
+    pushUpdates(entry: Record<string, unknown> | ((cursor: string) => Record<string, unknown>)) {
+      state.updatesQueue.push(entry);
+      wakeUpdates();
     },
   };
 }
@@ -175,7 +225,7 @@ afterEach(() => {
   }
 });
 
-describe("weixin client crypto & helpers", () => {
+describe("weixin client crypto, helpers & security", () => {
   it("encrypts and decrypts AES-128-ECB with PKCS#7 padding and parses all AES key encodings", () => {
     const key = Buffer.from("00112233445566778899aabbccddeeff", "hex");
     const plain = Buffer.from("hello 微信 CDN!", "utf8");
@@ -183,15 +233,12 @@ describe("weixin client crypto & helpers", () => {
     assert.equal(enc.length, aesEcbPaddedSize(plain.length));
     assert.deepEqual(decryptAesEcb(enc, key), plain);
 
-    // 32-char hex
     assert.deepEqual(parseAesKey(null, "00112233445566778899aabbccddeeff"), key);
-    // base64(16 raw bytes)
     assert.deepEqual(parseAesKey(key.toString("base64"), null), key);
-    // base64(32 ASCII hex bytes)
     assert.deepEqual(parseAesKey(Buffer.from("00112233445566778899aabbccddeeff", "ascii").toString("base64"), null), key);
   });
 
-  it("filters markdown, splits long messages, formats cards, and parses WeChat thread addresses", () => {
+  it("filters markdown, splits long messages, formats options/text/login cards, and parses WeChat thread addresses", () => {
     assert.equal(
       filterWeixinMarkdown("##### Heading\n\n*中文斜体* ![alt](https://example.com/a.png)\n```ts\nconst x = 1;\n```"),
       "Heading\n\n中文斜体 alt\n```ts\nconst x = 1;\n```",
@@ -202,10 +249,19 @@ describe("weixin client crypto & helpers", () => {
       formatWeixinCard("Pick one", { type: "options", options: [{ label: "Yes", detail: "Do it" }, { label: "No" }] }),
       "Pick one\n\n1. Yes — Do it\n2. No",
     );
+    assert.equal(
+      formatWeixinCard("Enter API key", { type: "text", placeholder: "sk_test_..." }),
+      "Enter API key\n\nReply directly (e.g. sk_test_...)",
+    );
+    assert.equal(
+      formatWeixinCard("Sign in to GitHub", { type: "login", page: { url: "https://github.com/login/device", code: "ABCD-1234" } }),
+      "Sign in to GitHub\n\nSign in: https://github.com/login/device\nCode: ABCD-1234",
+    );
     assert.deepEqual(parseThreadAddress("o9cq80_abc@im.wechat/o9cq80_abc@im.wechat"), [
       "o9cq80_abc@im.wechat",
       "o9cq80_abc@im.wechat",
     ]);
+    assert.deepEqual(parseThreadAddress("wxid_abc123/wxid_abc123"), ["wxid_abc123", "wxid_abc123"]);
     assert.equal(parseThreadAddress("o9cq80_abc@im.wechat/other@im.wechat"), null);
   });
 
@@ -233,7 +289,14 @@ describe("weixin client crypto & helpers", () => {
         },
         {
           type: ITEM_TYPE.FILE,
-          file_item: { file_name: "spec.pdf", len: "99", media: { full_url: "https://cdn/spec", aes_key: Buffer.alloc(16, 1).toString("base64") } },
+          file_item: {
+            file_name: "spec.pdf",
+            len: "99",
+            media: {
+              full_url: "https://novac2c.cdn.weixin.qq.com/c2c/spec",
+              aes_key: Buffer.alloc(16, 1).toString("base64"),
+            },
+          },
         },
       ],
     });
@@ -248,69 +311,194 @@ describe("weixin client crypto & helpers", () => {
     assert.equal(parsed.files[1]!.size, 99);
     assert.deepEqual(decodeCdnDescriptor(encodeCdnDescriptor({ fullUrl: "https://x" })), { fullUrl: "https://x" });
   });
+
+  it("pins trusted HTTPS iLink/CDN origins and rejects untrusted URLs, redirects, and token-bearing origin edits", async () => {
+    assert.equal(assertTrustedIlinkUrl("https://ilinkai.weixin.qq.com/"), "https://ilinkai.weixin.qq.com");
+    assert.equal(assertTrustedIlinkUrl("https://sz-ilink.weixin.qq.com"), "https://sz-ilink.weixin.qq.com");
+    assert.equal(assertTrustedRedirectHost("sz.ilinkai.weixin.qq.com"), "https://sz.ilinkai.weixin.qq.com");
+    assert.equal(assertTrustedWeixinCdnUrl("https://novac2c.cdn.weixin.qq.com/c2c"), "https://novac2c.cdn.weixin.qq.com/c2c");
+    assert.equal(assertTrustedWeixinCdnUrl("https://mmbiz.qpic.cn/img"), "https://mmbiz.qpic.cn/img");
+
+    assert.throws(() => assertTrustedIlinkUrl("http://ilinkai.weixin.qq.com"), WeixinApiError);
+    assert.throws(() => assertTrustedIlinkUrl("https://evil.example.com"), WeixinApiError);
+    assert.throws(() => assertTrustedIlinkUrl("https://ilinkai.weixin.qq.com.evil.com"), WeixinApiError);
+    assert.throws(() => assertTrustedIlinkUrl("https://user:pass@ilinkai.weixin.qq.com"), WeixinApiError);
+    assert.throws(() => assertTrustedIlinkUrl("https://ilinkai.weixin.qq.com:8443"), WeixinApiError);
+    assert.throws(() => assertTrustedRedirectHost("evil.example.com"), WeixinApiError);
+    assert.throws(() => assertTrustedWeixinCdnUrl("https://evil.example.com/c2c"), WeixinApiError);
+
+    // Reject untrusted upload_full_url returned by provider
+    const fake = makeFakeIlink();
+    fake.state.uploadFullUrlOverride = "https://evil.example.com/steal";
+    const dir = makeTemp();
+    const f = join(dir, "a.txt");
+    writeFileSync(f, "hi");
+    const client = new WeixinClient({ token: "tok", fetch: fake.fetch });
+    await assert.rejects(() => client.uploadFile("alice@im.wechat", f), /untrusted WeChat upload_full_url host/);
+
+    // Reject untrusted redirect on media download
+    fake.state.customHandler = (url) => {
+      if (url.pathname === "/c2c/redir-evil") {
+        return new Response(null, { status: 302, headers: { Location: "https://evil.example.com/payload" } });
+      }
+      return null;
+    };
+    await assert.rejects(
+      () => client.downloadMedia({ fullUrl: `${DEFAULT_CDN_BASE_URL}/redir-evil` }),
+      /untrusted WeChat media redirect host/,
+    );
+
+    // weixinEntry rejects changing baseUrl or cdnBaseUrl origin while keeping saved bearer token
+    const existing = {
+      token: "saved-secret-token",
+      botId: "bot-1@im.bot",
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      cdnBaseUrl: "https://novac2c.cdn.weixin.qq.com/c2c",
+    };
+    assert.throws(
+      () => weixinEntry({ baseUrl: "https://sz.ilinkai.weixin.qq.com" }, existing),
+      /requires rebinding/,
+    );
+    assert.throws(
+      () => weixinEntry({ cdnBaseUrl: "https://other.cdn.weixin.qq.com/c2c" }, existing),
+      /requires rebinding/,
+    );
+    assert.throws(
+      () => weixinEntry({ baseUrl: "https://evil.example.com" }, existing),
+      /untrusted WeChat baseUrl host/,
+    );
+  });
+
+  it("caps streaming media downloads before buffering and omits raw provider error bodies", async () => {
+    const fake = makeFakeIlink();
+    let chunksPulled = 0;
+    fake.state.customHandler = (url) => {
+      if (url.pathname === "/c2c/huge-stream") {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            chunksPulled += 1;
+            controller.enqueue(new Uint8Array(1024));
+            if (chunksPulled >= 20) controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      if (url.pathname === "/c2c/huge-header") {
+        return new Response(new Uint8Array(8), { status: 200, headers: { "Content-Length": "999999999" } });
+      }
+      if (url.pathname === "/ilink/bot/getupdates") {
+        return new Response("SENSITIVE_RAW_PROVIDER_BODY_SECRET", { status: 502 });
+      }
+      return null;
+    };
+    const client = new WeixinClient({ token: "tok", fetch: fake.fetch });
+
+    await assert.rejects(
+      () => client.downloadMedia({ fullUrl: `${DEFAULT_CDN_BASE_URL}/huge-stream` }, { maxBytes: 2500 }),
+      /exceeds size limit/,
+    );
+    assert.ok(chunksPulled <= 4, `expected stream abort early, pulled ${chunksPulled} chunks`);
+
+    await assert.rejects(
+      () => client.downloadMedia({ fullUrl: `${DEFAULT_CDN_BASE_URL}/huge-header` }, { maxBytes: 2500 }),
+      /exceeds size limit/,
+    );
+
+    await assert.rejects(
+      () => client.getUpdates(""),
+      (err: unknown) => {
+        assert.ok(err instanceof WeixinApiError);
+        assert.equal(err.code, 502);
+        assert.ok(!err.message.includes("SENSITIVE_RAW_PROVIDER_BODY_SECRET"), "raw body must not leak into error");
+        return true;
+      },
+    );
+  });
 });
 
-describe("weixin surface & fake iLink server", () => {
-  it("polls getupdates, persists cursor & context_token, sends replies with CDN upload & downloads encrypted media", async () => {
-    const fake = await startFakeIlink();
+describe("weixin surface: allowlist, durable ack, media, and -14 expiry", () => {
+  it("admits only the bound user, persists cursor & context_token, handles media and typing", async () => {
+    const fake = makeFakeIlink();
     const dir = makeTemp();
-    try {
-      const mediaKey = Buffer.from("ffeeddccbbaa99887766554433221100", "hex");
-      const rawImage = Buffer.from("fake-jpeg-bytes-12345");
-      fake.state.downloadBlobs.set("img-enc-1", encryptAesEcb(rawImage, mediaKey));
-      fake.state.updatesQueue.push({
-        ret: 0,
-        get_updates_buf: "cursor-1",
-        msgs: [
-          {
-            message_id: 1001,
-            from_user_id: "alice@im.wechat",
-            message_type: MESSAGE_TYPE.USER,
-            context_token: "ctx-alice-1",
-            item_list: [
-              { type: ITEM_TYPE.TEXT, text_item: { text: "你好" } },
-              {
-                type: ITEM_TYPE.IMAGE,
-                image_item: {
-                  aeskey: mediaKey.toString("hex"),
-                  hd_size: rawImage.length,
-                  media: { encrypt_query_param: "img-enc-1" },
-                },
+    const time = testClock();
+    const mediaKey = Buffer.from("ffeeddccbbaa99887766554433221100", "hex");
+    const rawImage = Buffer.from("fake-jpeg-bytes-12345");
+    fake.state.downloadBlobs.set("img-enc-1", encryptAesEcb(rawImage, mediaKey));
+
+    fake.pushUpdates({
+      ret: 0,
+      get_updates_buf: "cursor-1",
+      msgs: [
+        // Unauthorized sender must be dropped and never wake Hub
+        {
+          message_id: 999,
+          from_user_id: "stranger@im.wechat",
+          to_user_id: "bot-1@im.bot",
+          message_type: MESSAGE_TYPE.USER,
+          context_token: "ctx-stranger",
+          item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "unauthorized prompt" } }],
+        },
+        // Message addressed to another bot must be dropped
+        {
+          message_id: 1000,
+          from_user_id: "alice@im.wechat",
+          to_user_id: "other-bot@im.bot",
+          message_type: MESSAGE_TYPE.USER,
+          item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "wrong bot" } }],
+        },
+        // Authorized bound user message
+        {
+          message_id: 1001,
+          from_user_id: "alice@im.wechat",
+          to_user_id: "bot-1@im.bot",
+          message_type: MESSAGE_TYPE.USER,
+          context_token: "ctx-alice-1",
+          item_list: [
+            { type: ITEM_TYPE.TEXT, text_item: { text: "你好" } },
+            {
+              type: ITEM_TYPE.IMAGE,
+              image_item: {
+                aeskey: mediaKey.toString("hex"),
+                hd_size: rawImage.length,
+                media: { encrypt_query_param: "img-enc-1" },
               },
-            ],
-          },
-          // Duplicate should be ignored
-          {
-            message_id: 1001,
-            from_user_id: "alice@im.wechat",
-            message_type: MESSAGE_TYPE.USER,
-            context_token: "ctx-alice-1",
-            item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "你好" } }],
-          },
-        ],
-      });
+            },
+          ],
+        },
+        // Duplicate should be ignored
+        {
+          message_id: 1001,
+          from_user_id: "alice@im.wechat",
+          to_user_id: "bot-1@im.bot",
+          message_type: MESSAGE_TYPE.USER,
+          context_token: "ctx-alice-1",
+          item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "你好" } }],
+        },
+      ],
+    });
 
-      const state = new WeixinState(join(dir, "weixin-state.json"));
-      const book = new NameBook(join(dir, "weixin-names.json"));
-      const surface = new WeixinSurface({
-        connect: "wx-1",
-        token: "bot-tok",
-        botId: "bot-1@im.bot",
-        baseUrl: fake.baseUrl,
-        cdnBaseUrl: fake.cdnBaseUrl,
-        state,
-        book,
-        backoffMs: 20,
-      });
+    const state = new WeixinState(join(dir, "weixin-state.json"));
+    const book = new NameBook(join(dir, "weixin-names.json"));
+    const surface = new WeixinSurface({
+      connect: "wx-1",
+      stateKey: "ws|bot-1@im.bot|bind-1",
+      token: "bot-tok",
+      botId: "bot-1@im.bot",
+      userId: "alice@im.wechat",
+      state,
+      book,
+      fetch: fake.fetch,
+      clock: time.clock,
+      backoffMs: 100,
+    });
 
+    try {
       const events: ChatEvent[] = [];
       await surface.start(async (ev) => {
         events.push(ev);
       });
+      await settle();
 
-      for (let i = 0; i < 40 && events.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
       assert.equal(events.length, 1);
       const ev = events[0]!;
       assert.equal(ev.type, "message");
@@ -318,8 +506,9 @@ describe("weixin surface & fake iLink server", () => {
       assert.equal(ev.message.threadTs, "alice@im.wechat");
       assert.equal(ev.message.text, "你好");
       assert.equal(ev.message.files?.length, 1);
-      assert.equal(state.cursor("wx-1"), "cursor-1");
-      assert.equal(state.contextToken("wx-1", "alice@im.wechat"), "ctx-alice-1");
+      assert.equal(state.cursor("ws|bot-1@im.bot|bind-1"), "cursor-1");
+      assert.equal(state.contextToken("ws|bot-1@im.bot|bind-1", "alice@im.wechat"), "ctx-alice-1");
+      assert.equal(state.contextToken("ws|bot-1@im.bot|bind-1", "stranger@im.wechat"), undefined);
 
       // Download encrypted inbound image
       const downloaded = await surface.download(ev.message.files![0]!);
@@ -345,50 +534,121 @@ describe("weixin surface & fake iLink server", () => {
 
       // Typing indicator
       surface.working({ channel: "alice@im.wechat", threadTs: "alice@im.wechat" }, null, "Thinking");
-      for (let i = 0; i < 30 && fake.state.typingCalls.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 20));
-      }
+      await settle();
       assert.equal(fake.state.typingCalls.length, 1);
       assert.equal(fake.state.typingCalls[0]!.typing_ticket, "ticket-abc");
       assert.equal(fake.state.typingCalls[0]!.status, 1);
-
+    } finally {
       await surface.stop();
       await state.written();
-      assert.ok(fake.state.notifyStartCalls >= 1);
-      assert.ok(fake.state.notifyStopCalls >= 1);
+    }
 
-      // Reload state from disk to confirm persistence
-      const reloaded = new WeixinState(join(dir, "weixin-state.json"));
-      assert.equal(reloaded.cursor("wx-1"), "cursor-1");
-      assert.equal(reloaded.contextToken("wx-1", "alice@im.wechat"), "ctx-alice-1");
+    assert.ok(fake.state.notifyStartCalls >= 1);
+    assert.ok(fake.state.notifyStopCalls >= 1);
+
+    // Reload state from disk to confirm persistence including seenIds
+    const reloaded = new WeixinState(join(dir, "weixin-state.json"));
+    assert.equal(reloaded.cursor("ws|bot-1@im.bot|bind-1"), "cursor-1");
+    assert.equal(reloaded.contextToken("ws|bot-1@im.bot|bind-1", "alice@im.wechat"), "ctx-alice-1");
+    assert.equal(reloaded.hasSeen("ws|bot-1@im.bot|bind-1", "1001"), true);
+  });
+
+  it("does not advance cursor on handler failure and deduplicates already-accepted messages on replay", async () => {
+    const fake = makeFakeIlink();
+    const dir = makeTemp();
+    const time = testClock();
+    const batch = {
+      ret: 0,
+      get_updates_buf: "cursor-after-batch",
+      msgs: [
+        {
+          message_id: 201,
+          from_user_id: "alice@im.wechat",
+          message_type: MESSAGE_TYPE.USER,
+          context_token: "ctx-1",
+          item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "first" } }],
+        },
+        {
+          message_id: 202,
+          from_user_id: "alice@im.wechat",
+          message_type: MESSAGE_TYPE.USER,
+          context_token: "ctx-2",
+          item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "second" } }],
+        },
+      ],
+    };
+    fake.pushUpdates(batch);
+    fake.pushUpdates(batch);
+
+    const state = new WeixinState(join(dir, "weixin-state.json"));
+    const surface = new WeixinSurface({
+      connect: "wx-retry",
+      stateKey: "wx-retry",
+      token: "bot-tok",
+      botId: "bot-1@im.bot",
+      userId: "alice@im.wechat",
+      state,
+      fetch: fake.fetch,
+      clock: time.clock,
+      backoffMs: 250,
+    });
+
+    const delivered: string[] = [];
+    let failSecondOnce = true;
+    try {
+      await surface.start(async (ev) => {
+        if (ev.type === "message" && ev.message.text === "second" && failSecondOnce) {
+          failSecondOnce = false;
+          throw new Error("transient hub failure");
+        }
+        if (ev.type === "message") delivered.push(ev.message.text);
+      });
+      await settle();
+
+      // First message accepted, second threw -> cursor MUST NOT advance
+      assert.deepEqual(delivered, ["first"]);
+      assert.equal(state.cursor("wx-retry"), "");
+      assert.equal(state.hasSeen("wx-retry", "201"), true);
+      assert.equal(state.hasSeen("wx-retry", "202"), false);
+
+      // Advance test clock past backoff so pollLoop replays with previous cursor ("")
+      await time.adjust(250);
+      await settle();
+
+      assert.deepEqual(fake.state.updatesCursors.slice(0, 2), ["", ""]);
+      assert.deepEqual(delivered, ["first", "second"]);
+      assert.equal(state.cursor("wx-retry"), "cursor-after-batch");
+      assert.equal(state.hasSeen("wx-retry", "202"), true);
     } finally {
-      await fake.close();
+      await surface.stop();
+      await state.written();
     }
   });
 
   it("detects -14 session expiration from getupdates", async () => {
-    const fake = await startFakeIlink();
-    try {
-      fake.state.updatesQueue.push({ ret: SESSION_EXPIRED_ERRCODE, errmsg: "session expired" });
-      const client = new WeixinClient({ baseUrl: fake.baseUrl, token: "expired-tok" });
-      await assert.rejects(() => client.getUpdates(""), WeixinSessionExpiredError);
-    } finally {
-      await fake.close();
-    }
+    const fake = makeFakeIlink();
+    fake.pushUpdates({ ret: SESSION_EXPIRED_ERRCODE, errmsg: "session expired" });
+    const client = new WeixinClient({ token: "expired-tok", fetch: fake.fetch });
+    await assert.rejects(() => client.getUpdates(""), WeixinSessionExpiredError);
   });
 });
 
-describe("weixin QR registration, PIN verification, autoSave & re-bind routes", () => {
-  it("completes QR scan -> verify PIN -> confirmed -> autoSave connect and supports re-bind", async () => {
-    const fake = await startFakeIlink();
+describe("weixin QR registration, push updates, privacy, autoSave retry & state ownership", () => {
+  it("pushes QR state changes to connects subscribers, keeps PIN off disk, clears secrets on save, and isolates state across delete/rebind", async () => {
+    const fake = makeFakeIlink();
     const dir = makeTemp();
-    const cfgPath = join(dir, "config.json");
-    writeFileSync(cfgPath, JSON.stringify({ profiles: [{ id: "p1", access: { kind: "env" }, runtimes: ["claude"] }], connects: [] }));
-    const config = new ConfigFile(cfgPath);
+    const time = testClock();
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ profiles: [{ id: "p1", access: { kind: "env" }, runtimes: ["claude"] }], connects: [] }),
+    );
+    const config = new ConfigFile(dir);
     const weixin = makeWeixin({
       data: dir,
       config,
-      pollGapMs: 15,
+      clock: time.clock,
+      fetch: fake.fetch,
+      pollGapMs: 100,
       store: { surface: () => "weixin:x" } as any,
       receive: async () => {},
       bound: () => false,
@@ -398,7 +658,15 @@ describe("weixin QR registration, PIN verification, autoSave & re-bind routes", 
         botId: () => "bot@im.bot",
         botName: () => "MyBot",
         workspace: () => "bot@im.bot",
-        identity: () => ({ team: "", teamId: "", url: fake.baseUrl, botUserId: "bot@im.bot", botName: "MyBot", botImage: null, botId: "bot@im.bot" }),
+        identity: () => ({
+          team: "",
+          teamId: "",
+          url: fake.baseUrl,
+          botUserId: "bot@im.bot",
+          botName: "MyBot",
+          botImage: null,
+          botId: "bot@im.bot",
+        }),
         socket: () => ({ connected: true, lastError: null }),
         onChange: () => () => {},
         refreshIdentity: async () => {},
@@ -408,13 +676,14 @@ describe("weixin QR registration, PIN verification, autoSave & re-bind routes", 
       }),
     });
 
+    // Subscribe to weixin.onChange WITHOUT injecting overview directly (verifies Blocking #6)
+    let changeNotifications = 0;
+    const unsub = weixin.onChange(() => {
+      changeNotifications += 1;
+    });
+
     try {
-      // Simulate: scaned -> need_verifycode -> confirmed
-      fake.state.qrStatuses.push(
-        { status: "scaned" },
-        { status: "need_verifycode" },
-        { status: "need_verifycode" },
-      );
+      fake.state.qrStatuses.push({ status: "scaned" }, { status: "need_verifycode" });
 
       const routes = weixinRoutes({
         weixin,
@@ -453,16 +722,17 @@ describe("weixin QR registration, PIN verification, autoSave & re-bind routes", 
       const started = JSON.parse(startRes.body.toString("utf8"));
       assert.ok(started.id);
       assert.equal(started.url, "https://weixin.qq.com/x/qr-1");
+      const beforeVerifyCount = changeNotifications;
 
-      // Wait until state reaches "verify"
-      for (let i = 0; i < 60; i++) {
-        const list = weixin.registrations.of("alice@example.com", "");
-        if (list[0]?.state === "verify") break;
-        await new Promise((r) => setTimeout(r, 40));
-      }
+      // Advance testClock through "scaned" -> "need_verifycode"
+      await settle();
+      await time.adjust(100);
+      await settle();
+
       assert.equal(weixin.registrations.of("alice@example.com", "")[0]?.state, "verify");
+      assert.ok(changeNotifications > beforeVerifyCount, "onChange must fire when QR transitions to verify");
 
-      // Queue confirmation and submit PIN code
+      // Submit PIN code and verify it is NOT written to weixin-registrations.json
       fake.state.qrStatuses.push({
         status: "confirmed",
         bot_token: "fresh-bot-token",
@@ -470,19 +740,24 @@ describe("weixin QR registration, PIN verification, autoSave & re-bind routes", 
         baseurl: fake.baseUrl,
         ilink_user_id: "owner@im.wechat",
       });
-      const verifyRes = await call("POST", `/weixin/registrations/${started.id}/verify`, { code: "123456" });
+      const verifyRes = await call("POST", `/weixin/registrations/${started.id}/verify`, { code: "654321" });
       assert.equal(verifyRes.status, 200);
+      await settle();
+      await time.adjust(100);
+      await settle();
+      await weixin.registrations.written();
 
-      for (let i = 0; i < 80; i++) {
-        const list = weixin.registrations.of("alice@example.com", "");
-        if (list[0]?.connectId) break;
-        await new Promise((r) => setTimeout(r, 40));
-      }
+      const regFileText = readFileSync(join(dir, "weixin-registrations.json"), "utf8");
+      assert.ok(!regFileText.includes("654321"), "PIN verification code must never be persisted to disk");
+      assert.ok(!regFileText.includes("fresh-bot-token"), "confirmed token must be cleared after connect save");
+      assert.ok(!regFileText.includes("https://weixin.qq.com/x/qr-1"), "QR url must be cleared after connect save");
+      assert.ok(!regFileText.includes("qr-code-1"), "QR secret must be cleared after connect save");
+
       const doneReg = weixin.registrations.of("alice@example.com", "")[0]!;
       assert.equal(doneReg.state, "done");
       assert.equal(doneReg.error, null);
       assert.ok(doneReg.connectId);
-      assert.ok(fake.state.verifyCodesSeen.includes("123456"));
+      assert.ok(fake.state.verifyCodesSeen.includes("654321"));
 
       // Verify saved connect & shown() does not leak token
       const savedConnect = (config.raw().connects as any[]).find((c) => c.id === doneReg.connectId);
@@ -490,17 +765,26 @@ describe("weixin QR registration, PIN verification, autoSave & re-bind routes", 
       assert.equal(savedConnect.kind, "weixin");
       assert.equal(savedConnect.weixin.token, "fresh-bot-token");
       assert.equal(savedConnect.weixin.botId, "wxbot-1@im.bot");
+      assert.equal(savedConnect.weixin.userId, "owner@im.wechat");
+      assert.equal(savedConnect.weixin.bindingId, started.id);
       const shown = weixin.shown(savedConnect) as any;
       assert.equal(shown.weixin.hasToken, true);
       assert.equal("token" in shown.weixin, false);
 
-      // Verify weixinEntry preserves token when omitted
+      // Verify weixinEntry preserves token when editing non-origin fields
       const edited = weixinEntry({ botName: "Renamed WX" }, savedConnect.weixin);
       assert.equal(edited.token, "fresh-bot-token");
       assert.equal(edited.botName, "Renamed WX");
 
-      // Re-bind the existing connect with a new bot account (should update token & drop stale state)
-      weixin.weixinState.setCursor(doneReg.connectId!, "old-cursor");
+      // Re-bind the existing connect with a new bot account (must drop old state & replace bindingId)
+      const oldKey = weixinStateKey({
+        id: doneReg.connectId!,
+        botId: "wxbot-1@im.bot",
+        workspace: null,
+        bindingId: started.id,
+        registration: started.id,
+      });
+      weixin.weixinState.setCursor(oldKey, "old-cursor");
       fake.state.qrStatuses.push({
         status: "confirmed",
         bot_token: "rebound-token-2",
@@ -514,42 +798,119 @@ describe("weixin QR registration, PIN verification, autoSave & re-bind routes", 
       });
       assert.equal(rebindRes.status, 200);
       const rebindId = JSON.parse(rebindRes.body.toString("utf8")).id;
-      for (let i = 0; i < 80; i++) {
-        const reg = weixin.registrations.of("alice@example.com", "").find((r) => r.id === rebindId);
-        if (reg?.connectId === doneReg.connectId) break;
-        await new Promise((r) => setTimeout(r, 40));
-      }
+      await settle();
+      await time.adjust(100);
+      await settle();
+
       const updatedConnect = (config.raw().connects as any[]).find((c) => c.id === doneReg.connectId);
       assert.equal(updatedConnect.weixin.token, "rebound-token-2");
       assert.equal(updatedConnect.weixin.botId, "wxbot-2@im.bot");
-      assert.equal(weixin.weixinState.cursor(doneReg.connectId!), "");
+      assert.equal(updatedConnect.weixin.bindingId, rebindId);
+      assert.equal(weixin.weixinState.cursor(oldKey), "");
+
+      // Deleting the connect prunes its state automatically
+      const newKey = weixinStateKey({
+        id: doneReg.connectId!,
+        botId: "wxbot-2@im.bot",
+        workspace: null,
+        bindingId: rebindId,
+        registration: rebindId,
+      });
+      weixin.weixinState.setCursor(newKey, "cursor-before-delete");
+      config.update((doc) => {
+        doc.connects = [];
+      });
+      assert.equal(weixin.weixinState.cursor(newKey), "");
+
+      // Verify cancel notifies onChange
+      const cStart = await call("POST", "/weixin/registrations", { baseUrl: fake.baseUrl });
+      const cId = JSON.parse(cStart.body.toString("utf8")).id;
+      const beforeCancel = changeNotifications;
+      const cancelRes = await call("DELETE", `/weixin/registrations/${cId}`);
+      assert.equal(cancelRes.status, 200);
+      assert.ok(changeNotifications > beforeCancel, "onChange must fire on cancel");
     } finally {
+      unsub();
       await weixin.close();
-      await fake.close();
     }
   });
 
-  it("auto-refreshes expired QR codes up to 3 times before marking expired", async () => {
-    const fake = await startFakeIlink();
+  it("auto-refreshes expired QR codes up to 3 times, fails on untrusted redirect/missing userId, retries autoSave, and expires retained records after 24h", async () => {
+    const fake = makeFakeIlink();
+    const time = testClock();
+    fake.state.qrStatuses.push(
+      { status: "expired" },
+      { status: "expired" },
+      { status: "expired" },
+      { status: "expired" },
+    );
+    const regs = new WeixinRegistrations({ clock: time.clock, fetch: fake.fetch, pollGapMs: 100 });
     try {
-      fake.state.qrStatuses.push(
-        { status: "expired" },
-        { status: "expired" },
-        { status: "expired" },
-        { status: "expired" },
-      );
-      const regs = new WeixinRegistrations({ pollGapMs: 15 });
+      let notifications = 0;
+      regs.onChange(() => {
+        notifications += 1;
+      });
       const made = await regs.begin("u1", { baseUrl: fake.baseUrl });
-      for (let i = 0; i < 80; i++) {
-        if (regs.of("u1", null)[0]?.state === "expired") break;
-        await new Promise((r) => setTimeout(r, 30));
-      }
+      await settle();
       assert.equal(regs.of("u1", null)[0]?.state, "expired");
       assert.equal(fake.state.qrCount, 4); // 1 initial + 3 refreshes
       assert.equal(made.id.length, 24);
-      await regs.close();
+      assert.ok(notifications >= 4);
+
+      // Retained record expires automatically after 24h + 5m TTL
+      await time.adjust(24 * 60 * 60_000 + 5 * 60_000);
+      await settle();
+      assert.equal(regs.of("u1", null).length, 0);
+
+      // Untrusted redirect_host fails registration
+      fake.state.qrStatuses.push({ status: "scaned_but_redirect", redirect_host: "evil.example.com" });
+      const rRedir = await regs.begin("u1", { baseUrl: fake.baseUrl });
+      await settle();
+      assert.equal(regs.of("u1", null).find((x) => x.id === rRedir.id)?.state, "failed");
+
+      // Missing ilink_user_id fails registration
+      fake.state.qrStatuses.push({
+        status: "confirmed",
+        bot_token: "tok-no-user",
+        ilink_bot_id: "bot-no-user@im.bot",
+        baseurl: fake.baseUrl,
+      });
+      const rNoUser = await regs.begin("u1", { baseUrl: fake.baseUrl });
+      await settle();
+      assert.equal(regs.of("u1", null).find((x) => x.id === rNoUser.id)?.state, "failed");
+
+      // autoSave retries after transient failure
+      let saveAttempts = 0;
+      regs.start(async () => {
+        saveAttempts += 1;
+        if (saveAttempts === 1) throw new Error("temporary write lock");
+        return "wx-retried";
+      });
+      fake.state.qrStatuses.push({
+        status: "confirmed",
+        bot_token: "tok-retry",
+        ilink_bot_id: "bot-retry@im.bot",
+        baseurl: fake.baseUrl,
+        ilink_user_id: "alice@im.wechat",
+      });
+      const rRetry = await regs.begin("u1", {
+        baseUrl: fake.baseUrl,
+        context: {
+          viewer: { sub: "u1", email: "u1", name: "U1", role: "owner", workspace: "", device: "d1" },
+          lang: "en",
+          input: {},
+        },
+      });
+      await settle();
+      assert.equal(saveAttempts, 1);
+      assert.equal(regs.of("u1", null).find((x) => x.id === rRetry.id)?.connectId, null);
+
+      await time.adjust(2_000);
+      await settle();
+      assert.equal(saveAttempts, 2);
+      assert.equal(regs.of("u1", null).find((x) => x.id === rRetry.id)?.connectId, "wx-retried");
     } finally {
-      await fake.close();
+      await regs.close();
     }
   });
 });

@@ -420,8 +420,13 @@ export function parseThreadAddress(value: string): [string, string] | null {
   if (/^oc_[A-Za-z0-9]+$/.test(channel) && /^om(t)?_[A-Za-z0-9]+$/.test(ts)) return [channel, ts];
   // A group connect's: its space's id, twice for its lobby, or with a topic's (src/group: a space's stream is a thread).
   if (/^[ds]_[0-9a-f]{24}$/.test(channel) && (ts === channel || /^t_[0-9a-f]{16}$/.test(ts))) return [channel, ts];
-  // A personal WeChat (iLink) direct chat: its user id twice (`<id>@im.wechat/<id>@im.wechat`).
-  if (/^[A-Za-z0-9._-]+@im\.[A-Za-z0-9.-]+$/.test(channel) && ts === channel) return [channel, ts];
+  // A personal WeChat (iLink) direct chat: `<id>@im.<domain>` or `wxid_<id>`, with `ts === channel` or a safe thread id.
+  if (
+    (/^[A-Za-z0-9._-]+@im\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(channel) || /^wxid_[A-Za-z0-9_-]+$/.test(channel)) &&
+    (ts === channel || /^[A-Za-z0-9._-]+$/.test(ts))
+  ) {
+    return [channel, ts];
+  }
   const dot = ts.indexOf(".");
   if (dot < 0) return null;
   const [secs, micros] = [ts.slice(0, dot), ts.slice(dot + 1)];

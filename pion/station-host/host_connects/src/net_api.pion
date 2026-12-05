@@ -145,6 +145,54 @@ pub fn http_request(
   http_request_fd(method, url, headers, body, timeout_ms, -1)
 }
 
+pub fn http_request_bytes(
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+) -> Result[(Int, Bytes), String] {
+  let sb = StringBuilder()
+  for h in headers {
+    if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") {
+      return Err("invalid HTTP header")
+    }
+    sb.write_string(h.0 + ": " + h.1 + "\n")
+  }
+  let hdrs_str = sb.to_string()
+  let st_ptr = ptr_alloc(4L)
+  let len_ptr = ptr_alloc(4L)
+  let etag_ptr = ptr_alloc(16L)
+  ptr_write_i32(st_ptr, 0L, 0)
+  ptr_write_i32(len_ptr, 0L, 0)
+  ptr_write_i32(etag_ptr, 0L, 0)
+  let body_bytes = body.to_bytes()
+  let raw = hc_http_request(
+    method.as_cstr(),
+    url.as_cstr(),
+    hdrs_str.as_cstr(),
+    body.as_cstr(),
+    body_bytes.length(),
+    timeout_ms,
+    -1,
+    st_ptr,
+    len_ptr,
+    etag_ptr,
+    16,
+  )
+  let status = ptr_read_i32(st_ptr, 0L)
+  let rlen = ptr_read_i32(len_ptr, 0L)
+  ptr_free(st_ptr)
+  ptr_free(len_ptr)
+  ptr_free(etag_ptr)
+  if ptr_is_null(raw) {
+    return Err("HTTP request failed")
+  }
+  let out = if rlen > 0 { bytes_from_ptr(raw, rlen) } else { Bytes::new(0) }
+  ptr_free(raw)
+  Ok((status, out))
+}
+
 pub fn http_request_cancel(
   w : World,
   stop : host_runtime::CancelToken,

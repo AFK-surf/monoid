@@ -17,7 +17,8 @@ import {
   type QrCodeResp,
   type QrStatusResp,
   WeixinClient,
-  normalizeBaseUrl,
+  assertTrustedIlinkUrl,
+  assertTrustedRedirectHost,
 } from "./client.ts";
 
 export type WeixinRegistrationState = "waiting" | "scanned" | "verify" | "done" | "expired" | "failed";
@@ -49,12 +50,12 @@ export type WeixinRegistration = {
   state: WeixinRegistrationState;
   error: string | null;
   refreshes: number;
-  pendingVerifyCode: string | null;
   confirmed: WeixinConfirmed | null;
   botId: string | null;
   workspace: string | null;
   context: WeixinRegistrationContext | null;
   connectId: string | null;
+  rebindConnectId: string | null;
 };
 
 /// Overview representation (never exposes `botToken` or `qrcode` secret).
@@ -66,7 +67,7 @@ export const shownWeixinRegistration = (r: WeixinRegistration) => ({
   error: r.error,
   botId: r.confirmed?.botId ?? r.botId,
   connectId: r.connectId,
-  rebindConnectId: r.context?.rebindConnectId ?? null,
+  rebindConnectId: r.rebindConnectId ?? r.context?.rebindConnectId ?? null,
 });
 
 export type WeixinQrApi = {
@@ -82,7 +83,8 @@ const MAX_QR_REFRESHES = 3;
 const QR_TTL_MS = 5 * 60_000;
 const POLL_GAP_MS = 1_000;
 const RETRY_GAP_MS = 2_000;
-const RETAIN_MS = 15 * 60_000;
+const RETAIN_MS = 24 * 60 * 60_000;
+const AUTO_SAVE_MAX_BACKOFF_MS = 30_000;
 
 function defaultApi(doFetch?: FetchLike): WeixinQrApi {
   return {
@@ -99,6 +101,8 @@ function defaultApi(doFetch?: FetchLike): WeixinQrApi {
 export class WeixinRegistrations {
   private all = new Map<string, WeixinRegistration>();
   private aborters = new Map<string, AbortController>();
+  /// Verification PINs are kept in memory only and never persisted to disk.
+  private verifyCodes = new Map<string, string>();
   private listeners = new Set<() => void>();
   private scope: Scope.Closeable;
   private run: (effect: Effect.Effect<void>) => Promise<void>;
@@ -152,7 +156,10 @@ export class WeixinRegistrations {
       this.unread = new Error("invalid weixin registration store");
       return;
     }
-    for (const r of saved as WeixinRegistration[]) {
+    for (const raw of saved as Array<Record<string, unknown>>) {
+      const r = raw as unknown as WeixinRegistration;
+      if ("pendingVerifyCode" in raw) delete raw.pendingVerifyCode;
+      r.rebindConnectId = r.rebindConnectId ?? r.context?.rebindConnectId ?? null;
       if (!this.all.has(r.id)) this.all.set(r.id, r);
     }
   }
@@ -191,18 +198,41 @@ export class WeixinRegistrations {
       if (r.state === "waiting" || r.state === "scanned" || r.state === "verify") {
         if (r.expiresAt <= now) {
           r.state = "expired";
+          r.url = "";
+          r.qrcode = "";
           changed = true;
+          this.expireLater(r);
         } else {
           this.watch(r);
         }
       } else if (r.state === "done" && r.confirmed !== null && r.connectId === null && r.context !== null) {
         this.autoSave(r);
+      } else {
+        this.expireLater(r);
       }
     }
     if (changed) {
       this.persistSoon("resume");
       this.changed();
     }
+  }
+
+  private expireLater(r: WeixinRegistration) {
+    const wait = Math.max(0, r.expiresAt + RETAIN_MS - this.now());
+    void this.run(
+      Effect.sleep(wait).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.all.get(r.id) !== r) return;
+            if (r.state === "waiting" || r.state === "scanned" || r.state === "verify") return;
+            this.all.delete(r.id);
+            this.verifyCodes.delete(r.id);
+            this.persistSoon(r.id);
+            this.changed();
+          }),
+        ),
+      ),
+    ).catch(() => {});
   }
 
   onChange(listener: () => void): () => void {
@@ -260,7 +290,7 @@ export class WeixinRegistrations {
   ): Promise<WeixinRegistration> {
     await this.loading;
     this.prune();
-    const baseUrl = normalizeBaseUrl(opts.baseUrl, DEFAULT_BASE_URL);
+    const baseUrl = assertTrustedIlinkUrl(opts.baseUrl, DEFAULT_BASE_URL, "baseUrl");
     const routeTag = opts.routeTag?.trim() || null;
     const qr = await this.api.fetchQrCode(baseUrl, routeTag ?? undefined);
     const id = randomBytes(12).toString("hex");
@@ -276,12 +306,12 @@ export class WeixinRegistrations {
       state: "waiting",
       error: null,
       refreshes: 0,
-      pendingVerifyCode: null,
       confirmed: null,
       botId: null,
       workspace: opts.workspace ?? null,
       context: opts.context ?? null,
       connectId: null,
+      rebindConnectId: opts.context?.rebindConnectId ?? null,
     };
     this.all.set(id, r);
     await this.persist();
@@ -290,7 +320,7 @@ export class WeixinRegistrations {
     return r;
   }
 
-  /// Submit a phone PIN verification code when the registration is in state `verify`.
+  /// Submit a phone PIN verification code when the registration is in state `verify` (kept in memory only).
   async submitVerifyCode(id: string, by: string, workspace: string | null, code: string): Promise<WeixinRegistration | null> {
     await this.loading;
     const r = this.all.get(id);
@@ -298,9 +328,8 @@ export class WeixinRegistrations {
     if (r.state !== "verify" && r.state !== "scanned" && r.state !== "waiting") return null;
     const trimmed = code.trim();
     if (trimmed === "") return null;
-    r.pendingVerifyCode = trimmed;
+    this.verifyCodes.set(id, trimmed);
     r.error = null;
-    await this.persist();
     this.changed();
     this.aborters.get(id)?.abort();
     return r;
@@ -313,6 +342,7 @@ export class WeixinRegistrations {
     if (!r || r.by !== by || r.workspace !== workspace) return false;
     this.aborters.get(id)?.abort();
     this.aborters.delete(id);
+    this.verifyCodes.delete(id);
     this.all.delete(id);
     await this.persist();
     this.changed();
@@ -336,11 +366,30 @@ export class WeixinRegistrations {
     const task = (async () => {
       try {
         const connectId = await save(r);
+        const prev = {
+          connectId: r.connectId,
+          botId: r.botId,
+          confirmed: r.confirmed,
+          context: r.context,
+          url: r.url,
+          qrcode: r.qrcode,
+          error: r.error,
+        };
         r.connectId = connectId;
         r.botId = r.confirmed?.botId ?? r.botId;
         r.confirmed = null;
+        r.context = null;
+        r.url = "";
+        r.qrcode = "";
         r.error = null;
-        await this.persist();
+        this.verifyCodes.delete(id);
+        try {
+          await this.persist();
+        } catch (e) {
+          Object.assign(r, prev);
+          throw e;
+        }
+        this.expireLater(r);
         this.changed();
         return connectId;
       } finally {
@@ -354,11 +403,26 @@ export class WeixinRegistrations {
   private autoSave(r: WeixinRegistration) {
     if (this.create === null || r.context === null || r.confirmed === null) return;
     const save = this.create;
-    void this.complete(r.id, r.by, r.workspace, save).catch((e) => {
-      r.error = (e as Error).message;
-      this.persistSoon(r.id);
-      this.changed();
-    });
+    const self = this;
+    void this.run(
+      Effect.gen(function* () {
+        let waitMs = RETRY_GAP_MS;
+        while (self.all.get(r.id) === r && r.connectId === null && r.confirmed !== null && r.context !== null) {
+          const out = yield* Effect.result(
+            Effect.tryPromise({
+              try: () => self.complete(r.id, r.by, r.workspace, save),
+              catch: (e) => e as Error,
+            }),
+          );
+          if (Result.isSuccess(out)) return;
+          r.error = out.failure.message;
+          self.persistSoon(r.id);
+          self.changed();
+          yield* Effect.sleep(waitMs);
+          waitMs = Math.min(waitMs * 2, AUTO_SAVE_MAX_BACKOFF_MS);
+        }
+      }),
+    ).catch(() => {});
   }
 
   private watch(r: WeixinRegistration) {
@@ -372,7 +436,7 @@ export class WeixinRegistrations {
         }
         const ac = new AbortController();
         self.aborters.set(r.id, ac);
-        const sentCode = r.pendingVerifyCode ?? undefined;
+        const sentCode = self.verifyCodes.get(r.id);
         const polled = yield* Effect.result(
           Effect.tryPromise({
             try: () =>
@@ -387,7 +451,7 @@ export class WeixinRegistrations {
         if (self.aborters.get(r.id) === ac) self.aborters.delete(r.id);
         if (self.all.get(r.id) !== r) return;
         if (Result.isFailure(polled)) {
-          if (ac.signal.aborted && r.pendingVerifyCode !== null) continue;
+          if (ac.signal.aborted && self.verifyCodes.has(r.id)) continue;
           if (ac.signal.aborted) return;
           log.warn("weixin", "qr status poll error; retrying", { id: r.id, error: polled.failure.message });
           yield* Effect.sleep(RETRY_GAP_MS);
@@ -400,7 +464,7 @@ export class WeixinRegistrations {
           continue;
         }
         if (status === "scaned") {
-          if (sentCode !== undefined && r.pendingVerifyCode === sentCode) r.pendingVerifyCode = null;
+          if (sentCode !== undefined && self.verifyCodes.get(r.id) === sentCode) self.verifyCodes.delete(r.id);
           if (r.state !== "scanned") {
             r.state = "scanned";
             r.error = null;
@@ -412,8 +476,19 @@ export class WeixinRegistrations {
         }
         if (status === "scaned_but_redirect") {
           if (typeof st.redirect_host === "string" && st.redirect_host.trim() !== "") {
-            const host = st.redirect_host.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-            r.pollBaseUrl = `https://${host}`;
+            try {
+              r.pollBaseUrl = assertTrustedRedirectHost(st.redirect_host);
+            } catch {
+              r.state = "failed";
+              r.error = "WeChat redirected to an untrusted host";
+              r.url = "";
+              r.qrcode = "";
+              self.verifyCodes.delete(r.id);
+              self.persistSoon(r.id);
+              self.expireLater(r);
+              self.changed();
+              return;
+            }
           }
           if (r.state !== "scanned") r.state = "scanned";
           r.error = null;
@@ -423,8 +498,8 @@ export class WeixinRegistrations {
           continue;
         }
         if (status.includes("need_verifycode")) {
-          if (sentCode !== undefined && r.pendingVerifyCode === sentCode) {
-            r.pendingVerifyCode = null;
+          if (sentCode !== undefined && self.verifyCodes.get(r.id) === sentCode) {
+            self.verifyCodes.delete(r.id);
             r.error = "Invalid verification code; please check your phone and try again";
           } else {
             r.error = null;
@@ -443,18 +518,36 @@ export class WeixinRegistrations {
         if (status === "confirmed") {
           const botToken = typeof st.bot_token === "string" ? st.bot_token.trim() : "";
           const botId = typeof st.ilink_bot_id === "string" ? st.ilink_bot_id.trim() : "";
-          const baseUrl = normalizeBaseUrl(st.baseurl, r.baseUrl);
           const userId = typeof st.ilink_user_id === "string" ? st.ilink_user_id.trim() : "";
-          if (botToken === "" || botId === "") {
+          self.verifyCodes.delete(r.id);
+          if (botToken === "" || botId === "" || userId === "") {
             r.state = "failed";
             r.error = "WeChat confirmation returned incomplete credentials";
+            r.url = "";
+            r.qrcode = "";
             self.persistSoon(r.id);
+            self.expireLater(r);
+            self.changed();
+            return;
+          }
+          let baseUrl: string;
+          try {
+            baseUrl = assertTrustedIlinkUrl(st.baseurl, r.baseUrl, "baseurl");
+          } catch {
+            r.state = "failed";
+            r.error = "WeChat confirmation returned an untrusted baseUrl";
+            r.url = "";
+            r.qrcode = "";
+            self.persistSoon(r.id);
+            self.expireLater(r);
             self.changed();
             return;
           }
           r.state = "done";
           r.error = null;
           r.botId = botId;
+          r.url = "";
+          r.qrcode = "";
           r.confirmed = { botToken, botId, baseUrl, userId };
           self.persistSoon(r.id);
           self.changed();
@@ -464,11 +557,15 @@ export class WeixinRegistrations {
         if (status === "binded_redirect") {
           r.state = "failed";
           r.error = "This WeChat bot is already bound";
+          r.url = "";
+          r.qrcode = "";
+          self.verifyCodes.delete(r.id);
           self.persistSoon(r.id);
+          self.expireLater(r);
           self.changed();
           return;
         }
-        yield* Effect.sleep(POLL_GAP_MS);
+        yield* Effect.sleep(self.pollGapMs);
       }
     });
     void this.run(loop).catch(() => {});
@@ -477,7 +574,11 @@ export class WeixinRegistrations {
   private async tryRefresh(r: WeixinRegistration): Promise<boolean> {
     if (r.refreshes >= MAX_QR_REFRESHES) {
       r.state = "expired";
+      r.url = "";
+      r.qrcode = "";
+      this.verifyCodes.delete(r.id);
       this.persistSoon(r.id);
+      this.expireLater(r);
       this.changed();
       return false;
     }
@@ -489,7 +590,7 @@ export class WeixinRegistrations {
       r.pollBaseUrl = r.baseUrl;
       r.expiresAt = this.now() + QR_TTL_MS;
       r.state = "waiting";
-      r.pendingVerifyCode = null;
+      this.verifyCodes.delete(r.id);
       r.error = null;
       this.persistSoon(r.id);
       this.changed();
@@ -497,7 +598,11 @@ export class WeixinRegistrations {
     } catch (e) {
       r.state = "failed";
       r.error = (e as Error).message;
+      r.url = "";
+      r.qrcode = "";
+      this.verifyCodes.delete(r.id);
       this.persistSoon(r.id);
+      this.expireLater(r);
       this.changed();
       return false;
     }
@@ -506,6 +611,7 @@ export class WeixinRegistrations {
   async close(): Promise<void> {
     for (const ac of this.aborters.values()) ac.abort();
     this.aborters.clear();
+    this.verifyCodes.clear();
     await Effect.runPromise(Scope.close(this.scope, Exit.void));
     await this.written().catch(() => {});
   }

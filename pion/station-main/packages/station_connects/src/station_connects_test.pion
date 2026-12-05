@@ -1957,38 +1957,95 @@ test "cmft_v2: comma_connect_url preserves ws:// and defer_connected_metadata av
   debug_assert(c.send_metadata(tr, force=false), "reconnect pushes metadata cleanly once")
 }
 
-test "weixin: thread parsing, markdown filter, inbound parsing and QR status" {
-  debug_assert(is_weixin_user_id("alice@im.wechat"), "valid weixin user id")
+test "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-user admission and QR status" {
+  // Unified WeChat ID & thread rules (Blocking #5)
+  debug_assert(is_weixin_user_id("alice@im.wechat"), "valid @im.wechat user id")
+  debug_assert(is_weixin_user_id("wxid_abc123_XYZ"), "valid wxid_ user id")
   debug_assert(!is_weixin_user_id("alice@example.com"), "non-im domain rejected")
-  debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat") is Some(_), "valid direct thread")
-  debug_assert(parse_weixin_thread("alice@im.wechat/bob@im.wechat") is None, "mismatched channel/thread rejected")
+  debug_assert(!is_weixin_user_id("wxid_"), "bare wxid_ rejected")
+  debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat") is Some(_), "valid direct @im.wechat thread")
+  debug_assert(parse_weixin_thread("wxid_abc123/wxid_abc123") is Some(_), "valid wxid_ direct thread")
+  debug_assert(parse_weixin_thread("alice@im.wechat/t-123.4") is Some(_), "valid safe thread ts suffix")
+  debug_assert(parse_weixin_thread("alice@im.wechat/bob@im.wechat") is None, "mismatched other @im user rejected")
 
+  // Origin pinning (Blocking #3)
+  debug_assert(validate_trusted_ilink_url("https://ilinkai.weixin.qq.com/") == Ok("https://ilinkai.weixin.qq.com"), "trusted iLink default")
+  debug_assert(validate_trusted_ilink_url("https://sz-ilink2.weixin.qq.com") == Ok("https://sz-ilink2.weixin.qq.com"), "trusted regional iLink host")
+  debug_assert(validate_trusted_ilink_url("http://ilinkai.weixin.qq.com") is Err(_), "HTTP rejected")
+  debug_assert(validate_trusted_ilink_url("https://evil.example") is Err(_), "untrusted host rejected")
+  debug_assert(validate_trusted_ilink_url("https://ilinkai.weixin.qq.com:8443") is Err(_), "custom port rejected")
+  debug_assert(validate_trusted_redirect_host("ilink.weixin.qq.com") == Ok("https://ilink.weixin.qq.com"), "trusted redirect_host")
+  debug_assert(validate_trusted_redirect_host("evil.example/path") is Err(_), "untrusted redirect_host rejected")
+  debug_assert(validate_trusted_weixin_cdn_url("https://novac2c.cdn.weixin.qq.com/c2c") == Ok("https://novac2c.cdn.weixin.qq.com/c2c"), "trusted CDN")
+  debug_assert(validate_trusted_weixin_cdn_url("https://evil.example/file") is Err(_), "untrusted CDN rejected")
+
+  // Markdown & chunk limit & base_info parity (Should-fix #5)
+  debug_assert(WEIXIN_CHUNK_LIMIT == 3800, "chunk limit matches Node 3800")
   assert_eq_str(
-    filter_weixin_markdown("## Title\nUse **bold** and `code`\n```ts\nlet x = 1\n```"),
-    "Title\nUse bold and code\nlet x = 1",
-    "markdown stripped cleanly",
+    filter_weixin_markdown("##### Small\n![pic](https://x/y)\nUse ***bold*** and *中文* and **keep**\n```ts\n##### keep\n```"),
+    "Small\npic\nUse bold and 中文 and **keep**\n```ts\n##### keep\n```",
+    "markdown filter matches Node filterWeixinMarkdown",
   )
+  let send_body = build_weixin_send_text_body("u1@im.wechat", "hi", Some("ctx1"), "cid1")
+  let send_str = base_codec::json_stringify(send_body)
+  debug_assert(
+    station_common::str_contains(send_str, "\"channel_version\":\"3.0.0/stillfail\"") &&
+    station_common::str_contains(send_str, "\"bot_agent\":\"still.fail\""),
+    "base_info matches Node",
+  )
+
+  // Card formatting parity: options, text, login (Should-fix #8)
   assert_eq_str(
     render_weixin_options_card("Pick one:", ["Alpha", "Beta"]),
     "Pick one:\n\n1. Alpha\n2. Beta",
     "options card plain text",
   )
+  let text_card = match base_codec::json_parse("{\"type\":\"text\",\"placeholder\":\"sk_test_123\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_null()
+  }
+  assert_eq_str(
+    format_weixin_card("Paste key", text_card),
+    "Paste key\n\nReply directly (e.g. sk_test_123)",
+    "text card formatted",
+  )
+  let login_card = match base_codec::json_parse("{\"type\":\"login\",\"page\":{\"url\":\"https://example.com/auth\",\"code\":\"ABCD-1234\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::json_null()
+  }
+  assert_eq_str(
+    format_weixin_card("Sign in required", login_card),
+    "Sign in required\n\nSign in: https://example.com/auth\nCode: ABCD-1234",
+    "login card formatted",
+  )
+
   debug_assert(is_weixin_session_expired(-14L, 0L), "ret -14 is expired")
   debug_assert(!is_weixin_session_expired(0L, 0L), "0 is not expired")
 
+  // Bound-user admission + unified weixin-cdn:// base64url JSON format (Blocking #2 + Should-fix #5)
   let inbound_json = match base_codec::json_parse(
     "{\"message_id\":101,\"from_user_id\":\"u1@im.wechat\",\"message_type\":1,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hello\"},\"ref_msg\":{\"title\":\"prev\"}},{\"type\":2,\"image_item\":{\"aeskey\":\"00112233445566778899aabbccddeeff\",\"mid_size\":128,\"media\":{\"encrypt_query_param\":\"enc1\"}}}]}",
   ) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::json_null()
   }
-  match parse_weixin_inbound(inbound_json, "bot@im.bot") {
+  debug_assert(parse_weixin_inbound(inbound_json, "bot@im.bot", "") is None, "empty bound user fails closed")
+  debug_assert(parse_weixin_inbound(inbound_json, "bot@im.bot", "other@im.wechat") is None, "non-bound sender rejected")
+  match parse_weixin_inbound(inbound_json, "bot@im.bot", "u1@im.wechat") {
     Some(msg) => {
       assert_eq_str(msg.channel, "u1@im.wechat", "channel")
       assert_eq_str(msg.thread_ts, "u1@im.wechat", "thread_ts")
       assert_eq_str(msg.text, "hello", "text")
       assert_eq_str(msg.quoted.unwrap_or(""), "prev", "quoted")
       assert_eq_str(msg.files.length().to_string(), "1", "image attachment parsed")
+      let cdn_url = msg.files[0].url.unwrap_or("")
+      match decode_weixin_cdn_descriptor(cdn_url) {
+        Some(desc) => {
+          assert_eq_str(desc.encrypt_query_param, "enc1", "cdn descriptor eqp")
+          assert_eq_str(desc.aes_key_hex, "00112233445566778899aabbccddeeff", "cdn descriptor aesKeyHex")
+        }
+        None => panic("expected base64url json weixin-cdn:// descriptor: " + cdn_url)
+      }
     }
     None => panic("expected parsed weixin inbound message")
   }
@@ -1996,7 +2053,7 @@ test "weixin: thread parsing, markdown filter, inbound parsing and QR status" {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::json_null()
   }
-  debug_assert(parse_weixin_inbound(bot_json, "bot@im.bot") is None, "bot messages ignored")
+  debug_assert(parse_weixin_inbound(bot_json, "bot@im.bot", "u1@im.wechat") is None, "bot messages ignored")
 
   let qr_ok = match base_codec::json_parse("{\"status\":\"confirmed\",\"bot_token\":\"tok1\",\"ilink_bot_id\":\"b1@im.bot\",\"baseurl\":\"https://ilinkai.weixin.qq.com\",\"ilink_user_id\":\"u1@im.wechat\"}") {
     base_codec::JsonParseResult::Ok(j) => j
@@ -2012,4 +2069,3 @@ test "weixin: thread parsing, markdown filter, inbound parsing and QR status" {
     _ => panic("expected Confirmed QR status")
   }
 }
-

@@ -122,3 +122,15 @@ test "chat_drawn: said elsewhere under the message it followed, the viewer's clo
   let failed = chat_drawn(esh_json("{\"agents\":[],\"messages\":[{\"seq\":1,\"createdAt\":1000,\"mine\":true}],\"outbox\":[{\"id\":\"o\",\"createdAt\":2000,\"state\":\"failed\"}],\"elsewhere\":[]}"))
   esh_must(base_codec::json_get(failed, "joinsUntil").is_none() && !hw_flag(hw_arr(failed, "messages")[0], "followed"), "one not sent stands apart")
 }
+
+test "weixin_thread_addresses: split_thread and is_weixin_chat match Node and TS core" {
+  esh_must(is_weixin_chat("o9cq80_abc@im.wechat"), "ilink wechat id")
+  esh_must(is_weixin_chat("wxid_abc123"), "wxid peer id")
+  esh_must(!is_weixin_chat("wx_legacy_bad"), "reject wx_ prefix")
+  esh_must(!is_weixin_chat("bad user@im.wechat"), "reject spaces")
+  esh_must(split_thread("o9cq80_abc@im.wechat/o9cq80_abc@im.wechat") == Some(("o9cq80_abc@im.wechat", "o9cq80_abc@im.wechat")), "self-addressed @im.wechat thread")
+  esh_must(split_thread("o9cq80_abc@im.wechat/msg.123") == Some(("o9cq80_abc@im.wechat", "msg.123")), "msg ts on @im.wechat")
+  esh_must(split_thread("wxid_abc123/wxid_abc123") == Some(("wxid_abc123", "wxid_abc123")), "wxid thread")
+  esh_must(split_thread("o9cq80_abc@im.wechat/other@im.wechat") == None, "reject mismatched @im.wechat ts")
+  esh_must(split_thread("wx_legacy_bad/wx_legacy_bad") == None, "reject invalid channel")
+}

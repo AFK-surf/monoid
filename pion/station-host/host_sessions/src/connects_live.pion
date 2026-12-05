@@ -3,6 +3,7 @@ import "host_connects"
 import "host_http"
 import "host_runtime"
 import "sql_db"
+import "station_connects"
 import "station_store"
 import "station_sys"
 
@@ -238,9 +239,17 @@ fn handle_connect_inbound_in_db(
 }
 
 fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_connects::ConnectInboundEvent) -> Bool {
+  let ack = ev.ack
   match handle_connect_inbound_in_db(db, data, home_workspace(w, data), clock_now_ms(w), ev) {
-    Ok(v) => v
-    Err(e) => { io_eprintln(w, "connect inbound error: " + e); false }
+    Ok(v) => {
+      match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      v
+    }
+    Err(e) => {
+      match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      io_eprintln(w, "connect inbound error: " + e)
+      false
+    }
   }
 }
 
@@ -480,6 +489,34 @@ fn persist_group_outbound_in_tx(
   }
 }
 
+fn weixin_post_job_message(
+  data : String,
+  connect_id : String,
+  to_user_id : String,
+  text : String,
+  card_raw : Option[String],
+) -> Result[String, String] {
+  let body = match card_raw {
+    Some(cr) => match base_codec::json_parse(cr) {
+      Ok(card_j) => station_connects::format_weixin_card(text, card_j)
+      Err(_) => text
+    }
+    None => text
+  }
+  let cfgs = host_connects::read_connects_config_path(data)
+  let mut found : Option[host_connects::LiveConnectConfig] = None
+  for c in cfgs {
+    if c.id == connect_id && c.kind == "weixin" {
+      found = Some(c)
+      break
+    }
+  }
+  match found {
+    Some(cfg) => host_connects::weixin_post_message(data, cfg, to_user_id, body)
+    None => Err("unknown weixin connect " + connect_id)
+  }
+}
+
 fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
@@ -492,6 +529,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
         None => None
       }
       comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
+    } else if job.is_weixin {
+      weixin_post_job_message(job.data, job.connect_id, job.channel, job.text, job.card_raw)
     } else if job.is_slack {
       slack_post_with_card(w, job)
     } else {
@@ -687,16 +726,16 @@ fn try_post_connect_async(
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
-  let (is_slack, is_comma, is_group, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
+  let (is_slack, is_comma, is_group, is_weixin, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
-      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
+      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
     }
-    None => (false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
+    None => (false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
   let edit_ts_opt = optional(field(args, "edit").trim())
   let job = ConnectPostJob::{
@@ -712,6 +751,7 @@ fn try_post_connect_async(
     is_slack: is_slack,
     is_comma: is_comma,
     is_group: is_group,
+    is_weixin: is_weixin,
     channel: channel,
     reply_ts_opt: reply_ts_opt,
     edit_ts_opt: edit_ts_opt,

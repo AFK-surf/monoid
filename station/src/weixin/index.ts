@@ -24,10 +24,20 @@ export type WeixinConnect = {
   userId: string | null;
   routeTag: string | null;
   botName: string | null;
+  registration: string | null;
+  bindingId: string | null;
   workspace?: string | null;
 };
 
 const nonEmpty = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+
+/// Non-reusable per-binding key for `WeixinState` so deleting or rebinding a connect never inherits stale state.
+export function weixinStateKey(
+  c: Pick<WeixinConnect, "id" | "botId" | "workspace" | "bindingId" | "registration">,
+): string {
+  const binding = c.bindingId || c.registration || c.id;
+  return `${c.workspace ?? ""}|${c.botId}|${binding}`;
+}
 
 export function weixinConnects(raw: Json): WeixinConnect[] {
   return (Array.isArray(raw?.connects) ? raw.connects : [])
@@ -44,6 +54,8 @@ export function weixinConnects(raw: Json): WeixinConnect[] {
         userId: nonEmpty(w.userId),
         routeTag: nonEmpty(w.routeTag),
         botName: nonEmpty(w.botName),
+        registration: nonEmpty(w.registration),
+        bindingId: nonEmpty(w.bindingId),
         workspace: nonEmpty(c?.workspace),
       };
     });
@@ -73,8 +85,10 @@ export function makeWeixin(options: WeixinOptions) {
     ((c: WeixinConnect, book: NameBook, st: WeixinState) =>
       new WeixinSurface({
         connect: c.id,
+        stateKey: weixinStateKey(c),
         token: c.token,
         botId: c.botId,
+        userId: c.userId,
         baseUrl: c.baseUrl,
         cdnBaseUrl: c.cdnBaseUrl,
         routeTag: c.routeTag ?? undefined,
@@ -92,16 +106,27 @@ export function makeWeixin(options: WeixinOptions) {
     credentials: (c) =>
       c.token === "" || c.botId === ""
         ? null
-        : `${c.botId}\n${c.token}\n${c.baseUrl}\n${c.cdnBaseUrl}\n${c.routeTag ?? ""}`,
+        : `${c.botId}\n${c.token}\n${c.userId ?? ""}\n${c.baseUrl}\n${c.cdnBaseUrl}\n${c.routeTag ?? ""}\n${c.bindingId ?? c.registration ?? ""}`,
     create: (c, book) => create(c, book, state),
     seen: () => null,
   });
+
+  // Push QR registration transitions (scanned, verify, refresh, done, failed, cancel) to subscribed clients.
+  const stopRegs = registrations.onChange(connects.tell);
+  const pruneState = () => {
+    const active = new Set(weixinConnects(options.config.raw()).map(weixinStateKey));
+    state.prune(active);
+  };
+  pruneState();
+  const stopPrune = options.config.listen(pruneState);
 
   return {
     ...connects,
     weixinState: state,
     registrations,
     close: async () => {
+      stopRegs();
+      stopPrune();
       await connects.close();
       await registrations.close();
       await state.written();

@@ -260,6 +260,28 @@ test "forms: the WeChat wizard registers, accepts PIN verify, finishes when done
   let _ = ch_call(core, 13, "connect.flow.register", fm_form_params("wx2", "{}"))
   let _ = rt.run_ready()
   ch_must(st1.body_of("POST", "/weixin/registrations").contains("\"rebindConnectId\":\"wc1\""), "rebind sent")
+  st1.answer("POST", "/weixin/registrations", 200, "{\"id\":\"wr2\",\"url\":\"https://ilinkai.weixin.qq.com/qr?id=wr2\",\"expiresAt\":9}")
+  let _ = rt.run_ready()
+  // state: "done" with connectId: null must NOT prematurely close rebind wizard;
+  // fallback createConnect runs and if it also fails, step stays weixinScan with the error
+  ch_overview(core, "st1", ov("[{\"id\":\"wr2\",\"url\":\"\",\"expiresAt\":9,\"state\":\"done\",\"botId\":\"wx_bot_1\",\"connectId\":null,\"rebindConnectId\":\"wc1\",\"error\":\"save failed\"}]", "[{\"id\":\"wc1\",\"kind\":\"weixin\",\"weixin\":{\"botId\":\"wx_bot_1\",\"hasToken\":true}}]"))
+  core.forms_station_changed(ch_st("st1"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/weixin/connects", 500, "{\"error\":\"save failed\"}")
+  let _ = rt.run_ready()
+  let rb_err = fm_form_topic(core, 14, "connectFlow", "wx2")
+  ch_must(ch_s(rb_err, "step") == "weixinScan" && ch_text(rb_err, ["weixin", "error"]) == "save failed", "rebind stays open without connectId: " + base_codec::json_stringify(rb_err))
+  // once connectId is present, wizard finishes
+  ch_overview(core, "st1", ov("[{\"id\":\"wr2\",\"url\":\"\",\"expiresAt\":9,\"state\":\"done\",\"botId\":\"wx_bot_1\",\"connectId\":\"wc1\",\"rebindConnectId\":\"wc1\"}]", "[{\"id\":\"wc1\",\"kind\":\"weixin\",\"weixin\":{\"botId\":\"wx_bot_1\",\"hasToken\":true}}]"))
+  core.forms_station_changed(ch_st("st1"))
+  let _ = rt.run_ready()
+  let rb_done = fm_form_topic(core, 15, "connectFlow", "wx2")
+  ch_must(ch_s(rb_done, "step") == "done" && ch_text(rb_done, ["weixin", "connect"]) == "wc1", "rebind finishes on connectId: " + base_codec::json_stringify(rb_done))
+  // ops_request forwards botName and routeTag (not name)
+  let _ = ch_call(core, 16, "weixin.register", "{\"station\":\"" + ch_st("st1") + "\",\"botName\":\"MyWX\",\"routeTag\":\"rt1\"}")
+  let _ = rt.run_ready()
+  let reg_body = st1.body_of("POST", "/weixin/registrations")
+  ch_must(reg_body.contains("\"botName\":\"MyWX\"") && reg_body.contains("\"routeTag\":\"rt1\"") && !reg_body.contains("\"name\""), "weixin.register sends botName: " + reg_body)
 }
 
 test "forms: permissions confirmed again, access revoked, an account switch, a workspace taken away: nothing read, nothing asked, nothing of the next account's written" {

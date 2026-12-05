@@ -423,6 +423,14 @@ fn fm_weixin_view(w : base_codec::Json, overview : base_codec::Json, pending : B
   let url = fm_str(reg, "url")
   let needs_verify = state == "verify"
   let code = fm_str(w, "code")
+  let reg_err = fm_str(reg, "error")
+  let eff_err = if !cj_none(cj_at(w, "error")) {
+    cj_at(w, "error")
+  } else if state == "done" && reg_err.length() > 0 {
+    base_codec::json_str(reg_err)
+  } else {
+    base_codec::Json::Null
+  }
   let state_text = if cj_none(reg) {
     None
   } else if state == "waiting" {
@@ -432,11 +440,11 @@ fn fm_weixin_view(w : base_codec::Json, overview : base_codec::Json, pending : B
   } else if state == "verify" {
     Some(i18n::tr(lang, "core-misc.connect.weixin.verify"))
   } else if state == "done" {
-    Some(if cj_none(cj_at(w, "error")) { i18n::tr(lang, "core-misc.connect.weixin.made") } else { i18n::tr(lang, "core-misc.connect.weixin.made_failed") })
+    Some(if cj_none(eff_err) { i18n::tr(lang, "core-misc.connect.weixin.made") } else { i18n::tr(lang, "core-misc.connect.weixin.made_failed") })
   } else if state == "expired" {
     Some(i18n::tr(lang, "core-misc.connect.weixin.expired"))
-  } else if fm_str(reg, "error").length() > 0 {
-    Some(i18n::tr(lang, "core-misc.connect.weixin.failed_because", [("error", fm_str(reg, "error"))]))
+  } else if reg_err.length() > 0 {
+    Some(i18n::tr(lang, "core-misc.connect.weixin.failed_because", [("error", reg_err)]))
   } else {
     Some(i18n::tr(lang, "core-misc.connect.weixin.failed"))
   }
@@ -447,7 +455,7 @@ fn fm_weixin_view(w : base_codec::Json, overview : base_codec::Json, pending : B
     ("canVerify", base_codec::json_bool(!pending && needs_verify && fm_trim(code).length() > 0)),
     ("failed", base_codec::json_bool(state == "expired" || state == "failed")),
     ("creating", base_codec::json_bool(cj_true(w, "creating"))),
-    ("error", cj_at(w, "error")),
+    ("error", eff_err),
     ("connect", cj_at(w, "connect")),
   ]
   if !cj_none(reg) {

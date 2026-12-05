@@ -57,6 +57,7 @@ struct MemberConnects {
   box : host_runtime::Mailbox[Request]
   plane : Option[host_mesh::PlaneInbox]
   regs : Registrations
+  weixin_regs : WeixinRegistrations
   groups : host_connects::GroupBridge
   token : Int64
 }
@@ -79,6 +80,7 @@ struct ConnectsDoor {
   pool : WaitPool
   plane : Option[host_mesh::PlaneInbox]
   regs : Registrations
+  weixin_regs : WeixinRegistrations
   groups : host_connects::GroupBridge
   asks : Map[Int64,(ConnectsAsker,ConnectsCall)]
   relay_claims : Map[String,(String,String)]
@@ -86,17 +88,17 @@ struct ConnectsDoor {
 }
 
 fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], groups : host_connects::GroupBridge) -> ConnectsDoor {
-  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),groups:groups,asks:Map::new(),relay_claims:Map::new(),next:0L}
+  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),weixin_regs:WeixinRegistrations::new(data),groups:groups,asks:Map::new(),relay_claims:Map::new(),next:0L}
 }
 
-// The routes this door serves (connects.ts, slack.ts, feishu.ts, comma.ts, group.ts, workspace.ts `move`).
+// The routes this door serves (connects.ts, slack.ts, feishu.ts, weixin.ts, comma.ts, group.ts, workspace.ts `move`).
 // Whether `path` is one of this door's (its segments as Node's patterns read them, `/*connects/+(x)/*`: none empty).
 fn connects_route_of(path : String) -> Bool {
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
   // (`PUT`/`DELETE /connects/:id` are every connect's edits, not this door's)
-  (n == 3 || n == 4) && parts[0] == "threads" && parts[2] == "relay" || n >= 1 && ["slack","feishu","comma","group"].contains(parts[0]) || (n == 1 || n == 3) && parts[0] == "connects" || n >= 2 && parts[0] == "me" && parts[1] == "slack"
+  (n == 3 || n == 4) && parts[0] == "threads" && parts[2] == "relay" || n >= 1 && ["slack","feishu","weixin","comma","group"].contains(parts[0]) || (n == 1 || n == 3) && parts[0] == "connects" || n >= 2 && parts[0] == "me" && parts[1] == "slack"
 }
 
 fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
@@ -169,7 +171,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   // refused there)
   self.next = self.next + 1L
   self.asks.set(self.next,(asker,call))
-  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,groups:self.groups.clone(),token:self.next}
+  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:self.next}
   if self.pool.submit(ConnectsAsked(job)) { return None }
   let _ = self.asks.remove(self.next)
   Some(said_error(503,"the station is busy; try again shortly"))
@@ -265,7 +267,13 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
 
 // What a connect's secret is known by across the workspace without being said (`fingerprint`): "" for none yet.
 fn connect_print(kind : String, own : base_codec::Json) -> String {
-  let secret = match kind { "feishu" => field(own,"appId"); "comma" => field(own,"token"); "group" => field(own,"key"); _ => field(own,"botToken") }
+  let secret = match kind {
+    "feishu" => field(own,"appId")
+    "comma" => field(own,"token")
+    "group" => field(own,"key")
+    "weixin" => { let b = field(own,"botId"); if b != "" { b } else { let t = field(own,"token"); if t != "" { t } else { field(own,"botToken") } } }
+    _ => field(own,"botToken")
+  }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
 }
 
@@ -314,10 +322,12 @@ fn pause_connects(w : World, pausing : Map[String,Channel[Bool]], reload : Chann
   if !reload.send(host_connects::ConnectsCtl::Pause(ids,token)) { let _ = pausing.remove(token); let _ = reply.send(false) }
 }
 
-// The registrar started on the actor's scope (`run_registrar`).
+// The registrars started on the actor's scope (`run_registrar`, `run_weixin_registrar`).
 fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> Unit {
   let job = self.registrar_job()
   spawn(s,fn() -> Unit { run_registrar(w,job) })
+  let wjob = self.registrar_job()
+  spawn(s,fn() -> Unit { run_weixin_registrar(w,wjob) })
 }
 
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
@@ -332,5 +342,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,groups:self.groups.clone(),token:0L}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
 }

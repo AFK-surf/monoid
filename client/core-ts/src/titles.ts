@@ -61,8 +61,9 @@ export const isOwnChat = (t: Titled | null | undefined) => isOwnSurface(t?.surfa
 /// A Feishu chat's id (`oc_…`).
 export const isFeishuChat = (channel: string) => /^oc_[A-Za-z0-9_-]+$/.test(channel);
 
-/// A WeChat (iLink) user/chat id (`…@im.wechat` or `wxid_…`).
-export const isWeixinChat = (channel: string) => /@im\.wechat$/.test(channel) || /^wxid_[A-Za-z0-9_-]+$/.test(channel);
+/// A WeChat (iLink) user/chat id (`…@im.<domain>` or `wxid_…`).
+export const isWeixinChat = (channel: string) =>
+  /^[A-Za-z0-9._-]+@im\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(channel) || /^wxid_[A-Za-z0-9_-]+$/.test(channel);
 
 /// The name a chat has been given: by people, else by its agent; null when neither did.
 export function givenTitle(t: Titled | null | undefined): string | null {

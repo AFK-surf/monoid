@@ -20,6 +20,10 @@ let g_hp_feishu_chat : regex::Regex = ts_re("^oc_[A-Za-z0-9_-]+$")
 
 let g_hp_feishu_ts : regex::Regex = ts_re("^[A-Za-z0-9_-]+$")
 
+let g_hp_weixin_chat : regex::Regex = ts_re("^(?:[A-Za-z0-9._-]+@im\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|wxid_[A-Za-z0-9_-]+)$")
+
+let g_hp_weixin_ts : regex::Regex = ts_re("^[A-Za-z0-9._-]+$")
+
 let g_hp_channel : regex::Regex = ts_re("^[A-Z0-9]+$")
 
 let g_hp_digits : regex::Regex = ts_re("^[0-9]+$")
@@ -42,9 +46,9 @@ pub fn is_feishu_chat(channel : String) -> Bool {
   g_hp_feishu_chat.is_match(channel)
 }
 
-/// `titles.ts` `isWeixinChat`: a WeChat peer id (`...@im.wechat` or `wx_...`).
+/// `titles.ts` `isWeixinChat`: a WeChat peer id (`...@im.<domain>` or `wxid_...`).
 pub fn is_weixin_chat(channel : String) -> Bool {
-  channel.ends_with("@im.wechat") || channel.starts_with("wx_")
+  g_hp_weixin_chat.is_match(channel)
 }
 
 /// `titles.ts` `isOwnChannel`: one of the station's own chats' channels.
@@ -191,8 +195,11 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
   }
   let channel = address.slice(0, slash)
   let ts = address.slice(slash + 1, address.length())
-  if is_feishu_chat(channel) || is_weixin_chat(channel) {
+  if is_feishu_chat(channel) {
     return if g_hp_feishu_ts.is_match(ts) { Some((channel, ts)) } else { None }
+  }
+  if is_weixin_chat(channel) {
+    return if ts == channel || g_hp_weixin_ts.is_match(ts) { Some((channel, ts)) } else { None }
   }
   let dot = ts.index_of(".")
   let valid = g_hp_channel.is_match(channel) && dot > 0 && dot < ts.length() - 1 && g_hp_digits.is_match(ts.slice(0, dot)) &&

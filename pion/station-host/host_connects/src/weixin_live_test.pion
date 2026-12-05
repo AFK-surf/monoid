@@ -1,0 +1,202 @@
+import "base_codec"
+import "station_connects"
+
+fn test_weixin_cfg(id : String, user_id : String, binding_id : String) -> LiveConnectConfig {
+  LiveConnectConfig::{
+    id,
+    name: "MyBot",
+    kind: "weixin",
+    workspace: "ws-1",
+    enabled: true,
+    mode: "multi-session",
+    require_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "",
+    bind_json: base_codec::json_obj([]),
+    slack_app_token: "",
+    slack_bot_token: "",
+    feishu_app_id: "",
+    feishu_app_secret: "",
+    feishu_domain: "",
+    feishu_threads: false,
+    feishu_direct_threads: false,
+    feishu_bot_open_id: "",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "tok-1",
+    weixin_bot_id: "bot@im.bot",
+    weixin_base_url: station_connects::WEIXIN_DEFAULT_BASE_URL,
+    weixin_cdn_base_url: station_connects::WEIXIN_DEFAULT_CDN_BASE_URL,
+    weixin_user_id: user_id,
+    weixin_bot_name: "MyBot",
+    weixin_route_tag: "",
+    weixin_binding_id: binding_id,
+    owner_email: "owner@example.com",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+}
+
+test "weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId" {
+  let data = make_temp_dir("weixin_admit")
+  let body = "{\"ret\":0,\"get_updates_buf\":\"cur-1\",\"msgs\":[{\"message_id\":101,\"from_user_id\":\"stranger@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-s\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"intruder\"}}]},{\"message_id\":102,\"from_user_id\":\"owner@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-o\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hello\"}}]}]}"
+
+  // Empty userId -> fail closed (nothing admitted)
+  let cfg_empty = test_weixin_cfg("wx-1", "", "bind-1")
+  let seen_empty : Array[String] = []
+  let r_empty = weixin_process_poll_batch(data, cfg_empty, empty_weixin_state(), body, fn(ev : ConnectInboundEvent) -> Bool {
+    seen_empty.push(ev.author)
+    true
+  })
+  match r_empty {
+    Ok((_, delivered, _)) => debug_assert(delivered == 0 && seen_empty.length() == 0, "empty userId must fail closed")
+    Err(e) => debug_assert(false, e)
+  }
+
+  // Bound userId -> only owner@im.wechat admitted
+  let cfg_owner = test_weixin_cfg("wx-1", "owner@im.wechat", "bind-2")
+  let seen_owner : Array[ConnectInboundEvent] = []
+  let r_owner = weixin_process_poll_batch(data, cfg_owner, empty_weixin_state(), body, fn(ev : ConnectInboundEvent) -> Bool {
+    seen_owner.push(ev)
+    true
+  })
+  match r_owner {
+    Ok((st, delivered, _)) => {
+      debug_assert(delivered == 1 && seen_owner.length() == 1, "only bound user delivered")
+      debug_assert(seen_owner[0].author == "owner@im.wechat", "author matches bound user")
+      debug_assert(seen_owner[0].thread_ts == "owner@im.wechat", "thread_ts matches peer")
+      debug_assert(seen_owner[0].text == "hello", "text matches")
+      debug_assert(st.cursor == "cur-1", "cursor advanced after durable ack")
+      debug_assert(weixin_context_token_for(data, cfg_owner, "owner@im.wechat") == "ctx-o", "context token saved")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+}
+
+test "weixin_process_poll_batch fault injection: failed delivery does not advance cursor, retry delivers once, replay dedupes" {
+  let data = make_temp_dir("weixin_fault")
+  let cfg = test_weixin_cfg("wx-fault", "owner@im.wechat", "bind-fault")
+  let body = "{\"ret\":0,\"get_updates_buf\":\"cur-after-fail\",\"msgs\":[{\"message_id\":201,\"from_user_id\":\"owner@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-1\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"important\"}}]}]}"
+
+  // First attempt: handler fails (returns false)
+  let first = weixin_process_poll_batch(data, cfg, empty_weixin_state(), body, fn(_ev : ConnectInboundEvent) -> Bool { false })
+  debug_assert(first is Err(_), "failed delivery returns Err")
+  let persisted_after_fail = load_weixin_state(data, cfg)
+  debug_assert(persisted_after_fail.cursor == "", "cursor must NOT advance on failed delivery")
+  debug_assert(!weixin_state_has_seen(persisted_after_fail, "201"), "message id must NOT be marked seen on failure")
+
+  // Second attempt: handler succeeds -> delivered once & cursor advances
+  let delivered_texts : Array[String] = []
+  let second = weixin_process_poll_batch(data, cfg, persisted_after_fail, body, fn(ev : ConnectInboundEvent) -> Bool {
+    delivered_texts.push(ev.text)
+    true
+  })
+  let st2 = match second {
+    Ok((st, n, _)) => {
+      debug_assert(n == 1 && delivered_texts.length() == 1 && delivered_texts[0] == "important", "retry delivers message")
+      debug_assert(st.cursor == "cur-after-fail", "cursor advances after ack")
+      st
+    }
+    Err(e) => { debug_assert(false, e); return }
+  }
+
+  // Restart simulation: reload state from disk and replay same batch -> deduped
+  let reloaded = load_weixin_state(data, cfg)
+  debug_assert(reloaded.cursor == "cur-after-fail", "reloaded cursor survives restart")
+  debug_assert(weixin_context_token_for(data, cfg, "owner@im.wechat") == "ctx-1", "reloaded context survives restart")
+  let replay = weixin_process_poll_batch(data, cfg, reloaded, body, fn(ev : ConnectInboundEvent) -> Bool {
+    delivered_texts.push(ev.text)
+    true
+  })
+  match replay {
+    Ok((_, n, _)) => debug_assert(n == 0 && delivered_texts.length() == 1, "replayed message deduped after restart")
+    Err(e) => debug_assert(false, e)
+  }
+  let _ = st2
+}
+
+test "weixin state isolates across reused connect ids and cleans up on delete" {
+  let data = make_temp_dir("weixin_iso")
+  let cfg_old = test_weixin_cfg("wx-reuse", "owner@im.wechat", "binding-A")
+  let cfg_new = test_weixin_cfg("wx-reuse", "owner@im.wechat", "binding-B")
+  let st_old = WeixinBindingState::{
+    cursor: "cur-old",
+    seen_ids: ["999"],
+    context_tokens: [("owner@im.wechat", "ctx-old")],
+  }
+  debug_assert(save_weixin_state(data, cfg_old, st_old), "save old binding state")
+
+  // Same connect id with a fresh binding_id must not inherit old cursor/context/seen
+  let loaded_new = load_weixin_state(data, cfg_new)
+  debug_assert(loaded_new.cursor == "" && loaded_new.seen_ids.length() == 0 && loaded_new.context_tokens.length() == 0, "new binding starts clean")
+
+  // Deleting old connect cleans up its state file
+  cleanup_weixin_state(data, cfg_old)
+  let loaded_old_after = load_weixin_state(data, cfg_old)
+  debug_assert(loaded_old_after.cursor == "", "cleanup removes persisted state")
+}
+
+test "apply_connect_config_patch pins weixin origins and requires fresh botToken on origin change" {
+  let initial = "{\"connects\":[{\"id\":\"wx-1\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"weixin\":{\"botToken\":\"tok-old\",\"botId\":\"bot@im.bot\",\"userId\":\"u@im.wechat\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\",\"cdnBaseUrl\":\"https://novac2c.cdn.weixin.qq.com/c2c\"}}]}"
+  let cfg_fields = match base_codec::json_parse(initial) {
+    Ok(Obj(fs)) => fs
+    _ => { debug_assert(false, "parse initial"); return }
+  }
+
+  // Changing baseUrl to untrusted origin -> refused
+  let evil = match base_codec::json_parse("{\"weixin\":{\"baseUrl\":\"https://evil.example.com\"}}") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse"); return }
+  }
+  debug_assert(apply_connect_config_patch(cfg_fields, "wx-1", evil) is Err(_), "untrusted baseUrl rejected")
+
+  // Changing baseUrl to another trusted origin WITHOUT new botToken -> refused
+  let shift_no_tok = match base_codec::json_parse("{\"weixin\":{\"baseUrl\":\"https://hk.ilinkai.weixin.qq.com\"}}") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse"); return }
+  }
+  debug_assert(apply_connect_config_patch(cfg_fields, "wx-1", shift_no_tok) is Err(_), "origin change without new token rejected")
+
+  // Changing baseUrl to another trusted origin WITH fresh botToken -> allowed
+  let shift_with_tok = match base_codec::json_parse("{\"weixin\":{\"baseUrl\":\"https://hk.ilinkai.weixin.qq.com\",\"botToken\":\"tok-new\"}}") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse"); return }
+  }
+  debug_assert(apply_connect_config_patch(cfg_fields, "wx-1", shift_with_tok) is Ok(true), "origin change with fresh token allowed")
+  let data = make_temp_dir("weixin_patch_verify")
+  let dumped = base_codec::json_stringify(base_codec::json_obj(cfg_fields))
+  debug_assert(hc_write_raw((data + "/config.json").as_cstr(), dumped.as_cstr(), dumped.length()) == 0, "write patched config")
+  let cfgs = read_connects_config_path(data)
+  debug_assert(cfgs.length() == 1 && cfgs[0].weixin_base_url == "https://hk.ilinkai.weixin.qq.com" && cfgs[0].weixin_bot_token == "tok-new", "config updated")
+}
+
+test "weixin_download_media rejects untrusted non-CDN media URLs" {
+  let cfg = test_weixin_cfg("wx-media", "owner@im.wechat", "bind-m")
+  let evil_desc = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "https://evil.example.com/file.bin",
+  })
+  debug_assert(weixin_download_media(cfg, evil_desc) is Err(_), "untrusted https host rejected")
+  let http_desc = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+    encrypt_query_param: "",
+    aes_key_base64: "",
+    aes_key_hex: "",
+    full_url: "http://novac2c.cdn.weixin.qq.com/c2c/file.bin",
+  })
+  debug_assert(weixin_download_media(cfg, http_desc) is Err(_), "http media URL rejected")
+}

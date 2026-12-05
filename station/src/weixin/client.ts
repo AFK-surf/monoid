@@ -15,6 +15,91 @@ export const SESSION_EXPIRED_ERRCODE = -14;
 export const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000;
 export const DEFAULT_API_TIMEOUT_MS = 15_000;
 export const DEFAULT_CDN_TIMEOUT_MS = 60_000;
+export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+const MAX_MEDIA_REDIRECTS = 5;
+
+const TRUSTED_ILINK_RE = /^[a-z0-9-]*ilink[a-z0-9-]*\.weixin\.qq\.com$/;
+
+function cleanHostname(host: string): string {
+  return host.trim().toLowerCase().replace(/\.$/, "");
+}
+
+/// Whether `hostname` is an official Tencent WeChat iLink Bot API host.
+export function isTrustedIlinkHost(hostname: string): boolean {
+  const h = cleanHostname(hostname);
+  if (h === "") return false;
+  return (
+    h === "ilinkai.weixin.qq.com" ||
+    h.endsWith(".ilinkai.weixin.qq.com") ||
+    h === "ilink.weixin.qq.com" ||
+    h.endsWith(".ilink.weixin.qq.com") ||
+    TRUSTED_ILINK_RE.test(h)
+  );
+}
+
+/// Whether `hostname` is an official Tencent WeChat CDN or iLink host allowed for media upload/download.
+export function isTrustedWeixinCdnHost(hostname: string): boolean {
+  const h = cleanHostname(hostname);
+  if (h === "") return false;
+  return (
+    isTrustedIlinkHost(h) ||
+    h === "novac2c.cdn.weixin.qq.com" ||
+    h.endsWith(".cdn.weixin.qq.com") ||
+    h === "qpic.cn" ||
+    h.endsWith(".qpic.cn")
+  );
+}
+
+function assertTrustedHttpsUrl(raw: string, hostCheck: (host: string) => boolean, label: string): URL {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new WeixinApiError(`invalid WeChat ${label} URL`, 400);
+  }
+  if (u.protocol !== "https:") {
+    throw new WeixinApiError(`untrusted WeChat ${label} scheme`, 400);
+  }
+  if (u.username !== "" || u.password !== "") {
+    throw new WeixinApiError(`untrusted WeChat ${label} credentials in URL`, 400);
+  }
+  if (u.port !== "" && u.port !== "443") {
+    throw new WeixinApiError(`untrusted WeChat ${label} port`, 400);
+  }
+  if (!hostCheck(u.hostname)) {
+    throw new WeixinApiError(`untrusted WeChat ${label} host`, 400);
+  }
+  return u;
+}
+
+/// Validates and normalizes an iLink API base URL against the trusted HTTPS host allowlist.
+export function assertTrustedIlinkUrl(raw?: string | null, fallback = DEFAULT_BASE_URL, label = "baseUrl"): string {
+  const s = normalizeBaseUrl(raw, fallback);
+  assertTrustedHttpsUrl(s, isTrustedIlinkHost, label);
+  return s;
+}
+
+/// Validates and normalizes a WeChat CDN URL against the trusted HTTPS CDN host allowlist.
+export function assertTrustedWeixinCdnUrl(raw?: string | null, fallback = DEFAULT_CDN_BASE_URL, label = "cdnBaseUrl"): string {
+  const s = normalizeBaseUrl(raw, fallback);
+  assertTrustedHttpsUrl(s, isTrustedWeixinCdnHost, label);
+  return s;
+}
+
+/// Validates a QR `redirect_host` and converts it to a trusted HTTPS base URL.
+export function assertTrustedRedirectHost(host: string): string {
+  const trimmed = host.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (trimmed === "" || trimmed.includes("/") || trimmed.includes("@") || trimmed.includes(":")) {
+    throw new WeixinApiError("untrusted WeChat redirect host", 400);
+  }
+  return assertTrustedIlinkUrl(`https://${trimmed}`, DEFAULT_BASE_URL, "redirect_host");
+}
+
+/// Canonical `https://host` origin key for comparing configured URLs.
+export function urlOriginKey(raw?: string | null, fallback = DEFAULT_BASE_URL): string {
+  const u = new URL(normalizeBaseUrl(raw, fallback));
+  return `${u.protocol}//${u.hostname.toLowerCase()}`;
+}
 
 export const MESSAGE_TYPE = {
   NONE: 0,
@@ -331,8 +416,8 @@ export class WeixinClient {
   private readonly doFetch: FetchLike;
 
   constructor(options: ClientOptions = {}) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl, DEFAULT_BASE_URL);
-    this.cdnBaseUrl = normalizeBaseUrl(options.cdnBaseUrl, DEFAULT_CDN_BASE_URL);
+    this.baseUrl = assertTrustedIlinkUrl(options.baseUrl, DEFAULT_BASE_URL, "baseUrl");
+    this.cdnBaseUrl = assertTrustedWeixinCdnUrl(options.cdnBaseUrl, DEFAULT_CDN_BASE_URL, "cdnBaseUrl");
     this.token = (options.token ?? "").trim();
     this.routeTag = options.routeTag?.trim() || undefined;
     this.doFetch = options.fetch ?? fetch;
@@ -343,7 +428,7 @@ export class WeixinClient {
     body: Record<string, unknown>,
     opts: { timeoutMs?: number; signal?: AbortSignal; baseUrl?: string; auth?: boolean } = {},
   ): Promise<T> {
-    const base = normalizeBaseUrl(opts.baseUrl, this.baseUrl);
+    const base = assertTrustedIlinkUrl(opts.baseUrl, this.baseUrl, "baseUrl");
     const url = withQuery(`${base}/${endpoint.replace(/^\/+/, "")}`, {
       _cradle_hostname: this.routeTag ? `g${this.routeTag}` : undefined,
     });
@@ -353,22 +438,23 @@ export class WeixinClient {
       method: "POST",
       headers,
       body: payload,
+      redirect: "error",
       signal: combinedSignal(opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS, opts.signal),
     });
     const text = await res.text();
     if (!res.ok) {
-      throw new WeixinApiError(`WeChat API ${endpoint} HTTP ${res.status}: ${text.slice(0, 200)}`, res.status);
+      throw new WeixinApiError(`WeChat API ${endpoint} HTTP ${res.status}`, res.status);
     }
     try {
       return JSON.parse(text) as T;
     } catch {
-      throw new WeixinApiError(`WeChat API ${endpoint} returned invalid JSON: ${text.slice(0, 200)}`, -1);
+      throw new WeixinApiError(`WeChat API ${endpoint} returned invalid JSON`, -1);
     }
   }
 
   /// Request a fresh QR code for bot binding.
   async fetchQrCode(opts: { baseUrl?: string; localTokenList?: string[]; signal?: AbortSignal } = {}): Promise<QrCodeResp> {
-    const base = normalizeBaseUrl(opts.baseUrl, this.baseUrl);
+    const base = assertTrustedIlinkUrl(opts.baseUrl, this.baseUrl, "baseUrl");
     const url = withQuery(`${base}/ilink/bot/get_bot_qrcode`, {
       bot_type: BOT_TYPE,
       _cradle_hostname: this.routeTag ? `g${this.routeTag}` : undefined,
@@ -380,15 +466,21 @@ export class WeixinClient {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ local_token_list: opts.localTokenList ?? [] }),
+      redirect: "error",
       signal: combinedSignal(DEFAULT_API_TIMEOUT_MS, opts.signal),
     });
     const text = await res.text();
     if (!res.ok) {
-      throw new WeixinApiError(`WeChat QR fetch HTTP ${res.status}: ${text.slice(0, 200)}`, res.status);
+      throw new WeixinApiError(`WeChat API get_bot_qrcode HTTP ${res.status}`, res.status);
     }
-    const parsed = JSON.parse(text) as Partial<QrCodeResp>;
+    let parsed: Partial<QrCodeResp>;
+    try {
+      parsed = JSON.parse(text) as Partial<QrCodeResp>;
+    } catch {
+      throw new WeixinApiError("WeChat API get_bot_qrcode returned invalid JSON", -1);
+    }
     if (typeof parsed.qrcode !== "string" || parsed.qrcode === "" || typeof parsed.qrcode_img_content !== "string" || parsed.qrcode_img_content === "") {
-      throw new WeixinApiError(`WeChat QR fetch returned incomplete payload: ${text.slice(0, 200)}`, -1);
+      throw new WeixinApiError("WeChat API get_bot_qrcode returned incomplete payload", -1);
     }
     return { qrcode: parsed.qrcode, qrcode_img_content: parsed.qrcode_img_content };
   }
@@ -398,7 +490,7 @@ export class WeixinClient {
     qrcode: string,
     opts: { baseUrl?: string; verifyCode?: string; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<QrStatusResp> {
-    const base = normalizeBaseUrl(opts.baseUrl, this.baseUrl);
+    const base = assertTrustedIlinkUrl(opts.baseUrl, this.baseUrl, "baseUrl");
     const url = withQuery(`${base}/ilink/bot/get_qrcode_status`, {
       qrcode,
       verify_code: opts.verifyCode,
@@ -408,13 +500,19 @@ export class WeixinClient {
       const res = await this.doFetch(url, {
         method: "GET",
         headers: commonHeaders(this.routeTag),
+        redirect: "error",
         signal: combinedSignal(opts.timeoutMs ?? DEFAULT_LONG_POLL_TIMEOUT_MS, opts.signal),
       });
       const text = await res.text();
       if (!res.ok) {
-        throw new WeixinApiError(`WeChat QR status HTTP ${res.status}: ${text.slice(0, 200)}`, res.status);
+        throw new WeixinApiError(`WeChat API get_qrcode_status HTTP ${res.status}`, res.status);
       }
-      const parsed = JSON.parse(text) as Partial<QrStatusResp>;
+      let parsed: Partial<QrStatusResp>;
+      try {
+        parsed = JSON.parse(text) as Partial<QrStatusResp>;
+      } catch {
+        throw new WeixinApiError("WeChat API get_qrcode_status returned invalid JSON", -1);
+      }
       return {
         status: typeof parsed.status === "string" ? parsed.status : "wait",
         bot_token: parsed.bot_token,
@@ -451,11 +549,11 @@ export class WeixinClient {
         { timeoutMs: opts.timeoutMs ?? DEFAULT_LONG_POLL_TIMEOUT_MS, signal: opts.signal },
       );
       if (resp.ret === SESSION_EXPIRED_ERRCODE || resp.errcode === SESSION_EXPIRED_ERRCODE) {
-        throw new WeixinSessionExpiredError(resp.errmsg || "WeChat session expired (-14)");
+        throw new WeixinSessionExpiredError("WeChat session expired (-14)");
       }
       if ((resp.ret !== undefined && resp.ret !== 0) || (resp.errcode !== undefined && resp.errcode !== 0)) {
         const code = resp.errcode ?? resp.ret ?? -1;
-        throw new WeixinApiError(resp.errmsg || `WeChat getupdates failed (${code})`, code);
+        throw new WeixinApiError(`WeChat API getupdates failed (code ${code})`, code);
       }
       return resp;
     } catch (error) {
@@ -491,11 +589,11 @@ export class WeixinClient {
       { msg, base_info: baseInfo() },
     );
     if (resp.ret === SESSION_EXPIRED_ERRCODE || resp.errcode === SESSION_EXPIRED_ERRCODE) {
-      throw new WeixinSessionExpiredError(resp.errmsg || "WeChat session expired (-14)");
+      throw new WeixinSessionExpiredError("WeChat session expired (-14)");
     }
     if ((resp.ret !== undefined && resp.ret !== 0) || (resp.errcode !== undefined && resp.errcode !== 0)) {
       const code = resp.errcode ?? resp.ret ?? -1;
-      throw new WeixinApiError(resp.errmsg || `WeChat sendmessage failed (${code})`, code);
+      throw new WeixinApiError(`WeChat API sendmessage failed (code ${code})`, code);
     }
     return clientId;
   }
@@ -541,11 +639,11 @@ export class WeixinClient {
       base_info: baseInfo(),
     });
     if (resp.ret === SESSION_EXPIRED_ERRCODE || resp.errcode === SESSION_EXPIRED_ERRCODE) {
-      throw new WeixinSessionExpiredError(resp.errmsg || "WeChat session expired (-14)");
+      throw new WeixinSessionExpiredError("WeChat session expired (-14)");
     }
     if ((resp.ret !== undefined && resp.ret !== 0) || (resp.errcode !== undefined && resp.errcode !== 0)) {
       const code = resp.errcode ?? resp.ret ?? -1;
-      throw new WeixinApiError(resp.errmsg || `WeChat getuploadurl failed (${code})`, code);
+      throw new WeixinApiError(`WeChat API getuploadurl failed (code ${code})`, code);
     }
     return resp;
   }
@@ -572,15 +670,16 @@ export class WeixinClient {
       cipherSize,
       aesKeyHex,
     });
-    const targetUrl =
+    const rawTargetUrl =
       typeof uploadMeta.upload_full_url === "string" && uploadMeta.upload_full_url !== ""
         ? uploadMeta.upload_full_url
         : typeof uploadMeta.upload_param === "string" && uploadMeta.upload_param !== ""
           ? cdnUploadUrl(this.cdnBaseUrl, uploadMeta.upload_param, filekey)
           : "";
-    if (targetUrl === "") {
+    if (rawTargetUrl === "") {
       throw new WeixinApiError("WeChat getuploadurl returned no upload URL", -1);
     }
+    const targetUrl = assertTrustedWeixinCdnUrl(rawTargetUrl, this.cdnBaseUrl, "upload_full_url");
     const encrypted = encryptAesEcb(plaintext, aesKey);
     let lastError: Error | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -589,15 +688,14 @@ export class WeixinClient {
           method: "POST",
           headers: { "Content-Type": "application/octet-stream" },
           body: new Uint8Array(encrypted),
+          redirect: "error",
           signal: AbortSignal.timeout(DEFAULT_CDN_TIMEOUT_MS),
         });
         if (res.status >= 400 && res.status < 500) {
-          const msg = res.headers.get("x-error-message") || (await res.text().catch(() => ""));
-          throw new WeixinApiError(`WeChat CDN upload HTTP ${res.status}: ${msg.slice(0, 200)}`, res.status);
+          throw new WeixinApiError(`WeChat CDN upload HTTP ${res.status}`, res.status);
         }
         if (!res.ok) {
-          const msg = res.headers.get("x-error-message") || `HTTP ${res.status}`;
-          lastError = new WeixinApiError(`WeChat CDN upload failed: ${msg}`, res.status);
+          lastError = new WeixinApiError(`WeChat CDN upload HTTP ${res.status}`, res.status);
           continue;
         }
         const downloadParam = res.headers.get("x-encrypted-param") ?? "";
@@ -618,25 +716,82 @@ export class WeixinClient {
     throw lastError ?? new Error("WeChat CDN upload failed");
   }
 
-  /// Download and optionally AES-128-ECB decrypt media bytes from the WeChat CDN.
-  async downloadMedia(desc: {
-    fullUrl?: string | null;
-    encryptQueryParam?: string | null;
-    aesKeyBase64?: string | null;
-    aesKeyHex?: string | null;
-  }): Promise<Uint8Array> {
-    const url =
+  /// Download and optionally AES-128-ECB decrypt media bytes from the WeChat CDN, validating every
+  /// HTTPS origin hop and enforcing `maxBytes` while streaming before buffering.
+  async downloadMedia(
+    desc: {
+      fullUrl?: string | null;
+      encryptQueryParam?: string | null;
+      aesKeyBase64?: string | null;
+      aesKeyHex?: string | null;
+    },
+    opts: { maxBytes?: number; signal?: AbortSignal } = {},
+  ): Promise<Uint8Array> {
+    const rawUrl =
       typeof desc.fullUrl === "string" && desc.fullUrl !== ""
         ? desc.fullUrl
         : typeof desc.encryptQueryParam === "string" && desc.encryptQueryParam !== ""
           ? cdnDownloadUrl(this.cdnBaseUrl, desc.encryptQueryParam)
           : "";
-    if (url === "") throw new Error("WeChat media has no download URL");
-    const res = await this.doFetch(url, { method: "GET", signal: AbortSignal.timeout(DEFAULT_CDN_TIMEOUT_MS) });
+    if (rawUrl === "") throw new Error("WeChat media has no download URL");
+    const maxBytes = opts.maxBytes ?? MAX_MEDIA_BYTES;
+    const signal = combinedSignal(DEFAULT_CDN_TIMEOUT_MS, opts.signal);
+
+    let currentUrl = assertTrustedWeixinCdnUrl(rawUrl, this.cdnBaseUrl, "media");
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_MEDIA_REDIRECTS; hop++) {
+      const next = await this.doFetch(currentUrl, { method: "GET", redirect: "manual", signal });
+      if (next.status === 301 || next.status === 302 || next.status === 303 || next.status === 307 || next.status === 308) {
+        await next.body?.cancel().catch(() => {});
+        const loc = next.headers.get("location");
+        if (!loc || hop === MAX_MEDIA_REDIRECTS) {
+          throw new WeixinApiError("WeChat CDN download redirect rejected", next.status);
+        }
+        const resolved = new URL(loc, currentUrl).toString();
+        currentUrl = assertTrustedWeixinCdnUrl(resolved, this.cdnBaseUrl, "media redirect");
+        continue;
+      }
+      res = next;
+      break;
+    }
+    if (!res) throw new WeixinApiError("WeChat CDN download failed", -1);
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new WeixinApiError(`WeChat CDN download HTTP ${res.status}`, res.status);
     }
-    const raw = Buffer.from(await res.arrayBuffer());
+    const contentLength = Number(res.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw new WeixinApiError("WeChat CDN download exceeds size limit", 413);
+    }
+    let raw: Buffer;
+    if (res.body) {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new WeixinApiError("WeChat CDN download exceeds size limit", 413);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      raw = Buffer.concat(chunks, total);
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > maxBytes) {
+        throw new WeixinApiError("WeChat CDN download exceeds size limit", 413);
+      }
+      raw = buf;
+    }
     const key = parseAesKey(desc.aesKeyBase64, desc.aesKeyHex);
     if (key === null) return new Uint8Array(raw);
     return new Uint8Array(decryptAesEcb(raw, key));

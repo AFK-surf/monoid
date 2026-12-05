@@ -17,6 +17,7 @@ pub struct ConnectInboundEvent {
   pub is_mention : Bool
   pub bind_runtime : String
   pub bind_profile : String
+  pub ack : Option[Channel[Bool]]
 }
 
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
@@ -177,6 +178,7 @@ fn run_slack_worker(
                 is_mention: true,
                 bind_runtime: cfg.bind_runtime,
                 bind_profile: cfg.bind_profile,
+                ack: None,
               }
               let _ = inbound.send(move ev_item)
             }
@@ -214,6 +216,7 @@ fn run_slack_worker(
                 is_mention: is_at,
                 bind_runtime: cfg.bind_runtime,
                 bind_profile: cfg.bind_profile,
+                ack: None,
               }
               let _ = inbound.send(move ev_item)
             } else if etype == "message" && subtype == "message_changed" {
@@ -227,7 +230,7 @@ fn run_slack_worker(
                   kind: "slack-edit", connect_id: cfg.id, workspace: cfg.workspace,
                   surface: "slack:" + (if ev_team != "" { ev_team } else { team_id }), channel: j_str(ev, "channel"),
                   thread_ts: if tts != "" { tts } else { ts }, message_ts: ts, author: j_str(changed, "user"), text: j_str(changed, "text"),
-                  is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile,
+                  is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile, ack: None,
                 }
                 let _ = inbound.send(move edit)
               }
@@ -390,6 +393,7 @@ fn run_feishu_worker(
                           is_mention: parsed.addressed,
                           bind_runtime: cfg.bind_runtime,
                           bind_profile: cfg.bind_profile,
+                          ack: None,
                         }
                         let _ = inbound.send(move ev_item)
                       }
@@ -671,7 +675,7 @@ struct Worker {
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
-  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",is_mention:false,bind_runtime:"",bind_profile:""}
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",is_mention:false,bind_runtime:"",bind_profile:"",ack:None}
 }
 
 // The connects the registry lists now, by id.
@@ -723,12 +727,15 @@ fn run_connects(
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
       "group" => connects_proto::ConnectKind::Group
+      "weixin" => connects_proto::ConnectKind::Weixin
       _ => connects_proto::ConnectKind::Comma
     }
     let tok = if cfg.kind == "slack" {
       cfg.slack_bot_token
     } else if cfg.kind == "comma" {
       cfg.comma_token
+    } else if cfg.kind == "weixin" {
+      cfg.weixin_bot_token
     } else {
       cfg.feishu_app_secret
     }
@@ -736,6 +743,8 @@ fn run_connects(
       slack_base_url(w)
     } else if cfg.kind == "comma" {
       cfg.comma_server
+    } else if cfg.kind == "weixin" {
+      if cfg.weixin_base_url != "" { cfg.weixin_base_url } else { station_connects::WEIXIN_DEFAULT_BASE_URL }
     } else {
       feishu_base_url(w, cfg.feishu_domain)
     }
@@ -743,14 +752,21 @@ fn run_connects(
     let own = host_runtime::CancelToken::new()
     let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != ""
     let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != ""
-    let ended : Option[Channel[Bool]] = if slack || feishu { Some(Channel::new(1)) } else { None }
+    let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != ""
+    let ended : Option[Channel[Bool]] = if slack || feishu || weixin { Some(Channel::new(1)) } else { None }
     running.set(cfg.id, Worker::{stop:own,ended:ended})
     match ended {
       Some(done) => {
         let h = handle.clone()
         let c = cfg
         spawn(s, fn() -> Unit {
-          if slack { run_slack_worker(w, data, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, data, move c, move h, inbound, on_change, own) }
+          if slack {
+            run_slack_worker(w, data, move c, move h, inbound, on_change, own)
+          } else if weixin {
+            run_weixin_worker(w, data, move c, move h, inbound, on_change, own)
+          } else {
+            run_feishu_worker(w, data, move c, move h, inbound, on_change, own)
+          }
           let _ = done.send(true)
         })
       }

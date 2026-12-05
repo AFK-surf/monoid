@@ -73,7 +73,7 @@ export function splitWeixinText(text: string, limit = MAX_TEXT_CHUNK): string[] 
   return chunks;
 }
 
-/// Render an options/text/login card as plain numbered choices for WeChat (which has no interactive bot cards).
+/// Render an options/text/login card as plain text for WeChat (which has no interactive bot cards).
 export function formatWeixinCard(message: string, card: Json | null | undefined): string {
   if (!card || typeof card !== "object") return message;
   const parts: string[] = [];
@@ -81,10 +81,31 @@ export function formatWeixinCard(message: string, card: Json | null | undefined)
   if (card.type === "options" && Array.isArray(card.options) && card.options.length > 0) {
     const lines = card.options.map((opt: Json, i: number) => {
       const label = typeof opt?.label === "string" ? opt.label : String(opt ?? "");
+      const rec = opt?.recommended === true ? " (recommended)" : "";
       const detail = typeof opt?.detail === "string" && opt.detail.trim() !== "" ? ` — ${opt.detail.trim()}` : "";
-      return `${i + 1}. ${label}${detail}`;
+      return `${i + 1}. ${label}${rec}${detail}`;
     });
     parts.push(lines.join("\n"));
+  } else if (card.type === "text") {
+    const placeholder = typeof card.placeholder === "string" ? card.placeholder.trim() : "";
+    parts.push(placeholder !== "" ? `Reply directly (e.g. ${placeholder})` : "Reply directly with your answer.");
+  } else if (card.type === "login") {
+    const page = card.page && typeof card.page === "object" ? card.page : null;
+    const url = typeof page?.url === "string" && page.url.trim() !== ""
+      ? page.url.trim()
+      : typeof card.url === "string" && card.url.trim() !== ""
+        ? card.url.trim()
+        : "";
+    const code = typeof page?.code === "string" && page.code.trim() !== ""
+      ? page.code.trim()
+      : typeof card.code === "string" && card.code.trim() !== ""
+        ? card.code.trim()
+        : "";
+    const loginLines: string[] = [];
+    if (url !== "") loginLines.push(`Sign in: ${url}`);
+    if (code !== "") loginLines.push(`Code: ${code}`);
+    if (loginLines.length === 0) loginLines.push("Complete sign-in in the still.fail app.");
+    parts.push(loginLines.join("\n"));
   }
   return parts.join("\n\n");
 }
@@ -184,8 +205,10 @@ export function parseWeixinMessage(msg: WeixinMessage): { text: string; files: I
 
 export type WeixinSurfaceOptions = {
   connect: string;
+  stateKey?: string;
   token: string;
   botId: string;
+  userId?: string | null;
   baseUrl?: string;
   cdnBaseUrl?: string;
   routeTag?: string;
@@ -202,8 +225,10 @@ export type WeixinSurfaceOptions = {
 
 export class WeixinSurface implements Connection {
   readonly connect: string;
+  readonly stateKey: string;
   readonly client: WeixinClient;
   private readonly botIdValue: string;
+  private readonly boundUserId: string | null;
   private readonly botNameValue: string;
   private readonly state: WeixinState;
   private readonly book: NameBook | null;
@@ -220,7 +245,6 @@ export class WeixinSurface implements Connection {
   private stopped = false;
   private pollAbort: AbortController | null = null;
   private typingTickets = new Map<string, { ticket: string; at: number }>();
-  private seenIds = new Set<string>();
   /// Serializes inbound message delivery in order.
   private taking: Promise<unknown> = Promise.resolve();
 
@@ -229,7 +253,9 @@ export class WeixinSurface implements Connection {
       throw new Error("weixin.token and weixin.botId are required");
     }
     this.connect = options.connect;
+    this.stateKey = options.stateKey?.trim() || options.connect;
     this.botIdValue = options.botId.trim();
+    this.boundUserId = options.userId?.trim() || null;
     this.botNameValue = options.botName?.trim() || this.botIdValue;
     this.state = options.state;
     this.book = options.book ?? null;
@@ -343,7 +369,7 @@ export class WeixinSurface implements Connection {
       while (!self.stopped) {
         const ac = new AbortController();
         self.pollAbort = ac;
-        const cursor = self.state.cursor(self.connect);
+        const cursor = self.state.cursor(self.stateKey);
         const res = yield* Effect.result(
           Effect.tryPromise({
             try: () => self.client.getUpdates(cursor, { timeoutMs, signal: ac.signal }),
@@ -367,19 +393,39 @@ export class WeixinSurface implements Connection {
           continue;
         }
         const data = res.success;
-        waitMs = self.backoffMs;
         self.setStatus(true, null);
         self.onHeard();
         if (typeof data.longpolling_timeout_ms === "number" && data.longpolling_timeout_ms > 0) {
           timeoutMs = data.longpolling_timeout_ms;
         }
         const msgs = Array.isArray(data.msgs) ? data.msgs : [];
+        let batchFailed = false;
         for (const m of msgs) {
           if (self.stopped) return;
-          yield* Effect.promise(() => self.handleInbound(m, handler));
+          const delivered = yield* Effect.result(
+            Effect.tryPromise({
+              try: () => self.handleInbound(m, handler),
+              catch: (e) => e as Error,
+            }),
+          );
+          if (Result.isFailure(delivered)) {
+            log.warn("weixin", "inbound delivery failed; keeping cursor for retry", {
+              connect: self.connect,
+              error: delivered.failure.message,
+              waitMs,
+            });
+            batchFailed = true;
+            break;
+          }
         }
+        if (batchFailed) {
+          yield* Effect.sleep(waitMs);
+          waitMs = Math.min(waitMs * 2, MAX_BACKOFF_MS);
+          continue;
+        }
+        waitMs = self.backoffMs;
         if (typeof data.get_updates_buf === "string" && data.get_updates_buf !== "") {
-          self.state.setCursor(self.connect, data.get_updates_buf);
+          self.state.setCursor(self.stateKey, data.get_updates_buf);
         }
       }
     });
@@ -391,17 +437,18 @@ export class WeixinSurface implements Connection {
       if (msg.message_type !== undefined && msg.message_type !== MESSAGE_TYPE.USER) return;
       const from = typeof msg.from_user_id === "string" ? msg.from_user_id.trim() : "";
       if (from === "" || from === this.botIdValue) return;
-      const msgKey = String(msg.message_id ?? msg.seq ?? msg.client_id ?? "");
-      if (msgKey !== "") {
-        if (this.seenIds.has(msgKey)) return;
-        this.seenIds.add(msgKey);
-        if (this.seenIds.size > 1_000) {
-          const first = this.seenIds.values().next().value;
-          if (first !== undefined) this.seenIds.delete(first);
-        }
+      // Admit only the verified bound WeChat user (fail closed when bound user is missing) and this bot.
+      if (this.boundUserId === null || from !== this.boundUserId) {
+        log.warn("weixin", "dropping message from non-bound sender", { connect: this.connect });
+        return;
       }
+      const to = typeof msg.to_user_id === "string" ? msg.to_user_id.trim() : "";
+      if (to !== "" && to !== this.botIdValue) return;
+      const msgKey = String(msg.message_id ?? msg.seq ?? msg.client_id ?? "");
+      if (msgKey !== "" && this.state.hasSeen(this.stateKey, msgKey)) return;
+
       if (typeof msg.context_token === "string" && msg.context_token !== "") {
-        this.state.setContextToken(this.connect, from, msg.context_token);
+        this.state.setContextToken(this.stateKey, from, msg.context_token);
       }
       this.book?.person(personKey(this.connect, from), async () => ({ name: from, email: "" }));
 
@@ -413,7 +460,7 @@ export class WeixinSurface implements Connection {
         : msg.seq !== undefined
           ? String(msg.seq)
           : String(msg.create_time_ms ?? this.clock.currentTimeMillisUnsafe());
-      const threadTs = this.state.threadOf(this.connect, from);
+      const threadTs = this.state.threadOf(this.stateKey, from);
 
       const event: ChatEvent = {
         type: "message",
@@ -427,10 +474,9 @@ export class WeixinSurface implements Connection {
           ...(files.length > 0 ? { files } : {}),
         },
       };
-      try {
-        await handler(event);
-      } catch (e) {
-        log.warn("weixin", "failed to deliver inbound message to hub", { connect: this.connect, from, error: (e as Error).message });
+      await handler(event);
+      if (msgKey !== "") {
+        this.state.markSeen(this.stateKey, msgKey);
       }
     });
     this.taking = task.catch(() => {});
@@ -439,7 +485,7 @@ export class WeixinSurface implements Connection {
 
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
     const toUserId = thread.channel;
-    const contextToken = this.state.contextToken(this.connect, toUserId);
+    const contextToken = this.state.contextToken(this.stateKey, toUserId);
     const rendered = filterWeixinMarkdown(formatWeixinCard(message, card));
     const chunks = splitWeixinText(rendered);
     let lastId = "";
@@ -501,7 +547,7 @@ export class WeixinSurface implements Connection {
       const now = this.clock.currentTimeMillisUnsafe();
       let cached = this.typingTickets.get(userId);
       if (!cached || now - cached.at > TYPING_TICKET_TTL_MS) {
-        const contextToken = this.state.contextToken(this.connect, userId);
+        const contextToken = this.state.contextToken(this.stateKey, userId);
         const cfg = await this.client.getConfig(userId, contextToken);
         if (typeof cfg.typing_ticket === "string" && cfg.typing_ticket !== "") {
           cached = { ticket: cfg.typing_ticket, at: now };

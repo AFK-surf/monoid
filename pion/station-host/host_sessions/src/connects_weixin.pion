@@ -1,0 +1,328 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_connects"
+
+// WeChat (ClawBot / iLink) routes and background registrar (`station/src/api/routes/weixin.ts` & `register.ts`).
+
+fn saved_weixin_of(w : World, data : String, asker : Asker, registration : String) -> String {
+  if registration == "" { return "" }
+  for c in connects_of(base_codec::json_obj(read_config_obj(w, data))) {
+    if field(c, "kind") == "weixin" && field(prop(c, "weixin"), "registration") == registration && asker.sees(c) {
+      return field(c, "id")
+    }
+  }
+  ""
+}
+
+fn save_weixin_confirmed(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  input : base_codec::Json,
+  made : base_codec::Json,
+) -> Result[String, Refusal] {
+  let data = job.data
+  let registration = field(made, "id")
+  let conf = prop(made, "confirmed")
+  if conf is Null {
+    return Err(refusal(400, asker.tr("station.weixin.notRegistered", [])))
+  }
+  let bot_token = field(conf, "botToken").trim()
+  let bot_id = field(conf, "botId").trim()
+  let base_url = field(conf, "baseUrl").trim()
+  let user_id = field(conf, "userId").trim()
+  if bot_token == "" || bot_id == "" {
+    return Err(refusal(400, asker.tr("station.weixin.notRegistered", [])))
+  }
+  let rebind_id = {
+    let a = field(made, "rebindConnectId").trim()
+    if a != "" { a } else {
+      let b = field(prop(made, "context"), "rebindConnectId").trim()
+      if b != "" { b } else { trimmed(prop(input, "weixin"), "rebindConnectId") }
+    }
+  }
+  if rebind_id != "" {
+    let cfg = base_codec::json_obj(read_config_obj(w, data))
+    let _ = asker.mine(connects_of(cfg), rebind_id)?
+    let mut existing = base_codec::json_null()
+    for c in connects_of(cfg) {
+      if field(c, "id") == rebind_id && field(c, "kind") == "weixin" { existing = c }
+    }
+    if existing is Null { return Err(refusal(404, "unknown connect " + rebind_id)) }
+    let prev_w = prop(existing, "weixin")
+    let prev_bot_id = field(prev_w, "botId").trim()
+    let prev_binding_id = {
+      let b = field(prev_w, "bindingId").trim()
+      if b != "" { b } else { field(prev_w, "registration").trim() }
+    }
+    let same_bot = prev_bot_id != "" && prev_bot_id == bot_id
+    if !same_bot {
+      for lc in host_connects::read_connects_config_path(data) {
+        if lc.id == rebind_id && lc.kind == "weixin" {
+          host_connects::cleanup_weixin_state(data, lc)
+        }
+      }
+    }
+    let next_binding_id = if same_bot && prev_binding_id != "" { prev_binding_id } else { registration }
+    set_connect_part(w, data, rebind_id, "weixin", fn(x : base_codec::Json) -> base_codec::Json {
+      let x1 = with_key(x, "token", base_codec::json_str(bot_token))
+      let x2 = with_key(x1, "botId", base_codec::json_str(bot_id))
+      let x3 = with_key(x2, "baseUrl", base_codec::json_str(base_url))
+      let x4 = with_key(x3, "userId", base_codec::json_str(user_id))
+      let x5 = with_key(x4, "registration", base_codec::json_str(registration))
+      with_key(x5, "bindingId", base_codec::json_str(next_binding_id))
+    })?
+    return Ok(rebind_id)
+  }
+
+  let existing = saved_weixin_of(w, data, asker, registration)
+  if existing != "" { return Ok(existing) }
+  let w_in = prop(input, "weixin")
+  let bot_name = {
+    let a = trimmed(w_in, "botName")
+    if a != "" { a } else { trimmed(w_in, "name") }
+  }
+  let name = if bot_name != "" { bot_name } else if bot_id != "" { bot_id } else { "weixin" }
+  let id = free_id_of(w, data, name, "weixin")
+  let route_tag = field(made, "routeTag").trim()
+  let fields : Array[(String, base_codec::Json)] = [
+    ("token", base_codec::json_str(bot_token)),
+    ("botId", base_codec::json_str(bot_id)),
+    ("baseUrl", base_codec::json_str(base_url)),
+    ("cdnBaseUrl", base_codec::json_str(station_connects::WEIXIN_DEFAULT_CDN_BASE_URL)),
+    ("userId", base_codec::json_str(user_id)),
+    ("registration", base_codec::json_str(registration)),
+    ("bindingId", base_codec::json_str(registration)),
+  ]
+  if route_tag != "" { fields.push(("routeTag", base_codec::json_str(route_tag))) }
+  if bot_name != "" { fields.push(("botName", base_codec::json_str(bot_name))) }
+  match add_connect_held(w, job, asker, id, with_input(input, "weixin", base_codec::json_obj(fields))) {
+    Ok(_) => Ok(id)
+    Err(e) => {
+      let kept = saved_weixin_of(w, data, asker, registration)
+      if kept != "" { Ok(kept) } else { Err(e) }
+    }
+  }
+}
+
+// Clear sensitive registration fields (`confirmed`, `context`, `url`, `qrcode`) once bound.
+fn clear_bound_weixin_registration(r : base_codec::Json, connect_id : String) -> base_codec::Json {
+  let r1 = with_key(r, "connectId", base_codec::json_str(connect_id))
+  let r2 = with_key(r1, "confirmed", base_codec::json_null())
+  let r3 = with_key(r2, "context", base_codec::json_null())
+  let r4 = with_key(r3, "url", base_codec::json_str(""))
+  with_key(r4, "qrcode", base_codec::json_str(""))
+}
+
+fn complete_weixin_registration(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  id : String,
+  input : base_codec::Json,
+) -> Result[Option[String], Refusal] {
+  let _ = job.weixin_regs.lock.lock()
+  let res = complete_weixin_held(w, job, asker, id, input)
+  job.weixin_regs.lock.unlock()
+  res
+}
+
+fn complete_weixin_held(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  id : String,
+  input : base_codec::Json,
+) -> Result[Option[String], Refusal] {
+  let all = match job.weixin_regs.read(w) { Ok(a) => a; Err(e) => return Err(refusal(500, e)) }
+  let at = weixin_reg_index(all, id)
+  if at < 0 { return Ok(None) }
+  let r = all[at]
+  if field(r, "by") != asker.id() || !(prop(r, "workspace") is Null || field(r, "workspace") == asker.viewer.workspace) || field(r, "state") != "done" {
+    return Ok(None)
+  }
+  if field(r, "connectId") != "" { return Ok(Some(field(r, "connectId"))) }
+  if prop(r, "confirmed") is Null { return Ok(None) }
+  let connect = save_weixin_confirmed(w, job, asker, input, r)?
+  all[at] = clear_bound_weixin_registration(r, connect)
+  job.weixin_regs.clear_verify_pin(id)
+  match job.weixin_regs.write(all) {
+    Ok(_) => Ok(Some(connect))
+    Err(e) => Err(refusal(500, e))
+  }
+}
+
+// POST /weixin/registrations: start QR scan flow for a new connect or rebind.
+fn weixin_begin(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  call : ConnectsCall,
+  input : base_codec::Json,
+) -> Result[Answered, Refusal] {
+  let v = call.viewer
+  let rebind_id = trimmed(input, "rebindConnectId")
+  if rebind_id != "" {
+    let cfg = base_codec::json_obj(read_config_obj(w, job.data))
+    let _ = asker.mine(connects_of(cfg), rebind_id)?
+    let mut found = false
+    for c in connects_of(cfg) {
+      if field(c, "id") == rebind_id && field(c, "kind") == "weixin" { found = true }
+    }
+    if !found { return Err(refusal(404, "unknown connect " + rebind_id)) }
+  }
+  let bot_name = {
+    let a = trimmed(input, "botName")
+    if a != "" { a } else { trimmed(input, "name") }
+  }
+  let context = if is_obj(prop(input, "bind")) || rebind_id != "" {
+    let w_fields : Array[(String, base_codec::Json)] = []
+    if bot_name != "" { w_fields.push(("botName", base_codec::json_str(bot_name))) }
+    if rebind_id != "" { w_fields.push(("rebindConnectId", base_codec::json_str(rebind_id))) }
+    let in_fields : Array[(String, base_codec::Json)] = [("weixin", base_codec::json_obj(w_fields))]
+    if is_obj(prop(input, "bind")) { in_fields.push(("bind", prop(input, "bind"))) }
+    if !(prop(input, "mode") is Null) { in_fields.push(("mode", prop(input, "mode"))) }
+    if !(prop(input, "requireMention") is Null) { in_fields.push(("requireMention", prop(input, "requireMention"))) }
+    base_codec::json_obj([
+      ("viewer", base_codec::json_obj([
+        ("sub", base_codec::json_str(v.sub)),
+        ("email", base_codec::json_str(v.email)),
+        ("name", base_codec::json_str(v.name)),
+        ("role", base_codec::json_str(v.role)),
+        ("workspace", base_codec::json_str(v.workspace)),
+        ("device", base_codec::json_str(v.device)),
+        ("home", base_codec::json_bool(v.home)),
+      ])),
+      ("lang", base_codec::json_str(call.lang)),
+      ("rebindConnectId", if rebind_id != "" { base_codec::json_str(rebind_id) } else { base_codec::json_null() }),
+      ("input", base_codec::json_obj(in_fields)),
+    ])
+  } else {
+    base_codec::json_null()
+  }
+  let raw_base = trimmed(input, "baseUrl")
+  if raw_base != "" {
+    match host_connects::weixin_resolve_base_url(raw_base) {
+      Ok(_) => ()
+      Err(e) => return Err(refusal(400, e))
+    }
+  }
+  let made = match begin_weixin_registration(w, job.weixin_regs, asker.id(), raw_base, trimmed(input, "routeTag"), context, v.workspace, rebind_id) {
+    Ok(r) => r
+    Err(e) => return Err(refusal(502, asker.tr("station.weixin.registerFailed", [("error", e)])))
+  }
+  Ok(route_answer(
+    base_codec::json_obj([
+      ("id", prop(made, "id")),
+      ("url", prop(made, "url")),
+      ("expiresAt", prop(made, "expiresAt")),
+    ]),
+    "overview",
+    false,
+  ))
+}
+
+// POST /weixin/registrations/:id/verify: submit a phone PIN code (stored in memory only).
+fn weixin_verify(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  call : ConnectsCall,
+  id : String,
+  input : base_codec::Json,
+) -> Result[Answered, Refusal] {
+  let _ = w
+  let code = {
+    let a = trimmed(input, "code")
+    if a != "" { a } else { trimmed(input, "verifyCode") }
+  }
+  if code == "" {
+    return Err(refusal(400, asker.tr("station.weixin.verifyCodeRequired", [])))
+  }
+  match submit_weixin_verify_disk(job.weixin_regs, id, asker.id(), call.viewer.workspace, code) {
+    Ok(true) => Ok(route_answer(base_codec::json_obj([("ok", base_codec::json_bool(true))]), "overview", false))
+    Ok(false) => Err(refusal(404, asker.tr("station.weixin.notRegistered", [])))
+    Err(e) => Err(refusal(500, e))
+  }
+}
+
+// DELETE /weixin/registrations/:id: cancel a pending registration.
+fn weixin_cancel(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  call : ConnectsCall,
+  id : String,
+) -> Result[Answered, Refusal] {
+  let _ = w
+  match cancel_weixin_registration_disk(job.weixin_regs, id, asker.id(), call.viewer.workspace) {
+    Ok(true) => Ok(route_answer(base_codec::json_null(), "*", false))
+    Ok(false) => Err(refusal(404, asker.tr("station.weixin.notRegistered", [])))
+    Err(e) => Err(refusal(500, e))
+  }
+}
+
+// POST /weixin/connects: finalize a confirmed registration into a WeChat connect.
+fn weixin_create(
+  w : World,
+  job : MemberConnects,
+  asker : Asker,
+  input : base_codec::Json,
+) -> Result[Answered, Refusal] {
+  match prop(prop(input, "weixin"), "registration") {
+    Str(reg) if reg.trim() != "" => match complete_weixin_registration(w, job, asker, reg.trim(), input)? {
+      Some(id) => Ok(route_answer(base_codec::json_obj([("id", base_codec::json_str(id))]), "overview", true))
+      None => Err(refusal(400, asker.tr("station.weixin.notRegistered", [])))
+    }
+    _ => Err(refusal(400, asker.tr("station.weixin.notRegistered", [])))
+  }
+}
+
+// Background registrar polling active WeChat QR registrations and auto-saving confirmed connects
+// with exponential backoff (5s -> 5m), pushing overview updates on every state change.
+fn run_weixin_registrar(w : World, job : MemberConnects) -> Unit {
+  let due : Map[String, Int64] = Map::new()
+  let backoff : Map[String, Int64] = Map::new()
+  while !host_runtime::cancelled(job.stop) {
+    let now = clock_now_ms(w)
+    let all = match job.weixin_regs.read(w) {
+      Ok(a) => a
+      Err(e) => { io_eprintln(w, "weixin: registrations not read: " + e); [] }
+    }
+    for r in all {
+      let id = field(r, "id")
+      let has_pin = job.weixin_regs.peek_verify_pin(id).is_some()
+      if !has_pin && now < due.get(id).unwrap_or(0L) { continue }
+      let st = field(r, "state")
+      if weixin_reg_is_active(st) && field(r, "qrcode") != "" {
+        if poll_weixin_registration(w, job.weixin_regs, r) {
+          let _ = due.remove(id)
+          job.told(200, base_codec::json_obj([]), "*", false, "")
+        } else {
+          due.set(id, clock_now_ms(w) + 1000L)
+        }
+      } else if st == "done" && !(prop(r, "confirmed") is Null) && !(prop(r, "context") is Null) && field(r, "connectId") == "" {
+        let ctx = prop(r, "context")
+        let viewer = scan_viewer_of(prop(ctx, "viewer"))
+        let asker = Asker::{ viewer: viewer, words: words_in(w, job.data, field(ctx, "lang")), home: home_workspace(w, job.data).unwrap_or("") }
+        match complete_weixin_registration(w, job, asker, id, prop(ctx, "input")) {
+          Ok(Some(_)) => {
+            job.told(200, base_codec::json_obj([]), "*", true, "")
+            let _ = backoff.remove(id)
+          }
+          Ok(None) => ()
+          Err(e) => {
+            let wait = match backoff.get(id) { Some(b) => if b * 2L > 300000L { 300000L } else { b * 2L }; None => 5000L }
+            backoff.set(id, wait)
+            due.set(id, clock_now_ms(w) + wait)
+            io_eprintln(w, "weixin: connect of registration " + id + " not saved; retrying: " + e.words)
+          }
+        }
+      }
+    }
+    // timer: iLink says a QR scan was confirmed only as it is polled (an external system without push)
+    sleep_watch_ms(w, job.stop, 1000)
+  }
+}
