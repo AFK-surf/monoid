@@ -347,10 +347,17 @@ fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch 
   let mine : Array[WatchedProc] = []
   let pids : Array[Int] = []
   for p in seen.table { if seen.whose.contains(p.pid) { mine.push(p); pids.push(p.pid) } }
-  let used : Array[Option[ProcUse]] = []
-  match base_codec::json_parse(station_sys::process_usage_json(pids)) {
-    Ok(Arr(xs)) => { for x in xs { used.push(proc_use_of(x)) } }
-    _ => ()
+  let used = if station_sys::os_name() == "linux" {
+    linux_usage_with(pids, fn(path : String) -> Option[String] {
+      match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
+    })
+  } else {
+    let out : Array[Option[ProcUse]] = []
+    match base_codec::json_parse(station_sys::process_usage_json(pids)) {
+      Ok(Arr(xs)) => { for x in xs { out.push(proc_use_of(x)) } }
+      _ => ()
+    }
+    out
   }
   watch.look(seen.at, seen.table, seen.whose, seen.own, mine, used, net_bytes())
 }
