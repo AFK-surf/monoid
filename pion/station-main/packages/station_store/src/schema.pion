@@ -939,6 +939,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_usage_15m(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   install_compact_usage(db)?
   stop_usage_indexes(db)?
+  match install_usage_cache(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_active_watches(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_queue_index(db) { Ok(_) => (), Err(e) => return Err(e) }
