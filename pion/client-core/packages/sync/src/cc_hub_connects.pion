@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "i18n"
 import "present"
 
 struct HubConnectState {
@@ -115,9 +116,14 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
   let team = hub_field(hub_field(settings, "team"), "name")
   let bind = hub_field(row, "bind")
   let have_runtime = j_str(bind, "runtime") != ""
+  let domain = if kind == "lark" || j_str(settings, "domain") == "lark" { "lark" } else { "feishu" }
+  let platform = if kind == "slack" { "Slack" } else if domain == "lark" { "Lark" } else { i18n::tr(lang, "web-pages.connect.feishu.name") }
+  let bot_name = j_str(settings, "botName")
+  let team_name = j_str(hub_field(settings, "team"), "name")
+  let name = if bot_name != "" { bot_name } else if team_name != "" { team_name } else { platform }
   let fields = [
     ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(j_opt_str(settings, "botName").unwrap_or(j_opt_str(hub_field(settings, "team"), "name").unwrap_or(id)))),
+    ("name", base_codec::json_str(name)),
     ("kind", base_codec::json_str(if kind == "slack" { kind } else { "feishu" })),
     ("team", team),
     ("botImage", hub_field(settings, "botImage")),
@@ -132,7 +138,6 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
     ("sessions", base_codec::json_int(0)),
   ]
   if kind != "slack" {
-    let domain = if kind == "lark" || j_str(settings, "domain") == "lark" { "lark" } else { "feishu" }
     fields.push(("feishu", base_codec::json_obj([
       ("appId", base_codec::json_str("")), ("appSecret", base_codec::json_str("")),
       ("domain", base_codec::json_str(domain)), ("threads", base_codec::json_bool(j_bool(settings, "threads"))),

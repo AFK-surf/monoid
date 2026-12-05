@@ -2289,6 +2289,7 @@ test("Hub status changes update the list and detail without altering Station row
   assert.deepEqual(list.value.items[0], local);
   assert.equal(list.value.items[1].connect.presence, "offline");
   assert.equal(detail.value.leaseHeld, false);
+  assert.equal(detail.value.connect.name, "Lark");
   assert.equal(detail.value.connect.placeText, "Lark");
   assert.equal(detail.value.connect.runtimeText, "");
   assert.equal(detail.value.connect.modeShort, "");

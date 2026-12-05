@@ -77,9 +77,9 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
   if oauth_ws != "" && j_opt_str(params, "workspace").unwrap_or(oauth_ws) != oauth_ws {
     return Some(protocol::CoreEvent::Err(id, invalid))
   }
-  let pool = match self.hub_connects.pool {
-    Some(p) if self.hub_can_manage(ws) => p
-    _ => return Some(protocol::CoreEvent::Err(id, unavailable))
+  let pool = self.hub_connects.pool
+  if !self.hub_can_manage(ws) || (name != "connect.hubResume" && pool.is_none()) {
+    return Some(protocol::CoreEvent::Err(id, unavailable))
   }
   let st = j_str(params, "station")
   let cid = j_str(params, "id")
@@ -100,6 +100,10 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
   let io = HubConnectIo::{
     lang,
     hub: fn(kind, fields, k) {
+      let pool = match pool {
+        Some(p) => p
+        None => { k(Err(HubConnectFault::{ error: unavailable, refused: false })); return }
+      }
       pool.connector_request_k(ws, kind, fields, may, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
         match ex {
           effect::Exit::Succeeded(j) if may() => {
@@ -135,7 +139,10 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
       self.hub_connects.moving.remove(target)
       match self.station_events(st) { Some(events) => events.read_overview_again(); None => () }
     }
-    if may() { self.hub_connector_changed(ws, pool.connectors_available(ws)) }
+    match pool {
+      Some(p) if may() => self.hub_connector_changed(ws, p.connectors_available(ws))
+      _ => ()
+    }
     match r {
       Ok(value) if may() => self.reply_later(protocol::CoreEvent::Ok(id, value, None))
       Err(e) if may() => self.reply_later(protocol::CoreEvent::Err(id, e.error))
@@ -189,7 +196,7 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
       (io.hub)("connect.upsert", fields, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit { report(hub_result_map(r, fn(_) { base_codec::json_obj([("id", base_codec::json_str(connect_id))]) })) })
     }
     "connect.hubDelete" if hub_connect_id(cid) && revision > 0L =>
-    (io.hub)("connect.delete", [("connectId", base_codec::json_str(cid)), ("expectedRev", base_codec::json_int64(revision)), ("cleanup", base_codec::json_bool(true))], report)
+    hub_delete(io, cid, revision, report)
     "connect.hubVerify" | "connect.hubReconnect" if hub_connect_id(cid) =>
     (io.hub)(if name == "connect.hubVerify" { "connect.verify" } else { "connect.reconnect" }, [("connectId", base_codec::json_str(cid))], report)
     "connect.hubMoveIn" => {

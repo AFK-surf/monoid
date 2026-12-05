@@ -103,7 +103,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         // (named by what it is of where a frame's bar names it, 连接: its head of its own says its name)
         sf::page_node(p, back, fn() {
           if settings::flag(cv(), "hubTransferPending") {
-            return if settings::flag(item(), "hubCanManage") { ["hub"] } else { [] }
+            return ["hub"]
           }
           let keys = cd_keys(cv())
           let kind = settings::text(cv(), "kind")

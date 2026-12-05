@@ -11,10 +11,16 @@ let HUB_CONNECTOR_MS : Int = 30000
 let HUB_PING_MS : Int = 25000
 let HUB_SILENT_MS : Int64 = 60000L
 
+struct HubProbe {
+  mut attempt : Int
+  mut retry : Option[effect::Fiber[Unit]]
+}
+
 pub struct HubClientPool {
   sh : shell::Shell
   read_token_k : (String, () -> Bool, (effect::Exit[base_codec::Json]) -> Unit) -> Unit
   links : Map[String, SharedHubLink]
+  probes : Map[String, HubProbe]
   mut routes : Map[String, String]
   cold_events : effect::Semaphore
   mut connector_changed : (String, Bool) -> Unit
@@ -37,6 +43,8 @@ struct SharedHubLink {
   rosters : Map[String, effect::Deferred[Unit]]
   connector_calls : Map[String, HubConnectorCall]
   connector_changed : (String, Bool) -> Unit
+  probe_ready : () -> Unit
+  disconnected : () -> Unit
   mut next_connector : Int64
   mut pending_rosters : Int
   mut handle : Int64
@@ -66,6 +74,7 @@ pub fn HubClientPool::new(
     sh: sh,
     read_token_k: read_token_k,
     links: Map::new(),
+    probes: Map::new(),
     routes: Map::new(),
     cold_events: effect::Semaphore::new(8),
     connector_changed: fn(_, _) {},
@@ -88,6 +97,9 @@ fn hub_workspaces(routes : Map[String, String], url : String) -> Array[String] {
 }
 
 pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, String]) -> Unit {
+  for url in self.probes.keys() {
+    if hub_workspaces(routes, url) != hub_workspaces(self.routes, url) { self.clear_probe(url) }
+  }
   self.routes = routes
   for url in self.links.keys() {
     match self.links.get(url) {
@@ -122,6 +134,7 @@ fn SharedHubLink::close(self : SharedHubLink, why : String) -> Unit {
     self.connectors = false
     for ws in self.workspaces { self.connector_changed(ws, false) }
   }
+  (self.disconnected)()
   for id in self.connector_calls.keys() {
     match self.connector_calls.get(id) {
       Some(call) => { let _ = call.reply.fail(hub_error(why)) }
@@ -302,6 +315,7 @@ fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit
   self.pending_rosters -= 1
   if self.pending_rosters == 0 {
     let _ = self.ready.succeed(())
+    (self.probe_ready)()
     if self.connectors {
       for ws in self.workspaces { self.connector_changed(ws, true) }
     }
@@ -590,8 +604,54 @@ pub fn HubClientPool::connectors_available(self : HubClientPool, workspace : Str
   }
 }
 
+fn HubClientPool::clear_probe(self : HubClientPool, url : String) -> Unit {
+  match self.probes.get(url) {
+    Some(probe) => {
+      self.probes.remove(url)
+      match probe.retry { Some(retry) => retry.interrupt(); None => () }
+    }
+    None => ()
+  }
+}
+
+fn HubClientPool::retry_probe(self : HubClientPool, url : String) -> Unit {
+  let workspaces = hub_workspaces(self.routes, url)
+  if workspaces.length() == 0 { return }
+  let probe = match self.probes.get(url) {
+    Some(probe) => probe
+    None => {
+      let probe = HubProbe::{ attempt: 0, retry: None }
+      self.probes.set(url, probe)
+      probe
+    }
+  }
+  if probe.retry.is_some() { return }
+  let delays = [2000, 5000, 15000, 30000]
+  let delay = delays[probe.attempt]
+  if probe.attempt < delays.length() - 1 { probe.attempt += 1 }
+  // timer: back off after a failed handshake or lost Hub socket.
+  probe.retry = Some(self.sh.rt.fork_quiet_named("hub-probe-retry", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+      probe.retry = None
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          if self.routes.get(workspaces[0]) == Some(url) {
+            let _ = self.link(workspaces[0])
+          }
+        }
+        _ => ()
+      }
+      done(ex)
+    })
+  }))
+}
+
 pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String) -> Unit {
-  let _ = self.link(workspace)
+  guard self.routes.get(workspace) is Some(url) else { return }
+  match self.probes.get(url) {
+    Some(probe) if probe.retry.is_some() => ()
+    _ => { let _ = self.link(workspace) }
+  }
 }
 
 pub fn HubClientPool::connector_request_k(
@@ -691,6 +751,10 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     rosters: rosters,
     connector_calls: Map::new(),
     connector_changed: self.connector_changed,
+    probe_ready: fn() { self.clear_probe(url) },
+    disconnected: fn() {
+      if hub_workspaces(self.routes, url) == workspaces { self.retry_probe(url) }
+    },
     next_connector: 0L,
     pending_rosters: workspaces.length(),
     handle: 0L,

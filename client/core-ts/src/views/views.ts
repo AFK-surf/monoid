@@ -1148,6 +1148,7 @@ const SETTINGS_PARTS = new Set(["automaticDecisions", "archiving"]);
 /// What the views are put together with: the core's store and data, and what the accounts say of a workspace.
 export type ViewsEnv = {
   hubConnectorsOf?: HubConnectors["shown"];
+  hubCanResume?: HubConnectors["canResume"];
   host: Host;
   runner: Runner;
   store: Store;
@@ -1244,6 +1245,7 @@ export function envOf(core: Inner): ViewsEnv {
   const owner = (workspace: string) => core.workspaces.of(workspace).owner;
   return {
     hubConnectorsOf: (workspace) => core.hubConnectors.shown(workspace),
+    hubCanResume: (workspace) => core.hubConnectors.canResume(workspace),
     host: core.host,
     runner: core.runner,
     store: core.store,
@@ -5094,7 +5096,9 @@ export class Views implements Owner {
     const me = this.me(scope);
     const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
     const threads = arr(this.ok({ topic: "threads", station }));
-    return { ok: { station, stationName: s.name, ...hubFlags, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...connectSessions(connect, sessions, threads) } };
+    const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
+      ? { hubCanResume: true } : {};
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...connectSessions(connect, sessions, threads) } };
   }
 
   // ── a chat ──

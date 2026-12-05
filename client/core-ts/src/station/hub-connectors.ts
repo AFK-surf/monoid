@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, type Fiber } from "effect";
 import { ulid } from "../accounts.ts";
 import type { Inner } from "../core.ts";
 import { CoreError } from "../error.ts";
@@ -7,13 +7,18 @@ import type { HubConnectOperation } from "../ops.ts";
 import { connect as presentConnect } from "../present.ts";
 import { qr } from "../qr.ts";
 import { SignalMap } from "../reactive.ts";
+import { laterSleep } from "../runtime.ts";
 import { equal, get, isObject } from "../util.ts";
 import { StationAddr } from "./addr.ts";
-import { listRows, moveToHub, moveToStation } from "./hub-connect-move.ts";
+import { deleteHubConnect, listRows, moveToHub, moveToStation } from "./hub-connect-move.ts";
 import { HubStationWire, type HubConnectorMethod } from "./hub-wire.ts";
 
 type Summary = Record<string, unknown>;
 type Snapshot = { account: string; generation: number; rows: Summary[] };
+type Discovery = { key: string; attempt: number; retry?: Fiber.Fiber<void, never> };
+
+// timer: back off after a failed Hub handshake or a lost connection.
+const PROBE_BACKOFF_MS = [2000, 5000, 15000, 30000] as const;
 
 function workspaceTopic(workspace: string) {
   return { topic: "workspace", workspace } as const;
@@ -28,7 +33,7 @@ export class HubConnectors {
   readonly #snapshots = new SignalMap<string, Snapshot>();
   readonly #reading = new Set<string>();
   readonly #reread = new Set<string>();
-  readonly #discovered = new Map<string, string>();
+  readonly #discovered = new Map<string, Discovery>();
   readonly #moving = new Set<string>();
 
   constructor(core: Inner) {
@@ -59,6 +64,10 @@ export class HubConnectors {
     return role === "owner" || role === "admin";
   }
 
+  canResume(workspace: string): boolean {
+    return this.#allowed(workspace) && this.#mayManage(workspace);
+  }
+
   #gen(workspace: string): number {
     return this.#core.store.authGen.workspaceAuthGen(workspace);
   }
@@ -73,27 +82,69 @@ export class HubConnectors {
       : { hubConnectorsAvailable: false, hubCanManage: false, rows: [] };
   }
 
-  discover(workspace: string): void {
-    const wire = this.#wire();
+  #discoveryKey(workspace: string): string | null {
     const config = this.#core.cloudSync.workspaceHub(workspace);
     const account = this.#account(workspace);
-    if (wire === null || config === null || config.account !== account || !this.#allowed(workspace)) {
+    return this.#core.runner.closed || config === null || config.account !== account || !this.#allowed(workspace)
+      ? null : JSON.stringify([account, config.url, this.#gen(workspace)]);
+  }
+
+  #cancelRetry(discovery: Discovery | undefined): void {
+    if (discovery?.retry === undefined) return;
+    this.#core.runner.interrupt(discovery.retry);
+    delete discovery.retry;
+  }
+
+  discover(workspace: string): void {
+    const wire = this.#wire();
+    const key = this.#discoveryKey(workspace);
+    const previous = this.#discovered.get(workspace);
+    if (wire === null || key === null) {
+      this.#cancelRetry(previous);
       this.#discovered.delete(workspace);
       this.#snapshots.delete(workspace);
-      return;
+    } else if (previous?.key !== key) {
+      this.#cancelRetry(previous);
+      this.#snapshots.delete(workspace);
+      const discovery = { key, attempt: 0 };
+      this.#discovered.set(workspace, discovery);
+      this.#probe(workspace, discovery, wire);
     }
-    const key = JSON.stringify([account, config.url, this.#gen(workspace)]);
-    if (this.#discovered.get(workspace) === key) return;
-    this.#discovered.set(workspace, key);
-    this.#core.runner.fork(Effect.ignore(wire.probeConnectors(workspace, () => this.#discovered.get(workspace) === key)));
+  }
+
+  #probe(workspace: string, discovery: Discovery, wire: HubStationWire): void {
+    const current = () => this.#discovered.get(workspace) === discovery && this.#discoveryKey(workspace) === discovery.key;
+    this.#core.runner.fork(wire.probeConnectors(workspace, current).pipe(
+      Effect.match({
+        onSuccess: () => { if (current()) discovery.attempt = 0; },
+        onFailure: () => { if (current()) this.#retry(workspace, discovery, wire); },
+      }),
+    ));
+  }
+
+  #retry(workspace: string, discovery: Discovery, wire: HubStationWire): void {
+    if (discovery.retry !== undefined || this.#discoveryKey(workspace) !== discovery.key) return;
+    const delay = PROBE_BACKOFF_MS[discovery.attempt];
+    discovery.attempt = Math.min(discovery.attempt + 1, PROBE_BACKOFF_MS.length - 1);
+    discovery.retry = this.#core.runner.fork(laterSleep(delay).pipe(Effect.andThen(Effect.sync(() => {
+      delete discovery.retry;
+      if (this.#discovered.get(workspace) === discovery && this.#discoveryKey(workspace) === discovery.key) {
+        this.#probe(workspace, discovery, wire);
+      }
+    }))));
   }
 
   changed(workspace: string, available: boolean): void {
+    const discovery = this.#discovered.get(workspace);
     if (!available || !this.#allowed(workspace)) {
       this.#snapshots.delete(workspace);
       this.#reread.delete(workspace);
+      const wire = this.#wire();
+      if (discovery !== undefined && wire !== null) this.#retry(workspace, discovery, wire);
       return;
     }
+    this.#cancelRetry(discovery);
+    if (discovery !== undefined) discovery.attempt = 0;
     const wire = this.#wire();
     const account = this.#account(workspace);
     if (wire === null || account === null) return;
@@ -127,10 +178,13 @@ export class HubConnectors {
       const account = this.#account(workspace);
       const generation = this.#gen(workspace);
       const current = () => account !== null && this.#account(workspace) === account &&
-        this.#gen(workspace) === generation && this.#allowed(workspace) && this.#mayManage(workspace);
-      if (wire === null || !current()) return Effect.fail(unavailable());
-      const hub = (method: HubConnectorMethod, body: Summary = {}) => wire.connector(workspace, method, body, current);
-      const refresh = Effect.sync(() => this.changed(workspace, wire.connectorsAvailable(workspace)));
+        this.#gen(workspace) === generation && this.canResume(workspace);
+      if (!current() || (wire === null && op.action !== "resume")) return Effect.fail(unavailable());
+      const hub = (method: HubConnectorMethod, body: Summary = {}) =>
+        wire === null ? Effect.fail(unavailable()) : wire.connector(workspace, method, body, current);
+      const refresh = Effect.sync(() => {
+        if (wire?.connectorsAvailable(workspace) === true) this.changed(workspace, true);
+      });
       if (op.action === "admin") {
         return hub("connect.admin", op.body).pipe(Effect.map((reply) => {
           const result = get(reply, "result");
@@ -152,11 +206,11 @@ export class HubConnectors {
           Effect.map(() => ({ id: connectId })), Effect.ensuring(refresh),
         );
       }
-      if (op.action === "verify" || op.action === "reconnect" || op.action === "delete") {
-        return hub(`connect.${op.action}`, {
-          connectId: op.id,
-          ...(op.action === "delete" ? { expectedRev: op.revision, cleanup: true } : {}),
-        }).pipe(Effect.as(null), Effect.ensuring(refresh));
+      if (op.action === "delete") {
+        return deleteHubConnect(hub, op.id, op.revision).pipe(Effect.as(null), Effect.ensuring(refresh));
+      }
+      if (op.action === "verify" || op.action === "reconnect") {
+        return hub(`connect.${op.action}`, { connectId: op.id }).pipe(Effect.as(null), Effect.ensuring(refresh));
       }
       const target = StationAddr.parse(op.station);
       if (target.workspace !== workspace || !this.#core.store.isAuthorized({ topic: "overview", station: op.station })) {
@@ -177,7 +231,7 @@ export class HubConnectors {
       return work.pipe(Effect.ensuring(Effect.sync(() => {
         this.#moving.delete(key);
         this.#core.stations.refreshWorkspace(workspace);
-        this.changed(workspace, wire.connectorsAvailable(workspace));
+        if (wire?.connectorsAvailable(workspace) === true) this.changed(workspace, true);
       })));
     });
   }
@@ -203,8 +257,9 @@ export function hubConnectShown(row: Summary): Summary {
     domain: row.kind === "lark" || settings.domain === "lark" ? "lark" : "feishu",
     threads: settings.threads === true, directThreads: settings.directThreads === true,
   };
+  const platform = kind === "slack" ? "Slack" : feishu.domain === "lark" ? "Lark" : t("web-pages.connect.feishu.name");
   const shown = presentConnect({
-    id: row.connectId, kind, name: get(settings, "botName") || team || row.connectId,
+    id: row.connectId, kind, name: get(settings, "botName") || team || platform,
     team: typeof team === "string" ? team : null,
     botImage: get(settings, "botImage") ?? null,
     enabled: row.enabled ?? status !== "disabled",

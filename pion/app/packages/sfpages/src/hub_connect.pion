@@ -42,39 +42,47 @@ fn hub_action_button(parent : view::View, title : String, go : () -> Unit) -> Un
 fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson], on_back : () -> Unit) -> Unit {
   let current = fn() { settings::field(item(), "connect") }
   let pending = fn() { settings::flag(current(), "hubTransferPending") }
-  sf::group_node(b, fn(g) {
-    g.pick(pending, fn(p, resume) {
-      let ws = fn() { here().workspace }
-      let cid = fn() { settings::text(current(), "id") }
-      let start = fn(title : String, lead : String, operation : String, extra : Array[(String, mbt_compat::MbtJson)], navigate : Bool) {
-        let params = [("station", settings::str(station))]
-        mbt_compat::arr_append(params, extra)
-        hub_action_dialog(core, title, lead, operation, fn() {
-          hub_params(ws(), cid(), params)
-        }, fn() { true }, fn(_) {}, fn(answer) {
-          if navigate {
-            on_back()
-            let id = settings::text(Some(answer), "id")
-            if id != "" { (core.push)(.Connect("hub", id)) }
+  b.pick(fn() {
+    pending() && !settings::flag(item(), "hubCanResume") && !settings::flag(item(), "hubCanManage")
+  }, fn(page, waiting_for_admin) {
+    if waiting_for_admin {
+      sf::page_note_node(page, fn() { sf::t("web-pages.connect.hub.pendingForAdmin") })
+    } else {
+      sf::group_node(b, fn(g) {
+        g.pick(pending, fn(p, resume) {
+          let ws = fn() { here().workspace }
+          let cid = fn() { settings::text(current(), "id") }
+          let start = fn(title : String, lead : String, operation : String, extra : Array[(String, mbt_compat::MbtJson)], navigate : Bool) {
+            let params = [("station", settings::str(station))]
+            mbt_compat::arr_append(params, extra)
+            hub_action_dialog(core, title, lead, operation, fn() {
+              hub_params(ws(), cid(), params)
+            }, fn() { true }, fn(_) {}, fn(answer) {
+              if navigate {
+                on_back()
+                let id = settings::text(Some(answer), "id")
+                if id != "" { (core.push)(.Connect("hub", id)) }
+              }
+            })
+          }
+          if resume {
+            let finish = sf::t("web-pages.connect.hub.finish")
+            let abort = sf::t("web-pages.connect.hub.abort")
+            sf::link_row_node(p, fn() { finish }, fn() {
+              start(finish, sf::t("web-pages.connect.hub.finishLead"), "connect.hubResume", [("resume", settings::str("finish"))], true)
+            })
+            sf::link_row_node(p, fn() { abort }, fn() {
+              start(abort, sf::t("web-pages.connect.hub.abortLead"), "connect.hubResume", [("resume", settings::str("abort"))], false)
+            })
+          } else {
+            let title = sf::t("web-pages.connect.hub.moveIn")
+            sf::link_row_node(p, fn() { title }, fn() {
+              start(title, sf::t("web-pages.connect.hub.moveInLead"), "connect.hubMoveIn", [], true)
+            })
           }
         })
-      }
-      if resume {
-        let finish = sf::t("web-pages.connect.hub.finish")
-        let abort = sf::t("web-pages.connect.hub.abort")
-        sf::link_row_node(p, fn() { finish }, fn() {
-          start(finish, sf::t("web-pages.connect.hub.finishLead"), "connect.hubResume", [("resume", settings::str("finish"))], true)
-        })
-        sf::link_row_node(p, fn() { abort }, fn() {
-          start(abort, sf::t("web-pages.connect.hub.abortLead"), "connect.hubResume", [("resume", settings::str("abort"))], false)
-        })
-      } else {
-        let title = sf::t("web-pages.connect.hub.moveIn")
-        sf::link_row_node(p, fn() { title }, fn() {
-          start(title, sf::t("web-pages.connect.hub.moveInLead"), "connect.hubMoveIn", [], true)
-        })
-      }
-    })
+      })
+    }
   })
 }
 

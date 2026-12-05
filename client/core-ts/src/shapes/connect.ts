@@ -212,6 +212,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["autoStation", opt("bool"), { skipNone: true }],
     ["hubConnectorsAvailable", opt("bool"), { skipNone: true }],
     ["hubCanManage", opt("bool"), { skipNone: true }],
+    ["hubCanResume", opt("bool"), { skipNone: true }],
     ["runtimeChanges", "bool", { default: true, doc: "Its station lets its runtime change (one from before keeps it on the runtime it was made with)." }],
     ["sessions", vec("Session"), { doc: "Its latest dozen." }],
     ["bound", opt("Session"), { doc: "The one it delivers into (single-session)." }],

@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Clock, Effect, Queue } from "effect";
 import { testClock } from "../../../station/test/hub-fakes.ts";
+import type { Inner } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
 import type { DuplexSocket, Host, WsFrame } from "../src/host.ts";
 import { hubOperation } from "../src/ops.ts";
 import { Runner } from "../src/runtime.ts";
-import { moveToHub, moveToStation } from "../src/station/hub-connect-move.ts";
-import { mergeHubConnectSettings } from "../src/station/hub-connectors.ts";
+import { deleteHubConnect, moveToHub, moveToStation } from "../src/station/hub-connect-move.ts";
+import { HubConnectors, mergeHubConnectSettings } from "../src/station/hub-connectors.ts";
 import { HubConnectorRefused, HubStationWire, makeClientHubPqKey } from "../src/station/hub-wire.ts";
 
 test("Hub capability gates connector calls and status events on the existing socket", async (t) => {
@@ -139,7 +140,7 @@ test("move to Station waits for explicit lease release before exporting and dele
       return { connects: [{ connectId: "connect", enabled: listed === 1, leaseHeld: listed !== 3, revision: listed === 1 ? 4 : 5 }] };
     }
     if (method === "connect.admin") return { result: { connectId: "connect", revision: 5, config, feishuThreads: prepared.feishuThreads } };
-    if (method === "connect.delete") assert.deepEqual(body, { connectId: "connect", expectedRev: 5 });
+    if (method === "connect.delete") assert.deepEqual(body, { connectId: "connect", expectedRev: 5, cleanup: true });
     return { revision: 5 };
   }), (id, phase, body) => Effect.sync(() => {
     steps.push(phase);
@@ -168,4 +169,102 @@ test("Hub edits preserve settings omitted by the caller", () => {
     });
     assert.equal(previous.settings.botName, "Original");
   }
+});
+
+test("delete waits for a running Hub connector to stop and uses its new revision", async () => {
+  for (const removedWhileWaiting of [false, true]) {
+    const time = testClock();
+    const revisions: unknown[] = [];
+    let listed = 0;
+    const work = deleteHubConnect((method, body) => Effect.suspend<unknown, CoreError, never>(() => {
+      if (method === "connect.delete") {
+        revisions.push(body?.expectedRev);
+        assert.equal(body?.cleanup, true);
+        return revisions.length === 1
+          ? Effect.fail(new HubConnectorRefused("unavailable", "connector is stopping"))
+          : Effect.succeed({});
+      }
+      assert.equal(method, "connect.list");
+      listed++;
+      const row = { connectId: "connect", enabled: false, leaseHeld: listed === 1, revision: 8 };
+      return Effect.succeed({ connects: removedWhileWaiting && listed > 1 ? [] : [row] });
+    }), "connect", 5);
+    const result = Effect.runPromise(Effect.provideService(work, Clock.Clock, time.clock));
+    await time.begun(1);
+    assert.deepEqual(revisions, [5]);
+    await time.adjust(250);
+    await result;
+    assert.deepEqual(revisions, removedWhileWaiting ? [5] : [5, 8]);
+  }
+});
+
+test("Hub probes again after failure and disconnect with no online Station", async (t) => {
+  const time = testClock();
+  const runner = new Runner(time.clock);
+  const dials: number[] = [];
+  let generation = 1;
+  const wire = new HubStationWire({ request: () => Effect.fail(new CoreError("offline", "offline")) }, {
+    host: {} as Host, runner, pqKey: makeClientHubPqKey(new Uint8Array(32)), hubFor: () => null,
+  });
+  wire.probeConnectors = (_workspace, current) => Effect.suspend(() => {
+    assert.equal(current(), true);
+    dials.push(generation);
+    return dials.length === 1 ? Effect.fail(new CoreError("hub_down", "offline")) : Effect.void;
+  });
+  const connectors = new HubConnectors({
+    runner,
+    cloudSync: { workspaceHub: () => ({ account: "account", url: "ws://localhost/hub" }) },
+    data: { shared: () => ({ role: "admin" }) },
+    stations: { requests: { wire } },
+    store: { authGen: { workspaceAuthGen: () => generation }, isAuthorized: () => true },
+    workspaces: { owner: () => "account" },
+    pendingAuthConfirm: new Map(),
+  } as unknown as Inner);
+  t.after(() => runner.shutdown());
+  connectors.discover("ws");
+  await time.begun(1);
+  assert.deepEqual(dials, [1]);
+  await time.adjust(2000);
+  assert.deepEqual(dials, [1, 1]);
+
+  connectors.changed("ws", false);
+  await time.begun(2);
+  await time.adjust(2000);
+  assert.deepEqual(dials, [1, 1, 1]);
+
+  connectors.changed("ws", false);
+  await time.begun(3);
+  generation = 2;
+  connectors.discover("ws");
+  await time.adjust(30000);
+  assert.deepEqual(dials, [1, 1, 1, 2]);
+});
+
+test("an administrator can abort a pending transfer over Station without a Hub link", async () => {
+  let role = "admin";
+  const calls: unknown[][] = [];
+  const connectors = new HubConnectors({
+    workspaces: { owner: () => "account" },
+    data: { shared: () => ({ role }) },
+    store: { authGen: { workspaceAuthGen: () => 1 }, isAuthorized: () => true },
+    pendingAuthConfirm: new Map(),
+    stations: {
+      requests: {
+        wire: null,
+        call: (_station: unknown, method: string, path: string, body: unknown, { guard }: { guard: () => boolean }) =>
+          Effect.sync(() => {
+            assert.equal(guard(), true);
+            calls.push([method, path, body]);
+            return null;
+          }),
+      },
+      refreshWorkspace: () => {},
+    },
+  } as unknown as Inner);
+  const resume = connectors.run({ action: "resume", id: "local", station: "ws/st", workspace: "ws", resume: "abort" });
+  await Effect.runPromise(resume);
+  assert.deepEqual(calls, [["POST", "/connects/local/hub/abort", { resume: true }]]);
+  role = "member";
+  await assert.rejects(Effect.runPromise(resume), (error: unknown) => error instanceof CoreError && error.code === "hub_connectors_unavailable");
+  assert.equal(calls.length, 1);
 });

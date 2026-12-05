@@ -103,6 +103,34 @@ export function moveToHub(hub: HubCall, station: StationCall, localId: string) {
 const LEASE_RETRY_MS = 250;
 const LEASE_TRIES = 24;
 
+function waitForStopped(hub: HubCall, id: string, previousRevision: number, deleting = false) {
+  return Effect.gen(function* () {
+    let revision = previousRevision;
+    for (let attempt = 0; attempt < LEASE_TRIES; attempt++) {
+      const row = yield* connector(hub, id);
+      if (deleting && row === undefined) return undefined;
+      const next = revisionOf(row);
+      if (row?.enabled !== false || (deleting && attempt === 0 ? next < revision : next !== revision)) {
+        return yield* Effect.fail(changed());
+      }
+      revision = next;
+      if (row.leaseHeld === false) return revision;
+      if (attempt + 1 < LEASE_TRIES) yield* laterSleep(LEASE_RETRY_MS);
+    }
+    return yield* Effect.fail(new CoreError("hub_connector_stopping", t("core-logic.hubConnect.stopping")));
+  });
+}
+
+export function deleteHubConnect(hub: HubCall, id: string, expectedRev: number) {
+  const remove = (revision: number) => hub("connect.delete", { connectId: id, expectedRev: revision, cleanup: true });
+  return remove(expectedRev).pipe(Effect.catch((error) => {
+    if (!(error instanceof HubConnectorRefused) || error.code !== "unavailable") return Effect.fail(error);
+    return waitForStopped(hub, id, expectedRev, true).pipe(
+      Effect.flatMap((revision) => revision === undefined ? Effect.void : remove(revision)),
+    );
+  }));
+}
+
 export function moveToStation(hub: HubCall, station: StationCall, id: string, expectedRev: number) {
   return Effect.gen(function* () {
     const initial = yield* connector(hub, id);
@@ -111,21 +139,14 @@ export function moveToStation(hub: HubCall, station: StationCall, id: string, ex
       ? expectedRev
       : revisionOf(yield* hub("connect.upsert", { connectId: id, expectedRev, config: { enabled: false } }));
     if (revision === 0) return yield* Effect.fail(changed());
-    let stopped = initial.enabled === false && initial.leaseHeld === false;
-    for (let attempt = 0; !stopped && attempt < LEASE_TRIES; attempt++) {
-      const row = yield* connector(hub, id);
-      if (row?.enabled !== false || revisionOf(row) !== revision) return yield* Effect.fail(changed());
-      stopped = row.leaseHeld === false;
-      if (!stopped && attempt + 1 < LEASE_TRIES) yield* laterSleep(LEASE_RETRY_MS);
-    }
-    if (!stopped) return yield* Effect.fail(new CoreError("hub_connector_stopping", t("core-logic.hubConnect.stopping")));
+    if (initial.enabled !== false || initial.leaseHeld !== false) yield* waitForStopped(hub, id, revision);
     const answer = yield* hub("connect.admin", { connectId: id, action: "exportForStation" });
     const exported = get(answer, "result");
     const config = get(exported, "config");
     if (get(exported, "connectId") !== id || revisionOf(exported) !== revision || !isObject(config)) return yield* Effect.fail(changed());
     const feishuThreads = get(exported, "feishuThreads");
     const imported = yield* station(id, "import", { config, ...(isObject(feishuThreads) ? { feishuThreads } : {}) });
-    const deletion = yield* Effect.result(hub("connect.delete", { connectId: id, expectedRev: revision }));
+    const deletion = yield* Effect.result(hub("connect.delete", { connectId: id, expectedRev: revision, cleanup: true }));
     if (deletion._tag === "Failure" && (yield* connector(hub, id)) !== undefined) return yield* Effect.fail(deletion.failure);
     return imported;
   });

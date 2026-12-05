@@ -3164,6 +3164,8 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
     }
     "agentEnvForm" =>
     Some(obj([("text", str("HTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,.internal\nBAD LINE")), ("lines", mbt_compat::MbtJson::Array([obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::False)]), obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::False)]), obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::True), ("problem", str("缺少「=」"))])])), ("errors", mbt_compat::MbtJson::Number(1.0, Option::None)), ("dirty", mbt_compat::MbtJson::True), ("pending", mbt_compat::MbtJson::False)]),)
+    "connects" if mode == "settings-connect-hub-pending-admin" || mode == "settings-connect-hub-pending-member" =>
+    fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     "connects" =>

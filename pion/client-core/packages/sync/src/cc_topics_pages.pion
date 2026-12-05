@@ -185,5 +185,8 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     fs.push(f)
   }
   for f in self.hub_connect_flags(ws) { fs.push(f) }
+  if j_bool(connect, "hubTransferPending") && self.hub_can_manage(ws) {
+    fs.push(("hubCanResume", base_codec::json_bool(true)))
+  }
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ConnectView", base_codec::json_obj(fs)), None))
 }

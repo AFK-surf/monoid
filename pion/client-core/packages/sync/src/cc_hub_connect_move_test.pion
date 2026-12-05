@@ -78,7 +78,9 @@ test "Hub transfer waits for lease release before exporting and deleting" {
         "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":5}")))
         "connect.admin" => reply(Ok(hub_test_json("{\"result\":{\"connectId\":\"shared\",\"revision\":5,\"config\":{},\"feishuThreads\":{}}}")))
         "connect.delete" => {
-          hub_must(j_int64(base_codec::json_obj(fields), "expectedRev") == 5L, "delete uses exported revision")
+          let args = base_codec::json_obj(fields)
+          hub_must(j_int64(args, "expectedRev") == 5L, "delete uses exported revision")
+          hub_must(j_bool(args, "cleanup"), "delete clears Hub thread routes")
           reply(Ok(base_codec::Json::Null))
         }
         _ => panic("unexpected Hub call")
@@ -123,6 +125,54 @@ test "Hub member summaries fit the connector shape" {
   let row = hub_test_json("{\"connectId\":\"shared\",\"kind\":\"lark\",\"state\":\"connected\",\"leaseHeld\":true}")
   let shown = present::as_shaped("Connect", hub_connect_shown(row, "en"))
   hub_must(j_str(shown, "id") == "shared" && j_str(shown, "presence") == "online", "connector remains in the list")
-  hub_must(j_str(shown, "placeText") == "Lark" && j_str(shown, "runtimeText") == "", "only show known configuration")
+  hub_must(j_str(shown, "name") == "Lark" && j_str(shown, "placeText") == "Lark" && j_str(shown, "runtimeText") == "", "only show known configuration")
   hub_must(j_str(hub_field(shown, "feishu"), "appSecret") == "", "the view never needs credentials")
+}
+
+test "Hub delete waits for a running connector to stop and uses its new revision" {
+  for removed_while_waiting in [false, true] {
+    let rt = effect::Runtime::new()
+    let revisions : Array[Int64] = []
+    let completed : Array[Bool] = []
+    let mut listed = 0
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        match method {
+          "connect.delete" => {
+            let args = base_codec::json_obj(fields)
+            revisions.push(j_int64(args, "expectedRev"))
+            hub_must(j_bool(args, "cleanup"), "delete clears thread routes")
+            if revisions.length() == 1 {
+              reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unavailable", message: "connector is stopping" }, refused: true }))
+            } else {
+              reply(Ok(base_codec::Json::Null))
+            }
+          }
+          "connect.list" => {
+            listed += 1
+            let row = base_codec::json_obj([
+              ("connectId", base_codec::json_str("shared")), ("revision", base_codec::json_int(8)),
+              ("enabled", base_codec::json_bool(false)), ("leaseHeld", base_codec::json_bool(listed == 1)),
+            ])
+            let rows = if removed_while_waiting && listed > 1 { [] } else { [row] }
+            reply(Ok(base_codec::json_obj([("connects", base_codec::json_arr(rows))])))
+          }
+          _ => panic("unexpected Hub call")
+        }
+      },
+      station: fn(_, _, _, _) { panic("no Station call expected") },
+    }
+    let _ = rt.fork(fn(end : (effect::Exit[Unit]) -> Unit) {
+      hub_delete(io, "shared", 5L, fn(r : Result[base_codec::Json, HubConnectFault]) {
+        completed.push(r is Ok(_))
+        end(effect::Exit::Succeeded(()))
+      })
+    })
+    let _ = rt.run_ready()
+    hub_must(revisions == [5L], "no delete retry until the lease releases")
+    rt.advance(250)
+    hub_must(revisions == (if removed_while_waiting { [5L] } else { [5L, 8L] }), "only delete a row still present using its new revision")
+    hub_must(completed == [true], "deleting an already removed connector succeeds")
+  }
 }
