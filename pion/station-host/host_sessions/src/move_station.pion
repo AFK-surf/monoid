@@ -207,6 +207,11 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
   if method == "connect.take" {
     let r = host_upkeep::connect_take(w,data,here,home,req.peer,req.workspace,request)?
     if box.send(Request::ConnectsChanged) { wake() }
+    // (the taker tells the workspace it holds it: a station pushes only claims it holds)
+    let known = base_codec::json_get(request,"connect").unwrap_or(base_codec::json_null())
+    for c in host_upkeep::directory_of(w,data,req.workspace) {
+      if field(base_codec::json_get(c,"known").unwrap_or(base_codec::json_null()),"id") == field(known,"id") && field(base_codec::json_get(c,"known").unwrap_or(base_codec::json_null()),"origin") == field(known,"origin") && field(c,"holder") == here { tell_claims(plane,here,[c]) }
+    }
     Ok(r)
   } else if method == "connect.holds" { host_upkeep::connect_holds(w,data,here,home,req.workspace,request) }
   // (whether a connect being added on another station runs here already: workspace.ts `LIST`)

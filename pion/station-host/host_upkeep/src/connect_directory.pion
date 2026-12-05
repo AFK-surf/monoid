@@ -12,10 +12,11 @@ import "sql_db"
 
 let DIRECTORY_FILE : String = "connects-directory.json"
 
-// The most claims a request or answer carries, and threads one `connect.threadsOwned` answer names.
-let CLAIMS_MOST : Int = 2000
+// How many claims a `connect.directory` page and threads a `connect.threadsOwned` page carry by default, and the most
+// claims one request is taken with.
+pub let PAGE_SIZE : Int = 500
 
-let THREADS_OWNED_MOST : Int = 2000
+let CLAIMS_MOST : Int = 1000
 
 // The hash a claim is ordered by among those of one term: of what makes it the claim (never a time), a line each.
 pub fn claim_hash(ws : String, id : String, origin : String, holder : String, epoch : Int64, print : String, removed : Bool) -> String {
@@ -118,6 +119,30 @@ pub fn directory_of(w : World, data : String, ws : String) -> Array[base_codec::
   let out : Array[base_codec::Json] = []
   for c in claims_kept(w,data) { if jstr(c,"workspace") == ws { out.push(c) } }
   out
+}
+
+fn claim_cursor(c : base_codec::Json) -> String { jstr(jget(c,"known"),"origin") + "\u{0}" + jstr(jget(c,"known"),"id") }
+
+// A page of the directory of `ws` by `(origin, id)` after cursor `after` ("": from the start), `size` at most: its
+// claims, and where the next begins ("": none).
+pub fn directory_page(w : World, data : String, ws : String, after : String, size : Int) -> (Array[base_codec::Json],String) {
+  let left : Array[base_codec::Json] = []
+  for c in directory_of(w,data,ws) { if claim_cursor(c) > after { left.push(c) } }
+  // (in cursor order: the least left taken each time)
+  let taken : Array[Bool] = []
+  for _ in left { taken.push(false) }
+  let all : Array[base_codec::Json] = []
+  for _ in left {
+    let mut at = -1
+    for i in 0..<left.length() { if !taken[i] && (at < 0 || claim_cursor(left[i]) < claim_cursor(left[at])) { at = i } }
+    taken[at] = true
+    all.push(left[at])
+  }
+  let n = if size < 1 { 1 } else { size }
+  if all.length() <= n { return (all,"") }
+  let page : Array[base_codec::Json] = []
+  for i in 0..<n { page.push(all[i]) }
+  (page,claim_cursor(page[n - 1]))
 }
 
 fn directory_get(w : World, data : String, ws : String, id : String, origin : String) -> Option[base_codec::Json] {
@@ -250,9 +275,22 @@ pub fn directory_refresh(w : World, data : String, here : String, home : String,
 
 // Claims another station of `ws` sent (`connect.claim`, `connect.directory`), merged: those that won, and the connects
 // here they take from this station (held elsewhere now, or removed), by their ids here, to be yielded.
-pub fn directory_merge_from(w : World, data : String, here : String, home : String, ws : String, raw : base_codec::Json) -> Result[(Array[base_codec::Json],Array[(String,base_codec::Json)]),String] {
+// `pusher`: the station that pushed them as its own (`connect.claim`), each held by it ("": a directory's, each held by
+// this station or a full one of the workspace, `full`); any other dropped, never merged.
+pub fn directory_merge_from(w : World, data : String, here : String, home : String, ws : String, raw : base_codec::Json, pusher : String, full : (String) -> Bool) -> Result[(Array[base_codec::Json],Array[(String,base_codec::Json)]),String] {
   let claims : Array[base_codec::Json] = []
-  match raw { Arr(xs) => { for x in xs { if claims.length() >= CLAIMS_MOST { break }; match claim_in(x) { Some(c) if jstr(c,"workspace") == ws => claims.push(c); _ => () } } }; _ => () }
+  match raw {
+    Arr(xs) => {
+      for x in xs {
+        if claims.length() >= CLAIMS_MOST { break }
+        match claim_in(x) {
+          Some(c) if jstr(c,"workspace") == ws && (if pusher != "" { jstr(c,"holder") == pusher } else { jstr(c,"holder") == here || full(jstr(c,"holder")) }) => claims.push(c)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
   if claims.length() == 0 { return Ok(([],[])) }
   let won = directory_merge(w,data,claims)?
   let yields : Array[(String,base_codec::Json)] = []
@@ -343,6 +381,11 @@ pub fn connect_takeover(w : World, data : String, here : String, home : String, 
   if holds(jstr(had,"holder"),base_codec::json_obj([("method",base_codec::json_str("connect.holds")),("workspace",base_codec::json_str(ws)),("connect",base_codec::json_obj([("id",base_codec::json_str(id)),("origin",base_codec::json_str(origin))]))])) {
     return Err((409,short_id(jstr(had,"holder")) + " still holds that connect: move it from there instead"))
   }
+  // (as it was when its holder was asked: one moved meanwhile to a station that may be up, or changed, is not taken)
+  match directory_get(w,data,ws,id,origin) {
+    Some(now) if jstr(now,"holder") == jstr(had,"holder") && epoch_of(now,"epoch") == epoch_of(had,"epoch") && jstr(now,"fingerprint") == jstr(had,"fingerprint") && !jtrue(now,"removed") => ()
+    _ => return Err((409,"that connect changed while its station was asked: look again and take it over again"))
+  }
   let epoch = next_claim_epoch(epoch_of(had,"epoch"),0L)
   let bind = match jget(input,"bind") { Obj(_) if jstr(jget(input,"bind"),"runtime") != "" => jget(input,"bind"); _ => base_codec::json_obj([("runtime",base_codec::json_str("claude"))]) }
   let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(local)),("kind",base_codec::json_str(kind)),("enabled",base_codec::json_bool(true)),("mode",jget(had,"mode"))]
@@ -355,8 +398,8 @@ pub fn connect_takeover(w : World, data : String, here : String, home : String, 
   fields.push(("epoch",base_codec::json_int64(epoch)))
   let entry = base_codec::json_obj(fields)
   let claim = claim_of_entry(entry,id,origin,ws,here,epoch)
-  // (claimed before its entry runs here: one asked whether it holds it meanwhile says so once it does)
-  match directory_merge(w,data,[claim]) { Ok(_) => (); Err(e) => return Err((500,e)) }
+  // (its entry first, in its term: one that is not written leaves the directory as it was, to be asked again; one
+  // written and then cut short is claimed again from it as the station starts)
   match update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
     for c in list { if jstr(c,"id") == local { return Err("that connect runs on this station already") } }
@@ -364,24 +407,47 @@ pub fn connect_takeover(w : World, data : String, here : String, home : String, 
     base_codec::json_obj_set(cfg,"connects",base_codec::json_arr(list))
     Ok(true)
   }) { Ok(_) => (); Err(e) => return Err((409,e)) }
+  match directory_merge(w,data,[claim]) { Ok(_) => (); Err(e) => return Err((500,e)) }
   io_eprintln(w,"connects: connect " + local + " taken over by hand from " + short_id(jstr(had,"holder")) + ", term " + epoch.to_string())
   Ok((claim,local))
 }
 
-// `connect.threadsOwned` (workspace.ts): the threads connect `request.connect` takes part in through chats here, for
-// the station that took it over; at most THREADS_OWNED_MOST.
-pub fn threads_owned_answer(data : String, here : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
-  let id = local_of(jget(request,"connect"),here)
+// `connect.threadsOwned` (workspace.ts) asked in workspace `ws`: a page (`size`, after `request.after`) of the threads
+// connect `request.connect` takes part in through chats of `ws` here, for the station that took it over; none where the
+// connect is not of `ws` as this station knows it (its entry, what its station said of it, else the directory).
+pub fn threads_owned_answer(w : World, data : String, here : String, home : String, ws : String, request : base_codec::Json, size : Int) -> Result[base_codec::Json,String] {
+  let known = jget(request,"connect")
+  let id = local_of(known,here)
   if id == "" { return Err("no such connect") }
+  let none = base_codec::json_obj([("threads",base_codec::json_arr([])),("nextCursor",base_codec::json_null())])
+  let of_ws = match entry_of(w,data,id)? {
+    Some(e) => connect_ws(e,home) == ws
+    None => match jget(read_json(w,data + "/remote-connects.json")?,id) {
+      Obj(_) => jstr(jget(jget(read_json(w,data + "/remote-connects.json")?,id),"described"),"workspace") == ws
+      _ => directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin")) is Some(_)
+    }
+  }
+  if !of_ws { return Ok(none) }
+  let after = jstr(request,"after")
+  let mut at = -1
+  for i in 0..<after.length() { if at < 0 && after.code_unit_at(i) == 0 { at = i } }
+  let (ch,ts) = if at >= 0 { (after.slice(0,at),after.slice(at + 1,after.length())) } else { (after,"") }
+  let n = if size < 1 { 1 } else { size }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let rows = db.all("SELECT DISTINCT t.channel AS channel, t.thread_ts AS thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread WHERE s.connect=?1 LIMIT " + THREADS_OWNED_MOST.to_string(),[base_codec::json_str(id)])
+  let rows = db.all("SELECT DISTINCT t.channel AS channel, t.thread_ts AS thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread JOIN sessions x ON x.key=s.session WHERE s.connect=?1 AND (x.ws=?2 OR (?3 AND x.ws IS NULL)) AND (t.channel>?4 OR (t.channel=?4 AND t.thread_ts>?5)) ORDER BY t.channel, t.thread_ts LIMIT " + (n + 1).to_string(),[base_codec::json_str(id),base_codec::json_str(ws),base_codec::json_int(if ws == home { 1 } else { 0 }),base_codec::json_str(ch),base_codec::json_str(ts)])
   db.close()
   let out : Array[base_codec::Json] = []
+  let mut next = base_codec::json_null()
   match rows {
-    Ok(rs) => { for r in rs { out.push(base_codec::json_obj([("channel",base_codec::json_str(text_of(r,"channel"))),("threadTs",base_codec::json_str(text_of(r,"thread_ts")))])) } }
+    Ok(rs) => {
+      for r in rs {
+        if out.length() >= n { next = base_codec::json_str(jstr(out[n - 1],"channel") + "\u{0}" + jstr(out[n - 1],"threadTs")); break }
+        out.push(base_codec::json_obj([("channel",base_codec::json_str(text_of(r,"channel"))),("threadTs",base_codec::json_str(text_of(r,"thread_ts")))]))
+      }
+    }
     Err(e) => return Err(e.message)
   }
-  Ok(base_codec::json_obj([("threads",base_codec::json_arr(out))]))
+  Ok(base_codec::json_obj([("threads",base_codec::json_arr(out)),("nextCursor",next)]))
 }
 
 // The threads of a connect taken over (`local` here) that station `peer` answered it runs chats of, routed there.
@@ -391,7 +457,7 @@ pub fn route_threads_owned(data : String, local : String, peer : String, answer 
   match jget(answer,"threads") {
     Arr(ts) => {
       for t in ts {
-        if n >= THREADS_OWNED_MOST { break }
+        if n >= CLAIMS_MOST { break }
         if jstr(t,"channel") == "" || jstr(t,"threadTs") == "" { continue }
         match db.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (connect, channel, thread_ts) DO UPDATE SET station = ?4",[base_codec::json_str(local),base_codec::json_str(jstr(t,"channel")),base_codec::json_str(jstr(t,"threadTs")),base_codec::json_str(peer)]) {
           Ok(_) => n = n + 1

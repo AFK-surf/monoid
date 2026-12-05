@@ -323,9 +323,14 @@ vectors, each add, edit, delete, move, take and takeover one term past every one
 before the actor starts its connects (`fence`, 2.5 s at most, none answering lets it start) and with a station heard
 from that was not told its latest, `connect.claim` told on every change; a claim that takes a connect of this
 station's yields it (config.json, its threads and move let go, `remote-connects.json` pointing its chats at the holder),
-never while a move of it to that very holder settles it; nothing is taken because a station went quiet. Only an
+never while a move of it to that very holder settles it; nothing is taken because a station went quiet. Only full
+stations take part (the roster's `mode: "tasks"` or `rig` ones neither told nor heard, a claim one holds dropped); a
+station pushes only claims it holds (the taker of a move tells it), directories and a takeover's threads go a page at a
+time by cursor (`directory_page`, `threads_owned_answer` of the workspace asked alone), told whole only once every page
+went both ways. Only an
 owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
-only with `confirmRotate`) takes a down station's connect here under its own id, then routes the threads the stations
+only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
+down station's connect here under its own id, then routes the threads the stations
 that answer `connect.threadsOwned` run chats of; `POST /connects/drain` moves every connect of the workspace here to one
 station as a whole move moves them. A connect whose move is kept is neither edited nor deleted (409). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused

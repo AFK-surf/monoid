@@ -20,10 +20,13 @@ type Json = any;
 const H = "aaaa1111";
 const S = "bbbb2222";
 const T = "cccc3333";
+/// R: someone's own machine lent for tasks alone, of the workspace all the same.
+const R = "dddd4444";
 const roster = [
   { id: H, name: "laptop" },
   { id: S, name: "desktop" },
   { id: T, name: "server" },
+  { id: R, name: "lent", mode: "tasks" },
 ];
 const SLACK = { botName: "Claude bot", botToken: "xoxb-cl", appToken: "xapp-cl" };
 
@@ -65,7 +68,7 @@ function workspace(): { h: Station; s: Station; t: Station; all: Station[]; clos
         bus,
         here: () => id,
         home: () => "ws",
-        stations: (ws) => (ws === "ws" ? roster : []),
+        stations: (ws) => (ws === "ws" ? roster : ws === "ws2" ? roster.filter((p) => p.id !== R) : []),
         names: () => null,
         fenceMs: 50,
         probeMs: 50,
@@ -404,5 +407,122 @@ test("a drain moves every connect of the workspace here to the station named, sa
   assert.deepEqual([claimOf(s)?.holder, claimOf(s)?.epoch], [T, 2], "the directory says where it went, one term on");
   // (none left: nothing moved, nothing failed; one T cannot take is said)
   assert.deepEqual(await h.connects.drain("ws", T), { moved: [], failed: [] });
+  await close();
+});
+
+// ── what a station may claim, read and take (review R1) ─────────────────────────────────────────────────────────
+
+/// A claim of `cl@H` as a station might forge it.
+const forged = (holder: string, epoch: number, removed = false): ConnectClaim =>
+  sealed({ known: { id: "cl", origin: H }, workspace: "ws", kind: "slack", fingerprint: fingerprint("slack", SLACK), name: "cl", botImage: null, team: null, mode: "multi-session", allowlist: [], holder, epoch, removed });
+
+test("a task-only station or a rig claims nothing and is told nothing; a full station pushes only claims it holds; a claim held by a task-only one is never merged", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  // (R, a task-only station of the workspace: refused both ways, its high term and its removal alike)
+  await assert.rejects(h.bus.handle("ws", R, { method: "connect.claim", workspace: "ws", claims: [forged(R, 99), forged(R, 100, true)] }));
+  await assert.rejects(h.bus.handle("ws", R, { method: "connect.directory", workspace: "ws", claims: [forged(R, 99)] }));
+  // (S, a full one, pushing T's claim as if T made it: not its own, dropped)
+  await h.bus.handle("ws", S, { method: "connect.claim", workspace: "ws", claims: [forged(T, 50), forged(T, 51, true)] });
+  // (S relaying, in a directory, a claim R holds: R takes nothing)
+  await h.bus.handle("ws", S, { method: "connect.directory", workspace: "ws", claims: [forged(R, 60)] });
+  await quiet();
+  assert.ok(holds(h, "cl"), "H runs it still");
+  assert.deepEqual([claimOf(h)?.holder, claimOf(h)?.epoch, claimOf(h)?.removed], [H, 1, false], "nothing forged merged");
+  // (nor is R told any claim, nor asked a directory)
+  assert.deepEqual(roster.length, 4);
+  assert.equal(h.asked.concat(s.asked, t.asked).filter((a) => a.startsWith(R)).length, 0);
+  // (nor taken as where a drain goes)
+  await assert.rejects(h.connects.drain("ws", R), (e: Json) => e.status === 400);
+  await close();
+});
+
+test("connect.threadsOwned says only the threads of chats of the workspace asked, never those of another workspace of the same connect id", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  const session = t.rig.store.db.prepare(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES (?,'cl@${H}','thread','claude','cc','.',?,0,0,?)`);
+  // (on T: a chat of `cl@H` in workspace ws2, and none in ws)
+  session.run("k-ws2", "tok-ws2", "ws2");
+  const other = t.rig.store.openThread("slack:T9", "C-secret", "1.1", null, null);
+  t.rig.store.joinThread(other.id, "k-ws2", `cl@${H}`);
+  const a = await t.bus.handle("ws", S, { method: "connect.threadsOwned", workspace: "ws", connect: { id: "cl", origin: H } });
+  assert.deepEqual(a.threads, [], "ws2's chat not said to ws");
+  const b = await t.bus.handle("ws2", S, { method: "connect.threadsOwned", workspace: "ws2", connect: { id: "cl", origin: H } });
+  assert.deepEqual(b.threads, [], "ws2 asking of ws's connect: not ws2's connect, nothing");
+  await close();
+});
+
+test("a takeover whose connect moved on while its holder was asked is refused (409), the station it went to keeping it", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  (s.connects as Json).d.probeMs = 5_000;
+  let release!: () => void;
+  h.hold = { method: "connect.holds", until: new Promise<void>((r) => (release = r)) };
+  const taking = s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  await quiet();
+  // (meanwhile H moves it to T, which is up, and T tells S)
+  h.hold = undefined;
+  await h.connects.move("cl", T, "ws");
+  await quiet();
+  assert.equal(claimOf(s)?.holder, T);
+  release();
+  await assert.rejects(taking, (e: Json) => e.status === 409 && /changed/.test(e.message));
+  assert.ok(holds(t, `cl@${H}`) && !holds(s, `cl@${H}`), "T keeps it");
+  await close();
+});
+
+test("a takeover whose config.json write fails leaves the directory as it was; asked again it goes, and a start after agrees with config.json", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  h.up = false;
+  const cfg = (s.connects as Json).d.config;
+  const write = cfg.updateSoon;
+  cfg.updateSoon = async () => {
+    throw new Error("disk full");
+  };
+  await assert.rejects(s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null), /disk full/);
+  assert.deepEqual([claimOf(s)?.holder, claimOf(s)?.epoch], [H, 1], "the directory as it was");
+  cfg.updateSoon = write;
+  const done = await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  assert.equal(done.epoch, 2);
+  await s.connects.filesWritten();
+  s.restart();
+  await s.connects.refreshDirectory();
+  const entry = s.rig.raw.connects.find((c: Json) => c.id === `cl@${H}`);
+  assert.deepEqual([claimOf(s)?.holder, claimOf(s)?.epoch, entry?.epoch], [S, 2, 2], "directory and config.json agree");
+  await close();
+});
+
+test("the directory and a takeover's threads come a page at a time: a claim on a later page fences a station starting, a thread on a later page is routed", async () => {
+  const { h, s, t, close } = workspace();
+  for (const st of [h, s, t]) (st.connects as Json).d.pageSize = 2;
+  for (const n of [1, 2, 3, 4]) h.rig.raw.connects.push({ id: `c${n}`, slack: { botToken: `xoxb-${n}`, appToken: `xapp-${n}` }, bind: { runtime: "claude" } });
+  await fenced(h, s, t);
+  await quiet();
+  const first = await t.bus.handle("ws", S, { method: "connect.directory", workspace: "ws", claims: [] });
+  assert.equal(first.claims.length, 2, "a page of two");
+  assert.equal(typeof first.nextCursor, "string", "and where the next begins");
+  assert.equal(t.connects.directory.of("ws").length, 5, "T has all five, page by page");
+  // (five threads of `cl@H`'s chats on T, in ws)
+  const session = t.rig.store.db.prepare(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES (?,'cl@${H}','thread','claude','cc','.',?,0,0,?)`);
+  for (const n of [1, 2, 3, 4, 5]) {
+    session.run(`k${n}`, `tok${n}`, "ws");
+    const th = t.rig.store.openThread("slack:T1", `C${n}`, "1.0", null, null);
+    t.rig.store.joinThread(th.id, `k${n}`, `cl@${H}`);
+  }
+  const page = await t.bus.handle("ws", S, { method: "connect.threadsOwned", workspace: "ws", connect: { id: "cl", origin: H } });
+  assert.deepEqual([page.threads.length, typeof page.nextCursor], [2, "string"]);
+  // (H down, S takes `cl` (first by its key) and `c4` (last) over; H starting again lets both go before it connects)
+  h.up = false;
+  const done = await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  assert.equal(done.routed, 5, "every thread routed, pages and all");
+  await s.connects.takeover("ws", { id: "c4", origin: H, kind: "slack", credentials: { botToken: "xoxb-4", appToken: "xapp-4" } }, null);
+  h.restart();
+  await h.connects.fence();
+  assert.ok(!holds(h, "cl") && !holds(h, "c4") && holds(h, "c1"), "both let go, the others kept: " + h.rig.raw.connects.map((c: Json) => c.id).join(","));
   await close();
 });

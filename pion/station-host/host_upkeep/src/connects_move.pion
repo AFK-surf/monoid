@@ -214,10 +214,10 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
 // `drop_threads`: the other took its Feishu part (or none was sent, or it proved this very hand-over), so it goes here.
 fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool) -> Result[Unit,String] {
   // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
-  // delete; told to every other station of the workspace)
-  let claimed = match (entry_of(w,data,m.id)?,m.epoch > 0L) {
-    (Some(e),true) => { let c = moved_claim(e,m.id,here,m.ws,m.to,m.epoch); let _ = directory_merge(w,data,[c])?; Some(c) }
-    _ => None
+  // delete; the taker tells it, a station pushing only claims it holds)
+  match (entry_of(w,data,m.id)?,m.epoch > 0L) {
+    (Some(e),true) => { let _ = directory_merge(w,data,[moved_claim(e,m.id,here,m.ws,m.to,m.epoch)])? }
+    _ => ()
   }
   update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(fields,"connects") { Some(Arr(a)) => a; _ => return Ok(false) }
@@ -235,7 +235,6 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
   if drop_threads { match feishu_threads_drop(data,m.id) { Ok(_) => (); Err(e) => io_eprintln(w,"connects: a moved connect's Feishu threads not let go here: " + e) } }
   for p in others {
     if p == here { continue }
-    match claimed { Some(c) => tell(p,base_codec::json_obj([("method",base_codec::json_str("connect.claim")),("workspace",base_codec::json_str(m.ws)),("claims",base_codec::json_arr([c]))])); None => () }
     if p == m.to { continue }
     tell(p,base_codec::json_obj([("method",base_codec::json_str("connect.moved")),("workspace",base_codec::json_str(m.ws)),("connect",known_of(m.id,here)),("station",base_codec::json_str(m.to))]))
   }

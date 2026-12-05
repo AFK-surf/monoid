@@ -41,7 +41,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     debug_assert(connects_of(w,a) == "[]","gone from here: " + connects_of(w,a))
     let there = connects_of(w,b)
     debug_assert(there.contains("\"id\":\"f1@A\"") && there.contains("\"appId\":\"cli_a\"") && !there.contains("workspace"),"there as the workspace knows it, of its home workspace: " + there)
-    debug_assert(told.join(",") == "B connect.claim ,C connect.claim ,C connect.moved B","every other station told its claim, the third where it runs: " + told.join(","))
+    debug_assert(told.join(",") == "C connect.moved B","the third station told where it runs (the taker tells its claim): " + told.join(","))
     // (none of its threads is another's: none routed there)
     debug_assert(moving_left(w,a) == 0,"its move no longer kept")
     let holds = host_upkeep::connect_holds(w,b,"B","w1","w1",base_codec::json_obj([("connect",host_upkeep::known_of("f1@A","B"))]))?
@@ -248,6 +248,8 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   debug_assert(host_upkeep::next_claim_epoch(4L,2L) == 5L && host_upkeep::next_claim_epoch(2L,7L) == 8L && host_upkeep::next_claim_epoch(0L,0L) == 1L,"one term past all seen")
   let c = b + "-gamma"
   station_dir(w,c,false)?
+  // (A, B and C full stations of w1; R lent for tasks alone)
+  let full = fn(s : String) -> Bool { s == "A" || s == "B" || s == "C" }
   // (A's connect claimed as it starts; an edit a term on, written back; a delete removed a term on; added again past it)
   let r0 = host_upkeep::directory_refresh(w,a,"A","w1",None)?
   debug_assert(dir_epoch(w,a,"w1") == "f1@A A 1" && r0.won.length() == 1,"claimed as it starts: " + dir_epoch(w,a,"w1"))
@@ -279,12 +281,12 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   host_upkeep::connect_move(w,b,"B","w1","f1@A","C",Map::new(),Some(host_upkeep::connect_fingerprint(w,b,"f1@A")),to_t,tell,["A","B","C"])?
   debug_assert(connects_of(w,c).contains("f1@A") && !connects_of(w,b).contains("f1@A") && dir_epoch(w,c,"w1") == "f1@A C 6","T holds it a term on: " + dir_epoch(w,c,"w1"))
   // (H back: S says it holds it not, but T's claim, heard as H exchanges directories, lets it go first)
-  let (won,yields) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")))?
+  let (won,yields) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")),"",full)?
   debug_assert(won.length() == 1 && yields.length() == 1,"T's claim wins on H, and H yields")
   debug_assert(host_upkeep::connect_yield(w,a,"f1",yields[0].1)?,"let go")
   debug_assert(connects_of(w,a) == "[]" && moving_left(w,a) == 0,"not run on H again, its move no longer kept: " + connects_of(w,a))
   // (a takeover on S while T holds it: refused while T says it holds it, for another bot unless confirmed)
-  let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")))?
+  let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")),"",full)?
   let ask = fn(appid : String, confirm : Bool) -> base_codec::Json {
     base_codec::json_obj([("id",base_codec::json_str("f1")),("origin",base_codec::json_str("A")),("kind",base_codec::json_str("feishu")),("credentials",base_codec::json_obj([("appId",base_codec::json_str(appid)),("appSecret",base_codec::json_str("sec"))])),("confirmRotate",base_codec::json_bool(confirm))])
   }
@@ -300,11 +302,67 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   }
   match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_a",false),by,down) { Err((409,_)) => (); _ => return Err("held here already: 409") }
   // (T hears it and lets it go)
-  let (_,t_yields) = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")))?
+  let (_,t_yields) = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")),"",full)?
   debug_assert(t_yields.length() == 1 && host_upkeep::connect_yield(w,c,"f1@A",t_yields[0].1)? && !connects_of(w,c).contains("f1@A"),"T let it go")
   // (another bot's credentials, confirmed: taken with them)
-  let _ = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")))?
+  let _ = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")),"",full)?
   match host_upkeep::connect_takeover(w,c,"C","w1","w1",ask("cli_new",true),base_codec::json_null(),down) { Ok((claim,_)) => debug_assert(epoch_said(claim) == "8" && !removed_of(claim),"rotated, confirmed"); Err((n,e)) => return Err("rotated: " + n.to_string() + " " + e) }
+  // (review R1 · 1: R, task-only, takes nothing pushed or relayed; B pushing C's claim as its own takes nothing)
+  let of_c = host_upkeep::directory_of(w,c,"w1")
+  if of_c.length() == 0 { return Err("C's claim") }
+  let top = of_c[0]
+  let forge = fn(holder : String, epoch : Int64, removed : Bool) -> base_codec::Json {
+    let base = base_codec::json_stringify(top)
+    let made = base.replace("\"holder\":\"" + jstr(top,"holder") + "\"","\"holder\":\"" + holder + "\"").replace("\"epoch\":" + epoch_said(top),"\"epoch\":" + epoch.to_string()).replace("\"removed\":false","\"removed\":" + (if removed { "true" } else { "false" }))
+    match base_codec::json_parse(made) {
+      Ok(j) => match j { Obj(f) => { let known = jget(j,"known"); base_codec::json_obj_set(f,"claimHash",base_codec::json_str(host_upkeep::claim_hash("w1",jstr(known,"id"),jstr(known,"origin"),holder,epoch,jstr(j,"fingerprint"),removed))); j }; _ => j }
+      Err(_) => base_codec::json_null()
+    }
+  }
+  let before = dir_epoch(w,c,"w1")
+  let (r1,_) = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr([forge("R",99L,false),forge("R",100L,true)]),"",full)?
+  let (r2,_) = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr([forge("A",99L,false)]),"B",full)?
+  debug_assert(r1.length() == 0 && r2.length() == 0 && dir_epoch(w,c,"w1") == before,"nothing forged merged: " + dir_epoch(w,c,"w1"))
+  // (review R1 · 2: a chat of f1@A in workspace w2 on A is never said to w1, nor w1's to w2)
+  let sql_a = fn(q : String) -> Result[Unit,String] {
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let r = db.exec(q); db.close(); match r { Err(e) => Err(e.message); Ok(_) => Ok(()) } }; Err(e) => Err(e.message) }
+  }
+  sql_a("UPDATE sessions SET ws='w2' WHERE key='" + KEY + "'")?
+  sql_a("UPDATE thread_sessions SET connect='f1' WHERE session='" + KEY + "'")?
+  let asked = base_codec::json_obj([("connect",base_codec::json_obj([("id",base_codec::json_str("f1")),("origin",base_codec::json_str("A"))]))])
+  let w1 = host_upkeep::threads_owned_answer(w,a,"A","w1","w1",asked,500)?
+  debug_assert(base_codec::json_stringify(jget(w1,"threads")) == "[]","w2's chat not said to w1: " + base_codec::json_stringify(w1))
+  // (review R1 · 5: a page at a time)
+  sql_a("UPDATE sessions SET ws='w1' WHERE key='" + KEY + "'")?
+  for n in 0..<4 { sql_a("INSERT INTO threads (surface, channel, thread_ts, created_at) VALUES ('slack:T', 'C" + n.to_string() + "', '1.0', 0)")?; sql_a("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES ((SELECT id FROM threads WHERE channel='C" + n.to_string() + "'), '" + KEY + "', 'f1', 0)")? }
+  let _ = host_upkeep::directory_merge_from(w,a,"A","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")),"",full)?
+  let first = host_upkeep::threads_owned_answer(w,a,"A","w1","w1",asked,2)?
+  let p2 = jstr(first,"nextCursor")
+  debug_assert(match jget(first,"threads") { Arr(xs) => xs.length() == 2; _ => false } && p2 != "","a page of two, and where the next begins: " + base_codec::json_stringify(first))
+  let second = host_upkeep::threads_owned_answer(w,a,"A","w1","w1",base_codec::json_obj([("connect",jget(asked,"connect")),("after",base_codec::json_str(p2))]),2)?
+  debug_assert(match jget(second,"threads") { Arr(xs) => xs.length() == 2; _ => false } && base_codec::json_stringify(jget(first,"threads")) != base_codec::json_stringify(jget(second,"threads")),"the next page: " + base_codec::json_stringify(second))
+  match base_codec::json_parse(CONNECT) {
+    Ok(e) => { let _ = host_upkeep::directory_merge(w,c,[host_upkeep::claim_of_entry(e,"f2","A","w1","C",1L),host_upkeep::claim_of_entry(e,"f3","A","w1","C",1L)])? }
+    Err(e) => return Err(e)
+  }
+  let (p1,c1) = host_upkeep::directory_page(w,c,"w1","",2)
+  let (p2,c2) = host_upkeep::directory_page(w,c,"w1",c1,2)
+  debug_assert(p1.length() == 2 && c1 != "" && p2.length() == 1 && c2 == "" && jstr(jget(p2[0],"known"),"id") == "f3","the directory two at a time, in order: " + c1)
+  // (review R1 · 3 and 4: a takeover whose connect moved on while its holder was asked is refused; one whose config.json
+  // cannot be written leaves the directory as it was)
+  let moved_on = fn(_ : String, _ : base_codec::Json) -> Bool {
+    let _ = host_upkeep::directory_merge(w,a,[forge("B",50L,false)])
+    false
+  }
+  match host_upkeep::connect_takeover(w,a,"A","w1","w1",ask("cli_new",true),base_codec::json_null(),moved_on) { Err((409,_)) => (); Ok(_) => return Err("moved on: 409"); Err((n,e)) => return Err("moved on: " + n.to_string() + " " + e) }
+  debug_assert(dir_epoch(w,a,"w1") == "f1@A B 50" && connects_of(w,a) == "[]","the move meanwhile kept, nothing taken: " + dir_epoch(w,a,"w1"))
+  let cfg = match fs_read(w,b + "/config.json") { Ok(t) => t; Err(e) => return Err(e) }
+  let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")),"",full)?
+  let held = dir_epoch(w,b,"w1")
+  fs_write(w,b + "/config.json","[]")?
+  match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_new",true),base_codec::json_null(),down) { Err(_) => (); Ok(_) => return Err("config.json unwritten: refused") }
+  debug_assert(dir_epoch(w,b,"w1") == held,"the directory as it was: " + dir_epoch(w,b,"w1"))
+  fs_write(w,b + "/config.json",cfg)?
   // (none of the directory says a secret)
   let file = match fs_read(w,b + "/connects-directory.json") { Ok(t) => t; Err(e) => return Err(e) }
   debug_assert(!file.contains("\"sec\"") && !file.contains("appSecret"),"no secret in the directory")

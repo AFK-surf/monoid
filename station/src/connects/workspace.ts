@@ -68,6 +68,8 @@ export type WorkspaceConnectsDeps = {
   /// (`fence`, default 2.5 s), and how long a takeover or a takeover's threads wait for one station (default 2 s).
   fenceMs?: number;
   probeMs?: number;
+  /// How many claims a `connect.directory` page and threads a `connect.threadsOwned` page carry (default 500).
+  pageSize?: number;
   /// Where a Feishu connect's chats' words go here (feishu/threads.ts): handed on with it as it moves (`move`), taken in
   /// before it runs here (`take`), let go once another station took it (`handedOff`). None: nothing handed on.
   /// `pause`: the connect stopped, what it was taking or reading kept (feishu/surface.ts `stop`), before its part is
@@ -94,8 +96,12 @@ const CONNECTS_READY_TIMEOUT_MS = 15_000;
 const ACCEPT_WAIT_MS = 5_000;
 const FENCE_MS = 2_500;
 const PROBE_MS = 2_000;
-/// The most threads one `connect.threadsOwned` answer names (one answer is one line of the mesh).
-const THREADS_OWNED_MOST = 2_000;
+/// How many claims or threads one `connect.directory` or `connect.threadsOwned` page carries (one answer is one line of
+/// the mesh); and the most pages a station asks of one other in a round.
+const PAGE_SIZE = 500;
+const PAGES_MOST = 1_000;
+/// A cursor past every one: a station whose pages all came is asked for none more.
+const PAST_ALL = "\uffff";
 const AMBIGUOUS_RELAY = "peer request timed out; execution may have happened";
 
 /// Whether a failed `connect.event` forward may already have reached and begun executing on the target station.
@@ -200,27 +206,36 @@ export class WorkspaceConnects {
     d.bus.heard?.((peer) => {
       if (this.moving.size > 0) void this.settleMoving(peer);
       // (one not told this station's directory as it stands now: the two exchanged, what either missed meanwhile merged)
-      if (this.#told.get(peer) !== this.directory.version && !this.#exchanging.has(peer)) void this.#exchange(peer).catch(() => {});
+      if (this.#told.get(peer) !== this.directory.version && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) void this.#exchange(peer).catch(() => {});
     });
     // Claims another station made or took (connects/directory.ts): merged, and one that takes a connect of this
     // station's from it yielded to.
+    // (a full station of the workspace alone: a task-only one or a rig, someone's own machine, claims no connect and
+    // is told none; one pushes only claims it holds itself, whatever else it learnt goes by `connect.directory`)
     d.bus.on(CLAIM, async (peer, request, workspace) => {
-      if (typeof workspace !== "string" || !this.inWorkspace(workspace, peer)) throw new Error("not a station of this workspace");
-      await this.#mergeFrom(workspace, request?.claims);
+      if (typeof workspace !== "string" || !this.#full(workspace, peer)) throw new Error("not a full station of this workspace");
+      await this.#mergeFrom(workspace, request?.claims, peer);
       return { ok: true };
     });
+    // A page of the directory each way (`after`: the asker's cursor in this station's; none: from the start).
     d.bus.on(DIRECTORY, async (peer, request, workspace) => {
-      if (typeof workspace !== "string" || !this.inWorkspace(workspace, peer)) throw new Error("not a station of this workspace");
+      if (typeof workspace !== "string" || !this.#full(workspace, peer)) throw new Error("not a full station of this workspace");
       await this.#mergeFrom(workspace, request?.claims);
-      // (what it sent and what it is answered: it has this station's directory as it stands now)
-      this.#told.set(peer, this.directory.version);
-      return { claims: this.directory.of(workspace) };
+      return this.#page(workspace, typeof request?.after === "string" ? request.after : "");
     });
-    // The threads of a connect whose chats run here, for the station that took it over (`takeover`): routed there.
+    // The threads of a connect of that workspace whose chats of that workspace run here, a page at a time, for the
+    // station that took it over (`takeover`): routed there. One of another workspace's: none.
     d.bus.on(THREADS_OWNED, async (peer, request, workspace) => {
       const known = knownIn(request?.connect);
-      if (known === null || typeof workspace !== "string" || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
-      return { threads: this.d.store.connectLocalThreads(localOf(known, d.here())).slice(0, THREADS_OWNED_MOST) };
+      if (known === null || typeof workspace !== "string" || !this.#full(workspace, peer)) throw new Error("no such connect");
+      const local = localOf(known, d.here());
+      if (!this.#connectOf(workspace, local, known)) return { threads: [], nextCursor: null };
+      const after = typeof request?.after === "string" ? request.after.split("\0") : [];
+      const size = this.#pageSize();
+      const rows = this.d.store.connectThreadsIn(local, workspace, workspace === d.home(), after[0] ?? "", after[1] ?? "", size + 1);
+      const threads = rows.slice(0, size);
+      const last = threads[threads.length - 1];
+      return { threads, nextCursor: rows.length > size && last !== undefined ? `${last.channel}\0${last.threadTs}` : null };
     });
     // (an add, an edit or a delete through any page or part: the directory brought in line, told the others)
     d.config.listen?.(() => void this.refreshDirectory().catch((e) => log.warn("connects", "the connect directory not brought in line with config.json", { error: (e as Error).message })));
@@ -633,9 +648,9 @@ export class WorkspaceConnects {
     const entry = this.entryOf(id);
     const term = epoch ?? this.moving.get(id)?.epoch;
     if (entry !== undefined && term !== undefined) {
+      // (the taker tells it: a station pushes only claims it holds)
       const claim = sealed({ ...claimOfEntry(entry, known, ws, to, term, fingerprint(kindOf(entry), entry?.[kindOf(entry)])), holder: to });
       await this.#inDir(async () => void this.directory.merge([claim]));
-      this.#tell([claim]);
     }
     await this.d.config.updateSoon((raw) => {
       raw.connects = (Array.isArray(raw.connects) ? raw.connects : []).filter((c: Json) => c?.id !== id);
@@ -1317,7 +1332,7 @@ export class WorkspaceConnects {
     for (const c of claims) byWs.set(c.workspace, [...(byWs.get(c.workspace) ?? []), c]);
     for (const [ws, cs] of byWs) {
       for (const p of this.d.stations(ws)) {
-        if (typeof p?.id !== "string" || p.id === this.d.here()) continue;
+        if (typeof p?.id !== "string" || p.id === this.d.here() || !this.#full(ws, p.id)) continue;
         // (one not reached is owed them: told whole as it is heard from again)
         void this.d.bus.ask(p.id, { method: CLAIM, workspace: ws, claims: cs }).catch(() => void this.#told.delete(p.id));
       }
@@ -1326,8 +1341,12 @@ export class WorkspaceConnects {
 
   /// Claims another station sent of workspace `ws`, merged: each that won here and takes a connect of this station's
   /// from it (held elsewhere now, or removed) yielded to; one held elsewhere followed by the chats here.
-  async #mergeFrom(ws: string, raw: unknown): Promise<void> {
-    const claims = (Array.isArray(raw) ? raw : []).slice(0, 2_000).map(claimIn).filter((c): c is ConnectClaim => c !== null && c.workspace === ws);
+  /// `pusher`: the station that pushed them as its own (`connect.claim`), each held by it; else each held by a full
+  /// station of the workspace (or this one). Any other is dropped, never merged.
+  async #mergeFrom(ws: string, raw: unknown, pusher?: string): Promise<void> {
+    const here = this.d.here();
+    const claims = (Array.isArray(raw) ? raw : []).slice(0, PAGE_SIZE * 2).map(claimIn).filter((c): c is ConnectClaim =>
+      c !== null && c.workspace === ws && (pusher !== undefined ? c.holder === pusher : c.holder === here || this.#full(ws, c.holder)));
     if (claims.length === 0) return;
     await this.#inDir(async () => {
       const here = this.d.here();
@@ -1345,13 +1364,28 @@ export class WorkspaceConnects {
     if (this.#exchanging.has(peer)) return;
     this.#exchanging.add(peer);
     try {
+      let whole = true;
+      const v = this.directory.version;
       for (const ws of this.#workspaces()) {
-        if (!this.inWorkspace(ws, peer)) continue;
-        const v = this.directory.version;
-        const a = await this.d.bus.ask(peer, { method: DIRECTORY, workspace: ws, claims: this.directory.of(ws) });
-        await this.#mergeFrom(ws, a?.claims);
-        if (this.directory.version === v) this.#told.set(peer, v);
+        if (!this.#full(ws, peer)) continue;
+        // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
+        let mine = "";
+        let theirs: string | null = null;
+        let pages = 0;
+        for (;;) {
+          const page = this.#page(ws, mine);
+          const a = await this.d.bus.ask(peer, { method: DIRECTORY, workspace: ws, claims: page.claims, ...(theirs !== null ? { after: theirs } : {}) });
+          await this.#mergeFrom(ws, a?.claims);
+          theirs = typeof a?.nextCursor === "string" ? a.nextCursor : PAST_ALL;
+          mine = page.nextCursor ?? PAST_ALL;
+          if (mine === PAST_ALL && theirs === PAST_ALL) break;
+          if (++pages >= PAGES_MOST) {
+            whole = false;
+            break;
+          }
+        }
       }
+      if (whole && this.directory.version === v) this.#told.set(peer, v);
     } finally {
       this.#exchanging.delete(peer);
     }
@@ -1365,7 +1399,7 @@ export class WorkspaceConnects {
     await this.refreshDirectory();
     const here = this.d.here();
     const peers = new Set<string>();
-    for (const ws of this.#workspaces()) for (const p of this.d.stations(ws)) if (typeof p?.id === "string" && p.id !== here) peers.add(p.id);
+    for (const ws of this.#workspaces()) for (const p of this.d.stations(ws)) if (typeof p?.id === "string" && p.id !== here && this.#full(ws, p.id)) peers.add(p.id);
     if (peers.size === 0) return;
     const ms = this.d.fenceMs ?? FENCE_MS;
     await Promise.all([...peers].map((p) => this.#bounded(this.#exchange(p), ms)));
@@ -1415,6 +1449,39 @@ export class WorkspaceConnects {
     });
   }
 
+  /// A full station of `ws`: of its roster, and neither task-only nor a rig (someone's own machine lent for tasks).
+  #full(ws: string, station: string): boolean {
+    return this.inWorkspace(ws, station) && !this.isTasksOnly(ws, station);
+  }
+
+  #fullAnywhere(station: string): boolean {
+    for (const ws of this.#workspaces()) if (this.#full(ws, station)) return true;
+    return false;
+  }
+
+  #pageSize(): number {
+    return Math.max(1, this.d.pageSize ?? PAGE_SIZE);
+  }
+
+  /// A page of the directory of `ws` by `(origin, id)` after cursor `after` ("": from the start).
+  #page(ws: string, after: string): { claims: ConnectClaim[]; nextCursor: string | null } {
+    const key = (c: ConnectClaim) => `${c.known.origin}\0${c.known.id}`;
+    const all = this.directory.of(ws).filter((c) => key(c) > after).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    const size = this.#pageSize();
+    const claims = all.slice(0, size);
+    return { claims, nextCursor: all.length > size ? key(claims[claims.length - 1]!) : null };
+  }
+
+  /// Whether connect `local` (`known`) is of workspace `ws` as this station knows it: its entry's, the one its chats
+  /// here were told of, else the directory's; never one of another workspace's of the same id.
+  #connectOf(ws: string, local: string, known: Known): boolean {
+    const entry = this.entryOf(local);
+    if (entry !== undefined) return this.workspaceOf(entry) === ws;
+    const remote = this.remote.surface(local);
+    if (remote !== undefined) return remote.described.workspace === ws;
+    return this.directory.get(ws, known) !== undefined;
+  }
+
   /// The directory of `ws` as the overview shows it: every connect not removed, wherever it runs, none of its secrets.
   directoryView(ws: string | null): Json[] {
     if (ws === null) return [];
@@ -1450,6 +1517,7 @@ export class WorkspaceConnects {
     const kind = typeof i?.kind === "string" && i.kind !== "" ? i.kind : had.kind;
     if (kind !== had.kind) throw new Refused(400, `that connect is a ${had.kind} connect`);
     if (had.holder === here) throw new Refused(409, "that connect runs on this station already");
+    if (this.isTasksOnly(ws, here)) throw new Refused(403, "a station that only runs tasks takes no connect over: take it over on a full station");
     const local = localOf(known, here);
     if (this.entryOf(local) !== undefined) throw new Refused(409, "that connect runs on this station already");
     const credentials = takeoverCredentials(kind, i?.credentials);
@@ -1465,8 +1533,11 @@ export class WorkspaceConnects {
     }
     const remote = this.remote.surface(local)?.described;
     return await this.#inDir(async () => {
-      const now = this.directory.get(ws, known) ?? had;
-      if (now.holder === here || now.removed) throw new Refused(409, "that connect changed meanwhile: look again");
+      // (as it was when its holder was asked: one moved meanwhile to a station that may be up, or changed, is not taken)
+      const now = this.directory.get(ws, known);
+      if (now === undefined || now.holder !== had.holder || now.epoch !== had.epoch || now.fingerprint !== had.fingerprint || now.removed || now.holder === here) {
+        throw new Refused(409, "that connect changed while its station was asked: look again and take it over again");
+      }
       const epoch = nextClaimEpoch(now.epoch, null);
       const bind = i?.bind !== null && typeof i?.bind === "object" && typeof i.bind.runtime === "string" ? i.bind : remote !== undefined ? remote.bind : { runtime: "claude" };
       const entry: Json = {
@@ -1483,14 +1554,16 @@ export class WorkspaceConnects {
         epoch,
       };
       const claim = claimOfEntry(entry, known, ws, here, epoch, print);
-      // (claimed before its entry runs here: one asked whether it holds it meanwhile says so once it does)
-      this.directory.merge([claim]);
+      // (its entry first, in its term: one that is not written leaves the directory as it was, to be asked again; one
+      // written and then cut short is claimed again from it as the station starts)
       await this.d.config.updateSoon((raw) => {
         const connects = Array.isArray(raw.connects) ? raw.connects : (raw.connects = []);
         if (connects.some((c: Json) => c?.id === local)) throw new Refused(409, "that connect runs on this station already");
         connects.push(entry);
       });
       this.#localIds?.add(local);
+      this.directory.merge([claim]);
+      await this.directory.written();
       this.remote.moved(local, here);
       this.#tell([claim]);
       for (const p of this.d.stations(ws)) {
@@ -1508,12 +1581,18 @@ export class WorkspaceConnects {
     const here = this.d.here();
     let routed = 0;
     await Promise.all(this.d.stations(ws).map(async (p) => {
-      if (typeof p?.id !== "string" || p.id === here) return;
-      const a = await this.#bounded(this.d.bus.ask(p.id, { method: THREADS_OWNED, workspace: ws, connect: known }), this.d.probeMs ?? PROBE_MS);
-      for (const t of Array.isArray(a?.ok?.threads) ? a.ok.threads.slice(0, THREADS_OWNED_MOST) : []) {
-        if (typeof t?.channel !== "string" || t.channel === "" || typeof t?.threadTs !== "string" || t.threadTs === "") continue;
-        this.d.store.setConnectThreadStation(local, t.channel, t.threadTs, p.id);
-        routed++;
+      if (typeof p?.id !== "string" || p.id === here || !this.#full(ws, p.id)) return;
+      // (a page at a time until it says none is left; one that does not answer in time keeps what came)
+      let after: string | null = null;
+      for (let pages = 0; pages < PAGES_MOST; pages++) {
+        const a: { ok: Json } | null = await this.#bounded(this.d.bus.ask(p.id, { method: THREADS_OWNED, workspace: ws, connect: known, ...(after !== null ? { after } : {}) }), this.d.probeMs ?? PROBE_MS);
+        for (const t of Array.isArray(a?.ok?.threads) ? a.ok.threads.slice(0, PAGE_SIZE * 2) : []) {
+          if (typeof t?.channel !== "string" || t.channel === "" || typeof t?.threadTs !== "string" || t.threadTs === "") continue;
+          this.d.store.setConnectThreadStation(local, t.channel, t.threadTs, p.id);
+          routed++;
+        }
+        if (typeof a?.ok?.nextCursor !== "string" || a.ok.nextCursor === after) return;
+        after = a.ok.nextCursor;
       }
     }));
     return routed;
@@ -1523,7 +1602,7 @@ export class WorkspaceConnects {
   /// went and what did not, with why.
   async drain(ws: string | null, to: string, lang = stationLang()): Promise<{ moved: string[]; failed: { id: string; error: string }[] }> {
     const target = this.bareStationId(to);
-    if (ws === null || target === "" || target === this.d.here() || !this.inWorkspace(ws, target)) throw new Refused(400, tr(lang, "station.connect.moveWhere"));
+    if (ws === null || target === "" || target === this.d.here() || !this.#full(ws, target)) throw new Refused(400, tr(lang, "station.connect.moveWhere"));
     const moved: string[] = [];
     const failed: { id: string; error: string }[] = [];
     for (const id of this.ownIn(ws)) {
