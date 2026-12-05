@@ -14,8 +14,8 @@ fn invalid_params(message : String) -> protocol::CoreError {
 }
 
 /// Canonicalize a station target on write calls:
-/// - Explicit empty or ambiguous bare station (`is_ambiguous_bare_station`) or unresolvable station (`canonicalize == ""`)
-///   immediately fails closed (`Err(self.gate_err())`), NEVER falling back to `self.station`.
+/// - Explicit empty, ambiguous bare station (`is_ambiguous_bare_station`), unbound bare station, or malformed
+///   address immediately fails closed (`Err(self.gate_err())`), NEVER falling back to `self.station`.
 fn ClientCore::canonical_write_station(
   self : ClientCore,
   raw_station : String,
@@ -24,53 +24,24 @@ fn ClientCore::canonical_write_station(
     return Err(self.gate_err())
   }
   if raw_station == self.station {
-    match self.maybe_migrate_bare_station(raw_station) {
-      Ok(_) => return Ok(raw_station)
-      Err(e) => return Err(e)
+    return Ok(raw_station)
+  }
+  if raw_station.contains("/") {
+    return match resolve_station_for_workspace("", raw_station) {
+      Ok(s) => Ok(s)
+      Err(_) => Err(self.gate_err())
     }
   }
-  let canon = self.membership.canonicalize(raw_station, fallback_ws=self.workspace)
-  if canon.length() == 0 {
+  let fb_ws = if self.workspace.length() > 0 && self.membership.station_ws.get(self.workspace + "/" + raw_station).is_some() {
+    self.workspace
+  } else {
+    ""
+  }
+  let canon = self.membership.canonicalize(raw_station, fallback_ws=fb_ws)
+  if canon.length() == 0 || !canon.contains("/") {
     return Err(self.gate_err())
   }
-  match self.maybe_migrate_bare_station(canon) {
-    Ok(_) => Ok(canon)
-    Err(e) => Err(e)
-  }
-}
-
-/// Unambiguous legacy bare station key (`"st1"`) for an enrolled `"ws/st1"` address
-/// (strictly requires an existing bound owner in `membership`; never borrows `self.workspace` fallback).
-fn ClientCore::unambiguous_legacy_bare_station(self : ClientCore, station : String) -> Option[String] {
-  match station.index_of("/") {
-    idx if idx >= 0 => {
-      let short = bare_station_id(station)
-      if short.length() > 0 &&
-      !self.membership.is_ambiguous_bare_station(short) &&
-      self.membership.canonicalize(short, fallback_ws="") == station {
-        Some(short)
-      } else {
-        None
-      }
-    }
-    _ => None
-  }
-}
-
-/// Migrate any pre-upgrade unambiguous bare-station `outbox` and `pending` rows to canonical `station`
-/// atomically in FIFO order (zero SQL overhead on normal runs; fails closed on SQLite storage error).
-fn ClientCore::maybe_migrate_bare_station(
-  self : ClientCore,
-  station : String,
-) -> Result[Unit, protocol::CoreError] {
-  match self.unambiguous_legacy_bare_station(station) {
-    Some(short) =>
-    match self.local_outbox.migrate_bare_station(short, station) {
-      sql::SqlResult::Ok(_) => Ok(())
-      sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "storage", message: e.message })
-    }
-    None => Ok(())
-  }
+  Ok(canon)
 }
 
 /// What a write to `station` is refused for (`views/calls.ts` `ready`, `core.ts` `protectedWrite`): its access gone,

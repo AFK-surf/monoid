@@ -37,7 +37,7 @@ pub fn sql_changing_delete() -> String {
 }
 
 pub struct OutboxMessage {
-  pub mut station : String
+  pub station : String
   pub id : String
   pub client_key : String
   pub thread : Int
@@ -53,7 +53,7 @@ pub struct OutboxMessage {
 }
 
 pub struct PendingChatOp {
-  pub mut station : String
+  pub station : String
   pub client_key : String
   pub title : String
   pub created_at : Int64
@@ -98,9 +98,7 @@ pub struct LocalOutbox {
   in_flight_pending : Map[String, Bool]
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
-  mut outbox_load_failed : Bool
   mut pending_load_failed : Bool
-  migrated_bare_stations : Map[String, Bool]
   staged_pending_reconciles : Array[StagedPendingReconcile]
   staged_entry_reconciles : Array[(String, Int, String, Int)]
   mut on_error : (String, String) -> Unit
@@ -173,9 +171,7 @@ pub fn LocalOutbox::new(
     in_flight_pending: Map::new(),
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
-    outbox_load_failed: true,
     pending_load_failed: true,
-    migrated_bare_stations: Map::new(),
     staged_pending_reconciles: [],
     staged_entry_reconciles: [],
     on_error: fn(_code : String, _msg : String) -> Unit {},
@@ -213,9 +209,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_threads.clear()
   self.in_flight_pending.clear()
   self.in_flight_overlays.clear()
-  self.outbox_load_failed = true
   self.pending_load_failed = true
-  self.migrated_bare_stations.clear()
   self.staged_pending_reconciles.clear()
   self.staged_entry_reconciles.clear()
   let eks = self.station_epochs.keys()
@@ -370,17 +364,61 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
       _ => []
     }
     for j in 0..<items.length() {
-      let msg = self.outbox_message_of_json(row.station, row.thread, items[j])
+      let item = items[j]
+      let id_str = match j_opt_str(item, "id") {
+        Some(s) => s
+        None => {
+          let gen = "out-" + self.next_msg_seq.to_string()
+          self.next_msg_seq += 1
+          gen
+        }
+      }
+      let tail_n = parse_trailing_int(id_str)
+      if tail_n >= self.next_msg_seq {
+        self.next_msg_seq = tail_n + 1
+      }
+      let ck = match j_opt_str(item, "idem") {
+        Some(s) => if s.length() > 0 { s } else { j_str(item, "clientKey", fallback=id_str) }
+        None => j_str(item, "clientKey", fallback=id_str)
+      }
+      let author = j_str(item, "author", fallback="me")
+      let text = j_str(item, "text")
+      let created_at = match j_opt_int64(item, "createdAt") {
+        Some(ts) => ts
+        None => j_int64(item, "at")
+      }
+      let state = j_str(item, "state", fallback="sending")
+      let seq_opt = match base_codec::json_get(item, "seq") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+      let final_failed = j_bool(item, "final")
+      let unreached = j_bool(item, "unreached")
+      let err_opt = j_opt_str(item, "error")
       let mut dup = false
       for k in 0..<self.queued_messages.length() {
         let existing = self.queued_messages[k]
-        if existing.station == row.station && existing.client_key == msg.client_key && existing.thread == row.thread {
+        if existing.station == row.station && existing.client_key == ck && existing.thread == row.thread {
           dup = true
           break
         }
       }
       if !dup {
-        self.queued_messages.push(msg)
+        self.queued_messages.push(OutboxMessage::{
+          station: row.station,
+          id: id_str,
+          client_key: ck,
+          thread: row.thread,
+          author: author,
+          text: text,
+          created_at: created_at,
+          state: state,
+          seq: seq_opt,
+          final_failed: final_failed,
+          unreached: unreached,
+          error: err_opt,
+          raw_json: item,
+        })
         restored += 1
       }
     }
@@ -479,23 +517,17 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
 /// Recover persisted `outbox`, `pending`, and `changing` rows across all stations in FIFO order,
 /// preserving every TS `views/local.ts` field losslessly and advancing local sequence counters.
 pub fn LocalOutbox::load_from_db(self : LocalOutbox) -> sql::SqlResult[Int] {
-  let mut all_outbox_ok = false
   let rows = match store::list_all_outbox(self.db) {
-    sql::SqlResult::Ok(rs) => {
-      all_outbox_ok = true
-      rs
-    }
+    sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) =>
     match store::list_outbox_for_station(self.db, self.station) {
       sql::SqlResult::Err(e) => {
-        self.outbox_load_failed = true
         self.pending_load_failed = true
         return sql::SqlResult::Err(e)
       }
       sql::SqlResult::Ok(rs) => rs
     }
   }
-  self.outbox_load_failed = !all_outbox_ok
   let restored = self.load_outbox_rows(rows)
   self.load_pending_and_changing()
   sql::SqlResult::Ok(restored)

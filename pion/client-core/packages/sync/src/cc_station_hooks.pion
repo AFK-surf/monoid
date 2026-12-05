@@ -72,7 +72,7 @@ fn ClientCore::wire_station_hooks(
         if !self.lock_station_read_stands(station) {
           sync.schedule_lock_refresh(rt)
         }
-        self.flush_station_outbox(station)
+        local_outbox.flush_station_offline(rt, station)
         self.retry_failed_chat_peeks_for_station(station)
         self.station_stream_opened(station, resumed=true, restored=was_restored)
         return
@@ -96,7 +96,7 @@ fn ClientCore::wire_station_hooks(
         events.heard_list_read("marks", heard_epoch, false)
       }
       sync.schedule_lock_refresh(rt)
-      self.flush_station_outbox(station)
+      local_outbox.flush_station_offline(rt, station)
       self.retry_failed_chat_peeks_for_station(station)
       self.station_stream_opened(station)
     },
