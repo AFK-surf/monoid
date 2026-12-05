@@ -43,7 +43,7 @@ def _issues_by_file(c: dict[str, Any], d: dict[str, Any], e: dict[str, Any]) -> 
     for t in e["tools"]:
         total[t["source"]] += 1
         if t["status"] != "covered":
-            extra = f" ({', '.join(t['ignored_params'])})" if t["status"] == "params_ignored" else ""
+            extra = f" ({', '.join(t['ignored_params'] or t['params_named_only_elsewhere'])})" if t["status"] in ("params_ignored", "params_unproven") else ""
             issues[t["source"]].append(f"mcp {t['status']}: {t['name']}{extra}")
     return issues, total
 

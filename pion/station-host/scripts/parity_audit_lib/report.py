@@ -65,17 +65,22 @@ def format_summary(report: dict[str, Any]) -> str:
         out.append("- Missing: " + ", ".join(f"`{x['method']}` ({x['kind']})" for x in miss))
 
     out += ["", "## E. MCP tools and parameters", f"- Node tools: **{e['total_node_tools']}** ({e['total_node_params']} parameters); "
-            f"covered {e['covered_count']}, params_ignored {e['params_ignored_count']}, stubbed {e['stubbed_count']}, "
-            f"exposed_not_dispatched {e['exposed_not_dispatched_count']}, missing {e['missing_count']}"]
+            f"covered {e['covered_count']}, params_unproven {e['params_unproven_count']}, params_ignored {e['params_ignored_count']}, "
+            f"stubbed {e['stubbed_count']}, dispatched_not_exposed {e['dispatched_not_exposed_count']}, "
+            f"exposed_not_dispatched {e['exposed_not_dispatched_count']}, missing {e['missing_count']}",
+            f"- Hidden from `tools/list` on purpose (both stations): {', '.join(e['hidden_on_purpose']) or 'none'}"]
     if e["tools_without_properties"]:
         out.append("- Tools whose schema names no properties: " + ", ".join(e["tools_without_properties"]))
-    for label, st in (("Missing", "missing"), ("Exposed, not dispatched", "exposed_not_dispatched"), ("Headless stubs", "stubbed")):
+    for label, st in (("Missing", "missing"), ("Exposed, not dispatched", "exposed_not_dispatched"), ("Dispatched, neither listed nor hidden", "dispatched_not_exposed"), ("Headless stubs", "stubbed")):
         names = [t["name"] for t in e["tools"] if t["status"] == st]
         if names:
             out.append(f"- {label}: " + ", ".join(f"`{n}`" for n in names))
     ign = [t for t in e["tools"] if t["ignored_params"] and t["dispatched_in_mcp_call"]]
     if ign:
         out.append("- Parameters no Pion handler names: " + ", ".join(f"`{t['name']}` ({', '.join(t['ignored_params'])})" for t in ign))
+    unp = [t for t in e["tools"] if t["params_named_only_elsewhere"] and t["dispatched_in_mcp_call"]]
+    if unp:
+        out.append("- Parameters named only outside the tool's own handler chain (unproven): " + ", ".join(f"`{t['name']}` ({', '.join(t['params_named_only_elsewhere'])})" for t in unp))
 
     out += ["", "## F. Stubs, 501s and constant answers", f"- Findings: **{f['total_findings']}**; by kind `{_j(f['by_kind'])}`; by root `{_j(f['by_root'])}`"]
     for x in f["findings"]:

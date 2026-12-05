@@ -15,12 +15,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, match_close, read_text, rel, ts_function_body, ts_prod_files, line_of
+from .common import _regex_context, blank_comments, match_close, read_text, rel, ts_function_body, ts_prod_files, line_of
 from .regex_paths import PARAM, canonical, expand, regex_literal_at
 
 # Files whose listener routes requests by path: their door and the prefix their paths carry.
 DOORS: dict[str, tuple[str, str]] = {
     "station/src/mesh/serve.ts": ("member", "/admin/api"),
+    "station/src/api/admin.ts": ("member", ""),
     "station/src/tools/http.ts": ("agents", ""),
     "station/src/ops/loopback.ts": ("loopback", ""),
     "station/src/api/status.ts": ("status_socket", ""),
@@ -307,6 +308,13 @@ def door_routes(repo: Path) -> list[dict[str, Any]]:
                 guard_methods = [gm.group(1)]
                 continue
             paths: list[tuple[str, str | None]] = [(x, None) for x in _PATH_EQ.findall(cond)]
+            # `/^\/*batch$/.test(r.path)`: the paths a tested regex accepts
+            for tm in re.finditer(r"/", cond):
+                if not _regex_context(cond, tm.start()):
+                    continue
+                lit = regex_literal_at(cond, tm.start())
+                if lit and re.match(r"\.test\(\s*(?:\w+\.)?(?:path|route|rest)\b", cond[lit[1]:]):
+                    paths += [(v, None) for v in expand(lit[0])]
             for var, vals in regex_vars.items():
                 if re.fullmatch(r"\s*" + var + r"\s*", cond):
                     paths += [(v, v.rsplit("/", 1)[-1]) for v in vals]

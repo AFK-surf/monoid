@@ -4,7 +4,8 @@
 reads `STILLFAIL_MB_STATION_BIN` for the Pion station, or `STILLFAIL_PION_READER`/the built `stillfail-pion` for the
 Pion reader; resolvers found by reading `station/test/*.ts` and `station/src/read/mb-reader.ts`, transitively) and hands
 that binary to something that starts it (`spawn(binary, …)`, `new MbProcess(binary!, …)`), or points the reader's own
-`STILLFAIL_PION_READER` at one; or a restored black-box suite of the same name runs on the Pion station
+`STILLFAIL_PION_READER` at one (a reader-run test that also imports Node business modules beyond `READER_SIDE` is
+`RUNS_PION_READER_ONLY`: its Node logic is still not shown on Pion); or a restored black-box suite of the same name runs on the Pion station
 (`pion/station-host/tests/e2e`). A binary's name in a string (`"natives/stillfail-station-pion"`), a comment, or an
 import of Node's `read`/`store` is never evidence."""
 
@@ -103,6 +104,9 @@ def _test_type(name: str, txt: str, imports: list[str], launches: str | None) ->
     return "pure_unit"
 
 
+# What a test may import of Node's and still be a test of the Pion reader it starts: the reader's Node side, the store it
+# reads, and the platform glue. Anything more is Node business logic the Pion station has not been shown to carry.
+READER_SIDE = frozenset({"read", "store", "ops", "platform"})
 NODE_ONLY_NAMES = ("heap", "cpu-profile", "main-thread-waits", "src-sync-calls", "station-pion-sync", "node-only", "services-layer")
 
 
@@ -115,8 +119,11 @@ def classify(name: str, txt: str, resolvers: dict[str, str], e2e: dict[str, str]
     match = next((f for f in sorted(e2e) if f"station/test/{name}" in e2e[f]), None)
     if launches == "station":
         status, sub, crit = "ALREADY_COVERED_ON_PION", "already_runs_pion_bin", why
-    elif launches == "reader":
+    elif launches == "reader" and set(imports) <= READER_SIDE:
         status, sub, crit = "ALREADY_COVERED_ON_PION", "runs_pion_reader_bin", why
+    elif launches == "reader":
+        status, sub, crit = "RUNS_PION_READER_ONLY", "reader_bin_with_node_logic", (
+            f"{why}, but also tests Node's [{', '.join(sorted(set(imports) - READER_SIDE))}]: that logic still needs the Pion station")
     elif match is not None:
         status, sub, crit = "ALREADY_COVERED_ON_PION", "covered_in_pion_e2e", f"restored black-box suite pion/station-host/tests/e2e/{match} runs on the Pion station"
     elif any(k in name for k in NODE_ONLY_NAMES) or (set(imports) <= {"ops"} and re.search(r"\b(?:v8|cpuProfile|heapSnapshot)\b", txt)):

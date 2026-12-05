@@ -15,7 +15,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/profiles_member.pion",
             "pion/station-host/host_sessions/src/profile_jobs.pion",
             "pion/station-host/host_sessions/src/claude_token.pion",
-            "pion/station-host/host_sessions/src/accounts_of.pion",
+            "pion/station-host/host_upkeep/src/accounts_of.pion",
             "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
         "cap": "partial_or_stub",
@@ -34,7 +34,6 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     "agenthome": {
         "counterparts": [
             "pion/station-host/host_sessions/src/agent_transcripts.pion",
-            "pion/station-host/host_upkeep/src/share_homes.pion",
         ],
         "reason": "Profile home & transcript symlinks handled in host_sessions & host_upkeep.",
     },

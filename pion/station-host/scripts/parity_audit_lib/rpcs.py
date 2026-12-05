@@ -7,7 +7,9 @@ counts. A served prefix (`serve(["share."])`) only says where requests go: each 
 test of its own, never by the prefix (`prefix_served_without_handler` lists what such a prefix lets in unanswered).
 
 Hub frames (mesh/hub-protocol.ts `type: "…"`) are inbound where Node dispatches on them and outbound where it only
-builds them: an inbound one needs a Pion dispatch, an outbound one a Pion hub file that writes it."""
+builds them: an inbound one needs a Pion dispatch, an outbound one a Pion hub file (`hub*.pion`) that writes it. A
+dispatch that only turns a method into an enum variant (`CommaStep::CmftDispatch`) counts only where some code matches
+on that variant (`parsed_not_consumed` lists those that none does)."""
 
 from __future__ import annotations
 
@@ -85,12 +87,29 @@ def _array_names(clean: str, ref: str) -> list[str] | None:
     return None
 
 
+_HUB_FILE = re.compile(r"(?:^|/)hub[a-z_]*\.pion$")
+_VARIANT = re.compile(r"\s*(?:\{\s*)?(?:return\s+)?(?:Ok\(|Some\()?\s*(?:\w+::)?([A-Z]\w*)::([A-Z]\w*)\b")
+
+
+def _taken(exact: dict[str, list[str]], parsed: list[tuple[str, str, str]], method: str, f: str, clean: str, at: int) -> None:
+    """A dispatch of `method` in `f`: kept, and when all it does is make an enum variant (an `=>` arm's or an
+    `if … {` branch's first word), noted so the variant's consumer can be looked for."""
+    exact[method].append(f)
+    after = clean[at:at + 240]
+    brace = re.match(r"[^{\n]*\{", after) if not after.lstrip().startswith(("=>", "|")) else None
+    body = after[brace.end():] if brace else after.lstrip().lstrip("=>").lstrip("|")
+    vm = _VARIANT.match(body)
+    if vm and vm.group(1) not in ("base_codec", "Json", "String"):
+        parsed.append((method, f, vm.group(2)))
+
+
 def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     exact: dict[str, list[str]] = collections.defaultdict(list)
     listed: dict[str, list[str]] = collections.defaultdict(list)
     prefixes: list[tuple[str, str]] = []
     hub_literals: dict[str, list[str]] = collections.defaultdict(list)
     hub_dispatch: dict[str, list[str]] = collections.defaultdict(list)
+    parsed: list[tuple[str, str, str]] = []  # (method, file, enum variant it is only turned into)
     texts = list(files)
     by_pkg_parts: dict[str, list[str]] = collections.defaultdict(list)
     for f, raw in texts:
@@ -98,13 +117,13 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             by_pkg_parts[f.split("/src/")[0]].append(raw)
     by_pkg = {k: blank_comments("\n".join(v), ts=False) for k, v in by_pkg_parts.items()}
     for f, raw in texts:
-        if not _DOTTED.search(raw) and "hub" not in f.rsplit("/", 1)[-1]:
+        if not _DOTTED.search(raw) and not _HUB_FILE.search(f):
             continue
         clean = blank_comments(raw, ts=False)
         for m in _PION_ARM.finditer(clean):
-            exact[m.group(1) or m.group(2)].append(f)
+            _taken(exact, parsed, m.group(1) or m.group(2), f, clean, m.end())
         for m in _PION_EQ.finditer(clean):
-            exact[m.group(1)].append(f)
+            _taken(exact, parsed, m.group(1), f, clean, m.end())
         for m in _SERVE.finditer(clean):
             names = _array_names(clean, m.group(1)) or _array_names(by_pkg.get(f.split("/src/")[0], ""), m.group(1))
             if names is None:
@@ -114,12 +133,22 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
                     prefixes.append((n, f))
                 else:
                     listed[n].append(f)
-        if "hub" in f.rsplit("/", 1)[-1]:
+        if _HUB_FILE.search(f):
             for lit in re.findall(r'"([a-z][a-z.]*[a-z])"', clean):
                 hub_literals[lit].append(f)
             for m in _HUB_ARM.finditer(clean):
                 hub_dispatch[m.group(1) or m.group(2) or m.group(3)].append(f)
+    # A method a library only turns into an enum variant (`if method == "cmft.dispatch" { return
+    # CommaStep::CmftDispatch(…) }`) is served only where something matches on that variant.
+    unconsumed: dict[str, list[str]] = collections.defaultdict(list)
+    for method, f, variant in parsed:
+        consumer = re.compile(r"\b" + re.escape(variant) + r"\b(?:\s*\([^()]*\))?\s*(?:=>|\|(?!\|))")
+        if not any(consumer.search(raw) for g, raw in texts if variant in raw):
+            if f in exact.get(method, []):
+                exact[method] = [x for x in exact[method] if x != f]
+            unconsumed[method].append(f"{f} ({variant})")
     return {
+        "unconsumed": {k: sorted(set(v)) for k, v in unconsumed.items()},
         "exact": {k: sorted(set(v)) for k, v in exact.items()},
         "listed": {k: sorted(set(v)) for k, v in listed.items()},
         "prefixes": sorted(set(prefixes)),
@@ -140,7 +169,8 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
             continue
         handlers = sorted(set(pion["exact"].get(name, []) + pion["listed"].get(name, [])))
         via = sorted({f for p, f in pion["prefixes"] if name.startswith(p)})
-        rows.append({**r, "status": "covered" if handlers else "missing", "pion_handlers": handlers, "prefix_served_by": via})
+        rows.append({**r, "status": "covered" if handlers else "missing", "pion_handlers": handlers, "prefix_served_by": via,
+                     "parsed_not_consumed": pion.get("unconsumed", {}).get(name, [])})
     for name in frames:
         inbound = name in hub_inbound
         if inbound:
@@ -149,7 +179,7 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
             handlers = pion["hub_literals"].get(name, [])
         rows.append({
             "method": name, "kind": "hub_frame_in" if inbound else "hub_frame_out", "sources": [HUB_PROTOCOL],
-            "status": "covered" if handlers else "missing", "pion_handlers": sorted(set(handlers)), "prefix_served_by": [],
+            "status": "covered" if handlers else "missing", "pion_handlers": sorted(set(handlers)), "prefix_served_by": [], "parsed_not_consumed": [],
         })
     rows.sort(key=lambda x: (x["kind"], x["method"]))
     missing = [x for x in rows if x["status"] == "missing"]

@@ -2,7 +2,8 @@
 
 A member route is covered only by the Pion member door's own dispatch (`pion_routes.member_routes`); the local
 `/admin-api` door is counted apart (`local_admin`): Node has no such door, so a route Pion answers only there is still
-missing for members. The agents', loopback and status doors are matched against Pion's registered non-admin routes. A
+missing for members. The agents', loopback and status doors are each matched against the Pion listener that stands for them (`PION_DOORS`,
+read from how host_main wires its doors), never against another door's routes. A
 Node route of any method (`*`) is matched by any method of the same path."""
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ def _handlers(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
         k = (h["file"], h["line"])
         if k not in seen:
             seen.add(k)
-            out.append({"file": h["file"], "line": h["line"], "how": h["how"], "is_501": h["is_501"]})
+            out.append({"door": h["door"], "file": h["file"], "line": h["line"], "how": h["how"], "is_501": h["is_501"]})
     return out
 
 
@@ -40,8 +41,8 @@ def audit_http_routes(repo: Path) -> dict[str, Any]:
     pion = extract_pion_routes(repo)
     member = _index(pion["member"])
     local_admin = _index([r for r in pion["registered"] if r["door"] == "local_admin"])
-    other = _index([r for r in pion["registered"] if r["door"] == "other"])
-    wild_other = {r["canonical"].split(" ", 1)[1]: r for r in pion["registered"] if r["door"] == "other" and r["method"] == "*"}
+    by_door = {d: _index([r for r in pion["registered"] if r["door"] == d]) for d in {r["door"] for r in pion["registered"]}}
+    wild = {(r["door"], r["canonical"].split(" ", 1)[1]): r for r in pion["registered"] if r["method"] == "*"}
 
     results: list[dict[str, Any]] = []
     for r in node:
@@ -51,9 +52,10 @@ def audit_http_routes(repo: Path) -> dict[str, Any]:
         if r["door"] == "member":
             found = member.get(lookup, [])
         else:
-            found = list(other.get(lookup, []))
+            # (each door against the Pion listener that stands for it, never one door's route for another's)
+            found = list(by_door.get(r["door"], {}).get(lookup, []))
             if not found:
-                star = wild_other.get(key.split(" ", 1)[1])
+                star = wild.get((r["door"], key.split(" ", 1)[1]))
                 if star is not None:
                     found = [star]
         status = "missing"
@@ -75,6 +77,7 @@ def audit_http_routes(repo: Path) -> dict[str, Any]:
     member_rows = [x for x in results if x["door"] == "member"]
     admin_only = [x for x in member_rows if x["status"] == "missing" and x["local_admin_handlers"]]
     pion_admin_total = len({r["canonical"] for r in pion["registered"] if r["door"] == "local_admin"})
+    unwired = sorted({f"{r['canonical']} ({r['file']}:{r['line']})" for r in pion["registered"] if r["door"] == "unwired"})
     node_member_keys = {x["canonical"] for x in member_rows}
     pion_member_extra = sorted({r["canonical"] for r in pion["member"]} - node_member_keys)
     return {
@@ -88,6 +91,7 @@ def audit_http_routes(repo: Path) -> dict[str, Any]:
             "member_routes_also_on_local_admin": sum(1 for x in member_rows if x["local_admin_handlers"]),
             "member_routes_missing_but_on_local_admin": len(admin_only),
         },
+        "pion_registered_unwired": unwired,
         "pion_member_routes": len({r["canonical"] for r in pion["member"]}),
         "pion_member_routes_not_in_node": pion_member_extra,
         "pion_member_unresolved": pion["unresolved"],

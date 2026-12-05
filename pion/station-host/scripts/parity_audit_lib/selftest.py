@@ -59,6 +59,64 @@ def fixtures(failures: list[str]) -> int:
     _check(by.get("plain") == ["a", "b"], f"bare schema keys are read, got {by}", failures)
     n += 2
 
+    # Part E: dispatch is only what `tools/call` answers, never what `tools/list` or a predicate names.
+    mcp_src = '''fn is_devices_tool(name : String) -> Bool {
+  name == "device_list" || name == "device_use"
+}
+fn is_hidden_devices_tool(name : String) -> Bool {
+  name == "phone_use"
+}
+fn mcp_visible_decls() -> Array[ToolDecl] {
+  let is_plane = decl.name == "relays" || decl.name == "station_list"
+  if is_plane || is_devices_tool(decl.name) { decls.push(decl) }
+  decls
+}
+fn mcp(req : Req) -> Option[Reply] {
+  let result = match req.method {
+    "tools/call" => match call(params) {
+      Ok(raw) => {
+        let mut call_name = raw.name
+        if call_name=="session_send" || call_name=="relays" { owner.inbox_changed=true }
+        match call_name {
+          "station_list" => list(coerced)
+          _ => match call_devices(call_name, coerced) { Some(r) => r; None => text_result("unknown", true) }
+        }
+      }
+    }
+  }
+}
+fn call_devices(name : String, args : Json) -> Option[Json] {
+  if is_devices_tool(name) || is_hidden_devices_tool(name) {
+    return Some(devices(args))
+  }
+  None
+}
+'''
+    side = mcp.pion_mcp_sides_of([("pion/station-host/host_sessions/src/mcp.pion", mcp_src)], ['pub fn hidden_tools() -> Array[String] {\n  ["phone_use"]\n}\n'])
+    _check("relays" in side["exposed"] and "relays" not in side["arms"], f"relays only listed (and flagged) is not dispatched: {sorted(side['arms'])}", failures)
+    _check("session_send" not in side["arms"], "a name test that only sets a flag is no dispatch", failures)
+    _check({"station_list", "device_list", "device_use", "phone_use"} <= set(side["arms"]), f"arms and predicate branches dispatch: {sorted(side['arms'])}", failures)
+    _check("phone_use" in side["hidden"] and "phone_use" not in side["exposed"], "a hidden tool is hidden, not exposed", failures)
+    n += 4
+
+    # Part D: a method a library only turns into an enum variant nobody matches on is not served; `terminal_hub.pion`
+    # is no hub protocol file.
+    pion_v = rpcs.pion_served([
+        ("pion/station-main/packages/station_connects/src/comma.pion", 'fn step(method : String) -> Step {\n  if method == "cmft.dispatch" {\n    return CommaStep::CmftDispatch(Req::{ id: id })\n  }\n  if method == "task.say" {\n    return CommaStep::Say(x)\n  }\n}\n'),
+        ("pion/station-host/host_connects/src/comma_worker.pion", 'fn run(s : CommaStep) -> Unit {\n  match s {\n    Say(x) => say(x)\n    _ => ()\n  }\n}\n'),
+        ("pion/station-host/host_connects/src/terminal_hub.pion", 'fn f(kind : String) -> Unit { if kind == "welcome" { return } }\n'),
+    ])
+    node_v = rpcs.node_served([("station/src/comma/surface.ts", 'switch (m.method) { case "cmft.dispatch": return 1; case "task.say": return 2; }\n')])
+    res_v = {x["method"]: x["status"] for x in rpcs.compare(node_v, pion_v, ["welcome"], {"welcome"})["rpcs"]}
+    _check(res_v.get("cmft.dispatch") == "missing", f"a dispatch nothing consumes is missing, got {res_v}", failures)
+    _check(res_v.get("task.say") == "covered", f"a dispatch whose variant is matched on is covered, got {res_v}", failures)
+    _check(res_v.get("welcome") == "missing", f"terminal_hub.pion is no hub protocol file, got {res_v}", failures)
+    n += 3
+
+    # A mount's evidence holds however its caller is spaced.
+    _check(bool(pion_routes._loose("path.slice(6,path.length())").search("path.slice( 6, path.length() )")), "mount evidence ignores spacing", failures)
+    n += 1
+
     # Part B: naming a binary or importing the reader is not running it; resolving and spawning it is.
     res_b = {"mbStationBinary": "station", "pionBinary": "reader"}
     _check(part_b.launch_evidence('import { read } from "../src/read/pool.ts";\nconst names = ["natives/stillfail-station-pion", "stillfail-pion"];\n', res_b)[0] is None,
@@ -83,6 +141,11 @@ def fixtures(failures: list[str]) -> int:
 }
 fn drive(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
   let action = match (ask.method,path) {
+    ("GET","/drive/deny") => {
+      return Some(
+        said(405, "no"),
+      )
+    }
     ("GET","/drive") => "get"
     ("POST","/drive/zip") | ("POST","/drive/stage") => "zip"
     _ => return Some(said(404,"no"))
@@ -108,6 +171,7 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     for k, v in want.items():
         _check(k in got_c and got_c[k] == v, f"member fixture route {k} (501={v}), got {sorted(got_c)}", failures)
     _check("GET /sessions/:p/uses" not in got_c, "a branch that only refuses is no route", failures)
+    _check("GET /drive/deny" not in got_c, "a refusal spanning lines is no route", failures)
     _check(not any(k.startswith("GET /profiles") for k in got_c), "a method guard holds after it (no GET under POST-only)", failures)
     n += len(want) + 2
     return n
@@ -125,6 +189,19 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     _check(cp is not None and {"to", "text", "kind", "card"} <= set(cp["params"]), "chat_post's schema reads to/text/kind/card", failures)
     _check(e["tools_without_properties"] == [], f"every Node tool's schema has properties read: {e['tools_without_properties']}", failures)
     n += 2
+
+    # E: a tool `tools/list` lists that `tools/call` does not answer is never covered (by a plain search of the call arms).
+    mcp_txt = "\n".join(read_text(p) for p in walk_files(repo / "pion" / "station-host" / "host_sessions" / "src", (".pion",)) if "mcp" in p.name and not p.name.endswith("_test.pion"))
+    if re.search(r'decl\.name\s*==\s*"relays"', mcp_txt) and not re.search(r'"relays"\s*(?:=>|\|)', mcp_txt):
+        row = mcp.tool_row(e, "relays")
+        _check(row is not None and row["status"] == "exposed_not_dispatched", f"relays is exposed_not_dispatched, got {row and row['status']}", failures)
+        n += 1
+    for row in e["tools"]:
+        if row["status"] == "covered" and not (row["exposed_in_mcp_list"] or row["hidden_on_purpose"]):
+            failures.append(f"tool {row['name']} covered while neither listed nor hidden")
+        if row["status"] == "covered" and (row["ignored_params"] or row["params_named_only_elsewhere"]):
+            failures.append(f"tool {row['name']} covered with parameters not shown taken up")
+    n += 1
 
     # C: a vault route no Pion vault code answers is missing (by a plain search of host_vault, apart from the parser).
     vault_txt = "\n".join(read_text(p) for p in walk_files(repo / "pion" / "station-host" / "host_vault" / "src", (".pion",)) if not p.name.endswith("_test.pion"))
@@ -147,6 +224,11 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
             if not ok:
                 failures.append(f"route {x['canonical']} cites {h['file']}:{h['line']}, which is not a line of a file")
     n += 1
+    for x in c["routes"]:
+        if x["door"] != "member" and any(h["door"] != x["door"] for h in x["pion_handlers"]):
+            failures.append(f"{x['door']} {x['canonical']} matched by another door's route: {x['pion_handlers']}")
+    _check(route_status(c, "POST", "/batch") is not None, "Node's POST /batch (admin.ts) is extracted", failures)
+    n += 2
     listeners = set(node_routes.listener_files(repo))
     unclassified = sorted(listeners - set(node_routes.DOORS) - set(node_routes.NOT_ROUTED))
     _check(not unclassified, f"every Node listener file is a door or says why not: {unclassified}", failures)
@@ -170,8 +252,18 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
                 failures.append(f"rpc {x['method']} covered without a dispatch in {x['pion_handlers']}")
     n += 1
 
-    # B: the tests that once passed for Pion's by naming it.
-    for name in ("hub-codex-bad-request.test.ts", "station-bundle.test.ts", "w10-0-station-pion-guards.test.ts"):
+    # D: a method a library only parses is missing while the host matches on nothing it is turned into.
+    host_txt = "\n".join(pion_txt[k] for k in pion_txt if k.startswith("pion/station-host/"))
+    if "CmftDispatch" not in host_txt:
+        _check(next((x["status"] for x in d["rpcs"] if x["method"] == "cmft.dispatch"), None) == "missing", "cmft.dispatch, parsed but never consumed, is missing", failures)
+        n += 1
+
+    # B: the tests that once passed for Pion's by naming it, or by starting the reader while testing Node's logic.
+    for row in b["tests"]:
+        if row["sub_status"] == "runs_pion_reader_bin" and not set(row["imports"]) <= part_b.READER_SIDE:
+            failures.append(f"{row['path']} counted on Pion while it tests Node's {row['imports']}")
+    n += 1
+    for name in ("hub-codex-bad-request.test.ts", "station-bundle.test.ts", "w10-0-station-pion-guards.test.ts", "agy-machine.test.ts"):
         row = part_b.test_row(b, name)
         _check(row is not None and row["sub_status"] not in ("already_runs_pion_bin", "runs_pion_reader_bin", "covered_in_pion_e2e"),
                f"{name} is not covered on Pion, got {row and row['sub_status']}", failures)
@@ -187,8 +279,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         if x["status"] == "covered" and x["subdir"] in flagged:
             failures.append(f"{x['path']} covered while its module has items not carried")
     for sub, chk in a["map_check"].items():
-        for cp in chk["present"]:
-            _check((repo / cp).exists(), f"counterpart {cp} of {sub} exists", failures)
+        _check(not chk["absent"], f"every counterpart named for {sub} exists: {chk['absent']}", failures)
     n += 2
 
     # F: all three Pion roots scanned; the known dirsync stub in pion/station/packages is found.
@@ -203,7 +294,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     _check(sum(b["by_pion_status"].values()) == b["total_tests"] == len(b["tests"]), "Part B sums", failures)
     _check(c["covered_count"] + c["stub_501_count"] + c["missing_count"] == c["total_node_routes"] == len(c["routes"]), "Part C sums", failures)
     _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]), "Part D sums", failures)
-    _check(sum(e[f"{k}_count"] for k in ("covered", "params_ignored", "stubbed", "exposed_not_dispatched", "missing")) == e["total_node_tools"], "Part E sums", failures)
+    _check(sum(e[f"{k}_count"] for k in mcp.STATUSES) == e["total_node_tools"], "Part E sums", failures)
     _check(f["total_findings"] == len(f["findings"]), "Part F sums", failures)
     _check(json.dumps(report, sort_keys=True) == json.dumps(json.loads(json.dumps(report)), sort_keys=True), "report round-trips as JSON", failures)
     _check("## A." in format_summary(report) and "## F." in format_summary(report), "summary renders", failures)
