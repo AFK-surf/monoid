@@ -372,7 +372,7 @@ fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
   }
 }
 
-pub fn insert_job(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
+fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run(
       "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at)" +
@@ -408,6 +408,17 @@ pub fn insert_job(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlE
     }
     Ok(())
   })
+}
+
+pub fn insert_job(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
+  match insert_job_once(db, job) {
+    Ok(()) => Ok(())
+    Err(e) if e.message.contains("ran_at") => {
+      ensure_job_ran_at_column(db)?
+      insert_job_once(db, job)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 pub fn get_job(db : sql_db::Db, id : String) -> Result[Option[JobRecord], sql_db::SqlError] {
