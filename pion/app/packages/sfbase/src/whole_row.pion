@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 
 // A chat's whole row (the core's `chatRow {station, session}`, ChatItem): what a row of the list (the core's ListedChat)
@@ -20,7 +21,7 @@ import "mbt_compat"
 
 ///|
 /// What a chat's whole row is asked by: its station, its agent's session.
-pub fn whole_params(station : String, session : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn whole_params(station : String, session : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_12_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("session", mbt_compat::MbtJson::String(session))]; mbt_compat::ordered_map_from_array(__mbt_pairs_12_3) })
 }
 

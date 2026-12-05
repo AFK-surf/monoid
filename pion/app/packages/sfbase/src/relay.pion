@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -120,8 +121,8 @@ pub fn relay_connect(id : String) -> Option[mbt_compat::MbtJson] {
 ///|
 /// Where the chat goes, as `chat.relay` and `chat.relayPeople` take it: the place picked, or the thread of the Slack
 /// message's link typed (through the bot gone on through); None, nowhere yet.
-fn relay_target(view : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(relaying.station.get())), ("thread", mbt_compat::MbtJson::Number(relaying.thread.get(), Option::None))])
+fn relay_target(view : Option[mbt_compat::MbtJson]) -> Option[collections::OrderedMap[String, mbt_compat::MbtJson]] {
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(relaying.station.get())), ("thread", mbt_compat::MbtJson::Number(relaying.thread.get(), Option::None))])
   match (settings::opt_text(view, "link"), relaying.picked.get()) {
     (Some(link), _) => {
       p.set("link", mbt_compat::MbtJson::String(link))
@@ -197,7 +198,7 @@ fn relay_view_asking() -> String {
 ///|
 /// What `chat.relayView` is asked with: the connects read, what is typed, all of them or not, the bot gone on through.
 fn relay_view_params() -> mbt_compat::MbtJson {
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array(relaying.connects.get())), ("query", mbt_compat::MbtJson::String(relaying.query.text()))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array(relaying.connects.get())), ("query", mbt_compat::MbtJson::String(relaying.query.text()))])
   if relaying.all.get() {
     params.set("all", mbt_compat::MbtJson::True)
   }

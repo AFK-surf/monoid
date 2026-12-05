@@ -45,8 +45,8 @@ test "a touch menu keeps an active field's soft keyboard until a choice is made"
     new_run()
     let field = ui::Field::new()
     let open = signals::signal(false)
-    let anchor : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let chosen : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+    let anchor : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let chosen : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
     let items = [Some(sf::menu_item_of("一个选项", fn() { }))]
     let t = ui::Tester::new(fn(_c) { }, w=360.0, h=740.0, platform=platform, loc="src/sfapp/ime_dismiss_wbtest.mbt:33:13-33:70@stillfail")
     ui::set_view_app(fn(root) {
@@ -96,7 +96,7 @@ test "putting the keyboard away while a touch menu is open does not reopen it" {
     new_run()
     let field = ui::Field::new()
     let open = signals::signal(false)
-    let anchor : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let anchor : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let items = [Some(sf::menu_item_of("一个选项", fn() { }))]
     let t = ui::Tester::new(fn(_c) { }, w=360.0, h=740.0, platform=platform, loc="src/sfapp/ime_dismiss_wbtest.mbt:97:13-97:70@stillfail")
     ui::set_view_app(fn(root) {
@@ -189,7 +189,7 @@ test "answering a chat card while writing keeps the keyboard" {
 ///|
 test "opening a draft picture for viewing puts the keyboard away" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let writing = sfbase::writing(src, "ws1/st1:s-c1")

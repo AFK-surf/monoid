@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -62,13 +63,13 @@ fn send_at_pace(deliver : Double, answer : Double, end : Double, sent? : Double,
   }
   // (words drawn once only: another of the same, the agent's name on its line say, is not the one followed)
   let once = fn(said : Array[(String, Double, Double, Double, Double, Double)]) {
-    let n : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let n : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for w in said {
       n.set(w.0, mbt_compat::ordered_map_get_mapkey(n, w.0).unwrap_or(0) + 1)
     }
     n
   }
-  let before : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let before : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   let said = t.words_said()
   let counts = once(said)
   // (not what is said under the viewer's own last message, its time or that it is on its way: under the new one once
@@ -80,10 +81,10 @@ fn send_at_pace(deliver : Double, answer : Double, end : Double, sent? : Double,
     }
   }
   tap_send(t)
-  let last : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
-  let way : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
-  let turns : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let down : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let last : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let way : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let turns : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let down : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   // (sent after others, their answer is not waited for: till the core, then the station, has them, and they are in)
   let end_at = t.time() +
   core +
@@ -97,7 +98,7 @@ fn send_at_pace(deliver : Double, answer : Double, end : Double, sent? : Double,
     if !t.frame_as_host() {
       continue
     }
-    let seen : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+    let seen : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
     // (the frame's words read once, not twice: a tenth or so of this file's time, run at each of CI's rates)
     let said = t.words_said()
     let counts = once(said)
@@ -431,17 +432,17 @@ test "words sent in a chat whose turn is over: 已完成 closing as they come an
   let sent = t.time()
   // (where each of the words drawn, once on the screen, was the frame before, and how far down any went in a frame;
   // till 处理中's row is open: it comes as the station takes them, its room on the list's way from then)
-  let last : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let last : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   let bad : Array[String] = []
   let mut came = false
   while t.time() < sent + 350.0 + 2.0 * ui::move_most_ms {
     t.frame()
     let said = t.words_said()
-    let n : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let n : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for w in said {
       n.set(w.0, mbt_compat::ordered_map_get_mapkey(n, w.0).unwrap_or(0) + 1)
     }
-    let seen : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+    let seen : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
     for w in said {
       if mbt_compat::ordered_map_get_mapkey(n, w.0) == Some(1) && w.5 > 0.0 && w.2 + w.4 < field && w.2 + w.4 > 0.0 {
         seen.set(w.0, w.2)

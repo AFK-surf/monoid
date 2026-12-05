@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -442,10 +443,10 @@ test "wide: every rail remove button, including the last, fits in its place and 
 ///|
 /// The wide frame over the home fixture with what the core would say of `changed` topics, the prefs set kept as the
 /// core keeps them (a `trouble` set: there at once).
-fn wide_with(calls : Array[Made], changed : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> ui::Tester {
+fn wide_with(calls : Array[Made], changed : collections::OrderedMap[String, mbt_compat::MbtJson]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("home")
-  let kept : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let kept : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   // (told as `kept` changes, where the prefs set changes it)
   let kept_told = signals::signal(0)
   let src : sfbase::Source = { let __mbt_su_b_120 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {

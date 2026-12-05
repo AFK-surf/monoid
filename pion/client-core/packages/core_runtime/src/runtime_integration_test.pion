@@ -405,6 +405,15 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     match self.canned.get(stmt) {
       Some(rs) => {
         for r in rs {
+          if stmt == store::sql_window_at() {
+            match r {
+              base_codec::Json::Arr(cols) => {
+                let n = sql::col_int(cols, 0)
+                if n < sql::col_int(p, 2) || n > sql::col_int(p, 3) { continue }
+              }
+              _ => ()
+            }
+          }
           rows.push(r)
         }
       }

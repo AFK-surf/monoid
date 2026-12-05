@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -369,7 +370,7 @@ fn board_drafts_put(src : Source, ws : String, drafts : Array[BoardDraft]) -> Un
   board_drafts_here.set(ws, here)
   board_rev.set(board_rev.untracked() + 1)
   let given = mbt_compat::MbtJson::Array(mbt_compat::arr_map(drafts, fn(d) {
-    let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(d.id)), ("title", mbt_compat::MbtJson::String(d.title)), ("station", mbt_compat::MbtJson::String(d.station)), ("stationName", mbt_compat::MbtJson::String(d.station_name))])
+    let one : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(d.id)), ("title", mbt_compat::MbtJson::String(d.title)), ("station", mbt_compat::MbtJson::String(d.station)), ("stationName", mbt_compat::MbtJson::String(d.station_name))])
     if !d.files.is_empty() {
       one.set("files", mbt_compat::MbtJson::Array(mbt_compat::arr_map(d.files, fn(f) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(f.id)), ("name", mbt_compat::MbtJson::String(f.name))])) })))
     }
@@ -549,12 +550,12 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
   }
   let create = fn(taken : Option[mbt_compat::MbtJson]) {
     // (with what was picked for it: its own control's, as a new chat there runs where nothing was)
-    let made : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("key", mbt_compat::MbtJson::String(key)), ("of", mbt_compat::MbtJson::String(board_pick_of(d.id)))])
+    let made : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("key", mbt_compat::MbtJson::String(key)), ("of", mbt_compat::MbtJson::String(board_pick_of(d.id)))])
     (src.call)("newChat.create", mbt_compat::MbtJson::Object(made), fn(res) {
       match res {
         Ok(_) => {
           board_draft_remove(src, ws, d.id, discard_files=false)
-          let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("session", mbt_compat::MbtJson::String(key)), ("text", mbt_compat::MbtJson::String(d.title)), ("attachments", mbt_compat::MbtJson::Array(settings::items(taken, "attachments"))), ("quotes", mbt_compat::MbtJson::Array(settings::items(taken, "quotes")))])
+          let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("session", mbt_compat::MbtJson::String(key)), ("text", mbt_compat::MbtJson::String(d.title)), ("attachments", mbt_compat::MbtJson::Array(settings::items(taken, "attachments"))), ("quotes", mbt_compat::MbtJson::Array(settings::items(taken, "quotes")))])
           let uploads = settings::items(taken, "uploads")
           if !uploads.is_empty() { p.set("uploads", mbt_compat::MbtJson::Array(uploads)) }
           (src.call)("chat.send", mbt_compat::MbtJson::Object(p), fn(sent) {
@@ -772,7 +773,7 @@ pub fn board_title_of(item : ChatItem) -> String {
 ///|
 /// What the board of workspace `ws` reads as it is first shown, where it is shown (its chats as board_filter_of narrows
 /// them, and its stations' rows): all of it answered. True at once where the workspace shows its list.
-pub fn board_opens(src : Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
+pub fn board_opens(src : Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
   guard board_on_of(src, ws) else { return true }
   let (name, params) = station_rows_ask(ws)
   let chats = opens_answered(ask("chats", chats_params_query(ws, board_list_query(src, ws))))

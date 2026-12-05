@@ -21,7 +21,7 @@ import "view"
 /// A wide window (a keyboard and mouse's, Large) whose tree holds, `down` under its top as that says, a button 开 that
 /// opens a menu of 一 and 二 beside itself, lined up at its end, and words beside it saying whether that is open (摆着,
 /// 收着: presented_from, bound); the presenters drawn over it.
-fn mfn_tester(down : signals::Signal[Double], opener : mbt_compat::Ref[Option[view::View]]) -> ui::Tester {
+fn mfn_tester(down : signals::Signal[Double], opener : signals::Ref[Option[view::View]]) -> ui::Tester {
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=1200.0, h=800.0, platform=0, loc="src/controls/menu_from_node_wbtest.mbt:11:11-11:70@ui")
   t.check_looks(false)
@@ -63,7 +63,7 @@ fn mfn_tester(down : signals::Signal[Double], opener : mbt_compat::Ref[Option[vi
 ///|
 test "a menu opened beside a node stands beside it, follows it as it moves, and gives the focus back to it as it closes" {
   let down = signals::signal(0.0)
-  let opener : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let opener : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = mfn_tester(down, opener)
   let (_, by, _, bh) = mbt_compat::opt_unwrap(t.rect_of("开"))
   { let __mbt_aa_1 = t.find("收着") is Some(_); if !(__mbt_aa_1) { panic("assertion failed at menu_from_node_wbtest.mbt:60: expected true") } }
@@ -92,7 +92,7 @@ test "a menu opened beside a node stands beside it, follows it as it moves, and 
 
 ///|
 test "two openers beside the same are the same: the same node, box or rectangle; never one of another kind" {
-  let opener : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let opener : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = mfn_tester(signals::signal(0.0), opener)
   t.draw()
   let b = mbt_compat::opt_unwrap(opener.v)

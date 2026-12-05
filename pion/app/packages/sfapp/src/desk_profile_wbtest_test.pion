@@ -460,7 +460,7 @@ fn station_press_rest_ms(ms : Double) -> Double {
 /// each call and every subscription as late as `pace` says when it is asked (the page opened at once, the test's own
 /// setup), as a device's host draws it (check_looks off), at rest: what it was asked told to `heard`, the calls made to
 /// `calls`.
-fn station_press_tester(s : Screen, pace : mbt_compat::Ref[Double], heard : Array[String], calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
+fn station_press_tester(s : Screen, pace : signals::Ref[Double], heard : Array[String], calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
   new_run()
   let base = fixture_app("settings-new-profile-stations")
   let counted : sfbase::Source = { let __mbt_su_b_134 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_134.topic_read, topic_key: __mbt_su_b_134.topic_key, topic_keyed: __mbt_su_b_134.topic_keyed, topic_scope: __mbt_su_b_134.topic_scope, topic_alive: __mbt_su_b_134.topic_alive, topic_lease_own: __mbt_su_b_134.topic_lease_own, waits: __mbt_su_b_134.waits, generation: __mbt_su_b_134.generation, call: fn(name, params, done) {

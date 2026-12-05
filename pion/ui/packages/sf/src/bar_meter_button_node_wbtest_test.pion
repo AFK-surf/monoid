@@ -10,7 +10,7 @@ test "bar_meter_button_node: default ring matches theme().bars.icon, explicit ri
   let part = signals::signal(40.0)
   let status_text = signals::signal("加载 40%")
   let pressed = mbt_compat::ref_new(0)
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   ui::set_view_app(fn(root) {
     root.box(fn(row) {

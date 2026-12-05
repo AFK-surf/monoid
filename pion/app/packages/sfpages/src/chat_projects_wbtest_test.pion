@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -47,7 +48,7 @@ fn cp_proposal_msg(seq : Int, name? : String, note? : String, refs? : Array[Stri
   let resolved_project = match resolved_project { Some(__mbt_v) => __mbt_v, None => Option::None }
   let multi_slice = match multi_slice { Some(__mbt_v) => __mbt_v, None => false }
 
-  let prop : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("prop-" + seq.to_string())), ("name", mbt_compat::MbtJson::String(name)), ("note", mbt_compat::MbtJson::String(note)), ("refs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(refs, mbt_compat::MbtJson::string))), ("proposer", mbt_compat::MbtJson::String("agent")), ("status", mbt_compat::MbtJson::String(status))])
+  let prop : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("prop-" + seq.to_string())), ("name", mbt_compat::MbtJson::String(name)), ("note", mbt_compat::MbtJson::String(note)), ("refs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(refs, mbt_compat::MbtJson::string))), ("proposer", mbt_compat::MbtJson::String("agent")), ("status", mbt_compat::MbtJson::String(status))])
   match resolved_project {
     Some(rp) => prop.set("resolvedProject", mbt_compat::MbtJson::String(rp))
     Option::None => ()
@@ -71,7 +72,7 @@ fn cp_chat_view(projects : Bool, msgs : Array[mbt_compat::MbtJson], project? : O
   let tags = match tags { Some(__mbt_v) => __mbt_v, None => ["ui-review", "ios"] }
   let title = match title { Some(__mbt_v) => __mbt_v, None => "Chat 分类系统联调" }
 
-  let base : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("thread", mbt_compat::MbtJson::Object(({ let __mbt_pairs_79_28 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(7.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_79_28) }))), ("messages", mbt_compat::MbtJson::Array([])), ("projects", (if projects { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("projectsWritable", (if projects { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("projectLocked", (if locked { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("tags", mbt_compat::MbtJson::Array(mbt_compat::arr_map(tags, mbt_compat::MbtJson::string)))])
+  let base : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("thread", mbt_compat::MbtJson::Object(({ let __mbt_pairs_79_28 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(7.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_79_28) }))), ("messages", mbt_compat::MbtJson::Array([])), ("projects", (if projects { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("projectsWritable", (if projects { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("projectLocked", (if locked { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("tags", mbt_compat::MbtJson::Array(mbt_compat::arr_map(tags, mbt_compat::MbtJson::string)))])
   match project {
     Some(p) => base.set("project", mbt_compat::MbtJson::String(p))
     Option::None => ()
@@ -301,7 +302,7 @@ test "proposal actions: create sends accept+entryN; edit panel exposes rename-cr
 ///|
 test "alreadyResolved 200 without follow-up push immediately unlocks and converges; cross-station same seq isolated" {
   cp_reset()
-  let held : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let src = cp_source(fn(name, _, done) {
     if name == "proposal.resolve" {
       held.v = Some(done)
@@ -578,7 +579,7 @@ test "English locale and 1.3x text scale render cleanly with zero audit faults" 
 ///|
 test "proposal accept with infoError stays retryable until PROJECTS.jsonl sync succeeds" {
   cp_reset()
-  let attempt : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let attempt : signals::Ref[Int] = mbt_compat::ref_new(0)
   let src = cp_source(fn(name, _, done) {
     if name == "proposal.resolve" {
       attempt.v += 1

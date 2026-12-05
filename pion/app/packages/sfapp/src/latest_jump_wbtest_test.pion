@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "settings"
 import "sfbase"
+import "signals"
 import "ui"
 
 // A chat shown short of its end, newer messages not brought in (the core's `newer`; sfpages' chat_list.mbt to_latest):
@@ -100,7 +101,7 @@ test "the page before asked for as the reader nears the chat's top (chat.older),
 ///|
 /// A chat short of its end (3 new messages waiting there) on its page made as nodes, its calls kept in `calls`; the
 /// core's `doing` saying its latest page is under way while `coming` does. Opened, at rest.
-fn latest_nodes_open(calls : Array[Made], coming : mbt_compat::Ref[Bool]) -> ui::Tester {
+fn latest_nodes_open(calls : Array[Made], coming : signals::Ref[Bool]) -> ui::Tester {
   let t = fake_core(calls, over=fn(name, tp) {
     match name {
       "chat" =>

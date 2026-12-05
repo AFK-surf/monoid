@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -28,7 +29,7 @@ import "view"
 // Slack user's name offers 这是我 or 不是我 (`slack.identity`); a place is a way there.
 
 ///|
-fn history_params(r : sfbase::ChatRef, key : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn history_params(r : sfbase::ChatRef, key : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_14_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("key", mbt_compat::MbtJson::String(key))]; mbt_compat::ordered_map_from_array(__mbt_pairs_14_3) })
 }
 

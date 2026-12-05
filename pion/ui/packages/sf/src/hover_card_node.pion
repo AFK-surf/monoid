@@ -93,7 +93,7 @@ pub struct HoverHand {
 /// Shared controller for `hover_card_node` and `hover_panel_node`, delegating Escape, outside-press (`close_on_outside`
 /// + `keeps`), `hold()`, `close()`, and card semantics to `@headless.HoverCard`.
 
-fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view::View, open_delay_ms : Double, close_delay_ms : Double, held : () -> Bool, held_blocks_dismiss : Bool, wheel_passes : Bool, pointed : Option[() -> Bool], yields_to : Option[view::View], build_card : (view::View, view::View, motion::NodeWay, mbt_compat::Ref[OpenGate], signals::Signal[Option[view::View]], Int, () -> Unit, ) -> Unit, post_card? : (view::View) -> Unit, loc~ : String = "") -> HoverHand {
+fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view::View, open_delay_ms : Double, close_delay_ms : Double, held : () -> Bool, held_blocks_dismiss : Bool, wheel_passes : Bool, pointed : Option[() -> Bool], yields_to : Option[view::View], build_card : (view::View, view::View, motion::NodeWay, signals::Ref[OpenGate], signals::Signal[Option[view::View]], Int, () -> Unit, ) -> Unit, post_card? : (view::View) -> Unit, loc~ : String = "") -> HoverHand {
   let post_card = match post_card { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let row_open : signals::Signal[Option[view::View]] = signals::signal_by(Option::None, same=same_view)
@@ -108,8 +108,8 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
     }
   })
   let way = motion::NodeWay::new(0.0)
-  let gate : mbt_compat::Ref[OpenGate] = mbt_compat::ref_new(OpenGate::new())
-  let due : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let gate : signals::Ref[OpenGate] = mbt_compat::ref_new(OpenGate::new())
+  let due : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let recheck_gen = mbt_compat::ref_new(0)
   let stop_due = fn() {
     recheck_gen.v += 1
@@ -121,9 +121,9 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
   }
   let made = mbt_compat::ref_new(false)
   let dismissed = mbt_compat::ref_new(false)
-  let holder_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let set_open : mbt_compat::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
-  let hc_ref : mbt_compat::Ref[Option[headless::HoverCard]] = mbt_compat::ref_new(Option::None)
+  let holder_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let set_open : signals::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let hc_ref : signals::Ref[Option[headless::HoverCard]] = mbt_compat::ref_new(Option::None)
   let takes = fn() { anchor.takes_input() }
   let state = fn() {
     let mouse = ui::pointing() is .Mouse
@@ -502,7 +502,7 @@ pub fn hover_panel_spec(w? : Double, tall? : Double, side? : view::Side, along? 
 /// ground, edge, shadow, clips, pop_in/pop_out FromBeside, title bar, and non-scrolling body column with panel_in_lend
 /// so an inner panel_list_node virtualizes on its own).
 
-fn hover_panel_surface(t : view::View, holder : view::View, anchor : view::View, opened : Option[view::Opener], title : String, body : (view::View, () -> Unit) -> Unit, spec : HoverPanelSpec, way : motion::NodeWay, gate : mbt_compat::Ref[OpenGate], row_open : signals::Signal[Option[view::View]], close : () -> Unit, loc~ : String = "") -> Unit {
+fn hover_panel_surface(t : view::View, holder : view::View, anchor : view::View, opened : Option[view::Opener], title : String, body : (view::View, () -> Unit) -> Unit, spec : HoverPanelSpec, way : motion::NodeWay, gate : signals::Ref[OpenGate], row_open : signals::Signal[Option[view::View]], close : () -> Unit, loc~ : String = "") -> Unit {
   let look = fn() {
     let p = way.shown(t)
     (if way.target() > 0.5 { pop_in_for(t) } else { pop_out_for(t) }).at(p, p)

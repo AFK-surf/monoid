@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -33,7 +34,7 @@ struct ScreenRig {
   calls : Array[(String, mbt_compat::MbtJson, Option[Bytes])]
   views : Array[((mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)]
   cancelled : Array[Int]
-  answer : mbt_compat::Ref[(String, mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]]
+  answer : signals::Ref[(String, mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]]
   quality : signals::Signal[String]
   bitrate : signals::Signal[Int]
   chroma444 : signals::Signal[Bool]
@@ -95,7 +96,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let calls : Array[(String, mbt_compat::MbtJson, Option[Bytes])] = []
   let views : Array[((mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let cancelled : Array[Int] = []
-  let answer : mbt_compat::Ref[(String, mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]] = mbt_compat::ref_new(fn(_, _) { Option::None })
+  let answer : signals::Ref[(String, mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]] = mbt_compat::ref_new(fn(_, _) { Option::None })
   let touch_ = signals::signal(touch)
   let quality_ = signals::signal("")
   let bitrate_ = signals::signal(0)
@@ -116,7 +117,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
     }
   }
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = if terminals is Some(_) { fn() { true } } else { base.asks_terminals }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = if terminals is Some(_) { fn() { true } } else { base.asks_terminals }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     if name == "stations" && os != "" {
       { let __mbt_su_b_4 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws-1/st-1")), ("host", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("os", mbt_compat::MbtJson::String(os))])))]))])), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
@@ -228,7 +229,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
           sfbase::Page::Screen(at) => [(at.station, at.screen)]
           _ => []
         }
-      }, fn(k) { let (__mbt_tk_0, __mbt_tk_1) = { k }; mbt_compat::TupleKey2::{ a: mbt_compat::KeyAtom::KStr(__mbt_tk_0), b: mbt_compat::KeyAtom::KStr(__mbt_tk_1) } }, fn(row, k) {
+      }, fn(k) { let (__mbt_tk_0, __mbt_tk_1) = { k }; collections::TupleKey2::{ a: collections::KeyAtom::KStr(__mbt_tk_0), b: collections::KeyAtom::KStr(__mbt_tk_1) } }, fn(row, k) {
         let (station, screen) = k.untracked()
         row.owns(fn() {
           if !keep_screen { screen_left(src, station, screen) }
@@ -334,14 +335,14 @@ fn ScreenRig::finish(self : ScreenRig, error? : mbt_compat::MbtJson) -> Unit {
 }
 
 ///|
-fn ScreenRig::state(self : ScreenRig, phase : String, control? : Bool, may? : Bool, others? : Array[String], message? : String, access? : mbt_compat::MbtJson, controllers? : Array[String], take_over? : Bool, line? : String, clipboard? : Array[String], drop? : mbt_compat::MbtJson, more? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn ScreenRig::state(self : ScreenRig, phase : String, control? : Bool, may? : Bool, others? : Array[String], message? : String, access? : mbt_compat::MbtJson, controllers? : Array[String], take_over? : Bool, line? : String, clipboard? : Array[String], drop? : mbt_compat::MbtJson, more? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let control = match control { Some(__mbt_v) => __mbt_v, None => true }
   let may = match may { Some(__mbt_v) => __mbt_v, None => true }
   let others = match others { Some(__mbt_v) => __mbt_v, None => ["李雷"] }
   let message = match message { Some(__mbt_v) => __mbt_v, None => "" }
   let more = match more { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("phase", mbt_compat::MbtJson::String(phase)), ("title", mbt_compat::MbtJson::String("still.fail — Chrome")), ("kind", mbt_compat::MbtJson::String("browser")), ("control", (if control { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("may", (if may { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("others", mbt_compat::MbtJson::Array(mbt_compat::arr_map(others, mbt_compat::MbtJson::string))), ("line", mbt_compat::MbtJson::String(match line {
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("phase", mbt_compat::MbtJson::String(phase)), ("title", mbt_compat::MbtJson::String("still.fail — Chrome")), ("kind", mbt_compat::MbtJson::String("browser")), ("control", (if control { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("may", (if may { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("others", mbt_compat::MbtJson::Array(mbt_compat::arr_map(others, mbt_compat::MbtJson::string))), ("line", mbt_compat::MbtJson::String(match line {
     Some(l) => l
     Option::None =>
     (if control { "控制" } else { "只看" }) +
@@ -1244,8 +1245,8 @@ test "synchronous stream rejection leaves call zero so manual reopen works" {
   let r = screen_rig()
   let s = r.sess()
   s.pause(s.src)
-  let opens : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let sync_fail : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let opens : signals::Ref[Int] = mbt_compat::ref_new(0)
+  let sync_fail : signals::Ref[Bool] = mbt_compat::ref_new(true)
   let base = s.src
   let wrapped : sfbase::Source = { let __mbt_su_b_312 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_312.topic_read, topic_key: __mbt_su_b_312.topic_key, topic_keyed: __mbt_su_b_312.topic_keyed, topic_scope: __mbt_su_b_312.topic_scope, topic_alive: __mbt_su_b_312.topic_alive, topic_lease_own: __mbt_su_b_312.topic_lease_own, waits: __mbt_su_b_312.waits, generation: __mbt_su_b_312.generation, call: __mbt_su_b_312.call, call_bytes: __mbt_su_b_312.call_bytes, read_bytes: __mbt_su_b_312.read_bytes, read_going: __mbt_su_b_312.read_going, stream: fn(name, params, bytes, on_value, on_done) {
     if name == "screen.view" {
@@ -1652,7 +1653,7 @@ test "files go onto the machine one after another, the first beside the one of i
     }
     let have = settings::number(Some(p), "offset") + mbt_compat::opt_unwrap(r.calls[r.calls.length() - 1].2).length().to_double()
     let total = settings::number(Some(p), "total")
-    let a : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("have", mbt_compat::MbtJson::Number(have, Option::None))])
+    let a : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("have", mbt_compat::MbtJson::Number(have, Option::None))])
     if have >= total {
       a.set("entry", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(path)), ("dir", mbt_compat::MbtJson::False)])))
     }
@@ -2362,7 +2363,7 @@ test "browser tab bar with keyboard and mouse, passkey close button, and blocked
 fn mic_said(r : ScreenRig, active : Bool, control? : Bool) -> Unit {
   let control = match control { Some(__mbt_v) => __mbt_v, None => true }
 
-  let more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))])
+  let more : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))])
   // (the core says none while only looking)
   if control {
     more.set("mic", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("active", (if active { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("epoch", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))
@@ -2587,7 +2588,7 @@ test "screen_view 1s stats tick clears timeline when parked and resets fps/bps b
   }, cancel: fn(_) { }, sign_in: __mbt_su_b_818.sign_in, signing_in: __mbt_su_b_818.signing_in, sign_in_step: __mbt_su_b_818.sign_in_step, picture: __mbt_su_b_818.picture, picture_waits: __mbt_su_b_818.picture_waits, fatal: __mbt_su_b_818.fatal, file: __mbt_su_b_818.file, poster: __mbt_su_b_818.poster, draft_picture: __mbt_su_b_818.draft_picture, images: __mbt_su_b_818.images, now: __mbt_su_b_818.now, leave: __mbt_su_b_818.leave, release: __mbt_su_b_818.release, refresh: __mbt_su_b_818.refresh, read_only: __mbt_su_b_818.read_only, reads_ahead: __mbt_su_b_818.reads_ahead, asks_devices: __mbt_su_b_818.asks_devices, asks_outline: __mbt_su_b_818.asks_outline, switches_ahead: __mbt_su_b_818.switches_ahead, asks_station_updates: __mbt_su_b_818.asks_station_updates, asks_station_move: __mbt_su_b_818.asks_station_move, asks_station_workspaces: __mbt_su_b_818.asks_station_workspaces, asks_terminals: __mbt_su_b_818.asks_terminals, asks_agent_rates: __mbt_su_b_818.asks_agent_rates, swr_views: __mbt_su_b_818.swr_views, gates_opens: __mbt_su_b_818.gates_opens } }
   let at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-stats", title: "Stats", until_gone: false }
   let active = signals::signal(true)
-  let screen_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let screen_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.pick_kept(at_once=true, fn() { active.get() }, fn(slot, on) {
@@ -2663,7 +2664,7 @@ test "passkey request completes while briefly covered, cancels on owner destroy 
   s.heard = true
   s.state = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("phase", mbt_compat::MbtJson::String("live")), ("control", mbt_compat::MbtJson::True), ("may", mbt_compat::MbtJson::True), ("others", mbt_compat::MbtJson::Array([])), ("passkey", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("pk-1")), ("host", mbt_compat::MbtJson::String("github.com")), ("rpId", mbt_compat::MbtJson::String("github.com")), ("clientData", mbt_compat::MbtJson::String("{\"type\":\"webauthn.get\"}")), ("allow", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("0909")])), ("userVerification", mbt_compat::MbtJson::String("required"))])))])))
   let mounted = signals::signal(true)
-  let pk_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let pk_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.pick_kept(at_once=true, fn() { mounted.get() }, fn(slot, on) {

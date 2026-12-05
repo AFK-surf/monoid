@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -218,7 +219,7 @@ fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v :
     sfbase::close_page(.Chat(r)) |> ignore
     wide.landed.set("")
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::True)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::True)])
   match v.thread {
     Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
     Option::None => ()

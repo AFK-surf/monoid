@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -28,7 +29,7 @@ import "ui"
 
 ///|
 /// chat-signin's post, its sign-in as `more` says over the fixture's (waiting), `theirs`: 陈's to answer.
-fn signin_post_with(more? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], theirs? : Bool) -> sfbase::Message {
+fn signin_post_with(more? : collections::OrderedMap[String, mbt_compat::MbtJson], theirs? : Bool) -> sfbase::Message {
   let more = match more { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
   let theirs = match theirs { Some(__mbt_v) => __mbt_v, None => false }
 
@@ -168,7 +169,7 @@ fn signin_held(c : SignInCase, w : Double, scale? : Double) -> ui::Tester {
 ///|
 test "a sign-in in place of its post's words, made once as nodes: waiting with no password manager, 1Password, the autofill; 1Password asked, its logins to pick, sending, none for the site, its servers not reached, the autofill asked, not to be kept; a code asked, a captcha, the agent's word, filling, left, being kept, its keeping failed, another's; kept, not kept, signed in, refused, expired, ended; wide and narrow, at 1.3" {
   for w in [760.0, 390.0] {
-    let drawn : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+    let drawn : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
     for c in signin_cases() {
       let t = signin_held(c, w)
       drawn.set(c.name, head_drawn(t))
@@ -813,7 +814,7 @@ test "a manual Bitwarden pick whose account changed before it was filled is conf
 /// nothing of the site; a manual list of `items` answered at once, or (any ask of the plugin) held in `held` while
 /// `hold` says. Each list answered says the plugin it was read of, as the core does (signin_bitwarden_read_of): as it
 /// was asked, or, asked while locked, as the core unlocked it for the ask, when it answers.
-fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : mbt_compat::Ref[Int], hold : mbt_compat::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], email? : signals::Signal[String], folder? : signals::Signal[String], ready? : signals::Signal[Bool]) -> sfbase::Source {
+fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : signals::Ref[Int], hold : signals::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], email? : signals::Signal[String], folder? : signals::Signal[String], ready? : signals::Signal[Bool]) -> sfbase::Source {
   let base = signin_bitwarden_manual_src(calls, items)
   let epoch = mbt_compat::ref_new(0)
   let was = mbt_compat::ref_new(unlocked.untracked())

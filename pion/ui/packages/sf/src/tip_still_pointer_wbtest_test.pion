@@ -10,6 +10,7 @@
 
 import "mbt_compat"
 import "motion"
+import "signals"
 import "ui"
 import "view"
 
@@ -27,7 +28,7 @@ test "a tool's tip, the tool carried from under a still pointer on a way: shown 
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, loc="src/controls/tip_still_pointer_wbtest.mbt:12:11-12:57@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(col) {
       col.box(fn(b) { b.height(.By(fn() { Some(grow.shown_on(b)) }), loc="src/controls/tip_still_pointer_wbtest.mbt:18:23-18:68@ui") |> ignore }, loc="src/controls/tip_still_pointer_wbtest.mbt:18:7-18:81@ui") |> ignore

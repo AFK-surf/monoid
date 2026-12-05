@@ -754,14 +754,14 @@ fn Slice1Router::evaluate_topic_value(self : Slice1Router, id : Int64, topic : T
 
 // These are the table names in the store's declared SELECTs. An evaluation served
 // by an in-memory memo retains its previous dependency until the subscription ends.
-fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic) -> (CoreEvent, Bool) {
+fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic, read_value : Option[() -> CoreEvent] = None) -> (CoreEvent, Bool) {
   let read = [false]
   let value = self.db.with_read_trace(fn(q : String) -> Unit {
     if !read[0] {
       read[0] = q.contains("FROM chat ") || q.contains("JOIN chat ") ||
       q.contains("FROM chat_tag ") || q.contains("JOIN chat_tag ") || q.contains("FROM chat_agent ")
     }
-  }, fn() -> CoreEvent { self.evaluate_topic_value(id, topic) })
+  }, fn() -> CoreEvent { match read_value { Some(read) => read(); None => self.evaluate_topic_value(id, topic) } })
   (value, read[0])
 }
 
@@ -785,12 +785,12 @@ pub fn Slice1Router::refresh_chat_reads(self : Slice1Router, covered : Array[Str
 
 /// Re-evaluate an active subscription and return an incremental keyed `CoreEvent::Delta`
 /// (or `None` when unchanged, eliminating redundant full-value resends).
-pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[CoreEvent] {
+pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : Option[() -> CoreEvent] = None) -> Option[CoreEvent] {
   let sub = match self.subs.get(id) {
     Some(s) => s
     None => return None
   }
-  let (value, reads_chats) = self.evaluate_read(id, sub.topic)
+  let (value, reads_chats) = self.evaluate_read(id, sub.topic, read_value=read_value)
   sub.reads_chats = sub.reads_chats || reads_chats
   match value {
     CoreEvent::Value(_, next_val, bytes) => {

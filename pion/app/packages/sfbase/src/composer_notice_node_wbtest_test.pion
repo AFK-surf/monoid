@@ -139,7 +139,7 @@ test "composer notice: a choice among a few, a quiet capsule concentric with its
   let held = signals::signal(false, same=fn(a, b) { a == b })
   let picked : Array[String] = []
   let tips = sf::TipLayer::new(fn() { Option::None })
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     root.box(fn(page) {
       page.pad(.Is(20.0), loc="src/sfbase/composer_notice_node_wbtest.mbt:131:7-131:25@stillfail").width(.Is(Some(380.0)), loc="src/sfbase/composer_notice_node_wbtest.mbt:131:7-131:48@stillfail").lies_along(.Is(view::Lies::End), loc="src/sfbase/composer_notice_node_wbtest.mbt:131:7-131:80@stillfail").height(.Is(Some(160.0)), loc="src/sfbase/composer_notice_node_wbtest.mbt:131:7-131:104@stillfail") |> ignore

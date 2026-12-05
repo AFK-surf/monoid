@@ -796,7 +796,7 @@ fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
   let share = match share { Some(__mbt_v) => __mbt_v, None => Option::None }
 
-  let menu_on : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+  let menu_on : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
   let row = message_row_frame_node(v, key, side, top, fn(r) {
     let (_, on) = message_others_node(r, here, fn() { m().time }, fn(av) {
       person_avatar_node(av, src, here, fn() { m().author }, fn() { m().by.name }, fn() { m().by.picture })

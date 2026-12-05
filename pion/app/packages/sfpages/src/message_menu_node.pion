@@ -47,8 +47,8 @@ fn message_agent_card_node(trigger : view::View, src : sfbase::Source, here : Me
   let words_along = match words_along { Some(__mbt_v) => __mbt_v, None => false }
   let pointed = match pointed { Some(__mbt_v) => __mbt_v, None => false }
 
-  let hand : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
-  let held : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+  let hand : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
   let card = fn() {
     match hand.v {
       Some(h) => (h.card)()

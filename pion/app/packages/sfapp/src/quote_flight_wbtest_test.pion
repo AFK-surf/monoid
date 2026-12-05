@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // What is quoted, sent (sfpages composer.mbt flying_quotes, sfbase's flight.mbt): in the list with its message from the
@@ -164,7 +165,7 @@ fn send_ground(t : ui::Tester) -> Int64 {
 ///|
 /// The chat's composer with the passage quoted in it, what is said about it typed in its line.
 fn quoting(calls : Array[Made]) -> ui::Tester {
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   sfbase::writing_quote(src, sfbase::writing(src, "ws1/st1:s-c1"), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String(quote_passage)), ("ts", mbt_compat::MbtJson::String("ts8"))])))
@@ -353,7 +354,7 @@ test "a draft's quote with no id of its own takes no cursor on a phone, on the o
 ///|
 test "小屏: quote card enters near full width without overlapping bottom controls, removes cleanly, and restores composer caret after settle or immediate typing" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   t.draw()
@@ -476,7 +477,7 @@ test "小屏: quote card enters near full width without overlapping bottom contr
 ///|
 test "two quotes sent together each dissolve into particles on their way, not the first alone" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")

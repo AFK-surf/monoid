@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
+import "signals"
 import "ui"
 import "view"
 
@@ -220,7 +221,7 @@ test "a Windows window: the top row drags it on every page but for what is press
 /// `mode` in a Windows window `w` wide laid out Medium, its buttons the app's in its top row, the page come over on the
 /// tape: how far before minimize the last of the bar at the window's right, said as `last`, ends.
 fn tape_bar_short_of_keys(mode : String, last : String, w : Double) -> Double {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s
@@ -866,7 +867,7 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
 fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool, loc~ : String = "") -> ui::Tester {
   let window_inset = match window_inset { Some(__mbt_v) => __mbt_v, None => true }
 
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s
@@ -1027,9 +1028,9 @@ test "window_keys_faults: Small 390x844 and real lone_window_tree Screen window 
   t_main.set_window_beside_size(wid, 800.0, 720.0)
   t_main.set_window_inset_of(wid, true)
   t_main.run_for(ui::move_most_ms)
-  let lone_center : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let lone_close : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let lone_faults : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
+  let lone_center : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let lone_close : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let lone_faults : signals::Ref[Array[String]] = mbt_compat::ref_new([])
   t_main.in_window(wid, fn() {
     lone_center.v = mbt_compat::arr_any(t_main.semantics(), fn(s) { !s.hidden && s.label == "控制中心" })
     lone_close.v = mbt_compat::arr_any(t_main.semantics(), fn(s) { !s.hidden && s.label == "关闭窗口" })

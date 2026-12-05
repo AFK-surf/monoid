@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -28,7 +29,7 @@ import "ui"
 // - Settings Projects & Project Detail UI audit (`t.audit()` 0 warnings)
 
 ///|
-fn proj_test_source(read : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson], call? : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> sfbase::Source {
+fn proj_test_source(read : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson], call? : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> sfbase::Source {
   let call = match call { Some(__mbt_v) => __mbt_v, None => fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) } }
 
   let base = sffixture::fixture("home")
@@ -92,10 +93,10 @@ test "client validation matches station rows.ts rules (80/48/3, trim, dedup, for
 ///|
 test "cold-start 3-state gate waits for prefs + base all + grouped query before ready" {
   sfbase::projects_reset()
-  let has_prefs : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let has_base : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let has_grouped : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let read = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+  let has_prefs : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let has_base : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let has_grouped : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let read = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
     if name == "prefs" {
       if has_prefs.v { Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("listGroups", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ws1", mbt_compat::MbtJson::String("project"))])))]))) } else { Option::None }
     } else if name == "chats" {
@@ -111,7 +112,7 @@ test "cold-start 3-state gate waits for prefs + base all + grouped query before 
     }
   }
   let src = proj_test_source(read)
-  let ask = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
+  let ask = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
     match read(name, params) {
       Some(v) => sfbase::TopicState::{ value: Some(v), error: Option::None, version: 1, waiting: false }
       Option::None => sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: true }
@@ -135,7 +136,7 @@ test "ProjectDetailChain assembles 1800-CJK note + 15 refs across transition pag
   let chunk2 = mbt_compat::str_repeat("字", 900)
   let refs1 : Array[mbt_compat::MbtJson] = mbt_compat::arr_makei(7, fn(i) { mbt_compat::MbtJson::String("https://example.com/r" + i.to_string()) })
   let refs2 : Array[mbt_compat::MbtJson] = mbt_compat::arr_makei(8, fn(i) { mbt_compat::MbtJson::String("https://example.com/r" + (i + 7).to_string()) })
-  let rev2 : mbt_compat::Ref[String] = mbt_compat::ref_new("revAAAAAAAAAAAA1")
+  let rev2 : signals::Ref[String] = mbt_compat::ref_new("revAAAAAAAAAAAA1")
   let src = proj_test_source(fn(name, params) {
     guard name == "project" else { return Option::None }
     let cur = match mbt_compat::ordered_map_get_mapkey(params, "cursor") {
@@ -179,7 +180,7 @@ test "ProjectDetailChain assembles 1800-CJK note + 15 refs across transition pag
 ///|
 test "ProjectListChain staleCursor recovery and release generation bump" {
   sfbase::projects_reset()
-  let stale : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let stale : signals::Ref[Bool] = mbt_compat::ref_new(false)
   let src = proj_test_source(fn(name, params) {
     guard name == "projects" else { return Option::None }
     let cur = match mbt_compat::ordered_map_get_mapkey(params, "cursor") {
@@ -285,7 +286,7 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   let cjk1066 = mbt_compat::str_make(1066, '中')
   let cjk734 = mbt_compat::str_make(734, '文')
   let rev_b = "rev-b-1800"
-  let pages : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let pages : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   // Seed A: page 0 -> n:1732, page n:1732 -> done
   pages.set("", mbt_compat::MbtJson::Object(({ let __mbt_pairs_388_28 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String("ascii-part")), ("refs", mbt_compat::MbtJson::Array([])), ("infoRevision", mbt_compat::MbtJson::String("rev-a")), ("nextCursor", mbt_compat::MbtJson::String("n:1732"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_388_28) })))
   pages.set("n:1732", mbt_compat::MbtJson::Object(({ let __mbt_pairs_389_34 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String("tail-a")), ("refs", mbt_compat::MbtJson::Array([])), ("infoRevision", mbt_compat::MbtJson::String("rev-a"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_389_34) })))
@@ -360,7 +361,7 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   { let __mbt_aa_133 = ts.items[0].tag; let __mbt_aa_134 = "ui-review"; if !(__mbt_aa_133 == __mbt_aa_134) { panic("assert_eq failed at projects_wbtest.mbt:480") } }
 
   // 3. Peer status decoding: offline with empty error => ok == false
-  let rename_res : mbt_compat::Ref[Option[sfbase::ProjectMutationResult]] = mbt_compat::ref_new(Option::None)
+  let rename_res : signals::Ref[Option[sfbase::ProjectMutationResult]] = mbt_compat::ref_new(Option::None)
   sfbase::project_rename(src, "ws1", "alpha", "alpha2", on_done=fn(r) { rename_res.v = Some(r) })
   match rename_res.v {
     Some(r) => {
@@ -390,7 +391,7 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   hold_callbacks[1](Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_513_37 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_513_37) }))))
 
   // 5. Nested proposal without resolvedProject stays None (even when mark_cross=true); reassign rejects ""
-  let prop_res : mbt_compat::Ref[Option[sfbase::ProposalResolveResult]] = mbt_compat::ref_new(Option::None)
+  let prop_res : signals::Ref[Option[sfbase::ProposalResolveResult]] = mbt_compat::ref_new(Option::None)
   sfbase::proposal_resolve(src, "ws1/s1", 9.0, 1.0, "dismiss", mark_cross=true, on_done=fn(r) { prop_res.v = Some(r) })
   match prop_res.v {
     Some(r) => {
@@ -400,7 +401,7 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
     }
     Option::None => { let __mbt_aa_154 = "expected proposal result"; panic("abort: fail at projects_wbtest.mbt:524: " + __mbt_aa_154) }
   }
-  let bad_reassign : mbt_compat::Ref[Option[sfbase::ProposalResolveResult]] = mbt_compat::ref_new(Option::None)
+  let bad_reassign : signals::Ref[Option[sfbase::ProposalResolveResult]] = mbt_compat::ref_new(Option::None)
   sfbase::proposal_resolve(src, "ws1/s1", 9.0, 2.0, "reassign", target=Some(""), on_done=fn(r) { bad_reassign.v = Some(r) })
   match bad_reassign.v {
     Some(r) => { let __mbt_aa_155 = r.ok; if __mbt_aa_155 { panic("assertion failed at projects_wbtest.mbt:529: expected false") } }
@@ -415,7 +416,7 @@ test "R2 regressions: cached detail non-editable until live, rapid tag remove wi
   sf::set_words(sfbase::fill)
 
   // 1. Astra P1-1: cached detail (version = -2 / kept) displays read-only (complete=true) but editable=false until live (version>=0) arrives
-  let ver : mbt_compat::Ref[Int] = mbt_compat::ref_new(-2)
+  let ver : signals::Ref[Int] = mbt_compat::ref_new(-2)
   let base = sffixture::fixture("home")
   let src_cached : sfbase::Source = { let __mbt_su_b_157 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, _params) {
     if name == "project" {
@@ -477,9 +478,9 @@ test "R3 regressions: kept tail no-thrash, late intermediate tag push preserves 
   sf::set_words(sfbase::fill)
 
   // 1. Astra P1-1: page 0 is live rev B (nextCursor="n:10"), tail "n:10" replays cached rev A (version=-2) -> NO Reset thrash, stays editable=false until live rev B arrives!
-  let tail_ver : mbt_compat::Ref[Int] = mbt_compat::ref_new(-2)
-  let tail_rev : mbt_compat::Ref[String] = mbt_compat::ref_new("rev-A")
-  let tail_note : mbt_compat::Ref[String] = mbt_compat::ref_new("old-tail")
+  let tail_ver : signals::Ref[Int] = mbt_compat::ref_new(-2)
+  let tail_rev : signals::Ref[String] = mbt_compat::ref_new("rev-A")
+  let tail_note : signals::Ref[String] = mbt_compat::ref_new("old-tail")
   let tick : signals::Signal[Int] = signals::signal(0)
   let base = sffixture::fixture("home")
   let src_tail : sfbase::Source = { let __mbt_su_b_173 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
@@ -574,10 +575,10 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
 
   // 1. Astra P1-3: complete 2-page live rev A (both version >= 0) -> page 0 updates to live rev B (same nextCursor)
   //    while tail is still live rev A -> ZERO Reset / ZERO generation bump, stays editable=false -> tail rev B arrives -> unlocks once!
-  let head_rev : mbt_compat::Ref[String] = mbt_compat::ref_new("rev-A")
-  let head_note : mbt_compat::Ref[String] = mbt_compat::ref_new("head-A-")
-  let tail_rev : mbt_compat::Ref[String] = mbt_compat::ref_new("rev-A")
-  let tail_note : mbt_compat::Ref[String] = mbt_compat::ref_new("tail-A")
+  let head_rev : signals::Ref[String] = mbt_compat::ref_new("rev-A")
+  let head_note : signals::Ref[String] = mbt_compat::ref_new("head-A-")
+  let tail_rev : signals::Ref[String] = mbt_compat::ref_new("rev-A")
+  let tail_note : signals::Ref[String] = mbt_compat::ref_new("tail-A")
   let tick : signals::Signal[Int] = signals::signal(0)
   let base = sffixture::fixture("home")
   let src_ab : sfbase::Source = { let __mbt_su_b_199 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
@@ -663,7 +664,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   sfbase::classify_leave_chat("ws1/s1", 90.0, v2)
   // (d) Even when +A is still in-flight while leaving, finishes 200 away, and reopen gets fresh live [] -> +C sends ["C"]!
   sent_tags.clear()
-  let inflight_cb : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let inflight_cb : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let src_tags_async = proj_test_source(fn(_, _) { Option::None }, call=fn(_name, body, done) {
     let arr = mbt_compat::arr_map(settings::items(Some(body), "tags"), fn(x) { match x { mbt_compat::MbtJson::String(s) => s; _ => "" } })
     sent_tags.push(arr)
@@ -711,10 +712,10 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   // 3. Astra P1-1: local refs [X], remote adds Y -> overwrite note returns Ok while rev C is half-loaded ->
   //    complete live rev C ([X, Y]) arrives -> user adds Z and saves -> sends [X, Y, Z]!
   let p_tick : signals::Signal[Int] = signals::signal(0)
-  let p_head_rev : mbt_compat::Ref[String] = mbt_compat::ref_new("rev-1")
-  let p_head_note : mbt_compat::Ref[String] = mbt_compat::ref_new("note-1")
-  let p_tail_rev : mbt_compat::Ref[String] = mbt_compat::ref_new("rev-1")
-  let p_tail_refs : mbt_compat::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new([mbt_compat::MbtJson::String("X")])
+  let p_head_rev : signals::Ref[String] = mbt_compat::ref_new("rev-1")
+  let p_head_note : signals::Ref[String] = mbt_compat::ref_new("note-1")
+  let p_tail_rev : signals::Ref[String] = mbt_compat::ref_new("rev-1")
+  let p_tail_refs : signals::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new([mbt_compat::MbtJson::String("X")])
   let p_calls : Array[mbt_compat::MbtJson] = []
   let t_det = setting_tester(.Project("monoid"), 900.0, over=fn(s) {
     { let __mbt_su_b_238 : sfbase::Source = s; sfbase::Source::{ topic_read: fn(name, params) {
@@ -891,8 +892,8 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
-  let held_save : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
-  let rename_calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let held_save : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let rename_calls : signals::Ref[Int] = mbt_compat::ref_new(0)
   let detail_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String("Initial note")), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("https://github.com/AFK-surf/monoid")])), ("updatedAt", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("infoRevision", mbt_compat::MbtJson::String("rev-1")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
   let t = setting_tester(.Project("monoid"), 390.0, platform=2, over=fn(base_src) {
     { let __mbt_su_b_272 : sfbase::Source = base_src; sfbase::Source::{ topic_read: fn(name, params) {
@@ -952,14 +953,14 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
 test "PR2 W1: groups_collapsed_default XOR exception, prefs.groupCollapsed persistence, restart restore, rollback, and hooks" {
   sfbase::projects_reset()
   let ws = "ws-w1"
-  let saved : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let saved : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   let prefs_tick : signals::Signal[Int] = signals::signal(0)
-  let fail_next : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let fail_next : signals::Ref[Bool] = mbt_compat::ref_new(false)
   let sent : Array[mbt_compat::MbtJson] = []
   let src = proj_test_source(fn(name, _) {
     prefs_tick.get() |> ignore
     if name == "prefs" {
-      let gc : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let gc : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_947 = mbt_compat::ordered_map_iter_lazy(saved); while true { match (__mbt_mit_947.next)() { Some((k, v)) => {
         gc.set(k, mbt_compat::MbtJson::String(v))
       }, None => break } } }
@@ -1071,7 +1072,7 @@ test "PR2 W1: grouped chat list curtain collapse/expand, disclosure header ancho
   sf::set_words(sfbase::fill)
   let ws = "ws-curtain"
   let tick : signals::Signal[Int] = signals::signal(0)
-  let extra_chat : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let extra_chat : signals::Ref[Bool] = mbt_compat::ref_new(false)
   let grouped_json = fn() -> mbt_compat::MbtJson {
     let monoid_items : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-m1")), ("session", mbt_compat::MbtJson::String("c-m1")), ("title", mbt_compat::MbtJson::String("Monoid Chat 1")), ("station", mbt_compat::MbtJson::String("ws/s1")), ("stationName", mbt_compat::MbtJson::String("S1")), ("project", mbt_compat::MbtJson::String("monoid"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-m2")), ("session", mbt_compat::MbtJson::String("c-m2")), ("title", mbt_compat::MbtJson::String("Monoid Chat 2")), ("station", mbt_compat::MbtJson::String("ws/s1")), ("stationName", mbt_compat::MbtJson::String("S1")), ("project", mbt_compat::MbtJson::String("monoid"))]))]
     if extra_chat.v {
@@ -1179,7 +1180,7 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
   sfbase::projects_reset()
   sf::set_words(sfbase::fill)
   let ws = "ws-collapse-race"
-  let live_gc : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let live_gc : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let prefs_tick : signals::Signal[Int] = signals::signal(0)
   let pending : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let src : sfbase::Source = { let __mbt_su_b_353 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: fn(name, params) {
@@ -1291,7 +1292,7 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
   let d_after : Array[sfbase::ChatDay] = [{ let __mbt_su_b_373 : sfbase::ChatDay = d_before[0]; sfbase::ChatDay::{ key: __mbt_su_b_373.key, label: __mbt_su_b_373.label, group_kind: __mbt_su_b_373.group_kind, group_project: __mbt_su_b_373.group_project, chat_count: __mbt_su_b_373.chat_count, running_count: __mbt_su_b_373.running_count, alert_count: __mbt_su_b_373.alert_count, asking_count: __mbt_su_b_373.asking_count, unread_count: __mbt_su_b_373.unread_count, day_breaks: [(0, "今天"), (2, "昨天")], items: [c, a, b] } }]
   let while_held = sfbase::held_order("held-sub-key", d_after, true)
   let keys_held = day_keys(while_held)
-  let seen_k : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let seen_k : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for lk in keys_held {
     { let __mbt_aa_374 = mbt_compat::ordered_map_contains_mapkey(seen_k, lk); let __mbt_aa_375 : String = "duplicate virtual list key while held: \{lk}"; if __mbt_aa_374 { panic("assertion failed at projects_wbtest.mbt:1626: " + __mbt_aa_375) } }
     seen_k.set(lk, true)

@@ -34,7 +34,7 @@ import "view"
 
 pub fn accent_pick_node(parent : view::View, names : () -> Array[String], rainbow : () -> String, custom : () -> String, hue : () -> String, chosen : () -> String, choose : (String) -> Unit, preview? : (Option[String]) -> Unit, loc~ : String = "") -> Unit {
   // (the dot whose colour is shown a moment, by its key, while the pointer is over it: None, none)
-  let previewed : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let previewed : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   let choose = fn(key : String) {
     previewed.v = Option::None
     choose(key)

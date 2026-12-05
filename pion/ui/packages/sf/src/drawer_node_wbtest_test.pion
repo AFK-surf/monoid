@@ -21,7 +21,7 @@ import "ui"
 // moved to 00_init_order_test.pion: drawer_settle_ms
 
 ///|
-fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : Bool) -> (ui::Tester, signals::Signal[Bool], mbt_compat::Ref[Int]) {
+fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : Bool) -> (ui::Tester, signals::Signal[Bool], signals::Ref[Int]) {
   let dark = match dark { Some(__mbt_v) => __mbt_v, None => false }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => false }
   let scrim = match scrim { Some(__mbt_v) => __mbt_v, None => true }

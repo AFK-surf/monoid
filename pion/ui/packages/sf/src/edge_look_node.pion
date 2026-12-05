@@ -44,7 +44,7 @@ pub fn edge_look_node(parent : view::View, over : () -> Bool, on : () -> Bool, a
     // (drawn aside only where its line shows: a folded sidebar's has none to bend)
     let bent = fn() { line() && pulled().0.abs() >= 0.05 }
     // (its bar's node, drawn aside with its line once it is pulled)
-    let bar : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let bar : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let state = fn() { edge_state(over(), on(), active(), line()) }
     let now = signals::untracked(state)
     // (each as the state is as it is made: still)

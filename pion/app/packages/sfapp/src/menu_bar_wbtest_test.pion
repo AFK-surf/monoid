@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "sf"
@@ -18,7 +19,7 @@ import "sffixture"
 ///|
 test "the menu bar: the system's menus, the pages' actions with their keys here, 检查更新 the app's own, in the app's words" {
   // the core's keymap (the fixture's: keymap_fixture.mbt), keys changed here or none
-  let prefs = fn(changed : mbt_compat::OrderedMap[String, Array[String]]) -> Option[mbt_compat::MbtJson] { Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("keymap", sffixture::fixture_keymap(changed))]))) }
+  let prefs = fn(changed : collections::OrderedMap[String, Array[String]]) -> Option[mbt_compat::MbtJson] { Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("keymap", sffixture::fixture_keymap(changed))]))) }
   // (the app's words, as it says them as it starts)
   sf::set_words(sfbase::fill)
   let zh = sfbase::menu_bar_json(prefs(mbt_compat::ordered_map_new()), false)

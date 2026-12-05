@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -67,7 +68,7 @@ pub fn view_in(src : sfbase::Source, place : String, room : Double) -> String {
 ///|
 /// Another way chosen for `place` (`prefs.set {driveViews: {place}}`).
 pub fn set_drive_view(src : sfbase::Source, place : String, v : String) -> Unit {
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   o.set(place, if place != "page" && v == "columns" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(v) })
   (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(o))])), sfbase::answer_unread)
 }
@@ -93,7 +94,7 @@ pub fn views_held_reset() -> Unit {
 
 ///|
 /// `place`'s entry of a map kept as a signal (`m`) set to `v`, or taken out (None): a new map, told as it changes.
-fn views_put(m : signals::Signal[mbt_compat::OrderedMap[String, String]], place : String, v : Option[String]) -> Unit {
+fn views_put(m : signals::Signal[collections::OrderedMap[String, String]], place : String, v : Option[String]) -> Unit {
   let now = m.untracked()
   if mbt_compat::ordered_map_get_mapkey(now, place) == v {
     return

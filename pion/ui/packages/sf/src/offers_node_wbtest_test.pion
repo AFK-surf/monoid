@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "signals"
@@ -26,17 +27,17 @@ import "view"
 /// often it was closed, Escapes that reached the window, the field's Enters, presses of the button under it.
 struct OffersAt {
   t : ui::Tester
-  frame : mbt_compat::Ref[Option[view::View]]
+  frame : signals::Ref[Option[view::View]]
   open : signals::Signal[Bool]
   current : signals::Signal[Int]
   taken : Array[Int]
-  closes : mbt_compat::Ref[Int]
-  escapes : mbt_compat::Ref[Int]
-  sent : mbt_compat::Ref[Int]
-  under : mbt_compat::Ref[Int]
+  closes : signals::Ref[Int]
+  escapes : signals::Ref[Int]
+  sent : signals::Ref[Int]
+  under : signals::Ref[Int]
   field : ui::Field
-  root : mbt_compat::Ref[Option[view::View]]
-  reads : mbt_compat::Ref[Int]
+  root : signals::Ref[Option[view::View]]
+  reads : signals::Ref[Int]
 }
 
 ///|
@@ -45,7 +46,7 @@ struct OffersAt {
 fn offers_window(x : OffersAt, n : Int) -> (view::View) -> Unit {
   let names = ["甲", "乙", "丙"]
   let keys = mbt_compat::arr_makei(n, fn(i) { "k\{i}" })
-  let named : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let named : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   for i, k in keys {
     named.set(k, if i < names.length() { names[i] } else { "第\{i}" })
   }

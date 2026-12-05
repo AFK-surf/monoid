@@ -13,6 +13,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // What is put into a composer begins changing it at once; what it already holds goes with its ground.
@@ -40,7 +41,7 @@ test "a quote already in the composer moves with its ground as another is added"
 ///|
 test "on a small screen a waiting quote moves with the composer when another arrives" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -235,7 +236,7 @@ test "an existing file stays in place when a quote is added above it" {
 ///|
 test "a waiting video is a picture tile from the first frame, its composer steady when its still arrives" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -392,7 +393,7 @@ test "adding files, wrapping to row 2, stacking quote, and removing all never cl
 ///|
 test "small screen unfocused capsule adding attachments expands smoothly without clipping" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -433,7 +434,7 @@ test "small screen unfocused capsule adding attachments expands smoothly without
 ///|
 test "small screen focused composer adding, wrapping, and removing attachments animates height smoothly frame by frame" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made, platform=1)
   let src = mbt_compat::opt_unwrap(made.v)
   let w = sfbase::writing(src, "ws1/st1:s-c1")

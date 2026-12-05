@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -102,7 +103,7 @@ fn stage_node(parent : view::View, open : () -> Bool, x : PanelOf, close : () ->
 /// Returns the measured poster node so callers can read `room.tall(whole)` directly.
 
 fn stage_poster_box(holder : view::View, room : view::Room, most : Double, scale_fn : (view::View) -> () -> Double, body : (view::View) -> Unit, loc~ : String = "") -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   holder.box(made_for=loc, fn(b) {
     made.v = Some(b)
     b.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/controls/stage_node.mbt:106:5-106:63@ui").width(.Is(Some(most)), loc="src/controls/stage_node.mbt:106:5-106:85@ui") |> ignore
@@ -151,11 +152,11 @@ fn stage_fit_node(parent : view::View, most : Double, seen : () -> Double, body 
 /// holds the highest height seen while open (monotonic non-shrinking) so switching provider filters to a shorter group
 /// never shifts the controls below under the person's finger or pointer.
 fn stage_scroll_node(parent : view::View, most : Double, scroll : view::Scroll, bg : Option[() -> Int64], seen : () -> Double, body : (view::View) -> Unit) -> Unit {
-  let peak_h : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let peak_h : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   parent.by_room(fn(held, room) {
     let across = fn() { dmin(1.0, room.width() / most) }
     held.shrink(.Is(1.0), loc="src/controls/stage_node.mbt:168:5-168:25@ui").min_height(.Is(Some(0.0)), loc="src/controls/stage_node.mbt:168:5-168:51@ui") |> ignore
-    let whole_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let whole_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     held.box(fn(slot) {
       style_node(slot, fn() { stage_scroll_slot }, loc="src/controls/stage_node.mbt:171:7-171:51@ui")
       slot.shrink(.Is(1.0), loc="src/controls/stage_node.mbt:172:7-172:27@ui").min_height(.Is(Some(0.0)), loc="src/controls/stage_node.mbt:172:7-172:53@ui") |> ignore

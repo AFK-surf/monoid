@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "pixels"
@@ -317,7 +318,7 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
   }
   share_in.opening.set(Some((station, id.unwrap_or(""))))
   share_in.error.set("")
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("source", mbt_compat::MbtJson::String(source)), ("station", mbt_compat::MbtJson::String(station))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("source", mbt_compat::MbtJson::String(source)), ("station", mbt_compat::MbtJson::String(station))])
   match id {
     Some(x) => params.set("id", mbt_compat::MbtJson::String(x))
     Option::None => ()
@@ -466,8 +467,8 @@ enum ShareRow {
   ShareChat(String, String)
   ShareNew(String)
 }
-impl mbt_compat::MbtHash for ShareRow {
-  fn hash_combine(self : ShareRow, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for ShareRow {
+  fn hash_combine(self : ShareRow, hasher : collections::Hasher) -> Unit {
     match self {
       .ShareNote(__v0) => { hasher.combine_int(0); __v0.hash_combine(hasher); }
       .ShareChat(__v0, __v1) => { hasher.combine_int(1); __v0.hash_combine(hasher); __v1.hash_combine(hasher); }
@@ -480,7 +481,7 @@ pub fn ShareRow::hash(self : ShareRow) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for ShareRow {
+impl collections::MapKey for ShareRow {
   fn key_hash(self : ShareRow) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -506,7 +507,7 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   }
   // (once a chat is picked, what it shows kept as it was while it sinks away: what the core says of it after, the chat
   // it went to now its last, not followed; once said, never back to reading)
-  let last : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let value_cell = signals::computed(fn(_) {
     if share_in.opening.get() is Some(_) || !share_in.raised.get() {
       return last.v

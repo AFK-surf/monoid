@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -210,7 +211,7 @@ fn oa_left(t : ui::Tester, was : Double) -> Double {
 /// The chat's list as drawn now in a window `h` high, right of `left`.
 fn oa_things(t : ui::Tester, left : Double, h : Double) -> Array[OaThing] {
   let out : Array[OaThing] = []
-  let seen : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let key = fn(k : String) {
     let n = mbt_compat::ordered_map_get_mapkey(seen, k).unwrap_or(0)
     seen.set(k, n + 1)
@@ -301,11 +302,11 @@ fn oa_r(x : Double) -> Double {
 /// together where `scroll`), sized otherwise, drawn more or less opaque, come or gone (where `scroll`, only those
 /// wholly within `band`, top and bottom).
 fn oa_diff(was : Array[OaThing], now : Array[OaThing], scroll : Bool, band : (Double, Double), across : Double) -> Array[(String, String)] {
-  let before : mbt_compat::OrderedMap[String, OaThing] = mbt_compat::ordered_map_new()
+  let before : collections::OrderedMap[String, OaThing] = mbt_compat::ordered_map_new()
   for w in was {
     before.set(w.key, w)
   }
-  let after : mbt_compat::OrderedMap[String, OaThing] = mbt_compat::ordered_map_new()
+  let after : collections::OrderedMap[String, OaThing] = mbt_compat::ordered_map_new()
   for n in now {
     after.set(n.key, n)
   }
@@ -644,7 +645,7 @@ struct OaAttend {
 ///|
 struct OaVisit {
   mut top : Int
-  said : mbt_compat::OrderedMap[Int, Bool]
+  said : collections::OrderedMap[Int, Bool]
   mut visible : Bool
   mut resumed : Option[Double]
 }
@@ -692,7 +693,7 @@ fn oa_focus(a : OaAttend, params : mbt_compat::MbtJson) -> Unit {
 /// Chat s-c1's value `v` as the core gives it under `a`: what was put after its messages, and `said` on those attend.ts
 /// marks so (said while the chat shows, by a stream's telling, after what the visit began on: n > top, n > caught,
 /// made after it was shown again).
-fn oa_attended(a : OaAttend, v : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn oa_attended(a : OaAttend, v : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let out = v.copy()
   let msgs = settings::items(Some(mbt_compat::MbtJson::Object(v)), "messages").copy()
   let mut base_newest = 0
@@ -895,7 +896,7 @@ fn oa_case2(laters? : Array[OaLater], which? : OaWhich) -> Unit {
 /// The long chat's value with every tenth message from the 3rd holding the fixture's pictures (its message 5's) and
 /// every tenth from the 7th the fixture's agent's long answer (its message 3's words), its agents at work where
 /// `working`.
-fn oa_long_value(v : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], tpl : Array[mbt_compat::MbtJson], working : Bool) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn oa_long_value(v : collections::OrderedMap[String, mbt_compat::MbtJson], tpl : Array[mbt_compat::MbtJson], working : Bool) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let pics = mbt_compat::arr_iter(tpl).find_first(fn(m) { settings::number(Some(m), "seq").to_int() == 5 })
   let long = mbt_compat::arr_iter(tpl).find_first(fn(m) { settings::number(Some(m), "seq").to_int() == 3 })
   let out = v.copy()

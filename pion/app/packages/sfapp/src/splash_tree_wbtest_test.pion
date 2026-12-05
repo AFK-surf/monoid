@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -25,7 +26,7 @@ import "ui"
 /// The home fixture, failed as `fatal` says (None: not failed), its accounts never read.
 fn splash_case(fatal : Option[String]) -> sfbase::Source {
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Option[String] = fn() { fatal }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Option[String] = fn() { fatal }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "accounts" {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else {

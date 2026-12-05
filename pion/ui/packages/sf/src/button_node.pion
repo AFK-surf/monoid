@@ -92,7 +92,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   // those, and told apart by the eye alone: said to the component as disabled, its spinner this look's. Here, its look)
   // (its press's feel, told how big it is as the press goes down by the gesture: nothing read of its layout; a hold
   // of its own none, a press held however long still its press)
-  let feel_of : mbt_compat::Ref[Option[motion::PressFeel]] = mbt_compat::ref_new(Option::None)
+  let feel_of : signals::Ref[Option[motion::PressFeel]] = mbt_compat::ref_new(Option::None)
   let hold = headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) {
     if feel_of.v is Some(f) {
       f.down(d)
@@ -344,7 +344,7 @@ fn spinner_shown_node(room : view::View, ring : () -> Int64, arc : () -> Int64, 
 /// Whether a press of button `b` (its node `v`, its hand's step `hand`) went down where it was lit already, the step
 /// at its end before the press's moment (a pointer resting on it, the keys' focus): told as each press goes down, the
 /// one way the look reads it said at the same moment (PressFeel), so what reads it follows.
-fn lit_before_press(v : view::View, b : headless::Button, hand : motion::NodeWay) -> mbt_compat::Ref[Bool] {
+fn lit_before_press(v : view::View, b : headless::Button, hand : motion::NodeWay) -> signals::Ref[Bool] {
   let deeper = mbt_compat::ref_new(false)
   v.reacts(fn() { b.pressed() }, at_start=false, fn(down) {
     if down {

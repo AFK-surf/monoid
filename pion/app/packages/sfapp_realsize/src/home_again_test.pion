@@ -60,7 +60,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
 
   let c = sfrealsize::RealSizeChanging::new()
   let (_, w, h, platform, _) = win
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s

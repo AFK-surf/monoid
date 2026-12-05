@@ -9,6 +9,7 @@
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -19,8 +20,8 @@ import "view"
 ///|
 test "a rail ground made off the tape is as round as one made on it once the frame goes on the tape" {
   wide.tape.set(false)
-  let kept : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let fresh : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let kept : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let fresh : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, tree=fn(root) {
     root.box(fn(v) {
       rail_round_node(v, fn() { rail_at_tape(0L) })

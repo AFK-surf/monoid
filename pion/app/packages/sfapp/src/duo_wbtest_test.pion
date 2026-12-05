@@ -1790,7 +1790,7 @@ test "an iPhone Duo upright and on its side: the pane off the tape (连接 and �
 /// The fixture's chat with a tab of its station's browser open in its panel (chat-browser-tab), on an iPhone Duo open on
 /// its side (951×669, the system's column 84 down its trailing edge), the page brought over (the panel beside it under
 /// the column, as a card pressed in the chat finds it): how many views of the screen were asked and let go of so far.
-fn duo_browser_tab() -> (ui::Tester, mbt_compat::Ref[Int], mbt_compat::Ref[Int]) {
+fn duo_browser_tab() -> (ui::Tester, signals::Ref[Int], signals::Ref[Int]) {
   new_run()
   let base = sffixture::fixture("chat-browser-tab")
   sfpages::open_screen_fixture("chat-browser-tab")

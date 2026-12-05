@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "signals"
@@ -954,8 +955,8 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
 fn md_inlines_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink? : Option[Int64]) -> Array[text::Run] {
   let block_ink = match block_ink { Some(__mbt_v) => __mbt_v, None => Option::None }
 
-  let titles : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
-  let services : mbt_compat::OrderedMap[String, ServiceInline] = mbt_compat::ordered_map_new()
+  let titles : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let services : collections::OrderedMap[String, ServiceInline] = mbt_compat::ordered_map_new()
   // (a bare link to a screen reads as its title, a chat's too where the message says it: Md::words')
   match md.screens {
     Some(sc) => {
@@ -1447,7 +1448,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   let copied = signals::signal(false)
   // (wrapped as the message it is of has it, where its block of a list is taken for another's: the list's)
   let wrapped = p.reused_bool()
-  let copied_off : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let copied_off : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   p.owns(fn() { (copied_off.v)() }) |> ignore
   // (taken for another message's: copied said of none of it, the moment that would have said so no more)
   p.on_reused(fn() {
@@ -1803,7 +1804,7 @@ fn md_image_rows_node(p : view::View, md : MdNode, images : () -> Array[(String,
       let out : Array[Array[(String, String, Double)]] = [[]]
       let mut used = 0.0
       let r = room()
-      let seen : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+      let seen : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
       for named in images() {
         let k = mbt_compat::ordered_map_get_mapkey(seen, named.0).unwrap_or(0)
         seen.set(named.0, k + 1)

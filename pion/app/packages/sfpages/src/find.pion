@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -67,7 +68,7 @@ pub struct FindList {
   pub showing : () -> (Double, Double)
   pub go : (Double, Array[String]) -> Unit
   pub forget : () -> Unit
-  pub drawn : (Array[String], Array[Double]) -> mbt_compat::OrderedMap[Double, Int]
+  pub drawn : (Array[String], Array[Double]) -> collections::OrderedMap[Double, Int]
 }
 
 ///|
@@ -228,13 +229,13 @@ fn find_move(src : sfbase::Source, key : String, list : FindList, by : Int) -> U
     mbt_compat::MbtJson::Null
   }
   let (from, to) = (list.showing)()
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("hits", mbt_compat::MbtJson::Array(mbt_compat::arr_map(f.hits, fn(h) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(h.0, Option::None)), ("count", mbt_compat::MbtJson::Number(h.1.to_double(), Option::None))])) }))), ("at", at), ("by", mbt_compat::MbtJson::Number(by.to_double(), Option::None))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("hits", mbt_compat::MbtJson::Array(mbt_compat::arr_map(f.hits, fn(h) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(h.0, Option::None)), ("count", mbt_compat::MbtJson::Number(h.1.to_double(), Option::None))])) }))), ("at", at), ("by", mbt_compat::MbtJson::Number(by.to_double(), Option::None))])
   if from >= 0.0 && to >= 0.0 {
     params.set("from", mbt_compat::MbtJson::Number(from, Option::None))
     params.set("to", mbt_compat::MbtJson::Number(to, Option::None))
   }
   let held = (list.drawn)(f.words, mbt_compat::arr_map(f.hits, fn(h) { h.0 }))
-  let drawn : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let drawn : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for h in f.hits {
     match mbt_compat::ordered_map_get_mapkey(held, h.0) {
       Some(n) => drawn.set(h.0.to_int().to_string(), mbt_compat::MbtJson::Number(n.to_double(), Option::None))
@@ -334,7 +335,7 @@ fn find_ask(src : sfbase::Source, station : String, thread : Double, key : Strin
 /// all of the chat (`whole`), again with what it does not (`bring`), `bringing` told as that is asked. Each answer given
 /// `answer` (with whether it was the one that brought the rest) while `still()` holds (typed on since, or closed: an
 /// answer to what is no longer asked, let be); `failed` as one fails (its station away, the core an older one).
-pub fn ask_bringing(src : sfbase::Source, call : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], still : () -> Bool, answer : (mbt_compat::MbtJson, Bool) -> Unit, bringing? : () -> Unit, failed? : () -> Unit) -> Unit {
+pub fn ask_bringing(src : sfbase::Source, call : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], still : () -> Bool, answer : (mbt_compat::MbtJson, Bool) -> Unit, bringing? : () -> Unit, failed? : () -> Unit) -> Unit {
   let bringing = match bringing { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
@@ -387,7 +388,7 @@ pub fn find_position() -> (Int, Int) {
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: find_meta
 
-fn __mbt_local_ask_bringing_ask_1(__mbt_cap_1_answer : (mbt_compat::MbtJson, Bool) -> Unit, __mbt_cap_1_bringing : () -> Unit, __mbt_cap_1_call : String, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], __mbt_cap_1_src : sfbase::Source, __mbt_cap_1_still : () -> Bool, bring : Bool) -> Unit {
+fn __mbt_local_ask_bringing_ask_1(__mbt_cap_1_answer : (mbt_compat::MbtJson, Bool) -> Unit, __mbt_cap_1_bringing : () -> Unit, __mbt_cap_1_call : String, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_params : collections::OrderedMap[String, mbt_compat::MbtJson], __mbt_cap_1_src : sfbase::Source, __mbt_cap_1_still : () -> Bool, bring : Bool) -> Unit {
   let p = __mbt_cap_1_params.copy()
   p.set("bring", (if bring { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
   (__mbt_cap_1_src.call)(__mbt_cap_1_call, mbt_compat::MbtJson::Object(p), fn(res) {

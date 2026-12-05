@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 
 // The spacing rules (mbui's Tester::gap_faults, gaps.mbt: 1 what lights up apart, 2 neighbours of a kind equally
@@ -82,7 +83,7 @@ test "the spacing sweep counts row and heading alignment faults" {
 ///|
 /// What is off its bar in `lang`'s faults `gaps` (each `at: rule n: …`), None where each rule keeps to it.
 fn gaps_wrong(lang : String, gaps : Array[String]) -> Option[String] {
-  let counts : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let counts : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let off : Array[String] = []
   // Take the rule from each fault, so adding a rule to gap_faults cannot silently leave it out of this sweep.
   for f in gaps {

@@ -247,7 +247,7 @@ pub fn restart_interrupted_parts(src : sfbase::Source, view : Option[sfbase::Cha
 /// and concentric capsule footer buttons for batch resume or dismiss.
 fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, station : String, first : sfbase::InterruptedStation, read_item : () -> Option[sfbase::InterruptedStation]) -> Unit {
   let expanded : signals::Signal[Bool] = signals::signal(false)
-  let kept : mbt_compat::Ref[sfbase::InterruptedStation] = mbt_compat::ref_new(first)
+  let kept : signals::Ref[sfbase::InterruptedStation] = mbt_compat::ref_new(first)
   let latest = fn() {
     match read_item() {
       Some(cur) => {

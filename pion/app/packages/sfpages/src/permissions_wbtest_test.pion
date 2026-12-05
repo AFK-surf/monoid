@@ -123,8 +123,8 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
   for plat in [0, 2] {
     let at = "plat=\{plat}"
     let server_mode : signals::Signal[Option[String]] = signals::signal(Option::None)
-    let pending_reply : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
-    let sync_fail : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+    let pending_reply : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+    let sync_fail : signals::Ref[Bool] = mbt_compat::ref_new(false)
     let over = fn(base : sfbase::Source) -> sfbase::Source {
       { let __mbt_su_b_29 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let r = base.topic(name, params).get().snapshot()
@@ -325,7 +325,7 @@ test "a station's archiving: Ok-before-topic uses write receipt so sibling choic
 ///|
 test "a station's archiving: idle days choice holds optimistic state on delayed Ok+topic and reverts on Err" {
   let server_days : signals::Signal[Option[(Double, Int)]] = signals::signal(Option::None)
-  let pending_reply : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let pending_reply : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     { let __mbt_su_b_122 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()

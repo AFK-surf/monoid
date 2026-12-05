@@ -257,7 +257,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     next_proxy_id: AtomicInt::new(1),
   }
   scope(w, fn(owners : Scope) -> Unit {
-    let read_indexes_bg = host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token)
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let member_authority = host_mesh::RosterLatch::new()
     if plane.watch_member_authority(member_authority) {
@@ -276,7 +275,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       None
     }
     spawn(owners, fn() -> Unit { host_sessions::run_host_load(w,data,plane,token,workload=Some(workload)) })
-    spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w,data + "/stillfail.db",token) })
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     // (the watches of the skills it shares and copies: edits to them followed)
     spawn(owners, fn() -> Unit { host_connects::follow_shared_skills(w,token,share) })
@@ -335,9 +333,21 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
       sessions.stop()
     })
+    let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     if session_ready.recv() == Some(true) {
-      // Open the foreground stores before the background counter takes the SQLite writer lock.
-      spawn(owners, fn() -> Unit { host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token) })
+      // Open the foreground stores before any background SQLite writers take the writer lock.
+      // Run one bounded non-blocking pre-door step so fresh/small DBs are ready before HTTP doors open
+      // and before background index/backfill workers start; large DBs or write-lock contention hand off
+      // immediately to the background worker.
+      let counts_ready = match host_sessions::prewarm_session_counts(data + "/stillfail.db") {
+        Ok(true) => true
+        _ => false
+      }
+      if !counts_ready {
+        spawn(owners, fn() -> Unit { host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token) })
+      }
+      read_indexes_bg = Some(host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token))
+      spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w,data + "/stillfail.db",token) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
@@ -434,7 +444,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     xshare.stop()
     move_items.stop()
     admin_pool.stop()
-    read_indexes_bg.stop()
+    if let Some(bg) = read_indexes_bg { bg.stop() }
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

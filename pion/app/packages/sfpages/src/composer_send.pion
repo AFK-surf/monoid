@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -40,7 +41,7 @@ enum SendAnswer {
 /// that are up, the quotes, those still going up) sent to `to` on `station` (`chat.send`), `done` told what it said.
 fn send_taken(src : sfbase::Source, station : String, to : SendTo, taken : mbt_compat::MbtJson, done : (SendAnswer) -> Unit) -> Unit {
   let t = Some(taken)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("text", mbt_compat::MbtJson::String(settings::text(t, "text"))), ("attachments", mbt_compat::MbtJson::Array(settings::items(t, "attachments"))), ("quotes", mbt_compat::MbtJson::Array(settings::items(t, "quotes")))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("text", mbt_compat::MbtJson::String(settings::text(t, "text"))), ("attachments", mbt_compat::MbtJson::Array(settings::items(t, "attachments"))), ("quotes", mbt_compat::MbtJson::Array(settings::items(t, "quotes")))])
   let going = settings::items(t, "uploads")
   if going.length() > 0 {
     params.set("uploads", mbt_compat::MbtJson::Array(going))
@@ -122,7 +123,7 @@ fn sent_discard_now() -> Int {
 ///|
 /// Whether the viewer let go of an outbox entry of chat `rk` since `since` (sent_discard_now's as words were sent) not
 /// among its rows `before` (what was there then): one they sent since, which they took away themselves.
-fn sent_was_discarded_after(rk : String, before : mbt_compat::OrderedMap[String, Bool], since : Int) -> Bool {
+fn sent_was_discarded_after(rk : String, before : collections::OrderedMap[String, Bool], since : Int) -> Bool {
   match mbt_compat::ordered_map_get_mapkey(sent_discarded, rk) {
     Some(a) => {
       for d in a {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "sf"
@@ -80,8 +81,8 @@ struct RailReorder {
   side : Double
   save : (String, Int, (Bool) -> Unit) -> Unit
   scope_ : () -> String
-  rows : mbt_compat::OrderedMap[String, RailMovedRow]
-  ways : mbt_compat::OrderedMap[String, motion::NodeWay]
+  rows : collections::OrderedMap[String, RailMovedRow]
+  ways : collections::OrderedMap[String, motion::NodeWay]
   held : signals::Signal[String]
   dropped : signals::Signal[String]
   ptr : signals::Signal[Double]

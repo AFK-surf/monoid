@@ -19,7 +19,7 @@ import "view"
 
 ///|
 /// A window holding one send, as `ready` and `starting` say, its presses counted in `pressed`.
-fn send_tester(ready : signals::Signal[Bool], starting : signals::Signal[Bool], pressed : mbt_compat::Ref[Int], icon_now? : () -> String) -> ui::Tester {
+fn send_tester(ready : signals::Signal[Bool], starting : signals::Signal[Bool], pressed : signals::Ref[Int], icon_now? : () -> String) -> ui::Tester {
   let icon_now = match icon_now { Some(__mbt_v) => __mbt_v, None => fn() { "arrow-up" } }
 
   let t = ui::Tester::new(fn(_c) { }, w=200.0, h=160.0, platform=0, loc="src/controls/send_button_node_wbtest.mbt:13:11-13:69@ui")

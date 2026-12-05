@@ -12,6 +12,7 @@ import "hostapi"
 import "mbt_compat"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 // ＋'s recent photos (recent.mbt latest_photos), as the Android app's RecentPhotosTest checks Attach.kt's `latest`.
@@ -327,7 +328,7 @@ test "recent photos: 30 tall screenshots in floating strip mount lazily, reserve
     })
     imgs.push((s, 1080, 2400))
   }
-  let strip_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let strip_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(
     fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
     tree=fn(root) {
@@ -429,7 +430,7 @@ test "recent photos: latest_photos bounded top-N matches exact order on large li
 test "recent photos: empty gallery does not expand and collapse on repeat opens" {
   recent_reset()
   let src_obj = sfbase::made_source()
-  let strip_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let strip_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(
     fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
     tree=fn(root) {

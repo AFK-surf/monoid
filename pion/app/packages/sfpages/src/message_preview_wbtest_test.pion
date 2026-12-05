@@ -321,7 +321,7 @@ test "a desktop's video of a chat made as nodes at its end, its host still sayin
 ///|
 test "a video sent from here told its station's file as the core's row takes it over (its path, its length): its capsule says how long it is, the same nodes" {
   let sent : sfbase::Attachment = { let __mbt_su_b_61 = video_one(); let __mbt_su_f_62 : String = "u1"; let __mbt_su_f_63 : String = sfbase::upload_path("u1"); let __mbt_su_f_64 : Double = 0.0; sfbase::Attachment::{ ..__mbt_su_b_61, upload: __mbt_su_f_62, path: __mbt_su_f_63, duration: __mbt_su_f_64 } }
-  let cur : mbt_compat::Ref[sfbase::Attachment] = mbt_compat::ref_new(sent)
+  let cur : signals::Ref[sfbase::Attachment] = mbt_compat::ref_new(sent)
   let rev = signals::signal(0)
   let t = pv_chat(fn() {
     rev.get() |> ignore
@@ -401,7 +401,7 @@ test "a tall picture of a chat made as nodes, cut from its top in its box: the v
       from_top("from its top")
       t.run_for(ui::move_most_ms)
       // (back: its last frame on the way, near the thumbnail, its top at the box's top as well)
-      let last : mbt_compat::Ref[Array[(Double, Double, Double, Double)]] = mbt_compat::ref_new([])
+      let last : signals::Ref[Array[(Double, Double, Double, Double)]] = mbt_compat::ref_new([])
       t.each_frame(Some(fn() {
         if t.flight_of(v.thumb_id()) is Some(_) {
           last.v = pv_seen(t)
@@ -507,7 +507,7 @@ test "an unknown-size upright video (295x640 in 240x160) and a wide letterboxed 
     Some(v1) => {
 
       t1.run_for(ui::move_most_ms)
-      let first1 : mbt_compat::Ref[Option[((Double, Double, Double, Double), Array[Array[Double]])]] = mbt_compat::ref_new(Option::None)
+      let first1 : signals::Ref[Option[((Double, Double, Double, Double), Array[Array[Double]])]] = mbt_compat::ref_new(Option::None)
       t1.each_frame(Some(fn() {
         if first1.v is Option::None {
           match t1.flight_of(v1.thumb_id()) {
@@ -540,7 +540,7 @@ test "an unknown-size upright video (295x640 in 240x160) and a wide letterboxed 
             Some(v2) => {
 
               t2.run_for(ui::move_most_ms)
-              let first2 : mbt_compat::Ref[Option[((Double, Double, Double, Double), Array[Array[Double]])]] = mbt_compat::ref_new(Option::None)
+              let first2 : signals::Ref[Option[((Double, Double, Double, Double), Array[Array[Double]])]] = mbt_compat::ref_new(Option::None)
               t2.each_frame(Some(fn() {
                 if first2.v is Option::None {
                   match t2.flight_of(v2.thumb_id()) {

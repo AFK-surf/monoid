@@ -249,7 +249,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   let in_flight : signals::Signal[Option[(String, Double, Double, Bool)]] = signals::signal(Option::None)
   // Bridges the brief window between an acknowledged PUT and the station overview topic catching up.
   let receipt : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
-  let save_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let save_seq : signals::Ref[Int] = mbt_compat::ref_new(0)
   let server_state = fn() {
     (mode(), settings::number(view(), "days"), settings::number(view(), "slackDays"), settings::flag(view(), "reviewed"))
   }

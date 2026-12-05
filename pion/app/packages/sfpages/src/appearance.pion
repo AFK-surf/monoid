@@ -85,7 +85,7 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
 ///|
 /// One of 外观's settings, by its key: 主题, 主题色, 背景着色, 字体 (the faces chosen, opening their page), 动画, 震动, 语言, 缩放,
 /// 拖入的文件, 侧栏. Each choice the core's prefs (`prefs.set`), shown at once.
-fn appearance_setting(v : view::View, core : settings::Core, key : String, me : Int, page_active : mbt_compat::Ref[Bool], lang_presented : mbt_compat::Ref[Int], zoom_presented : mbt_compat::Ref[Int]) -> Unit {
+fn appearance_setting(v : view::View, core : settings::Core, key : String, me : Int, page_active : signals::Ref[Bool], lang_presented : signals::Ref[Int], zoom_presented : signals::Ref[Int]) -> Unit {
   let prefs = fn() { (core.topic)("prefs", mbt_compat::ordered_map_new()).get().value }
   // a choice of a few (Segmented, Seg): the kept value, or the one just chosen while the core takes it
   let choice = fn(title : String, note : String, options : Array[(String, String)], now : () -> String) {
@@ -175,7 +175,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
         sf::t(key)
       }
       sf::setting_node(v, fn() { sf::t("common.language") }, fn(r) {
-        let button : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let button : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         button.v = Some(sf::button_node(r, current_label, fn() {
           guard button.v is Some(b) else { return }
           let choices = mbt_compat::arr_map(lang_options, fn(o) { sf::choice(o.0, sf::t(o.1)) })
@@ -196,7 +196,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     "zoom" => {
       let zoom = fn() { settings::pref(core, "windowZoom") }
       sf::setting_node(v, fn() { sf::t("desktop.menu.zoom") }, fn(r) {
-        let button : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let button : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         button.v = Some(sf::button_node(r, fn() { if zoom() == "" { "100%" } else { zoom() + "%" } }, fn() {
           guard button.v is Some(b) else { return }
           let choices = mbt_compat::arr_map(sfbase::window_zoom_levels, fn(z) {

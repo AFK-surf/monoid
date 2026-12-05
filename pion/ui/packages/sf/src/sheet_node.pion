@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "flex"
 import "glass"
 import "headless"
@@ -194,7 +195,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     }
     // (the field it opens to be typed in, where what it holds says one: panel_opens_in_node; a search at hand,
     // panel_search_at_hand_node's, not on a sheet)
-    let field : mbt_compat::Ref[Option[PanelField]] = mbt_compat::ref_new(Option::None)
+    let field : signals::Ref[Option[PanelField]] = mbt_compat::ref_new(Option::None)
     layer.lends(panel_field_lent, field) |> ignore
     // (what its fields offer made in it: offers_layer_lent)
     offers_layer_lend(layer)
@@ -212,7 +213,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // (bare: where it is laid out from the first, nothing of it rising)
     below.risen = bare
     // (its box, once it is made: how tall it is as a way is said)
-    let sheet_box : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let sheet_box : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     // (as tall as it stood when what it shows was last put in another's place, and when: in another sheet's place
     // (`in_place`), on a Move as long as that is far; a page put on or taken off, with its slide, as long as the
     // sheet is wide; what an old body holds come to be another height, from as tall as it was seen then and as fast
@@ -242,7 +243,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // once, whatever what it holds comes to as it goes (a page put on, then what it holds growing as it slides in, went
     // another length each frame, a step where the Move's length passed the slide's); only where it ends follows how
     // tall it comes to, as SheetRise's plan; NaN: as tall as it is)
-    let placed_plan : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0 / 0.0)
+    let placed_plan : signals::Ref[Double] = mbt_compat::ref_new(0.0 / 0.0)
     let plan_of = fn(own : Double) { if placed_plan.v.is_nan() { own } else { placed_plan.v } }
     let placed_ms = fn(_w : Double, own : Double, stood : Double, least : Double) {
       dmax(least, ui::move_ms((plan_of(own) - stood).abs()))
@@ -280,8 +281,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     let vanished = fn() { layer.leaving() && taken() }
     let live = fn() { !layer.leaving() }
     ui::holds_ime_leaving(layer, active=fn() { !vanished() })
-    let had_ime : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-    let live_win_h : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let had_ime : signals::Ref[Bool] = mbt_compat::ref_new(false)
+    let live_win_h : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     let ime_under = fn() {
       let kb = layer.keyboard_inset()
       let in_ime = live() && (ui::focused_editor_in_node(layer) || (had_ime.v && kb > 0.0))
@@ -313,11 +314,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     }
     // (how fast a finger had it going down as it let it go, closing it: what it sinks away at from there; none, from
     // rest)
-    let let_go_speed : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+    let let_go_speed : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
     // (as wide and as tall as it was last drawn, its foot's room past the window's taken off: what its ways' ends are
     // worked out by for @kit.sheet_rest, as moved_by works them out; and as tall as it was seen then, on its way from
     // as tall as it stood: where its height sets out from as it comes to another of its own)
-    let drawn : mbt_compat::Ref[(Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0))
+    let drawn : signals::Ref[(Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0))
     // (while a finger drags the sheet down or it springs back, dim the scrim with its drag progress; once leaving,
     // `dim` fades out from the release alpha)
     let drag_dim_factor_on = fn(v : view::View) -> Double {
@@ -365,7 +366,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // way at 60 a second and another at 120 (history_test's closes); none where it is not laid out yet)
     // (how fast its height went as it was last asked how tall it stands (stands_by's): what a page put on or taken
     // off then sets out at from there, as a way set off again does, not from rest)
-    let stood_v : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let stood_v : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     // (and how fast that height goes then, what it holds growing or shrinking: grows_now's)
     let own_growing = fn() -> (Double, Double) {
       match sheet_box.v {
@@ -378,12 +379,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     }
     // (its own height laid out as the presenters last asked how tall it stands (stands_by), before what it shows is
     // changed: what a page put on then takes its rise up from)
-    let stood_own : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let stood_own : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     let own_now = fn() { own_growing().0 }
     // (how far up it is drawn back at `t`, and when that way ends)
     // (a rise taken up into a way from as tall as it was seen, as it was then and as tall as it was: what of that way
     // is its rise, which its foot rose with, not drawn back)
-    let folded : mbt_compat::Ref[Option[(SheetRise, Double)]] = mbt_compat::ref_new(Option::None)
+    let folded : signals::Ref[Option[(SheetRise, Double)]] = mbt_compat::ref_new(Option::None)
     // (`own`: its own height, as the frame drawing it lays it out, or at a cause, own_now)
     let foot_back = fn(t : Double, own : Double) {
       let active = match placed.get() {
@@ -423,7 +424,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // tall as it is, none drawn back, its foot under what it holds as it is laid out, the sheet's top going between
     // the two; only what it holds come to another height keeps its foot at the window's. One a share of the window
     // tall, and an old body, has its foot at the window's all the way)
-    let step_placed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+    let step_placed : signals::Ref[Bool] = mbt_compat::ref_new(false)
     let back_of = fn(shows : () -> Bool, own : Bool, t : Double) {
       if shows() && !(own && step_placed.v) {
         foot_back(t, drawn.v.1)
@@ -525,9 +526,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     let sheet_measures_float = fn(pg : SheetPage) -> Bool {
       !capped_of(pg.x) || (hugs_of(pg) && pg.x.tall >= sheet_dock_share)
     }
-    let page_floats : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
-    let page_resolved : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-    let drag_band : mbt_compat::Ref[(Double, Double)] = mbt_compat::ref_new((sheet_morph_lo, sheet_morph_hi))
+    let page_floats : collections::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
+    let page_resolved : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+    let drag_band : signals::Ref[(Double, Double)] = mbt_compat::ref_new((sheet_morph_lo, sheet_morph_hi))
     let sheet_drag_float_t = fn(h : Double, wh : Double) -> Double {
       let share = if wh > 0.0 { h / wh } else { 0.0 }
       let (lo, hi) = drag_band.v
@@ -699,7 +700,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // (each page's slide: where it is off to the sheet's side, in the sheet's widths (0 in place, -1 off to its
     // start, 1 off to its end), from where, to where, from when, how long and initial velocity (sheet-widths/ms),
     // said as a page is put on or taken off)
-    let ways : mbt_compat::OrderedMap[Int, signals::Signal[(Double, Double, Double, Double, Double)]] = mbt_compat::ordered_map_new()
+    let ways : collections::OrderedMap[Int, signals::Signal[(Double, Double, Double, Double, Double)]] = mbt_compat::ordered_map_new()
     let way_state_at = fn(w : (Double, Double, Double, Double, Double), t : Double) -> (Double, Double) {
       if w.3 <= 0.0 {
         (w.1, 0.0)
@@ -718,12 +719,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     }
     // (each page off to a side once its slide there is over: laid out nowhere then, drawn and read out not at all,
     // kept as it was left; told at that moment, and taken back at the cause of its way back)
-    let aways : mbt_compat::OrderedMap[Int, signals::Signal[Bool]] = mbt_compat::ordered_map_new()
+    let aways : collections::OrderedMap[Int, signals::Signal[Bool]] = mbt_compat::ordered_map_new()
     // (each page's node, and how tall a page a share of the window tall (`capped`) stood as it last stopped showing:
     // as tall as it slides off and waits, whatever the page that shows from then is)
-    let page_views : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
-    let page_stood : mbt_compat::OrderedMap[Int, signals::Signal[Option[Double]]] = mbt_compat::ordered_map_new()
-    let dues : mbt_compat::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
+    let page_views : collections::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+    let page_stood : collections::OrderedMap[Int, signals::Signal[Option[Double]]] = mbt_compat::ordered_map_new()
+    let dues : collections::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
     let away_after = fn(n : Int, w : (Double, Double, Double, Double, Double)) {
       match mbt_compat::ordered_map_get_mapkey(dues, n) {
         Some(d) => d()
@@ -736,8 +737,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         dues.set(n, layer.at_moment(w.2 + w.3, fn() { a.set(true) }, loc="src/controls/sheet_node.mbt:727:21-727:69@ui"))
       }
     }
-    let made_with : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-    let shown_was : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new(signals::untracked(fn() { mbt_compat::arr_map(pages(), fn(pg) { pg.n }) }))
+    let made_with : signals::Ref[Bool] = mbt_compat::ref_new(true)
+    let shown_was : signals::Ref[Array[Int]] = mbt_compat::ref_new(signals::untracked(fn() { mbt_compat::arr_map(pages(), fn(pg) { pg.n }) }))
     layer.reacts(at_start=false, fn() { mbt_compat::arr_map(pages(), fn(pg) { pg.n }) }, fn(ids) {
       let was = shown_was.v
       shown_was.v = ids
@@ -1664,7 +1665,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       Some(f) if f.keyed(true) => Some(f.field)
       _ => Option::None
     }
-    let ov_ref : mbt_compat::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
+    let ov_ref : signals::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
     headless::overlay(layer, fn(how) {
       match how {
         headless::OverlayDismiss::Escape | headless::OverlayDismiss::Back =>
@@ -1791,7 +1792,7 @@ fn SheetRise::top_at(self : SheetRise, h : Double, hv : Double, t : Double) -> (
 /// `sheet` its box (how tall it is then and how fast that goes: View::grows_now, once it is laid out); `speed`: as fast
 /// as that down instead (points a millisecond: what a finger let it go at); `off`: its top that much lower then, going that
 /// much slower up (points, points a ms: how far a way from as tall as it stood had it drawn off its place, carried on).
-fn SheetRise::go(self : SheetRise, sheet : mbt_compat::Ref[Option[view::View]], n : view::View, to : Double, under : Double, speed? : Double, off? : (Double, Double), late? : Bool) -> Unit {
+fn SheetRise::go(self : SheetRise, sheet : signals::Ref[Option[view::View]], n : view::View, to : Double, under : Double, speed? : Double, off? : (Double, Double), late? : Bool) -> Unit {
   let off = match off { Some(__mbt_v) => __mbt_v, None => (0.0, 0.0) }
   let late = match late { Some(__mbt_v) => __mbt_v, None => false }
 

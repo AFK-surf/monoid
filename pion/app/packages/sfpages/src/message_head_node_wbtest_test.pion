@@ -53,7 +53,7 @@ fn head_view() -> sfbase::ChatView {
 
 ///|
 /// `e` drawn by the nodes, `w` wide (its list as wide: inline where narrow; `width_now`, its list's width as it says).
-fn head_new(e : sfbase::Elsewhere, w : Double, platform? : Int, made? : mbt_compat::Ref[Option[MessageRowNode]], width_now? : signals::Signal[Double]) -> ui::Tester {
+fn head_new(e : sfbase::Elsewhere, w : Double, platform? : Int, made? : signals::Ref[Option[MessageRowNode]], width_now? : signals::Signal[Double]) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
   let made = match made { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(Option::None) }
 
@@ -260,7 +260,7 @@ test "the place pressed opens it where it has its link, its ground lit under the
 
 ///|
 test "the row is found by its key: made in its row's room" {
-  let made : mbt_compat::Ref[Option[MessageRowNode]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[MessageRowNode]] = mbt_compat::ref_new(Option::None)
   let t = head_new(head_said(), 760.0, made=made)
   t.run_for(ui::move_most_ms)
   match made.v {

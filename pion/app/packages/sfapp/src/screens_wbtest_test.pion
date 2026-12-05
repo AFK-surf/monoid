@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sfbase"
 import "sfscreens"
+import "signals"
 import "ui"
 
 // still.fail's screens as sffix shows them for its screenshots (scripts/shots.sh: MBUI_FIXTURE=MODE MBUI_SCRIPT=shot in
@@ -115,7 +116,7 @@ fn screen_played(mode : String, opening : Double) -> Result[ui::Tester, MbtFailu
   }
   // (the app made as sffix makes it at its first frame, the Tester's fake host in place: what it hands over then, a
   // made-up file's picture, is the Tester's to keep, not dropped as the Tester begins)
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   // (made as the window's tree is first made, its fake host in place: what the app's state and shell are made of)
   let made = fn() {
     match src.v {

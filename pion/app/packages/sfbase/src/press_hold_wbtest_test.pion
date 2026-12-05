@@ -145,7 +145,7 @@ test "bounded press waits settle at the answer or deadline and release at most o
     let checked = mbt_compat::ref_new(false)
     let opened : Array[Int64] = []
     let released = mbt_compat::ref_new(0)
-    let wait : mbt_compat::Ref[Option[PressWait]] = mbt_compat::ref_new(Option::None)
+    let wait : signals::Ref[Option[PressWait]] = mbt_compat::ref_new(Option::None)
     tree.event(start, fn() {
       wait.v = Some(press_wait(fn() { ready.get() || checked.v }, fn() { opened.push(root.cause_at().reinterpret_as_int64()) }, let_go=fn() { released.v += 1 }, most=press_hold_budget_ms, holds=false))
     })

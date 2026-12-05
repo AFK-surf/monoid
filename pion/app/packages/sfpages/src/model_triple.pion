@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "paint"
@@ -60,9 +61,9 @@ struct TriplePanel {
   all : signals::Signal[Bool]
   sidekick : signals::Signal[Bool]
   mut pick : Option[mbt_compat::MbtJson]
-  shown : mbt_compat::OrderedMap[String, String]
+  shown : collections::OrderedMap[String, String]
   asks : Option[(Option[mbt_compat::MbtJson]) -> Unit]
-  effort_stops : mbt_compat::OrderedMap[String, sf::Stops]
+  effort_stops : collections::OrderedMap[String, sf::Stops]
   mut first : Option[(Array[String], Array[String])]
   up : Bool
   mut names_most : Double
@@ -214,7 +215,7 @@ pub fn effort_text(effort : String) -> String {
 
 ///|
 /// The pick's topic's params.
-fn pick_params(station : String, of : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn pick_params(station : String, of : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_218_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("of", mbt_compat::MbtJson::String(of))]; mbt_compat::ordered_map_from_array(__mbt_pairs_218_3) })
 }
 
@@ -227,7 +228,7 @@ fn triple_other_stations(v : Option[mbt_compat::MbtJson]) -> Bool {
 
 ///|
 /// What the panel picked changed (`pick.set`): only what is given.
-fn pick_draft(src : sfbase::Source, station : String, of : String, patch : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], on_ok? : () -> Unit, on_err? : () -> Unit) -> Unit {
+fn pick_draft(src : sfbase::Source, station : String, of : String, patch : collections::OrderedMap[String, mbt_compat::MbtJson], on_ok? : () -> Unit, on_err? : () -> Unit) -> Unit {
   let on_ok = match on_ok { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let on_err = match on_err { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
@@ -249,7 +250,7 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, patch : mbt_c
 ///|
 /// What the panel picked made what it runs on at once (`pick.save` given the picks `patch`), said once done with `done`
 /// ("" nothing: a change in the panel, which stays open and shows it).
-fn pick_save(src : sfbase::Source, station : String, of : String, patch : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], done? : String, ok? : (mbt_compat::MbtJson) -> Unit, failed? : () -> Unit) -> Unit {
+fn pick_save(src : sfbase::Source, station : String, of : String, patch : collections::OrderedMap[String, mbt_compat::MbtJson], done? : String, ok? : (mbt_compat::MbtJson) -> Unit, failed? : () -> Unit) -> Unit {
   let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
   let ok = match ok { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
@@ -663,7 +664,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     if w == "" {
       return options()
     }
-    let maker_titles : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+    let maker_titles : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
     for k in kinds() {
       maker_titles.set(settings::text(Some(k), "id"), mbt_compat::str_to_lower(settings::text(Some(k), "title")))
     }
@@ -904,7 +905,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       triple.open = ""
       close()
       if settings::text(vv, "option") != id || settings::text(settings::field(vv, "value"), "model") != settings::text(settings::field(vv, "draft"), "model") || settings::text(settings::field(vv, "value"), "runtime") != settings::text(settings::field(vv, "draft"), "runtime") {
-        let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(id))])
+        let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(id))])
         match settings::field(oo, "usual") {
           Some(mbt_compat::MbtJson::Object(u)) =>
           { for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
@@ -1170,9 +1171,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // back till it has gone (`held_back`), coming in then as the rest move to their places: never shown over the one
   // leaving, the user, 2026-11-13: 「去掉后要有补位（如果有的话），还要有动效」; said as the first level is made,
   // first_level's)
-  let leaving : signals::Signal[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = signals::signal(mbt_compat::ordered_map_new())
+  let leaving : signals::Signal[collections::OrderedMap[String, mbt_compat::MbtJson]] = signals::signal(mbt_compat::ordered_map_new())
   let held_back : signals::Signal[Array[String]] = signals::signal([])
-  let shown_order : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
+  let shown_order : signals::Ref[Array[String]] = mbt_compat::ref_new([])
   let combos_shown = fn() -> Array[String] {
     let lv = leaving.get()
     let held = held_back.get()
@@ -1220,14 +1221,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       sf::style_node(room, fn() { triple_room }, loc="src/sfpages/model_triple.mbt:1346:7-1346:49@stillfail")
       // (one taken out: leaving where it was till leave_ms past the change that took it out, the next come at that
       // change held back as long)
-      let keyed = fn() -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-        let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let keyed = fn() -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+        let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         for x in combos() {
           m.set(triple_combo_key(Some(x)), x)
         }
         m
       }
-      let seen : mbt_compat::Ref[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = mbt_compat::ref_new(signals::untracked(keyed))
+      let seen : signals::Ref[collections::OrderedMap[String, mbt_compat::MbtJson]] = mbt_compat::ref_new(signals::untracked(keyed))
       room.reacts(at_start=false, keyed, fn(now) {
         let was = seen.v
         seen.v = now
@@ -1322,7 +1323,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                   Option::None => mbt_compat::ordered_map_get_mapkey(leaving.get(), k)
                 }
               }
-              let last : mbt_compat::Ref[mbt_compat::MbtJson] = mbt_compat::ref_new(signals::untracked(combo).unwrap_or(mbt_compat::MbtJson::Null))
+              let last : signals::Ref[mbt_compat::MbtJson] = mbt_compat::ref_new(signals::untracked(combo).unwrap_or(mbt_compat::MbtJson::Null))
               let x = fn() {
                 match combo() {
                   Some(c) => {
@@ -1472,8 +1473,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // `otherStations`), in the title's place, a choice of two
   let scope_node = fn(parent : view::View) {
     let pending : signals::Signal[Option[Int]] = signals::signal(Option::None)
-    let req_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-    let settled_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+    let req_seq : signals::Ref[Int] = mbt_compat::ref_new(0)
+    let settled_seq : signals::Ref[Int] = mbt_compat::ref_new(0)
     let server_idx = fn() { if settings::flag(v(), "otherStations") { 1 } else { 0 } }
     parent.reacts(at_start=false, server_idx, fn(srv) {
       if settled_seq.v == req_seq.v && signals::untracked(fn() { pending.get() }) == Some(srv) {
@@ -2378,7 +2379,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
       triple.open = ""
       close()
       if settings::text(vv, "option") != id || settings::text(settings::field(vv, "value"), "model") != settings::text(settings::field(vv, "draft"), "model") || settings::text(settings::field(vv, "value"), "runtime") != settings::text(settings::field(vv, "draft"), "runtime") {
-        let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(id))])
+        let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(id))])
         match settings::field(oo, "usual") {
           Some(mbt_compat::MbtJson::Object(u)) =>
           { for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
@@ -2516,7 +2517,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   let label = fn() { if how() == "" { name() } else { name() + " · " + how() } }
   let params = fn() {
     let xx = signals::untracked(x)
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(settings::text(xx, "model")))])
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(settings::text(xx, "model")))])
     for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
       p.set(k, settings::field(xx, k).unwrap_or(mbt_compat::MbtJson::Null))
     }

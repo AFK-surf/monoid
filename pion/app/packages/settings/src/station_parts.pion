@@ -8,6 +8,8 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "codec"
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -26,11 +28,11 @@ import "view"
 /// What changes of the versions from here are on their way (Versions.kt's own state: the one updating, checking, the
 /// channel and the updating by itself as asked), and what failed: by the station.
 struct VersionsState {
-  updating : mbt_compat::OrderedMap[String, String]
-  checking : mbt_compat::OrderedMap[String, Bool]
-  switching : mbt_compat::OrderedMap[String, String]
-  turning : mbt_compat::OrderedMap[String, Bool]
-  failed : mbt_compat::OrderedMap[String, String]
+  updating : collections::OrderedMap[String, String]
+  checking : collections::OrderedMap[String, Bool]
+  switching : collections::OrderedMap[String, String]
+  turning : collections::OrderedMap[String, Bool]
+  failed : collections::OrderedMap[String, String]
 }
 
 ///|
@@ -95,10 +97,10 @@ pub fn adb_phone_said(json : String) -> Unit {
 fn adb_phone_ask() -> Unit {
   guard !adb_host.asking && adb_host.phone.untracked() is Option::None else { return }
   adb_host.asking = true
-  ui::native_call("adb.phone", obj([]), on_got=fn(r) {
+  ui::native_call("adb.phone", mbt_compat::json_to_codec(obj([])), on_got=fn(r) {
     adb_host.asking = false
     adb_host.phone.set(Some(match r {
-      Ok(j) => j
+      Ok(j) => mbt_compat::json_of_codec(j)
       Err(_) => obj([("supported", mbt_compat::MbtJson::False), ("none", mbt_compat::MbtJson::True)])
     },))
   })
@@ -126,8 +128,8 @@ pub fn adb_phone_now() -> Option[mbt_compat::MbtJson] {
 /// What a tap asks of the host (adb.switch, adb.open), its answer taken as the host's event tells it: one that changed
 /// the phone (`on`) has it said again, asked again at once where a node reads it (an old view's page asks as it builds).
 fn adb_ask(name : String, params : mbt_compat::MbtJson) -> Unit {
-  ui::native_call(name, params, on_got=fn(r) {
-    if r is Ok(mbt_compat::MbtJson::Object(m)) && mbt_compat::ordered_map_contains_mapkey(m, "on") {
+  ui::native_call(name, mbt_compat::json_to_codec(params), on_got=fn(r) {
+    if r is Ok(codec::Json::Object(m)) && mbt_compat::ordered_map_contains_mapkey(m, "on") {
       adb_host.phone.set(Option::None)
       if adb_host.readers > 0 {
         adb_phone_ask()
@@ -140,7 +142,7 @@ fn adb_ask(name : String, params : mbt_compat::MbtJson) -> Unit {
 ///|
 /// The notifications' words, the app's own (AdbShare.java fills `{name}`, `{n}`, `{error}`).
 pub fn adb_texts() -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for k in [
     "title", "notify.title", "notify.chats", "notify.on", "notify.idle", "notify.screen", "notify.screens", "stop", "turnOff", "pair.channel", "code", "pair.ask", "typeCode", "enterCode", "connecting",
     "connected", "connected.left", "notPaired", "pair.popped", "off", "attaching", "pairing", "paired", "pairFailed",
@@ -192,7 +194,7 @@ pub fn adb_lend_view(all : Option[mbt_compat::MbtJson], address : String) -> Opt
   }
   match found_lend {
     Some(mbt_compat::MbtJson::Object(l)) => {
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_183 = mbt_compat::ordered_map_iter_lazy(l); while true { match (__mbt_mit_183.next)() { Some((k, v)) => {
         out.set(k, v)
       }, None => break } } }
@@ -339,12 +341,12 @@ fn station_read_in(core : Core, scope_ : String, address : String) -> Read {
 ///|
 /// What station_read asks of the core for the station at `address` (its topic and its arguments): for a press that asks
 /// it ahead of the page that reads it (sfbase's open_answered).
-pub fn station_ask(here : Here, address : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn station_ask(here : Here, address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   station_ask_in(station_scope(here, address), address)
 }
 
 ///|
-fn station_ask_in(scope_ : String, address : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn station_ask_in(scope_ : String, address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("station", ({ let __mbt_pairs_353_15 : Array[(String, mbt_compat::MbtJson)] = [("scope", str(scope_)), ("station", str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_353_15) }))
 }
 
@@ -405,7 +407,7 @@ pub fn connect_candidates(core : Core, here : Here, address : String, id : Strin
 ///|
 /// What `connectCandidates` is asked with for connect `id` of station `address` (connect_candidates'), for what holds it
 /// ahead of the choice that reads it.
-pub fn connect_candidates_asked(here : Here, address : String, id : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn connect_candidates_asked(here : Here, address : String, id : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_414_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_414_3) })
 }
 

@@ -84,7 +84,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let tracks_of = match tracks_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
   let ask_sought = match ask_sought { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
-  let menu_on : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+  let menu_on : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
   // (a slice of a long message after its first (chat_body_pieces, View::scrolls_window's `slices`): its blocks alone,
   // under where its words are drawn, its files and what it asks under them where it is its last; its head, picture and
   // what it quotes the first's. Which it is as it is made; the block taken for another's slice (View::scrolls_window's
@@ -452,8 +452,8 @@ struct AgentOutPlan {
   float_ms : Double
   spit_end : Double
   from : () -> (Double, Double, Double, Double)
-  face_at : mbt_compat::Ref[Option[(Double, Double, Double, Double)]]
-  av : mbt_compat::Ref[Option[view::View]]
+  face_at : signals::Ref[Option[(Double, Double, Double, Double)]]
+  av : signals::Ref[Option[view::View]]
   has_face : Bool
 }
 

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 73ed131e23348bc4fb11387132b4f7feb8738e446e70536a279a8ae7598e58e4
 
+import "collections"
 import "mbt_compat"
 import "ui"
 
@@ -25,7 +26,7 @@ pub struct HangGate {
   priv mut sent : Int
   priv held : Array[ui::Hang]
   priv mut unsent : Int
-  priv unsent_by : mbt_compat::OrderedMap[String, Int]
+  priv unsent_by : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -128,7 +129,7 @@ fn HangGate::offer(self : HangGate, h : ui::Hang) -> Array[ui::Hang] {
 
 ///|
 /// The app hidden (its summary told): the held ones, sent now, and how many were let go since the last summary.
-fn HangGate::flush(self : HangGate) -> (Array[ui::Hang], Int, mbt_compat::OrderedMap[String, Int]) {
+fn HangGate::flush(self : HangGate) -> (Array[ui::Hang], Int, collections::OrderedMap[String, Int]) {
   let out = self.held.copy()
   self.held.clear()
   let unsent = self.unsent

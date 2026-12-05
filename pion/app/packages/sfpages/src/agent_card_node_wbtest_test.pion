@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
@@ -120,8 +121,8 @@ fn agent_new(src : sfbase::Source, body : (view::View, sfbase::Source, sf::TipLa
       f.padding(.Is((x, y, 0.0, 0.0)), loc="src/sfpages/agent_card_node_wbtest.mbt:187:9-187:40@stillfail") |> ignore
       f.box(fn(k) {
         k.width(.Is(Some(w)), loc="src/sfpages/agent_card_node_wbtest.mbt:189:11-189:31@stillfail").height(.Is(Some(h)), loc="src/sfpages/agent_card_node_wbtest.mbt:189:11-189:51@stillfail").says(.Is(Some(view::said(.Button, label="agent-trigger"))), loc="src/sfpages/agent_card_node_wbtest.mbt:189:11-189:109@stillfail") |> ignore
-        let hand : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
-        let held : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+        let hand : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+        let held : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
         let card = fn() {
           match hand.v {
             Some(hh) => (hh.card)()
@@ -371,7 +372,7 @@ test "an agent's card with its station's part in one tile (a finger's hold on th
 /// (`pressed` "行": an activity row), an avatar 18 across that says neither (hold alone); 60 after it a name 60 by 20 that
 /// says its press (`pressed` "名": a message's name, its card's words starting where the name's do). `platform` 0 a
 /// mouse's, 1 a touch screen's. Their hands, by "头像" and "名".
-fn agent_triggers(platform : Int, pressed : mbt_compat::OrderedMap[String, Int], hands : mbt_compat::OrderedMap[String, sf::HoverHand]) -> ui::Tester {
+fn agent_triggers(platform : Int, pressed : collections::OrderedMap[String, Int], hands : collections::OrderedMap[String, sf::HoverHand]) -> ui::Tester {
   sf::set_words(sfbase::fill)
   let src = sffixture::fixture("chat-agent-card")
   let t = ui::Tester::new(fn(c) {
@@ -421,7 +422,7 @@ fn agent_triggers(platform : Int, pressed : mbt_compat::OrderedMap[String, Int],
 
 ///|
 /// Whether the card of trigger `name` is open.
-fn agent_trigger_open(hands : mbt_compat::OrderedMap[String, sf::HoverHand], name : String) -> Bool {
+fn agent_trigger_open(hands : collections::OrderedMap[String, sf::HoverHand], name : String) -> Bool {
   match mbt_compat::ordered_map_get_mapkey(hands, name) {
     Some(h) => signals::untracked(h.open)
     Option::None => false
@@ -430,8 +431,8 @@ fn agent_trigger_open(hands : mbt_compat::OrderedMap[String, sf::HoverHand], nam
 
 ///|
 test "an activity row's avatar says neither: a finger's tap on it the row's (opened), no card; held long_press_ms, its agent's card, the row not pressed" {
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let hands : mbt_compat::OrderedMap[String, sf::HoverHand] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let hands : collections::OrderedMap[String, sf::HoverHand] = mbt_compat::ordered_map_new()
   let t = agent_triggers(1, pressed, hands)
   t.run_for(ui::move_most_ms)
   // (the avatar: 40 + 20, the row's middle)
@@ -467,8 +468,8 @@ test "an activity row's avatar says neither: a finger's tap on it the row's (ope
 
 ///|
 test "a message's name says its press: clicked, its own (the agent's history); the mouse resting on it, its card, its words starting where the name's do" {
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let hands : mbt_compat::OrderedMap[String, sf::HoverHand] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let hands : collections::OrderedMap[String, sf::HoverHand] = mbt_compat::ordered_map_new()
   let t = agent_triggers(0, pressed, hands)
   t.run_for(ui::move_most_ms)
   // (the name: 40 + 20 + 18 + 60, the row's middle)
