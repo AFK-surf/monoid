@@ -845,12 +845,49 @@ pub fn ActorsGen::wait_ms(self : ActorsGen, a : Actor, seconds : Double, ms : Do
   self.arm_actor_timer(a, "wait", ms, ActorTimerAction::FireWait(wait, seconds))
 }
 
+pub let REFILL_MIN_WAIT_MS : Double = 60000.0
+pub let REFILL_MAX_BACKOFF_MS : Double = 3600000.0
+
+pub fn refill_failure_backoff_ms(failures : Int) -> Double {
+  let mut ms = REFILL_MIN_WAIT_MS
+  let mut i = 0
+  while i < failures && ms < REFILL_MAX_BACKOFF_MS {
+    ms = ms * 2.0
+    i = i + 1
+  }
+  if ms > REFILL_MAX_BACKOFF_MS {
+    REFILL_MAX_BACKOFF_MS
+  } else {
+    ms
+  }
+}
+
 pub fn ActorsGen::await_refill(self : ActorsGen, a : Actor, at : Double) -> Unit {
   a.refills = a.refills + 1
   let refill = a.refills
   a.refill = Some(refill)
   a.refill_at = at
   self.arm_actor_timer(a, "refill", at - self.gen.counters.now, ActorTimerAction::FireRefill(refill))
+}
+
+/// Arm a refill timer immediately after a rate-limit / allowance failure: enforces an exponential minimum backoff
+/// (`60s -> 120s -> ... -> 1h`) so a stale or 0ms `refillsAt` answer can never spin `FireRefill` in a tight loop.
+pub fn ActorsGen::await_refill_after_failure(self : ActorsGen, a : Actor, at : Double) -> Unit {
+  let now = self.gen.counters.now
+  let min_delay = refill_failure_backoff_ms(a.refill_failures)
+  let min_at = now + min_delay
+  let clamped = if at >= min_at { at } else { min_at }
+  if a.refill_failures < 6 {
+    a.refill_failures = a.refill_failures + 1
+  }
+  if !(at >= min_at) {
+    self.log(a, "warn", "refill timestamp too soon after failure; backing off", [
+      ("requestedMs", sessions_core::jnum(at - now)),
+      ("waitMs", sessions_core::jnum(clamped - now)),
+      ("failures", sessions_core::jint(a.refill_failures)),
+    ])
+  }
+  self.await_refill(a, clamped)
 }
 
 pub fn ActorsGen::schedule_tools_retry(self : ActorsGen, a : Actor, ms : Double) -> Unit {
@@ -6203,6 +6240,7 @@ fn ActorsGen::on_turn_ended_notices_k(
     let spent = kind == "failed" && reason == "rate_limit"
     if !spent {
       a.refill = None
+      a.refill_failures = 0
     }
     if spent {
       a.nudges = 0
@@ -6254,6 +6292,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                         ("to", to_v),
                                       ])
                                       a.refill = None
+                                      a.refill_failures = 0
                                       self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                                         match ex_hp {
                                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -6381,6 +6420,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                       effect::Exit::Succeeded(_) => {
                                         a.refill = None
+                                        a.refill_failures = 0
                                         self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(ex_w : effect::Exit[String]) -> Unit {
                                           match ex_w {
                                             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -6481,7 +6521,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                                   effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                   effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                                   effect::Exit::Succeeded(at) => {
-                                                    self.await_refill(a, at)
+                                                    self.await_refill_after_failure(a, at)
                                                     after_outcome_notice(effect::Exit::Succeeded(()))
                                                   }
                                                 }
@@ -6835,6 +6875,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                         ("to", to_v),
                                       ])
                                       a.refill = None
+                                      a.refill_failures = 0
                                       with_retry_text(fn(retry_text : String) -> Unit {
                                         self.start_turn_k(
                                           a,
@@ -6887,6 +6928,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                       effect::Exit::Succeeded(_) => {
                                         a.refill = None
+                                        a.refill_failures = 0
                                         with_retry_text(fn(retry_text : String) -> Unit {
                                           a.queued_retry = Some(QueuedRetry::{
                                             kind: "model_retry",
