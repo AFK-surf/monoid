@@ -143,12 +143,29 @@ pub fn has_slack_who(db : sql::Sql) -> Bool {
 }
 
 /// `ensureSlackSaid`: made where missing, its `refused` and `agent_identity` added where lacking; whether it was made
-/// (or upgraded) now, to be filled from the transcripts held.
+/// (or pre-`refused` upgraded) now, to be filled from the transcripts held. Upgrading a table that only lacks
+/// `agent_identity` backfills existing outgoing rows in one atomic SQL statement by primary-key lookup on `transcript`
+/// and returns `false` so cold open never scans the whole `transcript` table or rebuilds `slack_who`.
 pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
   let had = has_slack_said(db)
   let (has_refused, has_identity) = if had { ss_slack_said_cols(db) } else { (false, false) }
   if had && has_refused && has_identity {
     return sql::SqlResult::Ok(false)
+  }
+  if had && has_refused && !has_identity {
+    let b = sql::Burst::new(db)
+    return match b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      b.exec(
+        "UPDATE slack_said SET agent_identity = (SELECT CASE WHEN json_valid(t.json) THEN CASE WHEN json_type(t.json, '$.agentIdentity') = 'object' THEN json_extract(t.json, '$.agentIdentity') END END FROM transcript AS t WHERE t.station = slack_said.station AND t.session = slack_said.session AND t.i = slack_said.i) WHERE rowid > 0 AND out = 1 AND agent_identity IS NULL"
+      )
+    }) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false)
+    }
   }
   match db.exec(SLACK_SAID_DDL) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -168,7 +185,7 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
       sql::SqlResult::Ok(_) => ()
     }
   }
-  sql::SqlResult::Ok(!had || added_refused || added_identity)
+  sql::SqlResult::Ok(!had || added_refused)
 }
 
 /// `ensureSlackWho`: made where missing (with `slack_said_user`); whether it was made now, to be filled of `slack_said`.

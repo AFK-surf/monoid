@@ -636,6 +636,9 @@ export class Data {
   #pruneWaiters: Deferred.Deferred<void>[] = [];
   /// Accounts currently giving unused pages back to the device (`#giveBackRoom`).
   readonly #givingBack = new Set<AccountDb>();
+  /// Accounts building deferred `LOG_NUMBERS` indexes in the background (`#ensureLogNumbers`).
+  readonly #indexingLogs = new Set<AccountDb>();
+  #logIndexWaiters: Deferred.Deferred<void>[] = [];
   /// Per-db backoff timestamp when the transcripts that may not go alone exceed the room.
   readonly #keptUntil = new WeakMap<AccountDb, number>();
   /// Last time runtime eviction ran `#giveBackRoom` for each db.
@@ -996,6 +999,7 @@ export class Data {
           this.#setNote(sub, note);
           this.onPublished(db);
           this.#keepWithin(db);
+          this.#ensureLogNumbers(db);
           this.#giveBackRoom(db);
           this.#pruneClosedJobs(db);
           this.#tellAll();
@@ -2832,6 +2836,43 @@ export class Data {
       if (this.#pruningJobs.size === 0) return Effect.void;
       return Effect.flatMap(Deferred.make<void>(), (d) => {
         this.#pruneWaiters.push(d);
+        return Deferred.await(d);
+      });
+    });
+  }
+
+  /// Moves one-time `LOG_NUMBERS` covering index builds for non-empty upgrading tables off cold start to after the
+  /// first views (`mdTurn`), running one `CREATE INDEX` per turn outside active write transactions.
+  #ensureLogNumbers(db: AccountDb): void {
+    if (!db.hasPendingLogNumbers() || this.#indexingLogs.has(db)) return;
+    this.#indexingLogs.add(db);
+    this.#runner.fork(Effect.gen({ self: this }, function* () {
+      try {
+        yield* Effect.yieldNow;
+        yield* this.mdTurn();
+        while (this.#dbs.get(db.sub) === db) {
+          const step = db.ensureLogNumberStep();
+          if (step === "done") return;
+          if (step === "busy") yield* db.committed;
+          else yield* Effect.yieldNow;
+        }
+      } finally {
+        this.#indexingLogs.delete(db);
+        if (this.#indexingLogs.size === 0) {
+          const waiting = this.#logIndexWaiters;
+          this.#logIndexWaiters = [];
+          for (const d of waiting) Deferred.doneUnsafe(d, Effect.void);
+        }
+      }
+    }));
+  }
+
+  /// Resolves once deferred background `LOG_NUMBERS` index creation (`#ensureLogNumbers`) has finished for all open databases.
+  get logNumbersEnsured(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.#indexingLogs.size === 0) return Effect.void;
+      return Effect.flatMap(Deferred.make<void>(), (d) => {
+        this.#logIndexWaiters.push(d);
         return Deferred.await(d);
       });
     });
