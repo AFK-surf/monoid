@@ -80,6 +80,8 @@ export interface OperationParams {
   "connect.delete": { id: string };
   "connect.reconnect": { id: string };
   "connect.move": { id: string; to: string };
+  "connect.takeover": { id: string; origin: string; kind: string; credentials: unknown; confirmRotate?: boolean | null | undefined; bind?: unknown };
+  "connect.drain": { to: string };
   "connect.hubUpsert": { workspace: string; id?: string | null | undefined; revision?: number | null | undefined; config: unknown };
   "connect.hubDelete": { workspace: string; id: string; revision: number };
   "connect.hubVerify": { workspace: string; id: string };
@@ -323,6 +325,8 @@ export function bindStationOperations(call: Call) {
     connectDelete: <T = unknown>(params: OperationParams["connect.delete"]) => call("connect.delete", params) as Promise<T>,
     connectReconnect: <T = unknown>(params: OperationParams["connect.reconnect"]) => call("connect.reconnect", params) as Promise<T>,
     connectMove: <T = unknown>(params: OperationParams["connect.move"]) => call("connect.move", params) as Promise<T>,
+    connectTakeover: <T = unknown>(params: OperationParams["connect.takeover"]) => call("connect.takeover", params) as Promise<T>,
+    connectDrain: <T = unknown>(params: OperationParams["connect.drain"]) => call("connect.drain", params) as Promise<T>,
     connectHubUpsert: <T = unknown>(params: OperationParams["connect.hubUpsert"]) => call("connect.hubUpsert", params) as Promise<T>,
     connectHubDelete: <T = unknown>(params: OperationParams["connect.hubDelete"]) => call("connect.hubDelete", params) as Promise<T>,
     connectHubVerify: <T = unknown>(params: OperationParams["connect.hubVerify"]) => call("connect.hubVerify", params) as Promise<T>,

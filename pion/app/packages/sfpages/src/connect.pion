@@ -92,6 +92,15 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         // (while it is found: gone, the page is CdGone's and this one let go with its pick)
         let item = found
         let cv = fn() { settings::field(item(), "connect") }
+        // (its station down: what the stations up know of it, and taking it over; never one the Hub runs)
+        if station != "hub" && settings::flag(item(), "offline") {
+          sf::page_node(p, back, fn() { ["offline"] }, fn(b, _) {
+            offline_connect_node(b, core, here, item, on_back)
+          }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
+            offline_connect_head(h, core, item, stint)
+          })
+          return
+        }
         if station == "hub" {
           sf::page_node(p, back, fn() { ["hub"] }, fn(b, _) {
             hub_connect_node(b, core, here, item, on_back)

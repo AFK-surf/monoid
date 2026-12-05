@@ -57,6 +57,7 @@ import * as logins from "../station/machine-logins.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
 import { hubConnectShown, type HubConnectors } from "../station/hub-connectors.ts";
+import * as directory from "./connect-directory.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
@@ -1138,7 +1139,7 @@ const connectsPartOf = (v: Value | undefined): J => {
   if (v === undefined) return undefined;
   if ("err" in v) return { err: v.err.message };
   const o = v.ok as J;
-  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0 };
+  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")) };
 };
 
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
@@ -5040,8 +5041,35 @@ export class Views implements Owner {
     if (!mine) for (const row of hub?.rows ?? []) {
       items.push({ station: "hub", stationName: "Monoid Hub", hubHosted: true, connect: hubConnectShown(row) });
     }
+    // The connects of stations that are down, as the stations up know them (connect-directory.ts): never one the Hub
+    // runs. The directory does not say who made them: listed in the whole list alone (`mine` false).
+    const dir = this.#connectDirectory(scope, stations, hub?.rows ?? []);
+    if (!mine) for (const o of dir.offline) {
+      items.push({ station: o.station, stationName: o.stationName, offline: true, connect: directory.connectOfClaim(o.claim) });
+    }
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
     return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, ...hubFlags } };
+  }
+
+  /// The connects of the scope's stations that are down as the stations up know them, the stations a connect may go
+  /// to, and whether the viewer may take one over or move them (an owner or admin).
+  #connectDirectory(scope: string, stations: StationInfo[], hubRows: Record<string, unknown>[]): { offline: directory.OfflineConnect[]; targets: { station: string; stationName: string }[]; manages: boolean; stations: directory.DirectoryStation[] } {
+    const ws = this.ok({ topic: "workspace", workspace: scope });
+    const role = str(get(ws, "role")) ?? (() => {
+      const email = this.#core.emailOf(scope)?.toLowerCase();
+      const m = email ? arr(get(ws, "members")).find((x) => typeof get(x, "email") === "string" && x.email.toLowerCase() === email) : undefined;
+      return str(get(m, "role"));
+    })();
+    const ds = directory.directoryStations(stations, get(ws, "stations"));
+    const parts = new Map<string, { connects: J[]; directory: J[] }>();
+    for (const s of stations) {
+      if (!s.online) continue;
+      const part = this.#connectsPart(s.address);
+      if (part === undefined || "err" in part) continue;
+      parts.set(s.address, { connects: arr(get(part, "connects")), directory: arr(get(part, "directory")) });
+    }
+    const hubIds = new Set(hubRows.map((r) => r.connectId).filter((x): x is string => typeof x === "string"));
+    return { offline: directory.offlineConnects(ds, parts, hubIds, scope), targets: directory.targetsOf(ds), manages: role === "owner" || role === "admin", stations: ds };
   }
 
   /// Connect `connect` as it is shown (Connect): its owner said as the viewer `me` knows them among the workspace's
@@ -5083,7 +5111,19 @@ export class Views implements Owner {
       } };
     }
     const s = stations.find((x) => x.address === station);
-    if (s === undefined || !s.online) return { ok: null };
+    if (s === undefined || !s.online) {
+      // A connect of a station that is down, as the stations up know it: its card and who may take it over, to where.
+      if (kind === "candidates") return { ok: { candidates: [] } };
+      const dir = this.#connectDirectory(scope, stations, hub?.rows ?? []);
+      const o = dir.offline.find((x) => x.station === station && (x.claim.local === id || x.claim.id === id || directory.keyOf(x.claim.id, x.claim.origin) === id));
+      if (o === undefined) return { ok: null };
+      return { ok: {
+        station, stationName: o.stationName, offline: true, origin: o.claim.origin, directoryId: o.claim.id, epoch: o.claim.epoch,
+        ...(dir.manages && dir.targets.length > 0 ? { canTakeover: true } : {}), targets: dir.targets,
+        connect: directory.connectOfClaim(o.claim),
+        sessions: [], bound: null, running: 0, changes: [], runtimeChanges: false,
+      } };
+    }
     // (of what is kept of its overview beside it, data.ts overviewConnects: never the whole)
     const kept = this.#core.data.overviewConnects(station);
     const v = kept !== undefined ? { ok: kept } : this.value({ topic: "overview", station });
