@@ -86,6 +86,9 @@ fn fail_group_cmd(cmd : GroupOutboundCmd, reason : String) -> Unit {
     Post(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Edit(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    Places(reply) => { let _ = reply.send(Err(reason)) }
+    People(_, reply) => { let _ = reply.send(Err(reason)) }
+    OpenTopic(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     CardEnded(_, _, _, _) | Live(_, _, _, _, _) | Disconnect(_) => ()
   }
 }
@@ -689,6 +692,36 @@ pub fn run_group_worker(
                         standing_live.set(sk, (space, topic, status_text, mts, clock_monotonic_us() / 1000L))
                       }
                       let _ = aux_in.send(GroupAuxTask::Live(space, topic, status_text, mts))
+                    }
+                  }
+                  Places(reply) => {
+                    let out : Array[base_codec::Json] = []
+                    for id in st.space_rows.keys() {
+                      match st.space_rows.get(id) {
+                        Some(sp) if sp.kind == "space" => out.push(base_codec::json_obj([("id", base_codec::json_str(sp.id)), ("name", base_codec::json_str(if sp.name != "" { sp.name } else { sp.id })), ("kind", base_codec::json_str("space"))]))
+                        _ => ()
+                      }
+                    }
+                    let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_arr(out))))
+                  }
+                  People(space, reply) => {
+                    let out : Array[base_codec::Json] = []
+                    match st.space_rows.get(space) {
+                      Some(sp) => {
+                        for m in sp.members {
+                          if m != st.bot_user_id { out.push(base_codec::json_obj([("id", base_codec::json_str(m)), ("name", base_codec::json_str(st.members.get(m).unwrap_or(m)))])) }
+                        }
+                      }
+                      None => ()
+                    }
+                    let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_arr(out))))
+                  }
+                  OpenTopic(space, topic, title, reply) => {
+                    let body = base_codec::json_obj([("topic", base_codec::json_str(topic)), ("title", base_codec::json_str(title))])
+                    match st.say(w, link, bridge, space, topic, "topic.open", body) {
+                      Ok(Taken(_, _)) => { let _ = reply.send(Ok(true)) }
+                      Ok(Refused(_)) => { let _ = reply.send(Ok(false)) }
+                      Err(e) => { let _ = reply.send(Err(e)) }
                     }
                   }
                   DownloadFile(ws, space, sha256, root_dir, upload_name, reply) => {

@@ -200,3 +200,18 @@ test "feishu registration preserves pending credentials when directory is 0000 (
   debug_assert(field(prop(saved[0], "app"), "appId") == "cli_zero" && field(prop(saved[0], "app"), "appSecret") == "sec_zero", "kept first credentials")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "a relay's note: each @name of the place's people their mention, the longest name first, never inside a word" {
+  let people = [jp("{\"id\":\"U1\",\"name\":\"Amy\",\"aka\":\"Amy Lin\"}"),jp("{\"id\":\"U2\",\"name\":\"zed\"}")]
+  let said = relay_mentioned("@Amy Lin and @Amy, mail@zed stays, @zedd stays, (@zed)",people,fn(id : String) -> String { "<@" + id + ">" })
+  debug_assert(said == "<@U1> and <@U1>, mail@zed stays, @zedd stays, (<@U2>)", said)
+  debug_assert(relay_mentioned("no one",people,fn(id : String) -> String { id }) == "no one", "nothing to mention")
+}
+
+test "where a chat goes: places relayed to before first, the latest first, then by name; a group topic's title" {
+  let sorted = sort_places([jp("{\"id\":\"b\",\"name\":\"beta\"}"),jp("{\"id\":\"a\",\"name\":\"alpha\"}"),jp("{\"id\":\"o\",\"name\":\"old\",\"used\":1}"),jp("{\"id\":\"n\",\"name\":\"new\",\"used\":5}")])
+  let ids : Array[String] = []
+  for p in sorted { ids.push(field(p,"id")) }
+  debug_assert(ids == ["n","o","a","b"], ids.join(","))
+  debug_assert(group_topic_title("  Plan\nnext  ") == "Plan next", group_topic_title("  Plan\nnext  "))
+}
