@@ -372,19 +372,18 @@ fn delete_orphan_thread_in_tx(t : sql_db::Db, tid : Int64) -> Result[Unit, sql_d
     ("entries", "DELETE FROM entries WHERE thread = ?1"),
     ("letter_deliveries", "DELETE FROM letter_deliveries WHERE thread = ?1"),
     ("letters", "DELETE FROM letters WHERE thread = ?1"),
-    ("reads", "DELETE FROM reads WHERE thread = ?1"),
-    ("dismissed", "DELETE FROM dismissed WHERE thread = ?1"),
     ("closed_cards", "DELETE FROM closed_cards WHERE thread = ?1"),
     ("entry_proposals", "DELETE FROM entry_proposals WHERE thread = ?1"),
     ("proposal_outcomes", "DELETE FROM proposal_outcomes WHERE thread = ?1"),
     ("open_proposals", "DELETE FROM open_proposals WHERE thread = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE thread = ?1"),
     ("card_choices", "DELETE FROM card_choices WHERE thread = ?1"),
-    ("kept_chats", "DELETE FROM kept_chats WHERE thread = ?1"),
-    ("hidden_chats", "DELETE FROM hidden_chats WHERE thread = ?1"),
-    ("muted_chats", "DELETE FROM muted_chats WHERE thread = ?1"),
     ("threads", "DELETE FROM threads WHERE id = ?1"),
   ]
+  match delete_thread_viewer_marks_in_tx(t, tid_j) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   delete_tables_for_arg(t, thread_stmts, tid_j)
 }
 
@@ -416,12 +415,15 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("jobs", "DELETE FROM jobs WHERE session_key = ?1"),
     ("session_up_job_scopes", "DELETE FROM session_up_job_scopes WHERE session = ?1"),
     ("widget_states", "DELETE FROM widget_states WHERE session = ?1"),
-    ("pins", "DELETE FROM pins WHERE session = ?1"),
     ("transcript_lengths", "DELETE FROM transcript_lengths WHERE session = ?1"),
     ("session_usage", "DELETE FROM session_usage WHERE session = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
   ]
+  match delete_session_pins_in_tx(t, key_j) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   match delete_tables_for_arg(t, sess_stmts, key_j) {
     Ok(_) => ()
     Err(e) => return Err(e)

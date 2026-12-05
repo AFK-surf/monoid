@@ -1,6 +1,7 @@
 // 1:1 port of `station/src/ops/version.ts`:
 // Reads release `BUILD`, `BUILT_AT`, and `CHANNEL` from `<app>` (or `--app` flag).
 
+import "base_codec"
 import "nodepath"
 import "station_common"
 
@@ -28,6 +29,26 @@ pub fn station_version(fs : OpsFs, app : String, sep : String = "/") -> Option[S
         None
       }
     }
+    Err(_) => None
+  }
+}
+
+/// Parse a `BUILT_AT` text payload as positive Unix ms (`> 0`), else `None`.
+pub fn parse_built_at(raw : String) -> Option[Int64] {
+  let trimmed = station_common::trim_ascii(raw)
+  if !is_all_ascii_digits(trimmed) {
+    return None
+  }
+  match base_codec::parse_int64_str(trimmed) {
+    Some(ms) if ms > 0L => Some(ms)
+    _ => None
+  }
+}
+
+/// Read `<app>/BUILT_AT` -> `Some(ms)` when positive Unix ms, else `None`.
+pub fn station_built_at(fs : OpsFs, app : String, sep : String = "/") -> Option[Int64] {
+  match fs.read_text(nodepath::join(sep, [app, "BUILT_AT"])) {
+    Ok(raw) => parse_built_at(raw)
     Err(_) => None
   }
 }

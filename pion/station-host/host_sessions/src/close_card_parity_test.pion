@@ -1,0 +1,171 @@
+// Track Test-Matrix-M: parity tests for station/test/close-card-bounded.test.ts and
+// station/test/closed-card-bounded.test.ts.
+// Verifies EXPLAIN QUERY PLAN on exact production CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL,
+// all 7 close_card cases, already-closed idempotency after later person message, untold card choices
+// ordering and per-session isolation, and all 6 closed-card wait termination cases.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let CC_CARD_JSON : String = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\",\"action\":\"close\"}]}"
+
+fn cc_open_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("cc_open_db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  db
+}
+
+fn cc_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[String] {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(r) => r
+    Err(e) => panic("cc_explain: " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    out.push(text_column(r, "detail"))
+  }
+  out
+}
+
+test "parity(closed-card-bounded): CLOSED_CARD_AFTER_SQL uses entries_people_by_n, entries_cards, entries_options without SCAN entries" {
+  let db = cc_open_db()
+  let plan = cc_explain(db, CLOSED_CARD_AFTER_SQL, [sql_db::int64_to_json(1L), sql_db::int64_to_json(1L)])
+  let joined = plan.join(" | ")
+  for idx in ["entries_people_by_n", "entries_cards", "entries_options"] {
+    debug_assert(joined.contains(idx), "expected " + idx + " in plan: " + joined)
+  }
+  for detail in plan {
+    debug_assert(!detail.contains("SCAN entries"), "must not SCAN entries: " + joined)
+  }
+  db.close()
+}
+
+test "parity(close-card-bounded): all 7 close_card cases on ember surface and already-closed idempotency" {
+  // (name, kind, author_kind, next_card, next_options, should_close)
+  let cases : Array[(String, String, String, Option[String], Option[String], Bool)] = [
+    ("ordinary message", "message", "agent", None, None, true),
+    ("card edit", "edit", "agent", Some("{}"), None, true),
+    ("person edit", "edit", "person", None, None, true),
+    ("person message", "message", "person", None, None, false),
+    ("newer card", "message", "agent", Some("{}"), None, false),
+    ("newer legacy options", "message", "agent", None, Some("[]"), false),
+    ("malformed newer card", "message", "agent", Some("invalid"), None, false),
+  ]
+  for c in cases {
+    let (name, kind, author_kind, next_card, next_opts, should_close) = c
+    let db = cc_open_db()
+    debug_assert(
+      db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT',?1,1)", [base_codec::json_str(name)]).is_ok(),
+      "thread " + name,
+    )
+    debug_assert(
+      db.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card,options) VALUES(1,1,'message','card','agent','a','choose',1,?1,NULL)",
+        [base_codec::json_str(CC_CARD_JSON)],
+      ).is_ok(),
+      "card " + name,
+    )
+    let card_v = match next_card { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    let opts_v = match next_opts { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    debug_assert(
+      db.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card,options) VALUES(1,2,?1,'next',?2,'someone','next',2,?3,?4)",
+        [base_codec::json_str(kind), base_codec::json_str(author_kind), card_v, opts_v],
+      ).is_ok(),
+      "next " + name,
+    )
+    let res = close_card_in_tx_db(db, 1L, 1L, "yes", "person", 10L)
+    debug_assert(res.is_ok() == should_close, "case " + name + " expected ok=" + should_close.to_string())
+    db.close()
+  }
+
+  // A previously closed card stays closed even after a later person message.
+  let db = cc_open_db()
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','closed',1)", []).is_ok(), "thread")
+  debug_assert(
+    db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','card','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+    "card",
+  )
+  debug_assert(close_card_in_tx_db(db, 1L, 1L, "yes", "person", 10L).is_ok(), "initial close")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','next','person','person','next',2)", []).is_ok(), "later person")
+  debug_assert(match close_card_in_tx_db(db, 1L, 1L, "yes", "person", 11L) { Ok("") => true; _ => false }, "already closed stays closed")
+  db.close()
+}
+
+test "parity(close-card-bounded): untold card choices use card_choices_untold without TEMP B-TREE and isolate per session" {
+  let db = cc_open_db()
+  let plan = cc_explain(db, UNTOLD_CARD_CHOICES_SQL, [base_codec::json_str("a")])
+  let joined = plan.join(" | ")
+  debug_assert(joined.contains("USING INDEX card_choices_untold (session=?)"), "must use card_choices_untold: " + joined)
+  debug_assert(!joined.contains("TEMP B-TREE"), "must not use TEMP B-TREE: " + joined)
+  debug_assert(!joined.contains("SCAN card_choices"), "must not SCAN card_choices: " + joined)
+
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','choices',1)", []).is_ok(), "thread")
+  for n in [1L, 2L, 3L] {
+    let author = if n == 2L { "b" } else { "a" }
+    debug_assert(
+      db.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,?1,'message',?2,'agent',?3,?4,?1,?5)",
+        [sql_db::int64_to_json(n), base_codec::json_str("card-" + n.to_string()), base_codec::json_str(author), base_codec::json_str("choose " + n.to_string()), base_codec::json_str(CC_CARD_JSON)],
+      ).is_ok(),
+      "insert card " + n.to_string(),
+    )
+    debug_assert(close_card_in_tx_db(db, 1L, n, "yes", "person", n * 10L).is_ok(), "close card " + n.to_string())
+  }
+  let (text_a, rows_a) = match choices(db, base_codec::json_str("a")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(rows_a.length() == 2, "session a has 2 untold choices")
+  debug_assert(text_a.contains("<card-choice>person chose yes</card-choice>"), "formatted choice")
+  let first_n = match sql_db::row_val(rows_a[0], "n") { Num(v, _) => v.to_int64(); _ => -1L }
+  let second_n = match sql_db::row_val(rows_a[1], "n") { Num(v, _) => v.to_int64(); _ => -1L }
+  debug_assert(first_n == 1L && second_n == 3L, "oldest first for session a: 1 then 3")
+
+  // Marking told for session a must not affect session b's choice (n=2).
+  debug_assert(db.run("UPDATE card_choices SET told_at = 100 WHERE session = 'a' AND thread = 1 AND n IN (1, 2)", []).is_ok(), "mark told")
+  let (_, rows_a2) = match choices(db, base_codec::json_str("a")) { Ok(v) => v; Err(e) => panic(e) }
+  let (_, rows_b) = match choices(db, base_codec::json_str("b")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(rows_a2.length() == 1, "session a has 1 remaining")
+  debug_assert(rows_b.length() == 1, "session b untouched")
+  let rem_a = match sql_db::row_val(rows_a2[0], "n") { Num(v, _) => v.to_int64(); _ => -1L }
+  let rem_b = match sql_db::row_val(rows_b[0], "n") { Num(v, _) => v.to_int64(); _ => -1L }
+  debug_assert(rem_a == 3L && rem_b == 2L, "remaining choices exact")
+  db.close()
+}
+
+test "parity(closed-card-bounded): all 6 closed-card wait termination cases" {
+  let cases : Array[(String, String, String, Option[String], Option[String], Bool)] = [
+    ("person speaks", "message", "person", None, None, true),
+    ("later card", "message", "agent", Some("{}"), None, true),
+    ("later legacy options", "message", "agent", None, Some("[]"), true),
+    ("card edit", "edit", "agent", Some("{}"), None, false),
+    ("person edit", "edit", "person", None, None, false),
+    ("ordinary message", "message", "agent", None, None, false),
+  ]
+  for c in cases {
+    let (name, kind, author_kind, next_card, next_opts, ended) = c
+    let db = cc_open_db()
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT',?1,1)", [base_codec::json_str(name)]).is_ok(), "thread")
+    debug_assert(
+      db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','card','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+      "card",
+    )
+    let card_v = match next_card { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    let opts_v = match next_opts { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    debug_assert(
+      db.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card,options) VALUES(1,2,?1,'next',?2,'someone','next',2,?3,?4)",
+        [base_codec::json_str(kind), base_codec::json_str(author_kind), card_v, opts_v],
+      ).is_ok(),
+      "next",
+    )
+    let got = match card_ended_after_in_tx(db, sql_db::int64_to_json(1L), sql_db::int64_to_json(1L)) {
+      Ok(v) => v
+      Err(e) => panic(e.message)
+    }
+    debug_assert(got == ended, "closed-card case " + name + " expected ended=" + ended.to_string())
+    db.close()
+  }
+}
