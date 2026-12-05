@@ -44,7 +44,7 @@ pub enum MoveTurn {
 
 pub struct MoveHandle {
   asks : Channel[MoveAsk]
-  peers : Channel[host_mesh::PeerRequest]
+  peers : host_mesh::PeerQueue
   turns : Channel[MoveTurn]
   // "busy" while a turn is under way, "moving" the item it is at, "last:<ws>" each workspace's last turn (all JSON).
   state : Mutex[Map[String,String]]
@@ -67,7 +67,7 @@ fn move_error(status : Int, why : String) -> host_http::Reply { move_reply(statu
 fn move_words(lang : host_upkeep::Words, key : String, args : Array[(String,String)]) -> String { lang.tr(key,args) }
 
 fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let queue = host_mesh::ReplyQueue::new(1)
   let raw = match bytes { Some(b) => Some(b.to_bytes()); None => None }
   let _ = plane.ask_to(Some(ws),peer,request,raw,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   match queue.recv_timeout(75000L) {
@@ -85,7 +85,7 @@ fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws
 }
 
 fn plane_answer(plane : host_mesh::PlaneInbox, roster : Bool, ws : String) -> base_codec::Json {
-  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let queue = host_mesh::ReplyQueue::new(1)
   let to = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
   let _ = if roster { plane.roster_to(Some(ws),to) } else { plane.rosters_to(to) }
   match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }; _ => base_codec::json_null() }
@@ -161,7 +161,7 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 let MOVE_SERVED : Array[String] = ["handover.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "session.read", "connect.take", "connect.holds", "connect.moved"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:Channel::new(64),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
+  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
   spawn(s,fn() -> Unit { h.front(w,data,plane) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
@@ -177,6 +177,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
     gate.reset(host_upkeep::hand_ins_taking(w,data))
     while true {
       let req = match h.peers.recv() { Some(r) => r; None => break }
+      if req.is_cancelled() { req.discard_spool(); continue }
       let method = req.method()
       let lang = host_upkeep::config_lang(w,data)
       if method.starts_with("handover.") {

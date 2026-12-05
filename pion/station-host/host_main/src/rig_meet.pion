@@ -10,7 +10,7 @@ struct RigTell {
   ended : Option[base_codec::Json]
   mut delay : Int64
   mut due : Int64
-  mut answer : Option[Channel[host_mesh::PeerReply]]
+  mut answer : Option[host_mesh::ReplyQueue]
   mut dirty : Bool
 }
 
@@ -65,7 +65,7 @@ fn announce_rig_from_cloud(w : World, data : String, devices : host_devices::Dev
       Some(fields) => {
         let request = base_codec::json_obj(fields)
         for peer in targets[ws] {
-          let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+          let queue = host_mesh::ReplyQueue::new(1)
           let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
         }
       }
@@ -138,7 +138,7 @@ fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesSe
           match rig_snapshot(devices,tell.workspace,self_id,"rig.changed") {
             Some(fields) => {
               match tell.ended { Some(j) => base_codec::json_obj_set(fields,"ended",j); None => () }
-              let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+              let queue = host_mesh::ReplyQueue::new(1)
               if plane.ask_to(Some(tell.workspace),tell.peer,base_codec::json_obj(fields),None,host_mesh::Reply::{queue:queue,token:0L,wake:0L}) {
                 tell.answer = Some(queue)
                 tell.dirty = false
@@ -156,7 +156,7 @@ fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesSe
 }
 
 fn meet_waiting_rigs_ws(plane : host_mesh::PlaneInbox, ws : String) -> Bool {
-  let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let q = host_mesh::ReplyQueue::new(1)
   if !plane.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
     return false
   }

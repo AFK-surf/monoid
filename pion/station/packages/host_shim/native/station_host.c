@@ -140,6 +140,13 @@ static void ensure_queue_init(void) {}
 
 static sth_event_t *g_head = NULL;
 static sth_event_t *g_tail = NULL;
+// The side lane: shell completions whose id is in [g_side_lo, g_side_hi] (none while lo > hi), waited on apart
+// (`sth_wait_side`) by a thread of their own, so one that waits on the main queue never holds them up and its
+// stdin and system-event byte limits stay as they are. Shell completions only.
+static sth_event_t *g_side_head = NULL;
+static sth_event_t *g_side_tail = NULL;
+static int64_t g_side_lo = 1;
+static int64_t g_side_hi = 0;
 static size_t g_stdin_queued = 0;
 static size_t g_stdin_peak = 0;
 static size_t g_stdin_waiters = 0;
@@ -181,7 +188,18 @@ static void enqueue_locked(sth_event_t *e) {
         g_head = e;
     }
     g_tail = e;
-    sth_signal(&g_queue_cond);
+    // (a waiter on either lane may be asleep on the one condition: each looks at its own lane)
+    sth_broadcast(&g_queue_cond);
+}
+
+static void enqueue_side_locked(sth_event_t *e) {
+    if (g_side_tail != NULL) {
+        g_side_tail->next = e;
+    } else {
+        g_side_head = e;
+    }
+    g_side_tail = e;
+    sth_broadcast(&g_queue_cond);
 }
 
 static void free_events(sth_event_t *list) {
@@ -259,7 +277,32 @@ static void shell_completed(
         free(e);
         return;
     }
-    enqueue_locked(e);
+    if ((int64_t)id >= g_side_lo && (int64_t)id <= g_side_hi) {
+        enqueue_side_locked(e);
+    } else {
+        enqueue_locked(e);
+    }
+    sth_unlock(&g_lock);
+}
+
+void sth_set_side_range(int64_t lo, int64_t hi) {
+    ensure_queue_init();
+    sth_lock(&g_lock);
+    g_side_lo = lo;
+    g_side_hi = hi;
+    // (what the side lane held when it is closed goes on the main queue, in order: never lost)
+    if (lo > hi && g_side_head != NULL) {
+        sth_event_t *e = g_side_head;
+        g_side_head = NULL;
+        g_side_tail = NULL;
+        while (e != NULL) {
+            sth_event_t *next = e->next;
+            e->next = NULL;
+            enqueue_locked(e);
+            e = next;
+        }
+    }
+    sth_broadcast(&g_queue_cond);
     sth_unlock(&g_lock);
 }
 
@@ -515,6 +558,13 @@ static sth_event_t *drop_shell_events_locked(void) {
         cur = next;
     }
     g_tail = prev;
+    while (g_side_head != NULL) {
+        sth_event_t *next = g_side_head->next;
+        g_side_head->next = dropped;
+        dropped = g_side_head;
+        g_side_head = next;
+    }
+    g_side_tail = NULL;
     return dropped;
 }
 
@@ -629,22 +679,26 @@ int32_t sth_shell_active(void) {
     return active;
 }
 
-void *sth_wait(int64_t ms, int64_t *out_len) {
+static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
+    sth_event_t **head = side ? &g_side_head : &g_head;
+    sth_event_t **tail = side ? &g_side_tail : &g_tail;
     ensure_queue_init();
     sth_lock(&g_lock);
     uint64_t stop_gen = g_stop_gen;
-    if (g_head == NULL && ms != 0) {
-        g_queue_waiters += 1;
-        sth_broadcast(&g_test_waiter_cond);
+    if (*head == NULL && ms != 0) {
+        if (!side) {
+            g_queue_waiters += 1;
+            sth_broadcast(&g_test_waiter_cond);
+        }
 #ifdef _WIN32
         if (ms < 0) {
-            while (g_head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen) {
                 SleepConditionVariableSRW(&g_queue_cond, &g_lock, INFINITE, 0);
             }
         } else {
             int64_t capped = ms > 86400000LL ? 86400000LL : ms;
             int64_t deadline = sth_now_ms() + capped;
-            while (g_head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen) {
                 int64_t left = deadline - sth_now_ms();
                 if (left <= 0) {
                     break;
@@ -656,13 +710,13 @@ void *sth_wait(int64_t ms, int64_t *out_len) {
         }
 #elif defined(__APPLE__)
         if (ms < 0) {
-            while (g_head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen) {
                 pthread_cond_wait(&g_queue_cond, &g_lock);
             }
         } else {
             int64_t capped = ms > 86400000LL ? 86400000LL : ms;
             int64_t deadline = sth_now_ms() + capped;
-            while (g_head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen) {
                 int64_t left = deadline - sth_now_ms();
                 if (left <= 0) {
                     break;
@@ -677,7 +731,7 @@ void *sth_wait(int64_t ms, int64_t *out_len) {
         }
 #else
         if (ms < 0) {
-            while (g_head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen) {
                 pthread_cond_wait(&g_queue_cond, &g_lock);
             }
         } else {
@@ -690,22 +744,24 @@ void *sth_wait(int64_t ms, int64_t *out_len) {
                 at.tv_sec += 1;
                 at.tv_nsec -= 1000000000L;
             }
-            while (g_head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen) {
                 if (pthread_cond_timedwait(&g_queue_cond, &g_lock, &at) != 0) {
                     break;
                 }
             }
         }
 #endif
-        g_queue_waiters -= 1;
+        if (!side) {
+            g_queue_waiters -= 1;
+        }
     }
     // Always prioritize delivering any retained event (e.g., stdin/EOF); only return NULL
     // when the queue is actually empty (timed out or woken by sth_stop()).
-    sth_event_t *e = g_head;
+    sth_event_t *e = *head;
     if (e != NULL) {
-        g_head = e->next;
-        if (g_head == NULL) {
-            g_tail = NULL;
+        *head = e->next;
+        if (*head == NULL) {
+            *tail = NULL;
         }
         if (e->kind == STH_EV_STDIN_DATA) {
             g_stdin_queued -= e->len;
@@ -745,6 +801,10 @@ void *sth_wait(int64_t ms, int64_t *out_len) {
     }
     return out;
 }
+
+void *sth_wait(int64_t ms, int64_t *out_len) { return wait_lane(0, ms, out_len); }
+
+void *sth_wait_side(int64_t ms, int64_t *out_len) { return wait_lane(1, ms, out_len); }
 
 static int32_t write_fd_all(
 #ifdef _WIN32

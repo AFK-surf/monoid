@@ -647,23 +647,23 @@ fn register_admin_parts(
   }))
 
   routes.add("POST", "/parts/ask/jobs.start", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 4 => xs; _ => return parts_err(400, "invalid jobs.start args") }
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 4 => xs; _ => { let _ = done.send(parts_err(400, "invalid jobs.start args")); return } }
       let sess = match arr[0] { Str(s) => s; _ => "" }
       let name = match arr[1] { Str(s) => s; _ => "" }
       let cmd = match arr[2] { Str(s) => s; _ => "" }
       let cwd = match arr[3] { Str(s) => s; _ => "" }
       let port : Option[Int] = if arr.length() >= 5 { match arr[4] { Num(d, _) => Some(d.to_int()); _ => None } } else { None }
       let watch = if arr.length() >= 6 { match arr[5] { Bool(b) => b; _ => false } } else { false }
-      host_sessions::ask_start_job(sessions, sess, name, cmd, cwd, port, watch)
+      host_sessions::ask_start_job(sessions, sess, name, cmd, cwd, port, watch, done)
     })
   }))
 
   routes.add("POST", "/parts/ask/jobs.store.listJobs", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => { let _ = done.send(parts_err(400, "invalid args")); return } }
       let sess = match arr[0] { Str(s) => s; _ => "" }
-      host_sessions::ask_list_session_jobs(sessions, sess)
+      host_sessions::ask_list_session_jobs(sessions, sess, done)
     })
   }))
 
@@ -736,24 +736,24 @@ fn register_admin_parts(
   }))
 
   routes.add("POST", "/parts/ask/jobs.upIn", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => { let _ = done.send(parts_err(400, "invalid args")); return } }
       let keys : Array[String] = []
       match arr[0] {
         Arr(ks) => { for k in ks { match k { Str(s) => keys.push(s); _ => () } } }
         _ => ()
       }
-      host_sessions::ask_up_jobs_in(sessions, keys)
+      host_sessions::ask_up_jobs_in(sessions, keys, done)
     })
   }))
 
   routes.add("POST", "/parts/ask/stopAll", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
       let why = match base_codec::json_parse(raw) {
         Ok(j) => station_common::json_str_field(j, "why").unwrap_or("")
         Err(_) => ""
       }
-      host_sessions::ask_stop_all_jobs(sessions, why)
+      host_sessions::ask_stop_all_jobs(sessions, why, done)
     })
   }))
 

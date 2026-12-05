@@ -341,6 +341,8 @@ export class Twins {
   /// Whether the launcher runs the release's mesh front (`stillfail-pion --builder mesh`, front.rs), each process it
   /// starts linked to it (STILLFAIL_MESH_FRONT) and holding no endpoint of its own; else none, each binding its own.
   front = false;
+  /// What more each launcher of these stations runs with (handed on to every process it starts).
+  env: Record<string, string> = {};
 
   async start(kinds: ("node" | "pion")[] = ["node", "pion"]) {
     this.plane = await controlPlane();
@@ -436,6 +438,7 @@ export class Twins {
       STILLFAIL_NODE: process.execPath, STILLFAIL_MESH_NATIVE: meshNative,
       STILLFAIL_MB_READER: binary!, STILLFAIL_RUNNER: join(s.app, "station", "stillfail-runner"),
       STILLFAIL_PION_READER: this.front ? binary! : "",
+      ...this.env,
     };
     s.said = "";
     s.child = spawn(launcher, ["run", "--app", s.app, "--data", s.data], { stdio: ["ignore", "pipe", "pipe"], env });

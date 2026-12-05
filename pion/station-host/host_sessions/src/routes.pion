@@ -100,17 +100,10 @@ pub enum Request {
   Profiled(ProfileDone)
 }
 
-fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
-  let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.send(Request::Http(command,host_http::Pending::waiting(done))) {
-    wake()
-    match done.recv() { Some(r) => return r; None => () }
-  }
-  host_http::Reply::{status:503, body:"station is stopping"}
-}
-
+// What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
+// full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
 fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
+  if box.try_send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "the station is busy or stopping; try again shortly" }) }
 }
 
 pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
@@ -118,19 +111,19 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
     host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
-      if box.send(Request::Http(Command::Mcp(auth,json::stringify(body)),done)) { wake() } else { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
+      dispatch_later(box, Command::Mcp(auth,json::stringify(body)), done)
     })
   }))
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::Text(fn(text : String) -> host_http::Reply { call(box,Command::JobNotify(auth,text)) })
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
   }))
   if local_admin {
     routes.add("POST","/admin-api/sessions",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::Open(json::stringify(body))) })
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Open(json::stringify(body)), done) })
     }))
     routes.pattern("GET","/admin-api/threads/:id/entries",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Respond(call(box,Command::Entries(req.path.split("/")[3])))
+      host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Entries(req.path.split("/")[3]), done) })
     }))
     routes.get("/admin-api/events",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
       let query = req.query
@@ -147,37 +140,37 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Compact(key)) })
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Compact(key), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/evict",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      return host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Evict(key)) })
+      return host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Evict(key), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/settings",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::Settings(key,json::stringify(body))) })
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body)), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/archive",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box, Command::Archive(key)) })
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Archive(key), done) })
     }))
     routes.pattern("DELETE","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
-        if box.send(Request::Http(Command::DeleteSession(key), done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
+        dispatch_later(box, Command::DeleteSession(key), done)
       })
     }))
     routes.pattern("PUT","/admin-api/threads/:id/closed-card",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
-      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::CloseCard(id,json::stringify(body))) })
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::CloseCard(id,json::stringify(body)), done) })
     }))
     routes.pattern("PUT","/admin-api/threads/:id/title",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
-      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::SetTitle(id,json::stringify(body))) })
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SetTitle(id,json::stringify(body)), done) })
     }))
     routes.pattern("POST","/admin-api/threads/:id/messages",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
-      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box, Command::Message(id,json::stringify(body))) })
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Message(id,json::stringify(body)), done) })
     }))
     routes.get("/admin-api/jobs",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ListJobs, done) })
@@ -302,41 +295,44 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   }
 }
 
-pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> host_http::Reply {
-  call(box, Command::JobUpkeep)
+// The jobs' upkeep asked of the sessions actor, its answer not waited for (an upkeep pass goes on without it): the
+// pool's thread never held by a sessions actor that stalled.
+pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
+  let done : Channel[host_http::Reply] = Channel::new(1)
+  if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
 }
 
-pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String) -> host_http::Reply {
-  call(box, Command::StopJob(id))
+pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String, done : host_http::Pending) -> Unit {
+  dispatch_later(box, Command::StopJob(id), done)
 }
 
-pub fn ask_start_job(box : host_runtime::Mailbox[Request], session : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool) -> host_http::Reply {
-  call(box, Command::StartJobRaw(session, name, cmd, cwd, port, watch))
+pub fn ask_start_job(box : host_runtime::Mailbox[Request], session : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool, done : host_http::Pending) -> Unit {
+  dispatch_later(box, Command::StartJobRaw(session, name, cmd, cwd, port, watch), done)
 }
 
-pub fn ask_list_session_jobs(box : host_runtime::Mailbox[Request], session : String) -> host_http::Reply {
-  call(box, Command::ListSessionJobs(session))
+pub fn ask_list_session_jobs(box : host_runtime::Mailbox[Request], session : String, done : host_http::Pending) -> Unit {
+  dispatch_later(box, Command::ListSessionJobs(session), done)
 }
 
-pub fn ask_up_jobs_in(box : host_runtime::Mailbox[Request], sessions : Array[String]) -> host_http::Reply {
+pub fn ask_up_jobs_in(box : host_runtime::Mailbox[Request], sessions : Array[String], done : host_http::Pending) -> Unit {
   let mut joined = ""
   for k in sessions {
     if joined != "" { joined = joined + "\n" }
     joined = joined + k
   }
-  call(box, Command::UpJobsIn(joined))
+  dispatch_later(box, Command::UpJobsIn(joined), done)
 }
 
-pub fn ask_stop_session_jobs(box : host_runtime::Mailbox[Request], session : String) -> host_http::Reply {
-  call(box, Command::StopSessionJobs(session))
+pub fn ask_stop_session_jobs(box : host_runtime::Mailbox[Request], session : String, done : host_http::Pending) -> Unit {
+  dispatch_later(box, Command::StopSessionJobs(session), done)
 }
 
-pub fn ask_stop_all_jobs(box : host_runtime::Mailbox[Request], why : String) -> host_http::Reply {
-  call(box, Command::StopAllJobs(why))
+pub fn ask_stop_all_jobs(box : host_runtime::Mailbox[Request], why : String, done : host_http::Pending) -> Unit {
+  dispatch_later(box, Command::StopAllJobs(why), done)
 }
 
 pub fn register_upkeep(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/parts/ask/upkeep",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::JobUpkeep) })
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobUpkeep, done) })
   }))
 }

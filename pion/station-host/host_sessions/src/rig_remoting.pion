@@ -456,9 +456,9 @@ pub fn run_rig_remoting(
           }
           let remoting = rig_remoting
           while true {
-            match remoting.peer_in.try_recv() {
-              Ok(Some(req)) => remoting.serve_rig_only(w, req)
-              _ => break
+            match remoting.peer_in.try_take() {
+              Some(req) => if req.is_cancelled() { req.discard_spool() } else { remoting.serve_rig_only(w, req) }
+              None => break
             }
           }
         }

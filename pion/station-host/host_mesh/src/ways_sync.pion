@@ -24,7 +24,7 @@ struct WaysSyncPending {
 }
 
 struct WaysSyncState {
-  replies : Channel[PeerReply]
+  replies : ReplyQueue
   mut serial : Int64
   mut dirty : Bool
   mut rescan_on_free : Bool
@@ -52,7 +52,7 @@ struct WaysSyncState {
 
 fn WaysSyncState::new() -> WaysSyncState {
   WaysSyncState::{
-    replies: Channel::new(128),
+    replies: ReplyQueue::new(128),
     serial: 0L,
     dirty: true,
     rescan_on_free: false,

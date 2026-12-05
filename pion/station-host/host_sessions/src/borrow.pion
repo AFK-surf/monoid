@@ -11,7 +11,7 @@ let LENT_KEPT_MS : Int64 = 60000L
 
 struct Borrowing {
   share : Option[host_upkeep::ShareHandle]
-  replies : Channel[host_mesh::PeerReply]
+  replies : host_mesh::ReplyQueue
   // Lends asked, by token: the profile each is for.
   asked : Map[Int64,String]
   mut next : Int64
@@ -28,7 +28,7 @@ struct Borrowing {
 }
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:Channel::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64)}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64)}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)) }; None => () }
   b
 }

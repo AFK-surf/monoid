@@ -235,7 +235,11 @@ offline `cloud.json` static peers when the control plane is unreachable).
 Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
 
 host_native compiles the station shell shim and SQLite shim once. Sessions
-owns the completion queue. Synchronous search users acquire the shared shell
+owns the completion queue but the plane's answers, which host_mesh's `run_shell_side` takes from the shell's side lane
+on a thread of its own (the native stdin and system-event byte limits stay with the main queue). `actor_watch.pion` says in the log where the sessions actor stalled once it
+has not gone round for 10 s outside a wait (on macOS with every thread's stack sampled into `<data>/run/`, the newest five kept), and
+ends the process once the actor, told to stop, has not begun stopping in 8 s or is still stopping after 20 s, so the
+station after it takes over at once instead of after the launcher's 30 s and a SIGKILL. Synchronous search users acquire the shared shell
 for the same data directory and release it when their scan ends.
 
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
@@ -305,7 +309,7 @@ killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shar
 CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
-launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `warm-runners-handover.test.ts`: Antigravity
+launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity
 CLI's and DeepSeek Harness's processes, idle, opening and under way, handed both ways on their runners) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
 given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's. `station/side/claude-token-e2e.ts`

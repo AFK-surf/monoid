@@ -271,7 +271,7 @@ fn export_program(w : World, reader : String, self_path : String) -> String {
   station_sys::readlink("/proc/self/exe").unwrap_or(self_path)
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle) -> Result[Unit,String] {
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let state = state_file(w,data + "/mesh/cloud.json")?
   exporter.enabled.store(1)
   let pid = exporter.pid
@@ -285,6 +285,9 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     let ended : Channel[Result[Unit,String]] = Channel::new(1)
     spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds, ended) })
     result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
+    // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
+    // covers exporter teardown, plane.stop(3000L), sessions stop, and all worker joins end-to-end.
+    match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
     copies.stop()
     host_runtime::cancel(token)
     // (two seconds at most from here, nothing sent that could wait: an ask under way given up, its program closed;

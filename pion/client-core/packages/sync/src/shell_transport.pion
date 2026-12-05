@@ -186,6 +186,7 @@ pub fn shell_http_event_stream(
   auth_header : Option[String] = None,
 ) -> StationEventStream {
   StationEventStream::{
+    open_live_k: None,
     open_k: fn(
       path : String,
       headers : Array[(String, String)],

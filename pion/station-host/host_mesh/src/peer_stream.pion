@@ -460,7 +460,7 @@ fn spool_root(data : String) -> String {
 // takes it and closes it once the ask ended, whatever way. A file that ends before `size` fails it ("got shorter");
 // one that changed as it was read is refused there by its hash. `unreached` as for `ask_to`.
 pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> PeerReply {
-  let queue : Channel[PeerReply] = Channel::new(1)
+  let queue = ReplyQueue::new(1)
   let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()

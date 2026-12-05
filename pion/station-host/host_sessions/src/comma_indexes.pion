@@ -9,6 +9,7 @@ import "js_json"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // The Stats index and the Task index of each workspace a Comma connect follows (station/src/comma/stats.ts
@@ -93,25 +94,41 @@ fn step_err(e : builders_core::StepError) -> String { match e { Sql(x) => x.mess
 
 fn read_err(e : readops_core::ReadError) -> String { match e { App(m) => m; Refused(_, m) => m; Sql(x) => x.message } }
 
+fn comma_read_usage(db : sql_db::Db, client : builders_core::ShellClient, data : String, ask : base_codec::Json) -> Result[String, String] {
+  let mut made = false
+  while true {
+    match readops_usage::outflow_usage(db, readops_core::ReaderState::new(client, "/"), data, ask) {
+      Ok(j) => return Ok(base_codec::json_stringify(j))
+      Err(Sql(s)) if !made && s.message.contains("no such table: usage_span") => {
+        made = true
+        match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
+      }
+      Err(e) => return Err(read_err(e))
+    }
+  }
+  Err("unreachable")
+}
+
 // This station's `outflowUsage` or `outflowChats` of the workspace `args.ws` names, as its reader answers it
 // (read/outflow.ts), the chat order index made first where it is not yet.
 fn comma_read_here(w : World, data : String, db : sql_db::Db, op : String, args : base_codec::Json) -> Result[String, String] {
   let client = builders_core::ShellClient::new()
-  let words = host_upkeep::config_lang(w, data)
   let fields = match args { Obj(fs) => fs; _ => [] }
-  if op == "outflowChats" {
-    base_codec::json_obj_set(fields, "words", base_codec::json_obj([
-      ("localPage", base_codec::json_str(words.tr("station.creator.localPage", []))), ("admin", base_codec::json_str(words.tr("station.author.admin", []))),
-      ("untitled", base_codec::json_str(words.tr("station.chat.untitled", []))), ("directMessage", base_codec::json_str(words.tr("station.chat.directMessage", []))),
-    ]))
-    base_codec::json_obj_set(fields, "now", base_codec::json_int64(clock_now_ms(w)))
-    match comma_pages_of(cloud_of(data)) { Some(p) => base_codec::json_obj_set(fields, "pages", p); None => () }
+  if op == "outflowUsage" {
+    return comma_read_usage(db, client, data, base_codec::json_obj([("args", base_codec::json_obj(fields))]))
   }
+  if op != "outflowChats" { return Err("no such read") }
+  let words = host_upkeep::config_lang(w, data)
+  base_codec::json_obj_set(fields, "words", base_codec::json_obj([
+    ("localPage", base_codec::json_str(words.tr("station.creator.localPage", []))), ("admin", base_codec::json_str(words.tr("station.author.admin", []))),
+    ("untitled", base_codec::json_str(words.tr("station.chat.untitled", []))), ("directMessage", base_codec::json_str(words.tr("station.chat.directMessage", []))),
+  ]))
+  base_codec::json_obj_set(fields, "now", base_codec::json_int64(clock_now_ms(w)))
+  match comma_pages_of(cloud_of(data)) { Some(p) => base_codec::json_obj_set(fields, "pages", p); None => () }
   let ask = base_codec::json_obj([("args", base_codec::json_obj(fields))])
   let mut made = false
   while true {
-    let got = if op == "outflowUsage" { readops_usage::outflow_usage(db, readops_core::ReaderState::new(client, "/"), data, ask) } else if op == "outflowChats" { readops_usage::outflow_chats(db, client, data, "/", ask) } else { return Err("no such read") }
-    match got {
+    match readops_usage::outflow_chats(db, client, data, "/", ask) {
       Ok(j) => return Ok(base_codec::json_stringify(j))
       Err(App(m)) if !made && m == readops_usage::OUTFLOW_CHATS_PENDING => {
         // (the order of the workspace's chats made as the reader's builder makes it: `--builder outflow-chats`)
@@ -184,7 +201,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let unread : Array[String] = []
   match plane {
     Some(p) => {
-      let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+      let queue = host_mesh::ReplyQueue::new(1)
       let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
       let roster = match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(e) => return Err(e) }; _ => return Err("the roster is not known now") }
       if !(prop(roster, "current") is Bool(true)) { return Err("the roster is not current") }
@@ -345,7 +362,7 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
         let asked : Option[Array[String]] = match targets {
           Some(t) => Some(t)
           None => {
-            let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+            let queue = host_mesh::ReplyQueue::new(1)
             let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
             match queue.recv_timeout(5000L) {
               Ok(Some(r)) => match r.result {

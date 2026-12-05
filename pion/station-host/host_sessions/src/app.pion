@@ -58,8 +58,12 @@ fn SessionEngine::close(self : SessionEngine) -> Unit {
   host_native::release_shell()
 }
 
-fn SessionEngine::wait(self : SessionEngine, warm_delay : Int64) -> Option[host_shim::HostEvent] {
+fn SessionEngine::wait_ms(self : SessionEngine, warm_delay : Int64) -> Int64 {
   let rt = self.app.host.rt
   let delay = match rt.next_timer() { Some(at) => { let left = at - rt.now(); if left < 0L { 0L } else { left } }; None => -1L }
-  host_shim::wait(if warm_delay>=0L && (delay<0L || warm_delay<delay) { warm_delay } else { delay })
+  if warm_delay>=0L && (delay<0L || warm_delay<delay) { warm_delay } else { delay }
+}
+
+fn SessionEngine::wait(self : SessionEngine, warm_delay : Int64) -> Option[host_shim::HostEvent] {
+  host_shim::wait(self.wait_ms(warm_delay))
 }

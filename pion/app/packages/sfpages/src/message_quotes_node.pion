@@ -110,7 +110,7 @@ fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHe
 
   let a = fn() {
     match own() {
-      Some(a) => a
+      Some(a) => sfbase::sent_attachment_with_size((place.station)(), a)
       Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(""))])))
     }
   }

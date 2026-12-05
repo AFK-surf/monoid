@@ -377,7 +377,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   }
 }
 
-fn Harness::new() -> Harness {
+fn Harness::new(hub_key : Bool = false) -> Harness {
   let rt = effect::Runtime::new()
   let holder : Array[Harness] = []
   let held : Array[HeldCall] = []
@@ -386,7 +386,15 @@ fn Harness::new() -> Harness {
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
       held.push(HeldCall::{ id: id, op: op, args: args, bytes: b, taken: false })
     },
-    fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if hub_key && op == "crypto.mldsa87Keygen" {
+        return shell::AskResult::Ok(base_codec::json_obj([
+          ("seed", base_codec::json_str(base_codec::hex_encode(Bytes::new(32)))),
+          ("publicKey", base_codec::json_str(base_codec::hex_encode(Bytes::new(2592)))),
+        ]))
+      }
+      holder[0].sql(op, args)
+    },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
   let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
@@ -606,6 +614,53 @@ test "runtime: a cold start's /v1/me counts stations only; the workspace read af
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [IT_ST1])
   runtime_integration_must(sess.autodialed.keys().length() == 1, "dialled once")
+}
+
+test "runtime Hub: an existing station can acquire a new grant after same-account sign-in" {
+  let url = "ws://localhost:8000/v1/hub/ws"
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1])
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let addr = IT_WS1 + "/" + IT_ST1
+  runtime_integration_must(sess.core.hub_routes().get(IT_WS1) == Some(url), "Hub route read from /v1/me")
+  let ctrl = match sess.mesh_transports.get(addr) {
+    Some(value) => value
+    None => panic("no mounted station")
+  }
+  let get_cred = fn(_ : String, _ : Bool, _ : sync::EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded("member-grant"))
+  }
+  let transport = wrap_hub_station(sess, station_mesh_of(sess), ctrl, IT_WS1, addr, IT_ST1, offline_transport(), get_cred).transport()
+  let start = fn() -> Unit {
+    let _ = h.rt.fork_quiet_named("hub-test-request", fn(k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      (transport.request_k)("GET", "/overview", [], Bytes::new(0), k)
+    })
+    let _ = h.rt.run_ready()
+  }
+  let endpoint = IT_ORIGIN + "/v1/hub/token"
+  start()
+  let old = match h.take_fetch(endpoint) {
+    Some(value) => value
+    None => panic("no original Hub grant request")
+  }
+
+  let _ = bump_runtime_session_gen(sess)
+  reconcile_hub_routes(sess)
+  h.reply(old, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"old\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+  for c in h.held {
+    runtime_integration_must(c.op != "ws.open" || call_url(c) != url, "old grant opened a Hub socket")
+  }
+  start()
+  let fresh = match h.take_fetch(endpoint) {
+    Some(value) => value
+    None => panic("mounted wrapper did not request a new grant")
+  }
+  runtime_integration_must(fresh.id != old.id, "separate grant request for the new session")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
 }
 
 /// One message as the host sends it (`mb_core_send` -> `pion_core_runtime_send`), through `g_session`.
