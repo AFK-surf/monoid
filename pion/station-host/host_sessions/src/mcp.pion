@@ -229,7 +229,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               }
               let result = match call_name {
                 "chat_create" => create_chat(w,db,owner.data,session,coerced)
-                "chat_archive" => archive_chat(w,db,jobs,owner,Some(session),field(coerced,"chat"))
+                "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
                 "chat_leave" => leave_chat(w,db,session,coerced)
                 // (and the chats other workspaces share with this one: xshare.pion)
                 "chat_list" => match chat_query(db,session,call_name,coerced) {
