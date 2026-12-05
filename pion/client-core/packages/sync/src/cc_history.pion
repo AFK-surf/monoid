@@ -295,7 +295,7 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
 
 /// `#behind`: whether a thread's summary goes further than what is held of it.
 fn ClientCore::history_thread_behind(self : ClientCore, st : String, id : Int) -> Bool {
-  let held = store::history_entry_numbers(self.db, st, id)
+  let held = self.entry_numbers(st, id)
   let top = if held.length() > 0 { held[held.length() - 1] } else { 0 }
   store::history_thread_last(self.db, st, id) > top
 }
@@ -444,7 +444,7 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
 /// A thread's next page of entries (`channels.ts` `next` of `ENTRIES`, whole): the latest page where none is held,
 /// what came after what is held, then each hole, as far as its summary says it goes.
 fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int) -> Option[HistoryRead] {
-  let held = store::history_entry_numbers(self.db, st, id)
+  let held = self.entry_numbers(st, id)
   let last = store::history_thread_last(self.db, st, id)
   match fill_next(held, last, ENTRIES_PAGE) {
     Some(read) => Some(HistoryRead::Entries(id, entries_path(id, read)))

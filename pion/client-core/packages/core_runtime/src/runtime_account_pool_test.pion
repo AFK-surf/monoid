@@ -635,7 +635,7 @@ test "runtime: 8A R4 a staging owed a deletion is never mounted, whoever install
   sids.set("u-a", "s-a")
   sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a")], sids)
   pool_forget_db(sess, "u-b")
-  rap_must(match install_staged_account_db(sess, st, "u-b") { Err(e) => e.starts_with("account_db_stale"); Ok(_) => false }, "refused")
+  rap_must(match install_staged_account_db(sess, st, "u-b", "") { Err(e) => e.starts_with("account_db_stale"); Ok(_) => false }, "refused")
   rap_must(sess.core.db_account_sub.is_none() && sess.db.id != slot.db.id, "nothing mounted")
   rap_must(h.deleted.contains("account-u-b") && slot.db.is_closed(), "its hold let go: closed, then deleted: " + h.db_log.join(" "))
 }
@@ -782,4 +782,19 @@ test "runtime: 8A R6 a message to a chat asked for here whose asking failed asks
   rgn_settle(h, sess)
   rap_must(emitted("\"id\":72,\"ok\"") == 1 && puts() == 1, "answered after one write: " + emitted_text())
   rap_must(match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 1 && op.failed.is_none() && op.making; None => false }, "kept and asked for again")
+}
+
+test "an IO error or a full account file opens temporarily and a later open returns to disk" {
+  for reason in ["SQLITE_IOERR_READ", "SQLITE_FULL"] {
+    let h = Harness::new()
+    let name = "account-u-a"
+    h.open_error.set(name, reason)
+    let (temporary, _) = match open_account_db_slot(h.sh, name) { Ok(slot) => slot; Err(e) => panic(e) }
+    rap_must(temporary.temporary && h.deleted.length() == 0, "temporary without deleting the file")
+    temporary.close()
+    h.open_error.remove(name)
+    let (disk, _) = match open_account_db_slot(h.sh, name) { Ok(slot) => slot; Err(e) => panic(e) }
+    rap_must(!disk.temporary && h.deleted.length() == 0, "disk is used after recovery")
+    disk.close()
+  }
 }

@@ -268,7 +268,7 @@ fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sq
 
 /// `open_and_migrate_account_db` with whether a newer core wrote it (`open_account_db`'s `read_only`): such a one is
 /// opened as it is, nothing migrated, made or indexed in it.
-fn open_account_db_slot(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
+fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
   let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item)) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
@@ -509,7 +509,7 @@ fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
 /// (P1-1 + P1-5). `Err` with the staged DB closed when `switch_account_db` refuses it, and nothing mounted where the
 /// staging no longer holds a handle that may be (`pool_staged_valid`: deleted or owed a deletion since, a sign-out
 /// having come while it was staged).
-fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : String) -> Result[Unit, String] {
+fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : String, session : String) -> Result[Unit, String] {
   if st.sub != sub || !pool_staged_valid(sess, sub, st.gen) {
     pool_unstage(sess, st.sub, st.gen)
     return Err("account_db_stale: " + sub + "'s database was signed out while it was staged")
@@ -552,6 +552,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     Ok(_) => ()
   }
   sess.db = new_db
+  let _ = sess.core.replay_pending_me(sub, session)
   match store::get_device_prefs(new_db) {
     sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
       Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s)) }
@@ -573,6 +574,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   let target_st = resolve_default_station_for_ws(new_db, target_ws)
   sess.core.rebind_default_station(target_st, target_ws)
   // (what this account asked and had not saved goes on)
+  sess.core.start_md_upgrade()
   sess.core.downloads_resume()
   Ok(())
 }

@@ -12,6 +12,7 @@
 //   (none listening: `canRelay` false), a request put to one by `pion_rt_test_listen_request` and what it was answered
 //   read back by `pion_rt_test_listen_answered`.
 
+#include "core_former_file.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

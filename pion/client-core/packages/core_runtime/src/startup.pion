@@ -49,7 +49,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // exponential-backoff retry fiber until `sync_accounts_dir` succeeds.
   // (`<dir>/accounts` there and not read is no account: nothing decided of the accounts until it is read again)
   let (accounts, accounts_unread) = startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
-  let prefs_map = read_device_prefs_map(sh)
+  let tables = DeviceWrites::new(sh)
   // Account-owned DB lifecycle (Invariant 1):
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
   // - When signed out (`accounts` empty), NEVER open or touch `default.db`: open `:memory:`.
@@ -68,6 +68,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
       return 0
     }
   }
+  if !is_unauth { import_former_account(sh,dir,db,accounts,accounts[0].sub) }
+  let prefs_map = read_device_prefs_map(sh)
   // P1-5: Resolve default workspace strictly from this account DB's own workspace list!
   let default_ws = resolve_account_default_workspace(db, prefs_map)
   let default_st = resolve_default_station_for_ws(db, default_ws)
@@ -117,7 +119,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   let account_prefs = seed_core_prefs(db, prefs_map, core)
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
-  wire_core_storage(core, sh, prefs_map)
+  wire_core_storage(core, sh, prefs_map, tables)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
@@ -130,6 +132,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   } else {
     mount_startup_account(core, sh, db, prefs_map, accounts)
     // (what the account asked and had not saved when the core last stopped goes on)
+    core.start_md_upgrade()
     core.downloads_resume()
   }
   let sess = new_runtime_session(
@@ -145,9 +148,11 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     device_conn_seq,
     accounts_unread,
     checked_db=true,
+    device_writes=Some(tables),
   )
   wire_core_session_hooks(sess)
   pool_defer_startup(sess)
+  recover_account_credentials(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
   // dynamic-token `/v1/events` WebSocket consumption when signed in with an access token.
   match sess.cloud {
@@ -384,21 +389,34 @@ fn wire_device_choice(core : sync::ClientCore, read : StorageRead, save : (base_
 }
 
 /// Keep device prefs and the host purge mirror in host storage.
-fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json]) -> Unit {
+fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], tables : DeviceWrites) -> Unit {
   // The device's `choice` record (`device/choice`, whole, as the TypeScript core keeps it): read once, written as a
   // model's choice changes it.
   wire_device_choice(core, read_storage_json_state(sh, "device/choice"), fn(doc : base_codec::Json) -> Result[Unit, String] {
     write_storage_json(sh, "device/choice", doc)
   })
+  wire_places_and_prefs(core, sh, prefs_map, tables, read_storage_json_state(sh, "device/drive_place"))
+  // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).
+  core.membership.set_host_pending_purges_async_writer(fn(
+    key : String,
+    doc : base_codec::Json,
+    done : (Result[Unit, String]) -> Unit,
+  ) -> Unit {
+    write_storage_json_k(sh, key, doc, done)
+  })
+}
+
+fn wire_places_and_prefs(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], tables : DeviceWrites, place : StorageRead) -> Unit {
   // Where a drive's files were left (`device/drive_place`, whole, the TypeScript core's `drive_place` table): one there
   // that cannot be read is never written over.
-  match read_storage_json_state(sh, "device/drive_place") {
+  match place {
     StorageRead::Found(doc) => core.set_device_drive_place(Some(doc))
     StorageRead::Absent => core.set_device_drive_place(Some(base_codec::json_null()))
     _ => core.set_device_drive_place(None)
   }
   core.set_on_device_drive_place_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
-    write_storage_json(sh, "device/drive_place", doc)
+    tables.queue(sh, "device/drive_place", doc)
+    Ok(())
   })
   core.set_on_prefs_saved(fn(next_prefs : base_codec::Json) -> Result[Unit, String] {
     match next_prefs {
@@ -411,15 +429,8 @@ fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map
       }
       _ => ()
     }
-    write_storage_json(sh, "device/prefs", base_codec::json_obj([("device", next_prefs)]))
-  })
-  // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).
-  core.membership.set_host_pending_purges_async_writer(fn(
-    key : String,
-    doc : base_codec::Json,
-    done : (Result[Unit, String]) -> Unit,
-  ) -> Unit {
-    write_storage_json_k(sh, key, doc, done)
+    tables.queue(sh, "device/prefs", base_codec::json_obj([("device", next_prefs)]))
+    Ok(())
   })
 }
 
@@ -453,6 +464,7 @@ fn mount_startup_account(
     host_purges_shared=host_purges_shared,
     host_purges_read=Some(host_purges_read),
   )
+  let _ = core.replay_pending_me(a0.sub, a0.session)
   let _ = core.retry_pending_purges()
   // Re-validate default workspace & station after purges so a purged workspace is never active!
   let eff_ws = resolve_account_default_workspace(db, prefs_map, core_opt=Some(core))
@@ -702,7 +714,7 @@ fn startup_dir_sync_retry_step(
         return
       }
       match staged_opt {
-        Some(st) => match install_staged_account_db(sess, st, r0.sub) {
+        Some(st) => match install_staged_account_db(sess, st, r0.sub, r0.session) {
           Err(_) => {
             startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
             return

@@ -85,7 +85,7 @@ fn login_sessions_db(sess : RuntimeSession, sub : String) -> Result[AccountDbSlo
   if !login_sessions_signed_in(sess, sub) {
     return Err("signed out")
   }
-  sess.pool.open(sess.sh, sub)
+  open_runtime_account(sess,sub)
 }
 
 fn login_sessions_doc(sess : RuntimeSession, sub : String, name : String) -> Option[base_codec::Json] {
@@ -375,6 +375,13 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
 /// What account `sub`'s own database keeps of its `/v1/me`: `Ok(None)` where none is kept yet, `Err` where its
 /// database could not be opened or read (busy, unreadable), never taken as none.
 fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_codec::Json], String] {
+  let sid = session_now(sess, sub).unwrap_or("")
+  if sess.core.prior_account_login(sub, sid) { return Ok(None) }
+  match sess.core.pending_account_me(sub, sid) {
+    Some(base_codec::Json::Null) => return Ok(None)
+    Some(raw) => return Ok(Some(raw))
+    None => ()
+  }
   let db = match login_sessions_db(sess, sub) {
     Ok(slot) => slot.db
     Err(e) => return Err(e)
@@ -385,6 +392,7 @@ fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_co
       base_codec::JsonParseResult::Ok(v) => Ok(Some(v))
       base_codec::JsonParseResult::Err(_) => Err("/v1/me kept does not read")
     }
+    sql::SqlResult::Ok(None) if db.temporary => Err("account database unavailable")
     sql::SqlResult::Ok(None) => Ok(None)
     sql::SqlResult::Err(e) => Err(e.to_string())
   }
@@ -516,6 +524,9 @@ fn try_hydrate_device_choice(sess : RuntimeSession) -> Unit {
           _ => false
         }
         if read {
+          recover_account_credentials(sess)
+          let sub = sess.core.membership.effective_sub()
+          let _ = sess.core.replay_pending_me(sub, session_now(sess, sub).unwrap_or(""))
           keep_runtime_workspace_owners(sess)
         }
       }

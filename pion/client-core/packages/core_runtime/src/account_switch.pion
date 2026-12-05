@@ -157,7 +157,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
             (target.access, target.session)
           }
         }
-        match install_staged_account_db(sess, staged, target.sub) {
+        match install_staged_account_db(sess, staged, target.sub, session) {
           Err(e) => {
             done(Err(("sql_error", e)))
             return
@@ -337,6 +337,12 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
         emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         return
       }
+      let former_ws = match account_me_kept(sess, sub) {
+        Ok(Some(me)) => me_workspace_ids(me)
+        _ => []
+      }
+      let queued = sess.core.forget_account_credentials(sub, former_ws)
+      match queued { Ok(_) => drain_credential_deletes(sess); Err(e) => log_runtime_warn(e) }
       let (left, next) = sign_out_plan(sess.accounts, sess.core.db_account_sub, sub)
       let _ = sess.core.auth_store.sign_out(sub)
       let left_stored : Array[views::StoredAccount] = []

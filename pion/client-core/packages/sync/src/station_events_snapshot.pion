@@ -380,6 +380,7 @@ pub fn StationEvents::apply_thread_entries(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
+  let before = self.db.write_generation()
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -419,6 +420,14 @@ pub fn StationEvents::apply_thread_entries(
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(count) => {
+      match self.log_indices {
+        Some(cache) if !self.db.is_read_only() => {
+          let added : Array[Int] = []
+          for item in entries { added.push(j_int(item, "n")) }
+          cache.committed(log_index_key(self.station, expected_thread.to_string(), true), before, self.db.write_generation(), added, None)
+        }
+        _ => ()
+      }
       self.dirty_threads.remove(expected_thread)
       if !quiet {
         for i in 0..<added_entries.length() {

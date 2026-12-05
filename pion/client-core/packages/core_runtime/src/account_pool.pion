@@ -133,7 +133,9 @@ fn AccountDbPool::close(self : AccountDbPool, sub : String) -> Unit {
 /// `gen`) and its file deleted, no longer waiting; a deletion refused stays owed (`pending_delete`).
 fn AccountDbPool::purge(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[Unit, String] {
   self.close(sub)
-  match sql::delete_db(sh, encode_account_db_name(sub)) {
+  let name = encode_account_db_name(sub)
+  match delete_storage_key(sh, "db-damaged/" + name) { Err(e) => return Err(e); Ok(_) => () }
+  match sql::delete_db(sh, name) {
     sql::SqlResult::Err(e) => {
       log_runtime_warn("account database not deleted (" + sub + "): " + e.to_string())
       Err(e.to_string())
@@ -261,7 +263,7 @@ fn pool_staged_valid(sess : RuntimeSession, sub : String, gen : Int) -> Bool {
 /// `sub`'s database for a staging (a sign-in or a switch about to mount it): the one held, else opened, held open
 /// till `pool_unstage` whether or not its account is signed in meanwhile.
 fn pool_stage(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
-  match sess.pool.open(sess.sh, sub) {
+  match open_runtime_account(sess,sub) {
     Err(e) => Err(e)
     Ok(slot) => {
       slot.staged += 1
@@ -286,7 +288,7 @@ fn pool_unstage(sess : RuntimeSession, sub : String, gen : Int) -> Unit {
 /// cannot be opened is left for its next read to open.
 fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
   for a in sess.accounts {
-    match sess.pool.open(sess.sh, a.sub) {
+    match open_runtime_account(sess,a.sub) {
       Ok(_) => ()
       Err(e) => log_runtime_warn("account database not opened (" + a.sub + "): " + e)
     }
@@ -324,5 +326,16 @@ fn pool_chats_sent(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
       let _ = d.succeed(())
     }
     None => ()
+  }
+}
+
+fn open_runtime_account(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
+  let held = sess.pool.slots.get(sub)
+  match sess.pool.open(sess.sh, sub) {
+    Ok(slot) => {
+      if held.is_none() { import_former_account(sess.sh,sess.dir,slot.db,sess.accounts,sub) }
+      Ok(slot)
+    }
+    Err(e) => Err(e)
   }
 }

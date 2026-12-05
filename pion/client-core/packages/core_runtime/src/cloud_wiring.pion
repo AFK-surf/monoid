@@ -46,11 +46,12 @@ fn wire_live_cloud_sync(
     sess.core.membership.has_pending_auth_confirm(ws)
   })
   cs.set_commit_hooks(
+    on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {
         return
       }
-      match sess.core.commit_cloud_me(me, req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
+      match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
         Ok(true) => {
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
           let _ = reconcile_station_autodial(sess)
@@ -395,7 +396,9 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
           }
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
           effect::Exit::Succeeded(Err(herr)) => {
-            if herr.status == 401 {
+            if herr.status == 403 && herr.code == "not_beta" {
+              runtime_not_beta(sess, sess.core.membership.effective_sub(), me_seq)
+            } else if herr.status == 401 {
               let active_sub = sess.core.membership.effective_sub()
               if active_sub.length() > 0 {
                 runtime_refresh_account_token(sess, active_sub, fn(_ : Result[String, String]) -> Unit {})
@@ -405,7 +408,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
             fk(effect::Exit::Succeeded(()))
           }
           effect::Exit::Succeeded(Ok(me)) => {
-            match sess.core.commit_cloud_me(me, req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
+            match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
               Err(msg) => {
                 // `account_sub_mismatch` or commit failure: live `sess.cloud` remains 100% untouched!
                 let err_code = if msg.starts_with("account_sub_mismatch") { "account_sub_mismatch" } else if msg.starts_with("account_sub_unbound") { "unauthenticated" } else { "cloud_error" }
@@ -651,4 +654,15 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
   sess.core.events.set_event_stream(Some(sess.core.with_own_build_event_stream(sync::shell_http_event_stream(sess.sh, sess.origin))))
   sess.core.sync.set_transport(http_tr)
   true
+}
+
+fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Unit {
+  match sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=pion_core_wall_now_ms(), tombstone=true) {
+    Ok(true) => {
+      emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+      let _ = reconcile_station_autodial(sess)
+      login_sessions_me_came(sess)
+    }
+    _ => ()
+  }
 }

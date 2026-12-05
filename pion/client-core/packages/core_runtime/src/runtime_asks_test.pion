@@ -314,7 +314,7 @@ test "runtime: a stopping session waits for the changelog's write on its way and
   send(h, sess, "{\"id\":103,\"call\":\"client.device\",\"params\":{\"app\":\"web\",\"build\":\"0.1.2\"}}")
   send(h, sess, "{\"id\":104,\"call\":\"changelog.seen\",\"params\":{}}")
   let mut pumped = 0
-  runtime_flush_changelog(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+  let errors = runtime_flush_device(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
     // (one answer at a time, looked at between: B's write on its way still waited for)
     while !done() && pumped < 20 {
       rat_storage_one(h, kept)
@@ -323,6 +323,7 @@ test "runtime: a stopping session waits for the changelog's write on its way and
     }
     done()
   })
+  rat_must(errors.length() == 0, "all device writes settled")
   rat_must(!sess.core.changelog_pending(), "nothing left waiting")
   let written = match kept.get(sync::CHANGELOG_KEY) { Some(b) => sync::ask_text_of(b); None => "" }
   rat_must(written.contains("\"build\":2") && written.contains("\"seen\":2"), "B written: " + written)

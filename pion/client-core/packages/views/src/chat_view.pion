@@ -514,6 +514,25 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
     }
     None => ()
   }
+  match md_store.on_stale {
+    Some(refresh) =>
+    match md_store.older_kept(md_k) {
+      Some(old) =>
+      match md_store.get(old, now_ms) {
+        Some(raw) =>
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(tree) => {
+            refresh(md_store.station, thread, text, md_k, old)
+            return tree
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    None => ()
+  }
   let parsed_md = parse_md_ast(text)
   md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
   parsed_md

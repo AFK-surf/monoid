@@ -217,8 +217,10 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
     Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
     _ => 0
   }
-  let existing = match b.all(
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat WHERE station = ? AND archived = ? AND id = ?",
+  let read = if archived == 0 && b.db.verified_tables.contains("chat_row") {
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
+  } else { "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat WHERE station = ? AND archived = ? AND id = ?" }
+  let existing = match b.all(read,
     params=[base_codec::json_str(station), base_codec::json_int(archived), base_codec::json_str(cid)],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -398,6 +400,10 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      match existing {
+        Some(r) if r.length() > 9 => views::rewrite_kept_chat(b.db,station,cid,sql::col_text(r,9),merged,pinned_at,last_active,unread)
+        _ => ()
+      }
       sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: true, before, after })
     }
   }

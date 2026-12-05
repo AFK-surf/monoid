@@ -10,6 +10,7 @@ pub struct ActiveSub {
   pub topic_key : String
   pub keyed : Bool
   pub mut last_value : Option[base_codec::Json]
+  mut reads_chats : Bool
   walks : DiffWork
   mut last_source : Option[base_codec::Json]
   /// The `authGen` / `vaultGen` its `last_value` went under (`store.ts` `Entry.authGen` / `vaultGen`).
@@ -751,6 +752,37 @@ fn Slice1Router::evaluate_topic_value(self : Slice1Router, id : Int64, topic : T
   CoreEvent::Waiting(id)
 }
 
+// These are the table names in the store's declared SELECTs. An evaluation served
+// by an in-memory memo retains its previous dependency until the subscription ends.
+fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic) -> (CoreEvent, Bool) {
+  let read = [false]
+  let value = self.db.with_read_trace(fn(q : String) -> Unit {
+    if !read[0] {
+      read[0] = q.contains("FROM chat ") || q.contains("JOIN chat ") ||
+      q.contains("FROM chat_tag ") || q.contains("JOIN chat_tag ") || q.contains("FROM chat_agent ")
+    }
+  }, fn() -> CoreEvent { self.evaluate_topic_value(id, topic) })
+  (value, read[0])
+}
+
+/// A commit to chat also invalidates subscriptions that read through other projections.
+/// The router compares the new answer with the one delivered to each subscriber.
+pub fn Slice1Router::refresh_chat_reads(self : Slice1Router, covered : Array[String]) -> Array[(Topic, CoreEvent)] {
+  let events : Array[(Topic, CoreEvent)] = []
+  for sid in self.sub_ids {
+    match self.subs.get(sid) {
+      Some(sub) if sub.reads_chats && !covered.contains(sub.topic.name) => {
+        match self.refresh_sub(sid) {
+          Some(ev) => events.push((sub.topic, ev))
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  events
+}
+
 /// Re-evaluate an active subscription and return an incremental keyed `CoreEvent::Delta`
 /// (or `None` when unchanged, eliminating redundant full-value resends).
 pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[CoreEvent] {
@@ -758,7 +790,9 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[Core
     Some(s) => s
     None => return None
   }
-  match self.evaluate_topic_value(id, sub.topic) {
+  let (value, reads_chats) = self.evaluate_read(id, sub.topic)
+  sub.reads_chats = sub.reads_chats || reads_chats
+  match value {
     CoreEvent::Value(_, next_val, bytes) => {
       // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
       let (ag, vg) = self.gens(sub.topic)
@@ -863,7 +897,9 @@ pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Optio
   }
   self.note_sent(sub, None)
   sub.asked = None
-  match self.evaluate_topic_value(id, sub.topic) {
+  let (value, reads_chats) = self.evaluate_read(id, sub.topic)
+  sub.reads_chats = sub.reads_chats || reads_chats
+  match value {
     CoreEvent::Value(_, next_val, bytes) => {
       self.note_sent(sub, Some(next_val))
       Some((sub.topic, CoreEvent::Value(id, next_val, bytes)))
@@ -1144,7 +1180,7 @@ fn Slice1Router::handle_stations_list(self : Slice1Router, id : Int64, params : 
     }
   }
   let rows_res = if kind == "overview" {
-    store::list_workspace_stations_merged(self.db, ws_scope)
+    store::list_workspace_station_documents(self.db, ws_scope)
   } else {
     store::list_stations(self.db, kind=kind)
   }
@@ -1271,12 +1307,13 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
     }
     CoreRequest::Subscribe(id, topic, keyed, from_id, have, _) => {
       let tk = topic_key(topic)
-      let ev = self.evaluate_topic_value(id, topic)
+      let (ev, reads_chats) = self.evaluate_read(id, topic)
       if self.subs.get(id).is_none() {
         self.sub_ids.push(id)
       }
       let (ag, vg) = self.gens(topic)
       let sub = ActiveSub::{
+        reads_chats,
         id: id,
         topic: topic,
         topic_key: tk,

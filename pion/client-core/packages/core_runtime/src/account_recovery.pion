@@ -1,0 +1,181 @@
+// Account database recovery while this process owns the data directory. Device storage
+// survives replacement of the account file, including a failure halfway through recovery.
+import "base_codec"
+import "shell"
+import "shell_native"
+import "sql"
+import "store"
+
+fn sqlite_error_text(message : String) -> String {
+  for prefix in ["open_account_db failed: ", "ensure_md_kept failed: "] {
+    if message.starts_with(prefix) { return message.slice(prefix.length(), message.length()) }
+  }
+  message
+}
+
+fn sqlite_code(text : String, code : String) -> Bool {
+  text == code || text.starts_with(code + ":") || text.starts_with(code + "_")
+}
+
+fn corrupt_database(message : String) -> Bool {
+  let e = sqlite_error_text(message)
+  sqlite_code(e, "SQLITE_CORRUPT") || sqlite_code(e, "SQLITE_NOTADB") ||
+  e == "database disk image is malformed" || e == "file is not a database"
+}
+
+fn unavailable_database(message : String) -> Bool {
+  let e = sqlite_error_text(message)
+  sqlite_code(e, "SQLITE_BUSY") || sqlite_code(e, "SQLITE_LOCKED") || sqlite_code(e, "SQLITE_IOERR") ||
+  sqlite_code(e, "SQLITE_FULL") || e == "database is locked" || e == "database table is locked" ||
+  e == "disk I/O error" || e == "database or disk is full"
+}
+
+fn delete_storage_key(sh : shell::Shell, key : String) -> Result[Unit, String] {
+  let done : Array[Option[Result[Unit, String]]] = [None]
+  kept_storage_delete_k(sh, key, fn(r : Result[Unit, String]) -> Unit { done[0] = Some(r) })
+  let _ = shell_native::drain_until(sh, fn() -> Bool { done[0].is_some() }, timeout_ms=2000L)
+  done[0].unwrap_or(Err("timed out deleting storage key"))
+}
+
+// Only device-authored actions and preferences survive a rebuild. Never take a table or
+// column name from the marker, which also has to be readable by the TypeScript client.
+let rescued_tables : Array[(String, String)] = [
+  ("outbox", "station, thread, json"), ("pending", "key, station, json"),
+  ("first", "station, session, json"), ("changing", "station, id, json"),
+  ("draft", "station, chat, json"), ("workspace_pref", "workspace, key, json"),
+]
+
+fn rescue_account(sh : shell::Shell, name : String) -> Result[base_codec::Json, String] {
+  let tables : Array[(String, base_codec::Json)] = []
+  match sql::Sql::open(sh, name) {
+    sql::SqlResult::Err(e) => if !corrupt_database(e.message) { return Err(e.message) }
+    sql::SqlResult::Ok(db) => {
+      for decl in rescued_tables {
+        let (table, cols) = decl
+        match db.all("SELECT " + cols + " FROM " + table) {
+          sql::SqlResult::Ok(rows) => {
+            let kept : Array[base_codec::Json] = []
+            for row in rows { kept.push(base_codec::json_arr(row)) }
+            tables.push((table, base_codec::json_arr(kept)))
+          }
+          sql::SqlResult::Err(e) => if !corrupt_database(e.message) && e.message != "no such table: " + table {
+            db.close()
+            return Err(e.message)
+          }
+        }
+      }
+      db.close()
+    }
+  }
+  Ok(base_codec::json_obj(tables))
+}
+
+fn restore_rescued(db : sql::Sql, tables : base_codec::Json) -> Result[Unit, String] {
+  for decl in rescued_tables {
+    let (table, cols) = decl
+    match base_codec::json_get(tables, table) {
+      None => ()
+      Some(base_codec::Json::Arr(rows)) => {
+        for row in rows {
+          match row {
+            base_codec::Json::Arr(values) if values.length() == 3 => {
+              match db.run("INSERT INTO " + table + " (" + cols + ") VALUES (?, ?, ?)", params=values) {
+                sql::SqlResult::Ok(_) => ()
+                sql::SqlResult::Err(e) => return Err(e.message)
+              }
+            }
+            _ => return Err("unreadable rescued row of " + table)
+          }
+        }
+      }
+      _ => return Err("unreadable rescued rows of " + table)
+    }
+  }
+  match store::put_meta(db, "imported", "made again") {
+    sql::SqlResult::Err(e) => Err(e.message)
+    sql::SqlResult::Ok(_) => Ok(())
+  }
+}
+
+fn rebuild_account(sh : shell::Shell, name : String, marker : base_codec::Json) -> Result[(sql::Sql, Bool), String] {
+  let key = "db-damaged/" + name
+  // Check on every attempt, even with a complete rescue record. Another application
+  // may now own the old file or have upgraded it since the device wrote the marker.
+  match sql::Sql::open(sh, name) {
+    sql::SqlResult::Err(e) => if !corrupt_database(e.message) { return Err(e.message) }
+    sql::SqlResult::Ok(inspect) => {
+      let version = store::version_of(inspect)
+      match version {
+        sql::SqlResult::Ok(v) if v > store::schema_version() => {
+          inspect.set_read_only(true)
+          return Ok((inspect, true))
+        }
+        _ => inspect.close()
+      }
+      match version {
+        sql::SqlResult::Err(e) if !corrupt_database(e.message) => return Err(e.message)
+        _ => ()
+      }
+    }
+  }
+  let tables = match base_codec::json_get(marker, "rescued") {
+    Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
+    Some(_) => return Err("unreadable account rescue marker")
+    None => {
+      let rows = match rescue_account(sh, name) { Ok(r) => r; Err(e) => return Err(e) }
+      match write_storage_json(sh, key, base_codec::json_obj([("rescued", rows)])) {
+        Err(e) => return Err(e)
+        Ok(_) => ()
+      }
+      rows
+    }
+  }
+  // No caller may use the file until the new database has committed and the rescue record
+  // has been cleared. A failed attempt starts again from exactly the same saved rows.
+  match sql::delete_db(sh, name) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
+  let (db, ro) = match open_checked_account_db(sh, name) { Ok(slot) => slot; Err(e) => return Err(e) }
+  if ro { db.close(); return Err("new account database is read-only") }
+  match db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Err(e) => { db.close(); return Err(e.message) }; _ => () }
+  match restore_rescued(db, tables) {
+    Err(e) => { let _ = db.exec("ROLLBACK"); db.close(); return Err(e) }
+    Ok(_) => ()
+  }
+  match db.exec("COMMIT") { sql::SqlResult::Err(e) => { db.close(); return Err(e.message) }; _ => () }
+  match delete_storage_key(sh, key) {
+    Ok(_) => Ok((db, false))
+    Err(e) => { db.close(); Err(e) }
+  }
+}
+
+fn open_account_db_slot(sh : shell::Shell, name : String) -> Result[(sql::Sql, Bool), String] {
+  if !name.starts_with("account-") { return open_checked_account_db(sh, name) }
+  let key = "db-damaged/" + name
+  let result = match read_storage_json_state(sh, key) {
+    StorageRead::Found(marker) => rebuild_account(sh, name, marker)
+    StorageRead::ReadError(e) => return Err(e)
+    StorageRead::Absent => match open_checked_account_db(sh, name) {
+      Err(e) if corrupt_database(e) => rebuild_account(sh, name, base_codec::json_obj([]))
+      other => other
+    }
+  }
+  match result {
+    Err(e) if unavailable_database(e) => {
+      log_runtime_warn(name + ": " + e + "; using a temporary account database")
+      open_checked_account_db(sh, ":memory:")
+    }
+    Err(e) => Err(e)
+    Ok((db, read_only)) => {
+      let marked = [false]
+      db.observe_errors(fn(e : String) -> Unit {
+        if !marked[0] && corrupt_database(e) {
+          marked[0] = true
+          match write_storage_json(sh, key, base_codec::json_obj([("error", base_codec::json_str(e))])) {
+            Err(reason) => { marked[0] = false; log_runtime_warn("could not mark account database: " + reason) }
+            Ok(_) => ()
+          }
+        }
+      })
+      Ok((db, read_only))
+    }
+  }
+}

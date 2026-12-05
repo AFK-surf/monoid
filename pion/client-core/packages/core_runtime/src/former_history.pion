@@ -1,0 +1,103 @@
+// Copy history after the first frame, in primary-key order. A newer entry that the
+// station has already sent wins. Closing or switching a handle stops its import.
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+struct FormerHistory {
+  source : sql::Sql
+  target : sql::Sql
+  sh : shell::Shell
+  owned : Array[String]
+}
+
+fn FormerHistory::step(self : FormerHistory, table : String, after : String) -> Unit {
+  let _ = self.sh.rt.fork_quiet_named("former " + table, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.target.is_closed() { self.source.close() } else {
+      match self.page(table, after) {
+        Err(e) => { log_runtime_warn("former history import: " + e); self.source.close() }
+        Ok(Some(last)) => self.step(table, last)
+        Ok(None) if table == "entry" => self.step("transcript", "")
+        Ok(None) => {
+          self.source.close()
+          match self.rust_logs() {
+            Ok(_) => { if !self.target.is_closed() { let _ = store::put_meta(self.target, "imported", "former records") } }
+            Err(e) => log_runtime_warn("former chunks: " + e)
+          }
+        }
+      }
+    }
+    k(effect::Exit::Succeeded(()))
+  })
+}
+
+fn former_log_insert(table : String) -> String {
+  if table == "entry" { "INSERT OR IGNORE INTO entry(station,thread,n,json) VALUES (?,?,?,?)" }
+  else { "INSERT OR IGNORE INTO transcript(station,session,i,json) VALUES (?,?,?,?)" }
+}
+
+fn FormerHistory::page(self : FormerHistory, table : String, after : String) -> Result[Option[String], String] {
+  let rows = match self.source.all("SELECT key, CAST(value AS TEXT) FROM records WHERE tbl=? AND key>? ORDER BY key LIMIT 128", params=[base_codec::json_str(table),base_codec::json_str(after)]) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => return Err(e.message) }
+  let batch = sql::Burst::new(self.target)
+  match batch.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for row in rows {
+      let parts = sql::col_text(row, 0).split("\u{1}")
+      if parts.length() != 3 || !self.owned.contains(former_workspace(parts[0])) { continue }
+      let n = match base_codec::parse_int64_str(parts[2]) { Some(v) => v; None => continue }
+      let raw = sql::col_text(row,1)
+      match base_codec::json_parse(raw) { base_codec::JsonParseResult::Err(_) => continue; _ => () }
+      match b.run(former_log_insert(table), params=[base_codec::json_str(parts[0]), base_codec::json_str(parts[1]), base_codec::json_int64(n),base_codec::json_str(raw)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
+    sql::SqlResult::Ok(())
+  }) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
+  if rows.length() < 128 { Ok(None) } else { Ok(Some(sql::col_text(rows[rows.length()-1],0))) }
+}
+
+fn FormerHistory::rust_logs(self : FormerHistory) -> Result[Unit, String] {
+  match read_storage_json_state(self.sh,"kept-read") { StorageRead::Absent => (); StorageRead::ReadError(e) => return Err(e); _ => return Ok(()) }
+  let logs = match read_storage_json_state(self.sh,"kept") { StorageRead::Found(base_codec::Json::Obj(fs)) => fs; StorageRead::ReadError(e) => return Err(e); _ => return Ok(()) }
+  for log in logs {
+    let station = match base_codec::json_get(log.1,"station") { Some(base_codec::Json::Str(s)) => s; _ => continue }
+    if !self.owned.contains(former_workspace(station)) { continue }
+    let thread = log.0.starts_with("thread/" + station + "/")
+    if !thread && !log.0.starts_with("transcript/" + station + "/") { continue }
+    let prefix = if thread { "thread/" } else { "transcript/" }
+    let id = log.0.slice(prefix.length()+station.length()+1,log.0.length())
+    let meta = match read_storage_json_state(self.sh,log.0 + "/meta") { StorageRead::Found(v) => v; StorageRead::ReadError(e) => return Err(e); _ => continue }
+    let first = former_log_number(meta,"first")
+    let last = former_log_number(meta,"last")
+    let base = if thread { 1 } else { 0 }
+    if first < base || last < first { continue }
+    let items : Array[base_codec::Json] = []
+    for c in ((first-base)/256)..<((last-base)/256 + 1) {
+      let chunk_first = c*256 + base
+      let start = if chunk_first < first { first } else { chunk_first }
+      let chunk_last = chunk_first + 255
+      let end = if chunk_last > last { last } else { chunk_last }
+      let chunk = match read_storage_json_state(self.sh, log.0 + "/" + c.to_string()) {
+        StorageRead::Found(base_codec::Json::Arr(xs)) => xs
+        StorageRead::ReadError(e) => return Err(e)
+        _ => break
+      }
+      if chunk.length() != end-start+1 { break }
+      for i in 0..<chunk.length() { if thread && former_log_number(chunk[i],"n") != start+i { break }; items.push(chunk[i]) }
+      if items.length() != end-first+1 { break }
+    }
+    if items.length() != last-first+1 { continue }
+    if self.target.is_closed() { return Err("account closed") }
+    let table = if thread { "entry" } else { "transcript" }
+    match sql::Burst::new(self.target).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for i in 0..<items.length() {
+        match b.run(former_log_insert(table),params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_int(first+i),base_codec::json_str(base_codec::json_stringify(items[i]))]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      sql::SqlResult::Ok(())
+    }) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
+  }
+  Ok(())
+}
+
+fn former_log_number(doc : base_codec::Json, key : String) -> Int {
+  match base_codec::json_get(doc,key) { Some(base_codec::Json::Num(v,_)) if v >= 0.0 && v <= 2147483391.0 && v.to_int().to_double() == v => v.to_int(); _ => -1 }
+}
