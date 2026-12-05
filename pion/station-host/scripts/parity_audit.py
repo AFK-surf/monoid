@@ -1486,17 +1486,45 @@ def format_summary(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def run_self_test(repo: Path, report: dict[str, Any]) -> None:
+    a = report["part_a_station_src"]
+    b = report["part_b_station_tests"]
+    c = report["part_c_http_routes"]
+    d = report["part_d_peer_and_hub_rpcs"]
+    e = report["part_e_mcp_tools"]
+    f = report["part_f_stubs_and_501"]
+
+    assert a["total_files"] > 0 and len(a["files"]) == a["total_files"], "Part A file count mismatch"
+    assert sum(a["status_counts"].values()) == a["total_files"], "Part A status sum mismatch"
+    assert b["total_tests"] > 0 and len(b["tests"]) == b["total_tests"], "Part B test count mismatch"
+    assert sum(b["by_pion_status"].values()) == b["total_tests"], "Part B pion_status sum mismatch"
+    assert sum(b["by_sub_status"].values()) == b["total_tests"], "Part B sub_status sum mismatch"
+    assert c["total_node_routes"] > 0 and (c["covered_count"] + c["stub_501_count"] + c["missing_count"]) == c["total_node_routes"], "Part C route sum mismatch"
+    assert d["total_node_rpcs"] > 0 and (d["covered_count"] + d["missing_count"]) == d["total_node_rpcs"], "Part D RPC sum mismatch"
+    assert e["total_node_tools"] > 0 and (e["covered_count"] + e["stubbed_count"] + e["exposed_not_dispatched_count"] + e["missing_count"]) == e["total_node_tools"], "Part E MCP sum mismatch"
+    assert isinstance(f["findings"], list) and f["total_findings"] == len(f["findings"]), "Part F findings mismatch"
+    # Verify JSON & summary serialization round-trip cleanly
+    dumped = json.dumps(report, ensure_ascii=False)
+    assert len(dumped) > 1000
+    summary = format_summary(report)
+    assert "## A." in summary and "## F." in summary
+    print(f"parity_audit self-test ok: src={a['total_files']} tests={b['total_tests']} routes={c['total_node_routes']} rpcs={d['total_node_rpcs']} mcp={e['total_node_tools']} stubs={f['total_findings']}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Node -> Pion Station parity audit")
     ap.add_argument("--repo", help="Path to monoid repository root")
     ap.add_argument("--json", action="store_true", help="Output full JSON baseline")
     ap.add_argument("--summary", action="store_true", help="Output Markdown summary")
+    ap.add_argument("--self-test", action="store_true", help="Run fast deterministic self-checks")
     args = ap.parse_args()
 
     repo = find_repo_root(args.repo)
     report = run_audit(repo)
 
-    if args.json:
+    if args.self_test:
+        run_self_test(repo, report)
+    elif args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     elif args.summary:
         print(format_summary(report))
