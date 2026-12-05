@@ -105,12 +105,19 @@ test "comma-router-once: idempotent key, closeCard silent close, reply-action de
   let replied = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Proceed", "cm:reply-1", "Router", false, Some(11L), "  Alice@Example.COM ", 3001L) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(replied.0 > 11L && replied.1, "reply-action appends message and wakes agent")
 
-  // 4. Helper checks (comma-task-read).
+  // 4. Helper checks (comma-task-read & P1-2 requester_email Unicode / 200 UTF-16 code unit bounds).
   debug_assert(parse_chat_ref("7") == Some((7L, None)), "local chat ref")
   debug_assert(parse_chat_ref("7@other") == Some((7L, Some("other"))), "peer chat ref")
   debug_assert(parse_chat_ref("not-a-chat") is None, "invalid chat ref")
   debug_assert(valid_router_email("  Alice@Example.COM ") == Some("alice@example.com"), "normalized email")
+  debug_assert(valid_router_email("\u{00A0}\u{00C9}@X\u{00A0}") == Some("\u{00E9}@x"), "Unicode trim + lowercase (É@X -> é@x)")
+  debug_assert(valid_router_email("a\u{00A0}b@x") is None, "internal NBSP rejected")
   debug_assert(valid_router_email("bad:email@x") is None, "colon email rejected")
+  debug_assert(valid_router_email("a@b@c") is None, "multiple @ rejected")
+  let ok_200 = ad_repeat("a", 198) + "@x"
+  let bad_201 = ad_repeat("a", 199) + "@x"
+  debug_assert(valid_router_email(ok_200) == Some(ok_200), "200 UTF-16 code units accepted")
+  debug_assert(valid_router_email(bad_201) is None, "201 UTF-16 code units rejected")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)

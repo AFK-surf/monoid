@@ -137,7 +137,7 @@ test "usage-files-session-bounded: >64 rows falls back during bounded 64-row bac
   }
 
   let plan_rows = match db.all(
-    "EXPLAIN QUERY PLAN SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path AND u.session = k.session WHERE k.session = ?1 AND k.path > ?2 ORDER BY k.path LIMIT ?3",
+    "EXPLAIN QUERY PLAN " + station_store::USAGE_FILES_PAGE_INDEXED_SQL,
     [base_codec::json_str("s1"), base_codec::json_str(""), base_codec::json_int(500)],
   ) { Ok(rs) => rs; Err(e) => panic(e.message) }
   let mut plan = ""

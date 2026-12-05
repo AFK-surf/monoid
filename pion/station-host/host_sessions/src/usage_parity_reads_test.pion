@@ -109,6 +109,14 @@ test "usage-15m & usage-remote-summary-ready: quarter triggers across insert/upd
   }
   debug_assert(g_a2.length() == 1 && g_a2[0].calls == 1.0 && g_a2[0].output == 35.0, "updated c1 reflects 35 output, 1 call")
 
+  // INSERT OR REPLACE on c1 replaces its quarter contribution cleanly without double-counting.
+  let _ = db.run("INSERT OR REPLACE INTO usage(id,at,session,thread,person,profile,runtime,model,subagent,fast,input,cache_read,cache_write,cache_write_long,output,calls) VALUES('c1',?1,'s1',NULL,'ann@x','cc','claude','opus',0,0,100,10,5,0,42,1)", [sql_db::int64_to_json(t0 + 1000L)])
+  let g_a3 = match readops_local::usage_groups(db, t0, t0 + 900000L, 0L, viewer_a) {
+    Ok(rs) => rs
+    Err(e) => panic(read_err(e))
+  }
+  debug_assert(g_a3.length() == 1 && g_a3[0].calls == 1.0 && g_a3[0].output == 42.0, "INSERT OR REPLACE on c1 reflects 42 output, 1 call")
+
   // Partial quarter bounds exclude out-of-range calls and include in-range calls.
   let g_empty = match readops_local::usage_groups(db, t0 + 2000L, t0 + 900000L, 0L, viewer_a) {
     Ok(rs) => rs
@@ -132,7 +140,7 @@ test "usage-15m & usage-remote-summary-ready: quarter triggers across insert/upd
     Err(e) => panic(read_err(e))
   }
   let out_rows = match base_codec::json_get(out_res, "rows") { Some(Arr(xs)) => xs; _ => [] }
-  debug_assert(out_rows.length() == 1 && ad_num(out_rows[0], "output") == 35L, "outflow_usage succeeds when remote_run_progress.done=0")
+  debug_assert(out_rows.length() == 1 && ad_num(out_rows[0], "output") == 42L, "outflow_usage succeeds when remote_run_progress.done=0")
 
   // Deleting c1 empties the 15m quarter bucket cleanly.
   let _ = db.run("DELETE FROM usage WHERE id = 'c1'", [])

@@ -200,7 +200,7 @@ test "comma-held-reconnect: multi-page reset clears once, replacing socket prote
   db3.close()
 }
 
-test "comma-tombstone-body: tombstones with any non-zero removed value omit stored body bytes on stats and task wire" {
+test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/custom encoder keep them, and same-body write restores non-numeric tombstones" {
   let big_body = "{\"task\":\"chat\",\"title\":\"" + ad_repeat("x", 4096) + "\"}"
   for name in ["stats_index", "task_index"] {
     let (db, index) = ad_open(name)
@@ -213,20 +213,57 @@ test "comma-tombstone-body: tombstones with any non-zero removed value omit stor
       "INSERT INTO " + name + " (key,source,kind,rev,json,removed) VALUES ('active','stillfail','task',5,'{\"task\":\"active\",\"title\":\"kept\"}','0');",
     ) { Ok(_) => (); Err(e) => panic(e.message) }
     ad_set_rev(db, name, 5L)
-    let got = match index.since(0L, 10) { Ok(rs) => rs; Err(e) => panic(e) }
-    debug_assert(got.length() == 5, "5 rows returned")
+
+    // 1. Built-in wire read (omit_tombstone_body=true) omits stored tombstone bodies from SQLite.
+    let wire_rows = match index.since(0L, 10, omit_tombstone_body=true) { Ok(rs) => rs; Err(e) => panic(e) }
+    debug_assert(wire_rows.length() == 5, "5 rows returned on wire read")
     for i in 0..<4 {
-      debug_assert(got[i].removed && got[i].json == "", name + " tombstone " + i.to_string() + " omits body")
+      debug_assert(wire_rows[i].removed && wire_rows[i].json == "", name + " built-in wire tombstone " + i.to_string() + " omits body")
     }
-    debug_assert(!got[4].removed && got[4].key == "active", name + " active row kept")
+    debug_assert(!wire_rows[4].removed && wire_rows[4].key == "active", name + " active row kept")
+
+    // 2. Normal reader (index.since) retains the stored tombstone body (comma-tombstone-body.test.ts:60).
+    let normal_rows = match index.since(0L, 10) { Ok(rs) => rs; Err(e) => panic(e) }
+    debug_assert(normal_rows.length() == 5, "5 rows returned on normal read")
+    for i in 0..<4 {
+      debug_assert(normal_rows[i].removed && normal_rows[i].json == big_body, name + " normal since preserves tombstone body " + i.to_string())
+    }
+
+    // 3. Built-in wire page sends 4 tombstones + 1 active row while omitting tombstone bodies.
     let wire = if name == "stats_index" { index_stats_wire } else { fn(r : IndexRow) -> Option[base_codec::Json] { comma_task_wire(r, "cm", "") } }
     let sync = IndexSync::new(index)
-    let page = match ad_next(sync, index, IndexHeld::{ epoch: None, through: 0L }, wire) { Some(p) => p; None => panic("page") }
+    let page = match sync.next(index, IndexHeld::{ epoch: None, through: 0L }, wire, omit_tombstone_body=true) {
+      Ok(Some(s)) => ad_json(s)
+      _ => panic("page")
+    }
     let rs = ad_rows(page)
     debug_assert(rs.length() == 5 && ad_num(page, "through") == 5L, "all 5 rows on wire")
     let mut removed_count = 0
     for r in rs { if prop(r, "removed") is Bool(true) { removed_count = removed_count + 1 } }
     debug_assert(removed_count == 4, "4 tombstones and 1 active row on wire for " + name)
+
+    // 4. Custom page encoder (omit_tombstone_body=false) receives the stored tombstone body (comma-tombstone-body.test.ts:61).
+    let custom = fn(r : IndexRow) -> Option[base_codec::Json] {
+      let j = ad_json(r.json)
+      Some(base_codec::json_obj([("title", prop(j, "title"))]))
+    }
+    let no_reset = fn(_f : Int64, _r : Int64, _e : String) -> Bool { false }
+    let custom_page = match read_next_page(index, IndexHeld::{ epoch: None, through: 0L }, custom, no_reset, INDEX_PAGE_ROWS) {
+      Ok(np) => match np.page { Some(s) => ad_json(s); None => panic("custom page") }
+      Err(e) => panic(e)
+    }
+    let crs = ad_rows(custom_page)
+    debug_assert(crs.length() == 5 && field(crs[1], "title") == ad_repeat("x", 4096), name + " custom encoder receives stored body")
+
+    // 5. Re-writing the exact same body over a non-numeric tombstone ('other' / X'00') restores it (changed=1, removed=false).
+    let restored = match index.write([("k2", "task", big_body), ("k3", "task", big_body)], fn(_j : base_codec::Json) -> Bool { false }, scan=false) {
+      Ok(n) => n
+      Err(e) => panic(e)
+    }
+    debug_assert(restored == 2 && index.rev() == 7L, name + " same-body write restores non-numeric tombstones")
+    let after_restore = match index.since(5L, 10) { Ok(rs) => rs; Err(e) => panic(e) }
+    debug_assert(after_restore.length() == 2 && !after_restore[0].removed && !after_restore[1].removed, name + " restored rows are active")
+
     index.gone(sync.token)
     db.close()
   }

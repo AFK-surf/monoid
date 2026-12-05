@@ -455,7 +455,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       let sync = match (if stats { x.stats_syncs } else { x.task_syncs }).get(token) { Some(y) => y; None => { let _ = reply.send(Err("not followed")); return } }
       let station = field(cloud_of(self.data), "station")
       let wire = if stats { index_stats_wire } else { fn(row : IndexRow) -> Option[base_codec::Json] { comma_task_wire(row, connect, station) } }
-      let _ = reply.send(match sync.next(index, IndexHeld::{ epoch: epoch, through: through }, wire) {
+      let _ = reply.send(match sync.next(index, IndexHeld::{ epoch: epoch, through: through }, wire, omit_tombstone_body=true) {
         Ok(Some(p)) => Ok(p)
         Ok(None) => Ok(if what == host_connects::INDEX_NEXT_OR_PROBE { index_probe_page(index) } else { "" })
         Err(e) => Err(e)

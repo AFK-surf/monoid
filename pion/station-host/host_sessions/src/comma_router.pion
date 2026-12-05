@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_connects"
 import "http"
+import "js_json"
+import "jscase"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
@@ -149,11 +151,13 @@ fn comma_outflow_files(att_val : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn valid_router_email(raw : String) -> Option[String] {
-  let s = http::ascii_lower(raw.trim())
+  let s = jscase::lower(jscase::trim(raw))
   let at = s.index_of("@")
-  if s.length() < 3 || s.length() > 254 || at <= 0 || at >= s.length() - 1 { return None }
-  if s.contains(":") || s.contains(" ") || s.contains("\n") || s.contains("\r") || s.contains("\t") { return None }
+  if at <= 0 || at >= s.length() - 1 || js_json::utf16_len(s) > 200 || s.contains(":") { return None }
   if s.slice(at + 1, s.length()).contains("@") { return None }
+  for u in js_json::utf16_units(s) {
+    if jscase::is_space(u) { return None }
+  }
   Some(s)
 }
 
