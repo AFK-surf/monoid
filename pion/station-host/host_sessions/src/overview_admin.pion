@@ -102,10 +102,7 @@ fn release_built_at(assets : String) -> Option[Int64] {
   let parent = nodepath::dirname("/", assets)
   let found = match host_native::read_text_strict(parent + "/BUILT_AT") {
     Ok(Some(raw)) => station_ops::parse_built_at(raw)
-    _ => match host_native::read_text_strict(assets + "/BUILT_AT") {
-      Ok(Some(raw)) => station_ops::parse_built_at(raw)
-      _ => None
-    }
+    _ => None
   }
   let m = OVERVIEW_BUILT_AT_CACHE.lock()
   m.set(assets, found)
@@ -117,6 +114,21 @@ fn append_overview_built_at(overview : Array[(String, base_codec::Json)], assets
   if let Some(ms) = release_built_at(assets) {
     overview.push(("builtAt", base_codec::json_int64(ms)))
   }
+}
+
+fn finalize_overview_json(
+  overview : Array[(String, base_codec::Json)],
+  connects : Option[host_connects::ConnectsHandle],
+  elevation : Option[host_upkeep::ElevationDoor],
+  manages : Bool,
+  assets : String,
+) -> base_codec::Json {
+  if let Some(h) = connects {
+    if let Some(service) = h.screen_service { overview.push(("screenService", service.view(manages))) }
+  }
+  if let Some(elev) = elevation { overview.push(("elevation", elev.view(manages))) }
+  append_overview_built_at(overview, assets)
+  base_codec::json_obj(overview)
 }
 
 fn build_overview_fields(
@@ -233,12 +245,7 @@ fn build_overview_fields(
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
-  if let Some(h) = connects {
-    if let Some(service) = h.screen_service { overview.push(("screenService",service.view(manages))) }
-  }
-  if let Some(elev) = elevation { overview.push(("elevation",elev.view(manages))) }
-  append_overview_built_at(overview, owner.assets)
-  base_codec::json_obj(overview)
+  finalize_overview_json(overview, connects, elevation, manages, owner.assets)
 }
 
 fn publish_overview(

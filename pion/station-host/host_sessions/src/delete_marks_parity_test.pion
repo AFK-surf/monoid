@@ -174,6 +174,40 @@ test "parity(delete-marks-bounded): delete_session removes orphan marks across n
       debug_assert(saw_seek && !saw_scan, "large table must select indexed seek for " + tbl + ": " + plan.join("; "))
     }
     debug_assert(match st.delete_session("a") { Ok(true) => true; _ => false }, "delete_session a")
+    // P1-3: verify Store::delete_session actually executed all 6 indexed viewer-seeking SQLs (cached in db.kept)
+    // and never executed any full-table-scan small_sql on this >512-row table.
+    let kept_after_delete = db.kept_len()
+    let sentinel_tid = sql_db::int64_to_json(-999L)
+    let sentinel_sess = base_codec::json_str("__none__")
+    for indexed_pair in [
+      (station_store::DELETE_READS_OF_THREAD, sentinel_tid),
+      (station_store::DELETE_DISMISSED_OF_THREAD, sentinel_tid),
+      (station_store::DELETE_KEPT_CHAT, sentinel_tid),
+      (station_store::DELETE_HIDDEN_CHAT, sentinel_tid),
+      (station_store::DELETE_MUTED_CHAT, sentinel_tid),
+      (station_store::DELETE_PINS_OF_SESSION, sentinel_sess),
+    ] {
+      debug_assert(db.run(indexed_pair.0, [indexed_pair.1]).is_ok(), "probe indexed cache hit")
+    }
+    debug_assert(
+      db.kept_len() == kept_after_delete,
+      "delete_session must execute indexed viewer-seeking SQL on large tables (bypassed selector!)",
+    )
+    for small_pair in [
+      ("DELETE FROM reads WHERE thread = ?1", sentinel_tid),
+      ("DELETE FROM dismissed WHERE thread = ?1", sentinel_tid),
+      ("DELETE FROM kept_chats WHERE thread = ?1", sentinel_tid),
+      ("DELETE FROM hidden_chats WHERE thread = ?1", sentinel_tid),
+      ("DELETE FROM muted_chats WHERE thread = ?1", sentinel_tid),
+      ("DELETE FROM pins WHERE session = ?1", sentinel_sess),
+    ] {
+      let before_small = db.kept_len()
+      debug_assert(db.run(small_pair.0, [small_pair.1]).is_ok(), "probe small cache miss")
+      debug_assert(
+        db.kept_len() == before_small + 1,
+        "delete_session must not execute full-table-scan SQL on large table: " + small_pair.0,
+      )
+    }
     for tbl in ["reads", "dismissed", "kept_chats", "hidden_chats", "muted_chats"] {
       debug_assert(dm_count(db, "SELECT COUNT(*) AS n FROM " + tbl + " WHERE thread = 1", []) == 0L, tbl + " own deleted")
       let expected_shared = (viewers * (if tbl == "dismissed" { 3 } else { 1 })).to_int64()

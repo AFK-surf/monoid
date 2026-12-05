@@ -13,7 +13,7 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
-          "test": "parity(close-card-bounded): Slack undelivered person message, later login card, and vault system card stay closeable"
+          "test": "parity(close-card-bounded): Slack undelivered person message, later login card (phase 0 vs 2), and vault system card match Node Store.closeCard"
         },
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
@@ -187,9 +187,12 @@
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "HTTP colab service routes, shared account quota/lease coordination, and multi-workspace isolation E2E"
+        "PKCE authorize URL generation, code extraction, and station-browser callback capture",
+        "exchangeColabCode rejecting partial OAuth scope missing colaboratory",
+        "Token refresh, invalid_grant signedOut transition, and ccu-info XSSI stripping + 401 retry",
+        "Accounts.newLogin({ service: 'colab' }) end-to-end profile creation, check, and quota read, plus LoginManager.attach auto-capture from station browser tab"
       ],
-      "notes": "Colab HTTP service routes and shared-account coordination tests are not yet ported to Pion."
+      "notes": "Colab OAuth/PKCE/refresh/quota and browser callback login flow tests are not yet ported to Pion."
     },
     {
       "ts_file": "station/test/compress.test.ts",

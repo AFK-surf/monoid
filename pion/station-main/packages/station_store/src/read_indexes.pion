@@ -36,17 +36,34 @@ pub fn install_cc_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   install_once(db, "cc_index_meta", CC_DDL)
 }
 
-/// O(1) DDL installing `card_choices_untold` on legacy v13 stores that have `card_choices` without it.
+/// Bounded O(1) DDL installing `card_choices_untold` on empty/tiny (<64 rows) legacy v13 stores
+/// that have `card_choices` without the partial index. Large legacy tables (>=64 rows) or locked
+/// stores return Ok(()) immediately without scanning history or blocking startup/member reads;
+/// `choices()` safely falls back to the unhinted query when the index is absent.
 pub fn install_card_choices_untold_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "card_choices")? { return Ok(()) }
   if db.has_schema("index", "card_choices_untold")? { return Ok(()) }
-  db.tx_err(
+  let small = match db.first("SELECT COUNT(*) AS n FROM (SELECT 1 FROM card_choices LIMIT 64)", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") {
+      Num(v, _) => v.to_int64() < 64L
+      _ => false
+    }
+    Ok(None) => true
+    Err(e) if sql_db::is_busy(e) => return Ok(())
+    Err(e) => return Err(e)
+  }
+  if !small { return Ok(()) }
+  match db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       if t.has_schema("index", "card_choices_untold")? { return Ok(()) }
       t.exec("CREATE INDEX IF NOT EXISTS card_choices_untold ON card_choices (session, at) WHERE told_at IS NULL;")
     },
     fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
-  )
+  ) {
+    Ok(_) => Ok(())
+    Err(e) if sql_db::is_busy(e) => Ok(())
+    Err(e) => Err(e)
+  }
 }
 
 let SESSION_LIST_DDL : String = "CREATE TABLE session_list_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, last_rowid INTEGER, end_rowid INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID;" +

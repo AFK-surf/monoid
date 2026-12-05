@@ -55,10 +55,9 @@ let CONVERSATION_CARD_AFTER_POSTS_SQL : String =
 " WHERE c.thread = ?1 AND c.n > ?2 AND NOT " + station_store::system_card_sql("e.card") + " LIMIT 1"
 
 pub let CLOSED_CARD_AFTER_SQL : String =
-"SELECT EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND author_kind = 'person'" +
-" AND ((SELECT surface FROM threads WHERE id = ?1) = 'chat' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = entries.n)))" +
-" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND card IS NOT NULL AND NOT " + station_store::system_card_sql("card") + ")" +
-" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND options IS NOT NULL AND NOT " + station_store::system_card_sql("card") + ") AS ended"
+"SELECT EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND author_kind = 'person')" +
+" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND card IS NOT NULL)" +
+" OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND options IS NOT NULL) AS ended"
 
 pub let UNTOLD_CARD_CHOICES_SQL : String =
 "SELECT thread, n, viewer, option FROM card_choices INDEXED BY card_choices_untold WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"

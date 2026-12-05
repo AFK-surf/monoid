@@ -100,33 +100,39 @@ test "parity(close-card-bounded): all 7 close_card cases on chat surface and alr
   db.close()
 }
 
-test "parity(close-card-bounded): Slack undelivered person message, later login card, and vault system card stay closeable" {
-  // 1. Slack thread: undelivered person message leaves conversational card closeable; delivered person message ends it.
-  let db1 = cc_open_db()
-  debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','t1',1)", []).is_ok(), "slack thread")
-  debug_assert(
-    db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','c1','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
-    "card",
-  )
-  debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','p1','person','U1','aside to colleague',2)", []).is_ok(), "undelivered person")
-  debug_assert(close_card_in_tx_db(db1, 1L, 1L, "yes", "U1", 10L).is_ok(), "undelivered Slack person message must not block close")
-  // Same Slack thread with delivered person message after card at n=3 -> refused.
-  debug_assert(
-    db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,3,'message','c3','agent','a','choose2',3,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
-    "card 3",
-  )
-  debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,4,'message','p4','person','U1','@bot hi',4)", []).is_ok(), "delivered person")
-  debug_assert(db1.run("INSERT INTO deliveries(thread,n,session) VALUES(1,4,'a')", []).is_ok(), "delivery")
-  debug_assert(close_card_in_tx_db(db1, 1L, 3L, "yes", "U1", 11L).is_err(), "delivered Slack person message ends card")
-  db1.close()
+test "parity(close-card-bounded): Slack undelivered person message, later login card (phase 0 vs 2), and vault system card match Node Store.closeCard" {
+  // 1. 4-combination matrix: card_post_scopes phase=0 (unready -> CLOSED_CARD_AFTER_SQL refuses) vs phase=2 (ready -> allows).
+  for phase in [0, 2] {
+    let should_close = phase == 2
+    // 1a. Slack thread with undelivered person message after normal options card.
+    let db1 = cc_open_db()
+    debug_assert(station_store::install_card_post_index(db1).is_ok(), "install card_posts")
+    debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','t1',1)", []).is_ok(), "slack thread")
+    debug_assert(db1.run("INSERT INTO card_post_scopes(thread,last_n,end_n,phase) VALUES(1,NULL,NULL,?1) ON CONFLICT(thread) DO UPDATE SET phase=excluded.phase", [base_codec::json_int(phase)]).is_ok(), "set phase")
+    debug_assert(
+      db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','c1','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+      "card",
+    )
+    debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','p1','person','U1','aside to colleague',2)", []).is_ok(), "undelivered person")
+    debug_assert(
+      close_card_in_tx_db(db1, 1L, 1L, "yes", "U1", 10L).is_ok() == should_close,
+      "Slack undelivered person phase=" + phase.to_string(),
+    )
+    // Delivered Slack person message always ends the card regardless of phase.
+    debug_assert(
+      db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,3,'message','c3','agent','a','choose2',3,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
+      "card 3",
+    )
+    debug_assert(db1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,4,'message','p4','person','U1','@bot hi',4)", []).is_ok(), "delivered person")
+    debug_assert(db1.run("INSERT INTO deliveries(thread,n,session) VALUES(1,4,'a')", []).is_ok(), "delivery")
+    debug_assert(close_card_in_tx_db(db1, 1L, 3L, "yes", "U1", 11L).is_err(), "delivered Slack person message ends card")
+    db1.close()
 
-  // 2. Normal options card followed by a login system card stays closeable (both with and without card_posts index ready).
-  for with_index in [false, true] {
+    // 1b. Normal options card followed by a login system card: phase=0 refuses, phase=2 allows.
     let db2 = cc_open_db()
-    if with_index {
-      debug_assert(station_store::install_card_post_index(db2).is_ok(), "install card_posts")
-    }
+    debug_assert(station_store::install_card_post_index(db2).is_ok(), "install card_posts")
     debug_assert(db2.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','login-after',1)", []).is_ok(), "thread")
+    debug_assert(db2.run("INSERT INTO card_post_scopes(thread,last_n,end_n,phase) VALUES(1,NULL,NULL,?1) ON CONFLICT(thread) DO UPDATE SET phase=excluded.phase", [base_codec::json_int(phase)]).is_ok(), "set phase")
     debug_assert(
       db2.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','c1','agent','a','choose',1,?1)", [base_codec::json_str(CC_CARD_JSON)]).is_ok(),
       "normal card",
@@ -135,11 +141,14 @@ test "parity(close-card-bounded): Slack undelivered person message, later login 
       db2.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,2,'message','c2','agent','a','sign in',2,?1)", [base_codec::json_str(CC_LOGIN_CARD_JSON)]).is_ok(),
       "login card",
     )
-    debug_assert(close_card_in_tx_db(db2, 1L, 1L, "yes", "person", 10L).is_ok(), "login card after normal card must not block close")
+    debug_assert(
+      close_card_in_tx_db(db2, 1L, 1L, "yes", "person", 10L).is_ok() == should_close,
+      "login card after normal card phase=" + phase.to_string(),
+    )
     db2.close()
   }
 
-  // 3. System options card (with vault object) stays closeable even after a person speaks in a chat thread.
+  // 2. System options card (with vault object) stays closeable even after a person speaks in a chat thread.
   let db3 = cc_open_db()
   debug_assert(db3.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','vault-sys',1)", []).is_ok(), "thread")
   debug_assert(
@@ -178,19 +187,27 @@ test "parity(close-card-bounded): untold choices use card_choices_untold, fall b
   let second_n = match sql_db::row_val(rows_a[1], "n") { Num(v, _) => v.to_int64(); _ => -1L }
   debug_assert(first_n == 1L && second_n == 3L, "oldest first for session a: 1 then 3")
 
-  // Mark told via production pending_turns::commit_pending_input; next round for "a" is empty while "b" stays pending.
+  // Mark told via production pending_turns::commit_pending_input; also submit session b's choice tuple under
+  // session "a" to prove `WHERE session=?2` isolates sessions (P2-2).
+  let (_, rows_b_pre) = match choices(db, base_codec::json_str("b")) { Ok(v) => v; Err(e) => panic(e) }
   let notices = InboxNotices::new()
-  let pending = PendingInput::{ deliveries: [], notices_upto: 0L, choices: rows_a, newest: "" }
+  let mixed_choices : Array[Map[String, base_codec::Json]] = []
+  for r in rows_a { mixed_choices.push(r) }
+  for r in rows_b_pre { mixed_choices.push(r) }
+  let pending = PendingInput::{ deliveries: [], notices_upto: 0L, choices: mixed_choices, newest: "" }
   debug_assert(commit_pending_input(db, notices, "a", pending, 100L).is_ok(), "commit_pending_input")
   let (_, rows_a2) = match choices(db, base_codec::json_str("a")) { Ok(v) => v; Err(e) => panic(e) }
   let (_, rows_b) = match choices(db, base_codec::json_str("b")) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(rows_a2.length() == 0, "session a has 0 remaining after commit_pending_input")
-  debug_assert(rows_b.length() == 1, "session b untouched")
+  debug_assert(rows_b.length() == 1, "session b untouched even when passed under session a")
   let rem_b = match sql_db::row_val(rows_b[0], "n") { Num(v, _) => v.to_int64(); _ => -1L }
   debug_assert(rem_b == 2L, "session b choice n=2 still pending")
   db.close()
 
-  // Legacy v13 DB missing card_choices_untold under a concurrent writer lock: choices() must fall back cleanly.
+  // Legacy v13 DB missing card_choices_untold:
+  // (a) under concurrent write lock -> choices() falls back cleanly;
+  // (b) on large history (>=64 rows) -> install_card_choices_untold_index is a non-blocking no-op (zero full-table scan);
+  // (c) on tiny table (<64 rows) -> install_card_choices_untold_index restores index.
   let dir = station_sys::tmpdir() + "/stillfail-v13-choices-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -203,7 +220,6 @@ test "parity(close-card-bounded): untold choices use card_choices_untold, fall b
     "seed v13 choice",
   )
   let rdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  // Hold a write transaction on wdb while rdb reads choices().
   let read_ok = wdb.tx(fn(_t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match choices(rdb, base_codec::json_str("a")) {
       Ok((_, rows)) => Ok(rows.length() == 1)
@@ -211,9 +227,22 @@ test "parity(close-card-bounded): untold choices use card_choices_untold, fall b
     }
   })
   debug_assert(match read_ok { Ok(true) => true; _ => false }, "v13 choices read succeeded under write lock")
-  // Once unlocked, O(1) read_indexes installs card_choices_untold.
-  debug_assert(station_store::install_card_choices_untold_index(wdb).is_ok(), "install_card_choices_untold_index")
-  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(true) => true; _ => false }, "index restored")
+  // Seed >=64 historical rows: install_card_choices_untold_index must skip synchronous CREATE INDEX.
+  debug_assert(
+    wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 2..<70 {
+        let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at,told_at) VALUES(1,?1,'a','ts','person','yes',?1,99)", [sql_db::int64_to_json(i.to_int64())])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 68 historical rows",
+  )
+  debug_assert(station_store::install_card_choices_untold_index(wdb).is_ok(), "large table skip ok")
+  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(false) => true; _ => false }, "large v13 table must not synchronously build index")
+  // Once tiny (<64 rows), O(1) install restores the index.
+  debug_assert(wdb.run("DELETE FROM card_choices WHERE n > 1", []).is_ok(), "shrink to 1 row")
+  debug_assert(station_store::install_card_choices_untold_index(wdb).is_ok(), "small table install ok")
+  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(true) => true; _ => false }, "small table index restored")
   rdb.close()
   wdb.close()
   let _ = station_sys::unlink(db_path)
