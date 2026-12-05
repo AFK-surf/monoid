@@ -1,0 +1,128 @@
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn jp(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+
+fn viewer_as(role : String, ws : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{sub:"s-kai",email:"kai@example.com",name:"Kai",role:role,workspace:ws,device:"d",home:home,lock_base:None,lock_proof:None}
+}
+
+fn en() -> host_upkeep::Words { host_upkeep::Words::{lang:station_ops::lang_of(Some("en")),product:station_ops::stillfail_product()} }
+
+fn asker_as(role : String, ws : String, home : String) -> Asker { Asker::{viewer:viewer_as(role,ws,ws == home),words:en(),home:home} }
+
+fn put_into(cfg : String, asker : Asker, id : String, input : String) -> Result[base_codec::Json,Refusal] {
+  let fields = match jp(cfg) { Obj(f) => f; _ => [] }
+  put_new_connect(fields,asker,id,jp(input))?
+  let mut made = base_codec::json_null()
+  for c in connects_of(base_codec::json_obj(fields)) { if field(c,"id") == id { made = c } }
+  Ok(made)
+}
+
+test "connect ids from bot names, as connectSlug and the free one after" {
+  debug_assert(connect_slug("My Bot!!","slack") == "my-bot", "runs of others one dash, none at the ends")
+  debug_assert(connect_slug("Café 机器人","feishu") == "caf", "letters not a-z dashes")
+  debug_assert(connect_slug("!!!","feishu") == "feishu", "none: the fallback")
+  debug_assert(connect_slug("abcdefghijklmnopqrstuvwxyz0123456-tail","x") == "abcdefghijklmnopqrstuvwxyz012345", "32 at most")
+  debug_assert(free_connect_id([jp("{\"id\":\"bot\"}"),jp("{\"id\":\"bot-2\"}")],"bot") == "bot-3", "the next free")
+}
+
+test "a new connect as putConnect writes it: run checked, owner, joined workspace, routing for managers" {
+  let cfg = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"P\",\"runtime\":\"claude\"},{\"id\":\"p2\",\"name\":\"Off\",\"runtime\":\"codex\",\"enabled\":false}],\"connects\":[]}"
+  let member = asker_as("member","w1","w1")
+  let made = match put_into(cfg,member,"bot","{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"p1\",\"model\":\" \"},\"slack\":{\"appToken\":\" xapp-1 \",\"botToken\":\"xoxb-1\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"},\"botName\":\"Bot\"}}") { Ok(c) => c; Err(r) => panic(r.words) }
+  debug_assert(base_codec::json_stringify(made) == "{\"id\":\"bot\",\"enabled\":true,\"kind\":\"slack\",\"mode\":\"multi-session\",\"requireMention\":true,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"},\"botName\":\"Bot\"},\"createdBy\":{\"id\":\"kai@example.com\",\"name\":\"Kai\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"p1\"}}", base_codec::json_stringify(made))
+  match put_into(cfg,member,"x","{\"bind\":{\"runtime\":\"nope\"}}") { Err(r) => debug_assert(r.status == 400 && r.words == "unknown runtime nope", r.words); Ok(_) => panic("an unknown runtime") }
+  match put_into(cfg,member,"x","{\"bind\":{}}") { Err(r) => debug_assert(r.words == "runtime is required", r.words); Ok(_) => panic("no runtime") }
+  match put_into(cfg,member,"x","{\"bind\":{\"runtime\":\"codex\",\"profile\":\"p2\"}}") { Err(r) => debug_assert(r.status == 400, r.words); Ok(_) => panic("a profile turned off") }
+  match put_into(cfg,member,"x","{\"bind\":{\"runtime\":\"codex\",\"profile\":\"p1\"}}") { Err(r) => debug_assert(r.status == 400, r.words); Ok(_) => panic("a profile of another runtime") }
+  match put_into(cfg,member,"x","{\"bind\":{\"runtime\":\"claude\"},\"stations\":[\"w1/s2\"]}") { Err(r) => debug_assert(r.status == 403, r.words); Ok(_) => panic("routing by a member") }
+  match put_into(cfg,member,"x","{\"bind\":{\"runtime\":\"claude\"},\"owner\":{\"id\":\"lin@example.com\"}}") { Err(r) => debug_assert(r.status == 400, r.words); Ok(_) => panic("a member handing a connect away") }
+  // (an owner of a workspace the station joined: routed by them, the connect of that workspace)
+  let joined = asker_as("owner","w2","w1")
+  let routed = match put_into(cfg,joined,"y","{\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\"},\"stations\":[\"w2/s2\",\"s3\",\"s2\"],\"comma\":{\"server\":\"https://c\",\"token\":\"tok\"},\"workerBind\":{\"runtime\":\"claude\"}}") { Ok(c) => c; Err(r) => panic(r.words) }
+  debug_assert(base_codec::json_stringify(prop(routed,"stations")) == "[\"s2\",\"s3\"]" && field(routed,"station") == "s2", "bare ids, each once, the first as `station`")
+  debug_assert(field(routed,"workspace") == "w2" && field(prop(routed,"workerBind"),"runtime") == "claude", "the joined workspace's, its Workers' run")
+  match put_into("{\"connects\":[{\"id\":\"bot\"}]}",joined,"bot","{\"bind\":{\"runtime\":\"claude\"}}") { Ok(_) => panic("an id taken"); Err(r) => debug_assert(r.status == 409, r.words) }
+}
+
+test "each kind's part of a connect: Feishu's, Comma's and a group's checked" {
+  let f = match feishu_entry(jp("{\"appId\":\" cli_a \",\"appSecret\":\"s\",\"domain\":\"lark\",\"threads\":true,\"tenant\":{\"key\":\"t\"}}"),base_codec::json_null()) { Some(v) => base_codec::json_stringify(v); None => "" }
+  debug_assert(f == "{\"appId\":\"cli_a\",\"appSecret\":\"s\",\"domain\":\"lark\",\"threads\":true,\"tenant\":{\"key\":\"t\",\"name\":\"\"}}", f)
+  let c = match comma_entry(jp("{\"token\":\"new\"}"),jp("{\"server\":\"https://c\",\"token\":\"old\",\"product\":\"p\",\"tenantName\":\"t\"}")) { Some(v) => base_codec::json_stringify(v); None => "" }
+  debug_assert(c == "{\"server\":\"https://c\",\"token\":\"new\"}", c)
+  let server = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  match group_entry(en(),jp("{\"server\":\"" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + "\",\"relays\":\"https://r1, https://r1\\nhttps://r2\",\"code\":\"abcd-efgh-jkmn-pqrs\",\"botName\":\" Bot \"}"),base_codec::json_null()) {
+    Ok(Some(g)) => {
+      debug_assert(field(g,"server") == server && field(g,"code") == "ABCD-EFGH-JKMN-PQRS" && field(g,"botName") == "Bot", base_codec::json_stringify(g))
+      debug_assert(base_codec::json_stringify(prop(g,"relays")) == "[\"https://r1\",\"https://r2\"]" && field(g,"key").length() == 64, "relays each once, a key made")
+    }
+    _ => panic("a good group connect")
+  }
+  match group_entry(en(),jp("{\"server\":\"zz\",\"relays\":[]}"),base_codec::json_null()) { Err(r) => debug_assert(r.status == 400 && r.words.contains(";"), r.words); Ok(_) => panic("a bad group connect") }
+}
+
+test "Slack manifests as apps.ts makes and edits them" {
+  let m = slack_manifest("Bot",Some("https://still.fail/slack/installed"))
+  debug_assert(base_codec::json_stringify(prop(at_path(m,["oauth_config"]),"redirect_urls")) == "[\"https://still.fail/slack/installed\"]", "its way back")
+  debug_assert(base_codec::json_stringify(at_path(m,["features","slash_commands"])).contains("\"command\":\"/sf\""), "/sf with Socket Mode and commands")
+  let off = with_socket_mode(m,false)
+  debug_assert(at_path(off,["settings","event_subscriptions"]) is Null && at_path(off,["features","slash_commands"]) is Null, "off: no events, no /sf")
+  let on = with_socket_mode(off,true)
+  debug_assert(string_items(at_path(on,["settings","event_subscriptions","bot_events"])).contains("app_mention"), "on: the groups' events")
+  let edited = apply_slack_settings(on,jp("{\"name\":\" New \",\"description\":\"\",\"groups\":{\"files\":false}}"))
+  let s = slack_settings_of(edited)
+  debug_assert(field(s,"name") == "New" && field(s,"description") == "", base_codec::json_stringify(s))
+  debug_assert(prop(prop(s,"groups"),"files") is Bool(false) && prop(prop(s,"groups"),"base") is Bool(true), "a group off, base always on")
+  debug_assert(!string_items(at_path(edited,["oauth_config","scopes","bot"])).contains("files:read"), "its scopes gone")
+  debug_assert(create_app_url("Bot").starts_with("https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22"), create_app_url("Bot"))
+  let teams = upsert_token(jp("[{\"by\":\"a\",\"teamId\":\"T\",\"refreshToken\":\"r0\",\"owner\":{\"team\":\"Old\"}}]"),jp("{\"by\":\"a\",\"teamId\":\"T\",\"refreshToken\":\"r1\"}"))
+  debug_assert(base_codec::json_stringify(teams) == "[{\"by\":\"a\",\"teamId\":\"T\",\"refreshToken\":\"r1\",\"owner\":{\"team\":\"Old\"}}]", base_codec::json_stringify(teams))
+  let words = slack_error(en(),Said("apps.manifest.update","invalid_manifest",jp("[{\"pointer\":\"/x\",\"message\":\"bad\"}]")))
+  debug_assert(words.contains("/x bad"), words)
+}
+
+test "a Comma line read as commaLine reads it" {
+  match comma_line(" comma  wss://Comma.Example.com:443/ws  tok_en-12345 ") { Some(l) => debug_assert(base_codec::json_stringify(l) == "{\"server\":\"https://comma.example.com\",\"token\":\"tok_en-12345\"}", base_codec::json_stringify(l)); None => panic("a good line") }
+  debug_assert(comma_line("comma https://c short").is_none() && comma_line("slack https://c tokentoken").is_none() && comma_line("comma ftp://c tokentoken").is_none(), "bad lines")
+}
+
+test "a single-session connect pointed at a session of its workspace, on the store's real schema" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "the store's schema")
+  let data = station_sys::tmpdir() + "/host-sessions-bind-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(data), "data dir")
+  let cfg = jp("{\"connects\":[{\"id\":\"one\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"many\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}")
+  for k in [("s-claude","claude"),("s-codex","codex")] {
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'x','thread',?2,'p','/w',?1,1,1)",[base_codec::json_str(k.0),base_codec::json_str(k.1)]).is_ok(), "a session")
+  }
+  let owner = wt_test_owner(data)
+  debug_assert(bind_single_in(db,owner,data,cfg,"",1700000000000L,"many","s-claude","","kai@example.com") == Err("connect many is not single-session"), "multi-session")
+  debug_assert(bind_single_in(db,owner,data,cfg,"",1700000000000L,"one","s-codex","","kai@example.com") == Err("session s-codex runs codex, the connect runs claude"), "another runtime")
+  debug_assert(bind_single_in(db,owner,data,cfg,"",1700000000000L,"one","gone","","kai@example.com") == Err("unknown session gone"), "none such")
+  debug_assert(bind_single_in(db,owner,data,cfg,"",1700000000000L,"one","s-claude","","kai@example.com") == Ok("s-claude"), "bound")
+  let made = match bind_single_in(db,owner,data,cfg,"",1700000000000L,"one","","Room","kai@example.com") { Ok(k) => k; Err(e) => panic(e) }
+  debug_assert(made.starts_with("one:s-"), made)
+  match db.first("SELECT session_key FROM bindings WHERE connect='one'",[]) { Ok(Some(r)) => debug_assert(text_column(r,"session_key") == made, "bound to the new one"); _ => panic("no binding") }
+  match db.first("SELECT scope,title,created_by FROM sessions WHERE key=?1",[base_codec::json_str(made)]) {
+    Ok(Some(r)) => debug_assert(text_column(r,"scope") == "all" && text_column(r,"title") == "Room" && text_column(r,"created_by") == "kai@example.com", "made as hub.ts makes it")
+    _ => panic("no session")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "another station's connect.list: by the secret's fingerprint, of that workspace alone" {
+  let cfg = jp("{\"connects\":[{\"id\":\"a\",\"kind\":\"slack\",\"slack\":{\"botToken\":\"xoxb-1\"}},{\"id\":\"b\",\"kind\":\"feishu\",\"workspace\":\"w2\",\"feishu\":{\"appId\":\"cli_x\"}}]}")
+  let ask = fn(ws : String, kind : String, own : String) -> Bool { prop(connects_have(cfg,"w1",ws,base_codec::json_obj([("fingerprint",base_codec::json_str(connect_print(kind,jp(own))))])),"has") is Bool(true) }
+  debug_assert(ask("w1","slack","{\"botToken\":\"xoxb-1\"}"), "home's by its bot token")
+  debug_assert(!ask("w2","slack","{\"botToken\":\"xoxb-1\"}"), "not of another workspace")
+  debug_assert(ask("w2","feishu","{\"appId\":\"cli_x\"}") && !ask("w2","feishu","{\"appId\":\"cli_y\"}"), "a joined workspace's by its app")
+}

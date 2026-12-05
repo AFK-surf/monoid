@@ -130,6 +130,7 @@ enum Job {
   Permission(PermissionJob)
   ComputerTree(ComputerTreeJob)
   ComputerPixels(ComputerPixelsJob)
+  ConnectsAsked(MemberConnects)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -317,6 +318,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ComputerPixels(job)) => job.run(w)
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
+          Some(ConnectsAsked(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -373,6 +375,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ComputerPixels(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserCall(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
   }
 }
 

@@ -333,6 +333,25 @@ ends the process once the actor, told to stop, has not begun stopping in 8 s or 
 station after it takes over at once instead of after the launcher's 30 s and a SIGKILL. Synchronous search users acquire the shared shell
 for the same data directory and release it when their scan ends.
 
+The connects' routes through the pages (api/routes/connects.ts `POST /connects`, `/connects/:id/session`, `/reconnect`,
+`/slack-app`; slack.ts, feishu.ts, comma.ts, group.ts; connects/workspace.ts `POST /connects/:id/move`) are host_sessions'
+`ConnectsDoor` (`connects_door.pion`), a member's and the station's own door's (`/admin-api/...`) alike: a connect of
+another workspace none of the asker's, a read-only member refused by `member_refused`; what writes only the store (a
+single-session connect's binding, the viewer's Slack identities) on the sessions actor, everything that asks Slack,
+Feishu or another station on `connect_pool` (`connects_calls.pion`, `connects_feishu.pion`), which writes config.json
+through `update_config` and hands the actor `Request::ConnectsDone` (the connects run again, a reconnect's worker
+started anew, the overview told and put in the answer). A connect is added as `putConnect` adds it (`connect_put.pion`:
+its run checked against the profiles, its owner, its stations a manager's, a joined workspace's its own, each kind's part,
+none another station of its workspace runs already: `connect.list` asked and answered by fingerprint). Slack's app API
+goes with the asker's own configuration tokens, rotated and kept in `slackConfigTokens` (`slack_apps.pion`); apps made
+wait in `slackApps`; both and Feishu's scans are the overview's `slackApps`, `slackTeams`, `feishuRegistrations`, of the
+viewer's own. A Feishu scan (`feishu_apps.pion`) is kept in Node's `<data>/feishu-registrations.json` (0600) from its
+link to its connect, asked on by one registrar thread (`run_registrar`, Feishu's interval, resumed as the station starts)
+and saved as its connect by itself where its context was given, once (`complete_registration`, under the registrations'
+lock, shared with an older client's save). Slack's and Feishu's stand-ins are `STILLFAIL_SLACK_API` and
+`STILLFAIL_FEISHU_API` (`tests/e2e/connects-routes.test.ts`). Not here yet: an effort checked against what the profiles
+report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the shell gives no headers: a second is waited).
+
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
 worker at once and handed on as `slack-press`) is the person's message in the thread, the card changed to say who

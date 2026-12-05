@@ -209,6 +209,8 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
     if box.send(Request::ConnectsChanged) { wake() }
     Ok(r)
   } else if method == "connect.holds" { host_upkeep::connect_holds(w,data,here,home,req.workspace,request) }
+  // (whether a connect being added on another station runs here already: workspace.ts `LIST`)
+  else if method == "connect.list" { Ok(connect_list_answer(w,data,home,req.workspace,request)) }
   else { Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
 }
 
