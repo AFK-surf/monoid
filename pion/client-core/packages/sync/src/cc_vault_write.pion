@@ -24,6 +24,22 @@ enum VaultTry {
   TooLong
 }
 
+/// What a vault write to `station` is refused for: its access gone, or its workspace's post-boundary view
+/// not yet confirmed (`workspace:<ws>` absent from `pending_auth_confirm.confirmed_keys`).
+fn ClientCore::vault_write_refused(self : ClientCore, station : String) -> Option[protocol::CoreError] {
+  if !self.can_read_station(station) {
+    return Some(self.gate_err())
+  }
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  if ws.length() > 0 && (match self.membership.pending_auth_confirm_of(ws) {
+    Some(p) => p.confirmed_keys.get("workspace:" + ws).is_none()
+    None => false
+  }) {
+    return Some(ClientCore::pending_confirm_err())
+  }
+  None
+}
+
 /// One write to station `address` (`#stationGuarded`): `k` called once.
 fn ClientCore::vault_try_k(
   self : ClientCore,
@@ -35,7 +51,7 @@ fn ClientCore::vault_try_k(
   k : (VaultTry) -> Unit,
   may_extra~ : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  match self.write_refused(address) {
+  match self.vault_write_refused(address) {
     Some(e) => {
       k(VaultTry::Refused(e))
       return

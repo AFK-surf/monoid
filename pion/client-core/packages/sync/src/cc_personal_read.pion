@@ -508,7 +508,11 @@ fn ClientCore::personal_heard_from(self : ClientCore, fence : PersonalFence, cha
       return
     }
     let n = self.personal_next_heard()
-    self.personal_heard_k(fence, [], [], PersonalHeardFrom::{ chains: Some(chains), n: n, no: None }, fn() -> Unit { () }, record=Some((chains, false)))
+    self.personal_heard_k(fence, [], [], PersonalHeardFrom::{ chains: Some(chains), n: n, no: None }, fn() -> Unit {
+      if self.personal_fence_broken(fence).is_none() {
+        self.adb_lock_changed()
+      }
+    }, record=Some((chains, false)))
   })
 }
 

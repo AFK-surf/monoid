@@ -94,22 +94,14 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
   }
   let locked_ws = match cloud_op_lock_workspace(req.method, req.path) {
-    Some(ws) => {
-      let is_moved = match self.held_lock_state(ws) {
-        Some(s) => s.moved.is_some() && sub == self.membership.effective_sub() && self.can_read_workspace(ws)
-        None => false
+    Some(ws) => if self.roster_change_refused(sub, ws) {
+      // (where this device does not sign it there, refused before anything else: the lock must say it first)
+      match self.roster_managed(sub, ws) {
+        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+        Ok(_) => Some(ws)
       }
-      if is_moved {
-        Some(ws)
-      } else if self.roster_change_refused(sub, ws) {
-        // (where this device does not sign it there, refused before anything else: the lock must say it first)
-        match self.roster_managed(sub, ws) {
-          Err(e) => return Some(protocol::CoreEvent::Err(id, e))
-          Ok(_) => Some(ws)
-        }
-      } else {
-        None
-      }
+    } else {
+      None
     }
     None => None
   }

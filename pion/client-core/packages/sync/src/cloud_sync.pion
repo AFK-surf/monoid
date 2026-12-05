@@ -7,6 +7,7 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
+import "store"
 
 pub fn sql_account_doc_put() -> String {
   "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
@@ -406,6 +407,61 @@ pub fn CloudSync::refresh_token_k(
 /// How long a member credential is served before it is asked for anew (`client/core-ts/src/core.ts` `CREDENTIAL_FOR_S`).
 pub let CREDENTIAL_FOR_S : Int64 = 86400L
 
+fn cred_doc_name(ws_id : String) -> String {
+  "cred:" + ws_id
+}
+
+fn parse_kept_member_credential_text(raw : String, want_device : String, want_session : String) -> Option[MemberCredential] {
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  match j_opt_str(j, "device") {
+    Some(d) => if d != want_device { return None }
+    None => return None
+  }
+  if want_session.length() > 0 {
+    match j_opt_str(j, "session") {
+      Some(s) => if s != want_session { return None }
+      None => return None
+    }
+  }
+  match parse_member_credential(j) {
+    Ok(c) => Some(c)
+    Err(_) => None
+  }
+}
+
+fn encode_kept_member_credential_text(device : String, session : String, c : MemberCredential) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("device", base_codec::json_str(device)),
+    ("credential", base_codec::json_str(c.credential)),
+    ("issued_at", base_codec::json_int64(c.issued_at)),
+    ("expires_at", base_codec::json_int64(c.expires_at)),
+    ("relay_url", base_codec::json_str(c.relay_url)),
+  ]
+  if session.length() > 0 {
+    fields.push(("session", base_codec::json_str(session)))
+  }
+  if c.relay_token.length() > 0 {
+    fields.push(("relay_token", base_codec::json_str(c.relay_token)))
+    fields.push(("relay_token_expires_at", base_codec::json_int64(c.relay_token_expires_at)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn CloudSync::load_persisted_cred(self : CloudSync, ws_id : String, device : String, session : String) -> Option[MemberCredential] {
+  match store::get_account_doc(self.db, cred_doc_name(ws_id)) {
+    sql::SqlResult::Ok(Some(raw)) => parse_kept_member_credential_text(raw, device, session)
+    _ => None
+  }
+}
+
+fn CloudSync::save_persisted_cred(self : CloudSync, ws_id : String, device : String, session : String, c : MemberCredential) -> Unit {
+  let raw = encode_kept_member_credential_text(device, session, c)
+  let _ = store::put_account_doc(self.db, cred_doc_name(ws_id), raw)
+}
+
 /// Get a cached member credential or fetch & cache a fresh one when missing, a day old or near expiry
 /// (`expires_at <= now_sec + 60`).
 /// Captures `(cred_epoch(ws_id), bound_sub, bound_session)` BEFORE async I/O and rejects if changed in-flight!
@@ -435,7 +491,19 @@ pub fn CloudSync::fetch_member_credential_k(
           return
         }
       }
-      None => ()
+      None =>
+      // Offline cold-start reuse: read persisted credential from the account's SQLite DB (`cred:<ws>`),
+      // validated against device id, session id, and expiry (`client/core-ts/src/sync/cloud.ts` `#credential`).
+      if orig_sub.length() > 0 {
+        match self.load_persisted_cred(ws_id, device, orig_session) {
+          Some(c) => if c.expires_at > now_sec + 60.to_int64() && now_sec - c.issued_at < CREDENTIAL_FOR_S {
+            self.cred_cache.set(cache_key, (c, captured_epoch))
+            k(effect::Exit::Succeeded(c))
+            return
+          }
+          None => ()
+        }
+      }
     }
   }
   fetch_member_credential_k(self.sh, self.origin, self.token, ws_id, device, fn(ex : effect::Exit[MemberCredential]) -> Unit {
@@ -450,6 +518,9 @@ pub fn CloudSync::fetch_member_credential_k(
           return
         }
         self.cred_cache.set(cache_key, (c, captured_epoch))
+        if orig_sub.length() > 0 {
+          self.save_persisted_cred(ws_id, device, orig_session, c)
+        }
         k(effect::Exit::Succeeded(c))
       }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))

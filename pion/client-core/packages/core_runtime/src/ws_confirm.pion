@@ -322,6 +322,21 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
                   cs.trigger_me_reconcile()
                 } else if herr.status == 401 {
                   handle_workspace_confirm_401(sess, ws_id, captured_boundary_id, orig_bearer_gen, orig_gen, req_seq)
+                } else if needs_workspace_cloud_confirm(sess, ws_id) {
+                  sess.core.rt.after_with(500, fn() -> Unit {
+                    if !sess.stopped && sess.session_gen == orig_gen && needs_workspace_cloud_confirm(sess, ws_id) {
+                      trigger_workspace_confirm_fetch(sess, ws_id)
+                    }
+                  }, true, "ws-confirm-retry:" + ws_id)
+                }
+              }
+              effect::Exit::Failed(_) => {
+                if needs_workspace_cloud_confirm(sess, ws_id) {
+                  sess.core.rt.after_with(500, fn() -> Unit {
+                    if !sess.stopped && sess.session_gen == orig_gen && needs_workspace_cloud_confirm(sess, ws_id) {
+                      trigger_workspace_confirm_fetch(sess, ws_id)
+                    }
+                  }, true, "ws-confirm-retry:" + ws_id)
                 }
               }
               _ => ()

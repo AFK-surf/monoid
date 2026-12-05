@@ -701,6 +701,43 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     }
     None => ()
   }
+  // 1:1 `views/lock.ts` `heardOut`: a station refusing this device on a moved workspace may include
+  // `out: { logs, bodies }` proving the removal/rebind that took this device out of the workspace's
+  // effective state; absorb them so vault/lock views immediately reflect revocation (`vault_not_signer`).
+  let out_opt : Option[base_codec::Json] = match base_codec::json_get(adm.raw, "out") {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+    _ => match base_codec::json_get(adm.raw, "lock") {
+      Some(lk) => match base_codec::json_get(lk, "out") {
+        Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+        _ => None
+      }
+      None => None
+    }
+  }
+  match out_opt {
+    Some(out_obj) => if self.vault_moved_here(ws) {
+      let mut out_changed = false
+      match base_codec::json_get(out_obj, "logs") {
+        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_logs(ws, xs) {
+          Ok(true) => out_changed = true
+          _ => ()
+        }
+        _ => ()
+      }
+      match base_codec::json_get(out_obj, "bodies") {
+        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_bodies(ws, xs) {
+          Ok(true) => out_changed = true
+          _ => ()
+        }
+        _ => ()
+      }
+      if out_changed {
+        self.refresh_moved_effective(ws, from_refusal=true)
+        advanced = true
+      }
+    }
+    None => ()
+  }
   advanced
 }
 

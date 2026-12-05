@@ -199,6 +199,10 @@ pub fn project_workspace(db : sql::Sql, workspace_id : String, lang : String = "
   ]
   push_opt_str(fields, "emoji", j_opt_str(j, "emoji"))
   push_opt_str(fields, "icon", j_opt_str(j, "icon"))
+  match base_codec::json_get(j, "lock") {
+    Some(base_codec::Json::Obj(lfs)) => fields.push(("lock", base_codec::Json::Obj(lfs)))
+    _ => ()
+  }
   sql::SqlResult::Ok(Some(base_codec::json_obj(fields)))
 }
 

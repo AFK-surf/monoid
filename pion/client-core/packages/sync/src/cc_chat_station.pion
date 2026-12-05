@@ -311,6 +311,10 @@ fn link_shaped(link : base_codec::Json) -> base_codec::Json {
   if present::cj_true(link, "retrying") {
     fs.push(("retrying", base_codec::json_bool(true)))
   }
+  match cj_string(link, "old") {
+    Some(o) => fs.push(("old", base_codec::json_str(o)))
+    None => ()
+  }
   base_codec::json_obj(fs)
 }
 

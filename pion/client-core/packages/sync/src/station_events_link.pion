@@ -195,6 +195,26 @@ pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
   text
 }
 
+/// Which side is too old (`link.ts` `TooOld`: `"app"` or `"station"`), when the stream's open was answered 426.
+pub fn StreamLink::too_old(self : StreamLink) -> Option[String] {
+  if self.state != "error" {
+    return None
+  }
+  match self.why {
+    LinkWhy::Failed(e) => {
+      let text = effect_error_text(e)
+      if text == "events stream status 426" || text.starts_with("events stream status 426") {
+        Some("app")
+      } else if text.contains("station_too_old") {
+        Some("station")
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
 /// The link as it was last said, where its stream said anything (none: nothing yet, or let go of).
 pub fn StationEvents::link_said(self : StationEvents) -> Option[StreamLink] {
   if self.link.said { Some(self.link) } else { None }

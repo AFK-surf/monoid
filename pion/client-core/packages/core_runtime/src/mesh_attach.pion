@@ -85,6 +85,7 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   if sess.core.absorb_mesh_admission_lock(target_ws, adm, station=st_id) {
     emit_topic_refresh(sess, "lock")
   }
+  let _ = drain_and_emit(sess)
 }
 
 /// The relay token a credential for `dev_id` brought, given the session's one mesh once (the stations' and the pairing
