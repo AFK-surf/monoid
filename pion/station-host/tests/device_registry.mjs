@@ -577,28 +577,33 @@ else:
       sub: "user-chen", email: "chen@example.com",
     }));
     try {
-      await verifyMemberScreen({ member: rw.conn, readonly: ro.conn, origin: mcpBase, token, env: display.env });
-      const observed = once(clicks, "browser", { signal: AbortSignal.timeout(12000) });
-      const mic = process.env.STILLFAIL_TEST_BROWSER_MIC === "1" ? () => once(clicks, "mic", { signal: AbortSignal.timeout(8000) }) : undefined;
-      const passkey = process.env.STILLFAIL_TEST_BROWSER_PASSKEY === "1" ? () => once(clicks, "passkey", { signal: AbortSignal.timeout(8000) }) : undefined;
-      await Promise.all([observed, verifyMemberBrowser({ member: rw.conn, readonly: ro.conn, url: pageOrigin + "/browser-screen-fixture" + (process.env.STILLFAIL_TEST_BROWSER_POPUP === "1" ? "?popup=1" : ""), clicked: observed, paste: () => once(clicks, "pasted", { signal: AbortSignal.timeout(8000) }), mic, passkey, fill: () => once(clicks, "fill", { signal: AbortSignal.timeout(8000) }) })]);
-      const response = await fetch(mcpBase + "/admin-api/sessions", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: "Other workspace browser fixture", profile: "local", runtime: "claude" }),
-      });
-      const created = await response.text();
-      assert.equal(response.status, 200, created);
-      const foreign = JSON.parse(created).key;
-      const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
-      let foreignToken;
-      try {
-        db.prepare("UPDATE sessions SET ws=? WHERE key=?").run("team-other", foreign);
-        ({ token: foreignToken } = db.prepare("SELECT token FROM sessions WHERE key=?").get(foreign));
-      } finally { db.close(); }
-      await verifyAgentBrowser({ member: rw.conn, foreignMember: other.conn, origin: mcpBase, page: pageOrigin + "/browser-screen-fixture", token, foreignToken, padEvent: name => once(clicks, name, { signal: AbortSignal.timeout(8000) }) });
-      if (farview) {
-        const click = () => once(clicks, "farview", { signal: AbortSignal.timeout(8000) });
-        await verifyAgentFarview({ member: rw.conn, readonly: ro.conn, origin: mcpBase, page: pageOrigin + "/farview-screen-fixture", token, click, paste: () => once(clicks, "farview-pasted", { signal: AbortSignal.timeout(8000) }) });
+      if (process.env.STILLFAIL_TEST_X11_LIFECYCLE === "1") {
+        const { verifyX11Lifecycle } = await import("./x11_lifecycle_fixture.mjs");
+        await verifyX11Lifecycle(rw.conn, display, station.pid);
+      } else {
+        await verifyMemberScreen({ member: rw.conn, readonly: ro.conn, origin: mcpBase, token, env: display.env });
+        const observed = once(clicks, "browser", { signal: AbortSignal.timeout(12000) });
+        const mic = process.env.STILLFAIL_TEST_BROWSER_MIC === "1" ? () => once(clicks, "mic", { signal: AbortSignal.timeout(8000) }) : undefined;
+        const passkey = process.env.STILLFAIL_TEST_BROWSER_PASSKEY === "1" ? () => once(clicks, "passkey", { signal: AbortSignal.timeout(8000) }) : undefined;
+        await Promise.all([observed, verifyMemberBrowser({ member: rw.conn, readonly: ro.conn, url: pageOrigin + "/browser-screen-fixture" + (process.env.STILLFAIL_TEST_BROWSER_POPUP === "1" ? "?popup=1" : ""), clicked: observed, paste: () => once(clicks, "pasted", { signal: AbortSignal.timeout(8000) }), mic, passkey, fill: () => once(clicks, "fill", { signal: AbortSignal.timeout(8000) }) })]);
+        const response = await fetch(mcpBase + "/admin-api/sessions", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Other workspace browser fixture", profile: "local", runtime: "claude" }),
+        });
+        const created = await response.text();
+        assert.equal(response.status, 200, created);
+        const foreign = JSON.parse(created).key;
+        const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+        let foreignToken;
+        try {
+          db.prepare("UPDATE sessions SET ws=? WHERE key=?").run("team-other", foreign);
+          ({ token: foreignToken } = db.prepare("SELECT token FROM sessions WHERE key=?").get(foreign));
+        } finally { db.close(); }
+        await verifyAgentBrowser({ member: rw.conn, foreignMember: other.conn, origin: mcpBase, page: pageOrigin + "/browser-screen-fixture", token, foreignToken, padEvent: name => once(clicks, name, { signal: AbortSignal.timeout(8000) }) });
+        if (farview) {
+          const click = () => once(clicks, "farview", { signal: AbortSignal.timeout(8000) });
+          await verifyAgentFarview({ member: rw.conn, readonly: ro.conn, origin: mcpBase, page: pageOrigin + "/farview-screen-fixture", token, click, paste: () => once(clicks, "farview-pasted", { signal: AbortSignal.timeout(8000) }) });
+        }
       }
     } finally {
       rw.conn.close(0, "done");
