@@ -196,3 +196,39 @@ test "progress_node: determinate animation and indeterminate sweep cause zero re
     { let __mbt_aa_55 = f.laid; let __mbt_aa_56 = 0; let __mbt_aa_57 : String = "indeterminate sweep relaid out: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_55 == __mbt_aa_56) { panic("assert_eq failed at progress_node_wbtest.mbt:185" + ": " + __mbt_aa_57) } }
   }
 }
+
+///|
+test "progress_node: indeterminate <-> determinate across sweep period wrap never teleports" {
+  // Case 1: None -> Some(0.5) crossing a full sweep period wrap (t = 2800ms)
+  let part1 : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let t1 = progress_tester(part1)
+  t1.run_for(motion::progress_sweep_ms * 1.0 + 300.0)
+  part1.set(Some(0.5))
+  t1.draw()
+  t1.run_for(motion::progress_known_ms + 100.0)
+  { let d = progress_drawn(t1); if !(d == [(0, 2000), (0, 1000)]) { panic("expected settled 50% bar after None->Some wrap") } }
+
+  // Case 2: Some(0.8) -> None starting 160ms before sweep period wrap, then sweeping >1 full period
+  let part2 : signals::Signal[Option[Double]] = signals::signal(Some(0.8), same=fn(a, b) { a == b })
+  let t2 = progress_tester(part2)
+  t2.run_for(240.0)
+  part2.set(Option::None)
+  t2.draw()
+  t2.run_for(motion::progress_known_ms + motion::progress_sweep_ms * 1.2)
+
+  // Case 3: Pure indeterminate running across 2 full sweep periods
+  let part3 : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let t3 = progress_tester(part3)
+  t3.run_for(motion::progress_sweep_ms * 2.2)
+
+  // Case 4: Near-end reversal None -> Some(0.5) -> None (b < 1.0, exercises hold_sweep -> phase resume handoff)
+  let part4 : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let t4 = progress_tester(part4)
+  t4.run_for(motion::progress_sweep_ms * 0.45)
+  part4.set(Some(0.5))
+  t4.draw()
+  t4.run_for(motion::progress_known_ms * 0.92)
+  part4.set(Option::None)
+  t4.draw()
+  t4.run_for(motion::progress_known_ms + motion::progress_sweep_ms * 0.6)
+}

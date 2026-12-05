@@ -41,6 +41,12 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
   let first = signals::untracked(told)
   let at = motion::NodeWay::new(first.unwrap_or(0.0))
   let known = motion::NodeWay::new(if first is Some(_) { 1.0 } else { 0.0 })
+  let want_known : mbt_compat::Ref[Bool] = mbt_compat::ref_new(first is Some(_))
+  let last_sweep : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let last_c : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let hold_sweep : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let phase : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let reset_phase : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
   parent.box(made_for=loc, fn(bar) {
     bar
     .row(.Is(true), loc="src/controls/progress_node.mbt:32:5-33:19@ui")
@@ -59,14 +65,28 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
         Some(k) => {
           // (known, told anew: from where it is drawn; coming from not known, there at once, what ran along it drawn
           // into it, as the old one's part come is laid out as told and reshaped only while known)
-          if signals::untracked(fn() { known.target() }) >= 1.0 {
+          if want_known.v {
             at.go_ms(bar, k, motion::progress_ms, ease=.Out, loc="src/controls/progress_node.mbt:57:13-57:60@ui")
           } else {
+            want_known.v = true
+            if hold_sweep.v is Option::None {
+              hold_sweep.v = last_sweep.v
+            }
+            reset_phase.v = false
             at.put(k, loc="src/controls/progress_node.mbt:59:13-59:22@ui")
           }
           known.go_ms(bar, 1.0, motion::progress_known_ms, ease=.InOut, loc="src/controls/progress_node.mbt:61:11-61:71@ui")
         }
-        None => known.go_ms(bar, 0.0, motion::progress_known_ms, ease=.InOut, loc="src/controls/progress_node.mbt:63:17-63:77@ui")
+        None => {
+          if want_known.v {
+            want_known.v = false
+            if hold_sweep.v is Option::None {
+              last_c.v = 0.0
+              reset_phase.v = true
+            }
+          }
+          known.go_ms(bar, 0.0, motion::progress_known_ms, ease=.InOut, loc="src/controls/progress_node.mbt:63:17-63:77@ui")
+        }
       }
     })
     // (the part drawn, from `lo` to `hi` of the track, as of when it is drawn)
@@ -74,19 +94,47 @@ pub fn progress_node(parent : view::View, part : () -> Option[Double], track : (
       let k = at.shown(bar)
       let b = known.shown(bar)
       if b >= 1.0 {
+        hold_sweep.v = Option::None
         return (0.0, k)
       }
-      // (where the sweep is (motion reduced: 0.3 of the way), eased in and out; the piece from -40% to all the way
-      // across)
-      let f = if ui::reduced_motion() {
-        0.3
-      } else {
-        0.5 - 0.5 * dmath::cos(3.141592653589793 * bar.cycle(period))
+      if !want_known.v && b <= 0.0 && hold_sweep.v is Some(_) {
+        hold_sweep.v = Option::None
+        reset_phase.v = true
       }
-      let start = -0.4 + 1.4 * f
-      let s0 = if start > 0.0 { start } else { 0.0 }
-      let s1 = if start + 0.4 > 1.0 { 1.0 } else { start + 0.4 }
-      (s0 + (0.0 - s0) * b, s1 + (k - s1) * b)
+      match hold_sweep.v {
+        Some((s0, s1)) => (s0 + (0.0 - s0) * b, s1 + (k - s1) * b)
+        Option::None => {
+          // (where the sweep is (motion reduced: 0.3 of the way), eased in and out; the piece from -40% to all the way
+          // across)
+          let f = if ui::reduced_motion() {
+            0.3
+          } else {
+            let raw = bar.cycle(period)
+            if reset_phase.v {
+              let mut p = raw - last_c.v
+              if p < 0.0 {
+                p = p + 1.0
+              }
+              phase.v = p
+              reset_phase.v = false
+            }
+            let mut c = raw - phase.v
+            if c < 0.0 {
+              c = c + 1.0
+            }
+            last_c.v = c
+            0.5 - 0.5 * dmath::cos(3.141592653589793 * c)
+          }
+          let start = -0.4 + 1.4 * f
+          let s0 = if start > 0.0 { start } else { 0.0 }
+          let s1 = if start + 0.4 > 1.0 { 1.0 } else { start + 0.4 }
+          last_sweep.v = Some((s0, s1))
+          if want_known.v {
+            hold_sweep.v = Some((s0, s1))
+          }
+          (s0 + (0.0 - s0) * b, s1 + (k - s1) * b)
+        }
+      }
     }
     // (painted directly over the track with ground_drawn: zero relayout while progress or indeterminate sweep animates)
     bar
