@@ -20,6 +20,10 @@ fn is_ascii_digit(b : Int) -> Bool {
 }
 
 /// views.ts `parseF64`: Rust's `str::parse::<f64>` (no spaces, no hex, nothing empty), none where it does not read.
+pub let DEFERRED_FILES_BY_NS_META_SQL : String = "SELECT CAST(n AS TEXT) AS n, file_id, name, size, upload_name, width, height FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+
+pub let DEFERRED_FILES_BY_NS_BASIC_SQL : String = "SELECT CAST(n AS TEXT) AS n, file_id, name, size FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+
 pub fn parse_f64(text : String) -> Option[Double] {
   let bs = text.to_bytes()
   let n = bs.length()
@@ -478,9 +482,9 @@ fn entry_views(
           Err(e) => return Err(e)
         }
         let df_sql = if has_meta {
-          "SELECT CAST(n AS TEXT) AS n, file_id, name, size, upload_name, width, height FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+          DEFERRED_FILES_BY_NS_META_SQL
         } else {
-          "SELECT CAST(n AS TEXT) AS n, file_id, name, size FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+          DEFERRED_FILES_BY_NS_BASIC_SQL
         }
         let df_rows = match db.all(df_sql, [thread, readops_core::ids_json(deferred_ns)]) {
           Ok(rs) => rs

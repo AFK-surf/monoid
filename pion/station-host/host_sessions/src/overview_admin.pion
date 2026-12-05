@@ -171,6 +171,7 @@ fn build_overview_fields(
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
+  let cfg_fields = overview_capability_fields(cfg, manages)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
@@ -181,18 +182,13 @@ fn build_overview_fields(
       ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),
       ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
-    // (graduated capabilities advertised on every channel, matching station/src/features.ts `GRADUATED_SAID`)
-    ("features", base_codec::json_arr(overview_graduated_features())),
+    // (graduated capabilities, autoChats, and disabledRuntimes: overview.ts)
+    ("features", prop(cfg_fields, "features")),
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
     ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
     ("archiving", base_codec::json_obj(arch_fields)),
-    // (whether it takes chats assigned automatically, config.json `acceptAutoChats`; its managers change it)
-    ("autoChats", base_codec::json_obj([
-      ("enabled", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(true))),
-      ("canEdit", base_codec::json_bool(manages)),
-    ])),
-    // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
-    ("disabledRuntimes", disabled_runtimes_view(cfg)),
+    ("autoChats", prop(cfg_fields, "autoChats")),
+    ("disabledRuntimes", prop(cfg_fields, "disabledRuntimes")),
     ("automaticDecisions", automatic_decisions_view(w, db, data, viewer)),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),
@@ -711,6 +707,14 @@ pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result
   }
 }
 
-fn overview_graduated_features() -> Array[base_codec::Json] {
-  [base_codec::json_str("terminal"), base_codec::json_str("projects"), base_codec::json_str("stationMove")]
+fn overview_capability_fields(cfg : base_codec::Json, manages : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    // (graduated capabilities advertised on every channel, matching station/src/features.ts `GRADUATED_SAID`)
+    ("features", base_codec::json_arr([base_codec::json_str("terminal"), base_codec::json_str("projects"), base_codec::json_str("stationMove")])),
+    ("autoChats", base_codec::json_obj([
+      ("enabled", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(true))),
+      ("canEdit", base_codec::json_bool(manages)),
+    ])),
+    ("disabledRuntimes", disabled_runtimes_view(cfg)),
+  ])
 }

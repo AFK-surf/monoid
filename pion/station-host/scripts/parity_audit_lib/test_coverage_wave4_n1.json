@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/device-keys.test.ts",
-      "status": "covered_existing",
+      "status": "partial",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_vault/src/device_keys_test.pion",
@@ -25,8 +25,10 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "All 3 Ed25519 signatures, box_cert, UTF-8 byte length, 8 KiB body cap, endpoint_proof, safe-mode refusal, idempotency, caps, and disk reload covered in station_vault and host_mesh."
+      "missing_assertions": [
+        "Concurrent persistence rollback under disk write failure and live streaming chunk-abort before draining >8 KiB body"
+      ],
+      "notes": "All 3 Ed25519 signatures, box_cert, UTF-8 byte length, 8 KiB body cap, endpoint_proof, safe-mode refusal, idempotency, caps, and disk reload covered; concurrent rollback and streaming chunk-abort remain partial."
     },
     {
       "ts_file": "station/test/device-tools.test.ts",
@@ -133,7 +135,7 @@
     },
     {
       "ts_file": "station/test/dirsync-same-hash.test.ts",
-      "status": "partial",
+      "status": "covered_existing",
       "pion_tests": [
         {
           "file": "pion/station/packages/sessions_remote/src/dirsync_test.pion",
@@ -145,10 +147,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Two-process stillfail-pion --sessions source->target regular/symlink same-hash switch and zero-upload regular->exec reuse E2E check"
-      ],
-      "notes": "Core dirsync target lifecycle and hash/mode transition helpers covered in sessions_remote."
+      "missing_assertions": [],
+      "notes": "station/test/dirsync-same-hash.test.ts already runs two real stillfail-pion --sessions PIDs end-to-end (regular/symlink same-hash switch, zero-upload regular->exec reuse, remove) and passes; core dirsync helpers also covered in sessions_remote/src/dirsync_test.pion."
     },
     {
       "ts_file": "station/test/dirsync.test.ts",
@@ -183,7 +183,7 @@
     },
     {
       "ts_file": "station/test/disabled-runtimes.test.ts",
-      "status": "ported_new",
+      "status": "partial",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -191,12 +191,14 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(disabled-runtimes): disabled_runtimes_view returns canonical deduplicated runtime order"
+          "test": "parity(features): overview_capability_fields advertises terminal, projects, stationMove and canonical disabledRuntimes"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Profile filtering, runOn/repick/change rejection with localized guidance, and overview disabledRuntimes canonical order all verified."
+      "missing_assertions": [
+        "AccountPool runOn/repick/change localized en/zh rejection wording and re-enable switching (partial E2E coverage in pion/station-host/tests/e2e/ops-members.test.ts:128)"
+      ],
+      "notes": "Profile filtering, overview disabledRuntimes canonical ordering, and POST /sessions refusal (ops-members.test.ts:128) covered; runOn/repick/change zh/en localized assertions remain partial."
     },
     {
       "ts_file": "station/test/door.test.ts",
@@ -384,7 +386,7 @@
     },
     {
       "ts_file": "station/test/failure.test.ts",
-      "status": "ported_new",
+      "status": "partial",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/failure_parity_test.pion",
@@ -392,8 +394,10 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "All 21 failureOf classification assertions (401/bearer/ExpiredToken/invalid_token/SyntaxError/Verification Portal/403 denied-blocked-refused-auth/429/400 credits/overloaded/network/context/model) verified in station_drivers."
+      "missing_assertions": [
+        "accountRestricted helper returning false on ordinary 401 Unauthorized and true on Verification Portal / cannot receive replies"
+      ],
+      "notes": "All 21 failure_of classification cases verified in station_drivers; standalone accountRestricted negative check on 401 remains unported."
     },
     {
       "ts_file": "station/test/farview-release.test.ts",
@@ -407,13 +411,13 @@
     },
     {
       "ts_file": "station/test/farview.test.ts",
-      "status": "deferred_gap",
+      "status": "partial",
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Farview binary resolution, per-chat browser host lifecycle, tab layout per viewer, and browser tool/screen bridge (24 cases)"
+        "Per-chat Farview tab layout per viewer, browser tool/screen bridge, and full 24-case lifecycle (BrowserManager FV_STATE_DIR env + URL pass-through + host.json port covered in pion/station-host/host_connects/tests/src/main.pion:192)"
       ],
-      "notes": "Farview remote browser host integration (station/src/browser/farview*.ts) is not yet ported to Pion host."
+      "notes": "Farview FV_STATE_DIR, URL pass-through, and host.json port startup are tested in pion/station-host/host_connects/tests/src/main.pion:192; remaining tab layout and screen bridge cases remain deferred."
     },
     {
       "ts_file": "station/test/fb39-warm-auth-concurrency.test.ts",
@@ -470,11 +474,11 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(features): overview_graduated_features advertises terminal, projects, and stationMove"
+          "test": "parity(features): overview_capability_fields advertises terminal, projects, stationMove and canonical disabledRuntimes"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: added missing \"projects\" to overview_graduated_features() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
+        "host_sessions/src/overview_admin.pion: added missing \"projects\" to overview_capability_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
       ],
       "missing_assertions": [
         "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"
@@ -520,7 +524,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "stillfail-pion --builder footprint is already the sole Pion implementation tested by footprint_test.pion and footprint_fs_test.c."
+      "notes": "station/test/footprint-measure.test.ts directly invokes real stillfail-pion --builder footprint and asserts 0-diff against the TS oracle; unit helpers also covered in footprint_test.pion."
     },
     {
       "ts_file": "station/test/forewarn.test.ts",

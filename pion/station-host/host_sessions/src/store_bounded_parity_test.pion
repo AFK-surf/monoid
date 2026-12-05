@@ -1,9 +1,14 @@
-// Track Test-Matrix-N: store bounded query & index parity tests
-// Covers inbound-existing-lookup, last-known-read-bounded, left-behind-job-bounded, kept-viewer-bounded.
+// Track Test-Matrix-N: store bounded query, Group dedup, left-behind job safety, v13 ran_at compat,
+// kept_chats reader, and real overview_admin parity tests.
 
 import "base_codec"
+import "host_shim"
+import "readops_chats"
+import "readops_views"
 import "sql_db"
+import "station_sessions_host"
 import "station_store"
+import "station_sys"
 
 fn sb_open_store() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") {
@@ -71,7 +76,7 @@ fn sb_insert_message(db : sql_db::Db, msg : station_store::NewMessage) -> Result
   })
 }
 
-test "parity(inbound-existing-lookup): dedup, non-message UNIQUE, and entries_ts/deferred/downloaded EXPLAIN plans" {
+test "parity(inbound-existing-lookup): dedup, edited text preserved, non-message UNIQUE, Group outbound/quote, and production EXPLAIN plans" {
   let db = sb_open_store()
   let tid = sb_open_thread(db, "CHAT", "1.1")
   let tid_j = sql_db::int64_to_json(tid)
@@ -90,7 +95,7 @@ test "parity(inbound-existing-lookup): dedup, non-message UNIQUE, and entries_ts
     "seed edit",
   )
 
-  // Duplicate message returns existing n=1, fresh=false without altering edited text.
+  // Duplicate message returns existing n=1, fresh=false and preserves edited text in merged view.
   match sb_insert_message(db, sb_msg(tid, "1.1", "redelivered", 3L)) {
     Ok((n, fresh)) => {
       debug_assert(n == 1L, "duplicate returns n=1")
@@ -98,54 +103,91 @@ test "parity(inbound-existing-lookup): dedup, non-message UNIQUE, and entries_ts
     }
     Err(e) => panic("insert_message duplicate failed: " + e.message)
   }
+  let merged_text = match db.first("SELECT text FROM merged WHERE thread = ?1 AND n = 1", [tid_j]) {
+    Ok(Some(r)) => text_column(r, "text")
+    _ => panic("merged row missing")
+  }
+  debug_assert(merged_text == "edited", "edited text preserved after duplicate: " + merged_text)
 
-  // Non-message entry (kind='edit') with same ts is NOT a duplicate message: must fail UNIQUE.
+  // Non-message entry (kind='edit', n=7, ts='2.1') is NOT a duplicate message:
+  // both insert_message_in_tx AND persist_group_outbound_in_tx must fail with UNIQUE,
+  // and message_number_at (used by group_live quote lookup) must return None.
   debug_assert(
     db.run(
-      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,at) VALUES(?1,3,'edit','2.1','person','person',3)",
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,at) VALUES(?1,7,'edit','2.1','person','person',3)",
       [tid_j],
     ).is_ok(),
     "seed non-message with ts",
   )
+  match station_store::message_number_at(db, tid, "2.1") {
+    Ok(None) => ()
+    Ok(Some(n)) => panic("message_number_at must ignore edit entry, got n=" + n.to_string())
+    Err(e) => panic(e.message)
+  }
   match sb_insert_message(db, sb_msg(tid, "2.1", "new", 4L)) {
     Ok(_) => panic("non-message entry with same ts must not be treated as duplicate message")
     Err(e) => debug_assert(e.message.contains("UNIQUE"), "expected UNIQUE error, got: " + e.message)
   }
+  let grp_dup_edit = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    persist_group_outbound_in_tx(t, tid, "s1", "", "", None, None, "2.1", "hello", 5L)
+  })
+  match grp_dup_edit {
+    Ok(n) => panic("persist_group_outbound_in_tx must not dedup against edit entry, got n=" + n.to_string())
+    Err(e) => debug_assert(e.message.contains("UNIQUE"), "expected UNIQUE from group outbound, got: " + e.message)
+  }
+  // Group outbound with an existing message ts='1.1' still deduplicates to n=1.
+  let grp_dup_msg = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    persist_group_outbound_in_tx(t, tid, "s1", "", "", None, None, "1.1", "ignored", 6L)
+  })
+  match grp_dup_msg {
+    Ok(n) => debug_assert(n == 1L, "group outbound dedups existing message ts to n=1")
+    Err(e) => panic("group outbound dedup failed: " + e.message)
+  }
 
-  // Production MESSAGE_NUMBER_AT_SQL uses entries_ts index, never SCAN entries.
+  // Production SQL constants EXPLAIN QUERY PLAN checks (zero hand-written SQL).
   let dup_plan = sb_explain(db, station_store::MESSAGE_NUMBER_AT_SQL, [tid_j, base_codec::json_str("1.1")])
   debug_assert(dup_plan.contains("SEARCH entries USING INDEX entries_ts"), "expected entries_ts seek: " + dup_plan)
   debug_assert(!dup_plan.contains("SCAN entries"), "forbid SCAN entries: " + dup_plan)
 
-  // deferred_files & downloaded_files index plans.
-  let by_id_plan = sb_explain(
-    db,
-    "SELECT n, file_id, name, size, url, resolved_at FROM deferred_files WHERE thread = ?1 AND file_id = ?2 ORDER BY n, ord LIMIT 500",
-    [tid_j, base_codec::json_str("F1")],
-  )
-  debug_assert(by_id_plan.contains("SEARCH deferred_files USING INDEX deferred_files_by_id"), by_id_plan)
-  debug_assert(!by_id_plan.contains("TEMP B-TREE"), by_id_plan)
-
-  let by_ns_plan = sb_explain(
-    db,
-    "SELECT n, file_id, name, size, url FROM deferred_files WHERE thread = ?1 AND n IN (SELECT value FROM json_each(?2)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500",
-    [tid_j, base_codec::json_str("[1]")],
-  )
+  let by_ns_plan = sb_explain(db, readops_views::DEFERRED_FILES_BY_NS_META_SQL, [tid_j, base_codec::json_str("[1]")])
   debug_assert(by_ns_plan.contains("SEARCH deferred_files USING INDEX deferred_files_unresolved"), by_ns_plan)
-
-  let dl_plan = sb_explain(
-    db,
-    "SELECT name, size, path FROM downloaded_files WHERE scope = ?1 AND file_id = ?2",
-    [base_codec::json_str("ws:slack:T1"), base_codec::json_str("F1")],
-  )
-  debug_assert(dl_plan.contains("SEARCH downloaded_files USING INDEX sqlite_autoindex_downloaded_files_1"), dl_plan)
-
-  let prune_plan = sb_explain(db, "DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(1L)])
-  debug_assert(prune_plan.contains("SEARCH downloaded_files USING INDEX downloaded_files_at"), prune_plan)
+  debug_assert(!by_ns_plan.contains("SCAN deferred_files"), by_ns_plan)
   let _ = db.close()
 }
 
-test "parity(last-known-read-bounded): first message numbers from reads/deliveries including negatives and bounded plan" {
+test "parity(inbound-existing-lookup): Store::insert_message read-only fast path returns duplicate while writer holds BEGIN IMMEDIATE" {
+  let path = "/tmp/sf-r2-dup-ro-" + host_shim::wall_ms().to_string() + ".sqlite"
+  let store_a = match station_store::Store::open(path, wait_ms=0, now_ms=1L) {
+    Ok(s) => s
+    Err(e) => panic("Store::open failed: " + e.message)
+  }
+  let tid = sb_open_thread(store_a.db, "CHAT", "ro-1")
+  match store_a.insert_message(sb_msg(tid, "1.1", "first", 10L)) {
+    Ok((n, fresh)) => debug_assert(n == 1L && fresh, "initial insert")
+    Err(e) => panic("initial insert failed: " + e.message)
+  }
+  let conn_b = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("open conn_b failed: " + e.message)
+  }
+  // Hold a write lock on connection B; duplicate insert on store_a must succeed via read-only fast path.
+  debug_assert(conn_b.exec("BEGIN IMMEDIATE").is_ok(), "conn_b BEGIN IMMEDIATE")
+  match store_a.insert_message(sb_msg(tid, "1.1", "redelivered", 20L)) {
+    Ok((n, fresh)) => {
+      debug_assert(n == 1L, "fast path returns n=1")
+      debug_assert(!fresh, "fast path returns fresh=false")
+    }
+    Err(e) => panic("duplicate insert must not block on write lock: " + e.message)
+  }
+  let _ = conn_b.exec("ROLLBACK")
+  let _ = conn_b.close()
+  store_a.close()
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+test "parity(last-known-read-bounded): 40 viewers x 1000 threads, negative numbering, and bounded LAST_READ_N_SQL plan" {
   let db = sb_open_store()
   let with_read = sb_open_thread(db, "CHAT", "with-read")
   let with_delivery = sb_open_thread(db, "CHAT", "with-delivery")
@@ -155,7 +197,7 @@ test "parity(last-known-read-bounded): first message numbers from reads/deliveri
   let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for viewer in 0..<40 {
       let v = base_codec::json_str("person-" + viewer.to_string())
-      for thread in 5..<55 {
+      for thread in 5..<1005 {
         let tj = sql_db::int64_to_json(thread.to_int64())
         let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4)", [v, tj, tj, tj])?
       }
@@ -182,7 +224,7 @@ test "parity(last-known-read-bounded): first message numbers from reads/deliveri
     )?
     Ok(())
   })
-  debug_assert(seed_res.is_ok(), "seed reads/deliveries")
+  debug_assert(seed_res.is_ok(), "seed 40k reads/deliveries")
 
   let cases : Array[(Int64, Int64)] = [
     (with_read, 140L),
@@ -201,12 +243,14 @@ test "parity(last-known-read-bounded): first message numbers from reads/deliveri
     }
   }
 
+  // Must use per-viewer PK index seeks on reads (if mutated back to full-table scan, this fails red).
   let plan = sb_explain(db, station_store::LAST_READ_N_SQL, [sql_db::int64_to_json(with_read)])
   debug_assert(plan.contains("SEARCH reads USING INDEX sqlite_autoindex_reads_1 (viewer=? AND thread=?)"), plan)
+  debug_assert(plan.contains("CORRELATED SCALAR SUBQUERY"), plan)
   let _ = db.close()
 }
 
-test "parity(left-behind-job-bounded): stopping job deletes only matching job process via PK seek" {
+test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, end_left_behind_job signal guard, and v13 ran_at compat" {
   let db = sb_open_store()
   let seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for i in 0..<40 {
@@ -215,92 +259,164 @@ test "parity(left-behind-job-bounded): stopping job deletes only matching job pr
         [sql_db::int64_to_json((10000 + i).to_int64())],
       )?
     }
-    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(987654321,1,'codex','other runtime')", [])?
-    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(987654322,1000,'job','my job')", [])?
-    let _ = t.run(
-      "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('old-job','old-job','mine','running','old-job','','',987654321,1,'')",
-      [],
-    )?
-    let _ = t.run(
-      "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('my-job','my-job','mine','running','my-job','','',987654322,1000,'')",
-      [],
-    )?
+    // Other runtime on same pgid
+    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(987654321,10000,'codex','other runtime')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('old-job','old-job','mine','running','old-job','','',987654321,10000,'')", [])?
+    // Exact 5000ms boundary: +-4999ms deleted, +-5000ms retained
+    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20001,5001,'job','minus-4999')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('j-m4999','j-m4999','mine','running','j','','',20001,10000,'')", [])?
+    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20002,14999,'job','plus-4999')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('j-p4999','j-p4999','mine','running','j','','',20002,10000,'')", [])?
+    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20003,5000,'job','minus-5000')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('j-m5000','j-m5000','mine','running','j','','',20003,10000,'')", [])?
+    let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20004,15000,'job','plus-5000')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('j-p5000','j-p5000','mine','running','j','','',20004,10000,'')", [])?
     Ok(())
   })
   debug_assert(seed.is_ok(), "seed jobs/processes")
 
-  // Stopping old-job with non-job runtime record retains that process record.
-  match station_store::update_job_state(db, "old-job", "stopped", None, None, Some(2000L)) {
-    Ok(changed) => debug_assert(changed, "old-job updated")
-    Err(e) => panic(e.message)
-  }
-  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 987654321", []) is Ok(Some(_)), "other runtime retained")
+  debug_assert(station_store::update_job_state(db, "old-job", "stopped", None, None, Some(20000L)).is_ok(), "stop old-job")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 987654321", []) is Ok(Some(_)), "codex process retained")
 
-  // Stopping my-job with runtime='job' within 5000ms removes its process record without touching others.
-  match station_store::update_job_state(db, "my-job", "stopped", None, None, Some(2000L)) {
-    Ok(changed) => debug_assert(changed, "my-job updated")
-    Err(e) => panic(e.message)
-  }
-  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 987654322", []) is Ok(None), "job process deleted")
-  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 10000", []) is Ok(Some(_)), "unrelated process retained")
+  debug_assert(station_store::update_job_state(db, "j-m4999", "stopped", None, None, Some(20000L)).is_ok(), "stop -4999")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20001", []) is Ok(None), "-4999ms deleted")
+  debug_assert(station_store::update_job_state(db, "j-p4999", "stopped", None, None, Some(20000L)).is_ok(), "stop +4999")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20002", []) is Ok(None), "+4999ms deleted")
+  debug_assert(station_store::update_job_state(db, "j-m5000", "stopped", None, None, Some(20000L)).is_ok(), "stop -5000")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20003", []) is Ok(Some(_)), "-5000ms retained")
+  debug_assert(station_store::update_job_state(db, "j-p5000", "stopped", None, None, Some(20000L)).is_ok(), "stop +5000")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(Some(_)), "+5000ms retained")
 
-  // Production SQL constants must use PK seeks, never SCAN processes / SCAN jobs.
-  let job_plan = sb_explain(
-    db,
-    station_store::JOB_PROCESS_TARGET_SQL,
-    [base_codec::json_str("old-job"), base_codec::json_null()],
-  )
+  // end_left_behind_job safety guard: 0 signals for other runtime or reused PGID; 1 SIGTERM for matching job.
+  let signals : Array[(Int, Int)] = []
+  let unfollowed : Array[String] = []
+  let rec_sig = fn(g : Int, s : Int) { signals.push((g, s)) }
+  let rec_unf = fn(jid : String) { unfollowed.push(jid) }
+  // 1) Other runtime (codex) at 987654321 -> 0 signals, record untouched.
+  let s1 = end_left_behind_job(db, 987654321, "old-job", [], rec_unf, fn(_) { Some(10000L) }, rec_sig)
+  debug_assert(!s1 && signals.length() == 0, "0 signals to non-job runtime")
+  debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 987654321", []) is Ok(Some(_)), "codex record still present")
+  // 2) Reused PGID at 20003 (recorded started_at=5000, actual=10000 -> diff=5000) -> 0 signals.
+  let s2 = end_left_behind_job(db, 20003, "j-m5000", [], rec_unf, fn(_) { Some(10000L) }, rec_sig)
+  debug_assert(!s2 && signals.length() == 0, "0 signals to reused PGID at 5000ms boundary")
+  // 3) Matching job at 20004 (recorded started_at=15000, actual=19999 -> diff=4999) -> 1 SIGTERM.
+  let s3 = end_left_behind_job(db, 20004, "j-p5000", [], rec_unf, fn(_) { Some(19999L) }, rec_sig)
+  debug_assert(s3 && signals.length() == 1 && signals[0].0 == 20004 && signals[0].1 == station_sys::SIG_TERM, "1 SIGTERM to matching job")
+  debug_assert(unfollowed.length() == 1 && unfollowed[0] == "j-p5000", "unfollow called")
+
+  // Production SQL constants must use PK seeks, never SCAN.
+  let job_plan = sb_explain(db, station_store::JOB_PROCESS_TARGET_SQL, [base_codec::json_str("old-job"), base_codec::json_null()])
   debug_assert(job_plan.contains("SEARCH jobs USING INDEX sqlite_autoindex_jobs_1"), job_plan)
   debug_assert(!job_plan.contains("SCAN jobs"), job_plan)
-
-  let del_plan = sb_explain(
-    db,
-    station_store::DELETE_JOB_PROCESS_SQL,
-    [sql_db::int64_to_json(987654321L), sql_db::int64_to_json(1L)],
-  )
+  let del_plan = sb_explain(db, station_store::DELETE_JOB_PROCESS_SQL, [sql_db::int64_to_json(987654321L), sql_db::int64_to_json(10000L)])
   debug_assert(del_plan.contains("SEARCH processes USING INTEGER PRIMARY KEY (rowid=?)"), del_plan)
   debug_assert(!del_plan.contains("SCAN processes"), del_plan)
+  let by_grp_plan = sb_explain(db, station_store::PROCESS_BY_GROUP_SQL, [sql_db::int64_to_json(987654321L)])
+  debug_assert(by_grp_plan.contains("SEARCH processes USING INTEGER PRIMARY KEY (rowid=?)"), by_grp_plan)
+  debug_assert(!by_grp_plan.contains("SCAN processes"), by_grp_plan)
   let _ = db.close()
+
+  // Existing v13 DB lacking jobs.ran_at column: ensure_job_ran_at_column migrates O(1) so update_job_state works.
+  let v13 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13.exec("PRAGMA user_version = 13").is_ok(), "set v13")
+  debug_assert(
+    v13.exec("CREATE TABLE processes (pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL)").is_ok(),
+    "create processes",
+  )
+  debug_assert(
+    v13.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER)").is_ok(),
+    "create legacy v13 jobs without ran_at",
+  )
+  debug_assert(v13.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(7777,1000,'job','v13')", []).is_ok(), "seed v13 proc")
+  debug_assert(v13.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,pgid,started_at,log) VALUES('j-v13','s1','n','echo','/','t','running',7777,1000,'')", []).is_ok(), "seed v13 job")
+  debug_assert(station_store::ensure_job_ran_at_column(v13).is_ok(), "ensure_job_ran_at_column")
+  match station_store::update_job_state(v13, "j-v13", "stopped", None, None, Some(2000L)) {
+    Ok(changed) => debug_assert(changed, "v13 update_job_state succeeded")
+    Err(e) => panic("v13 update_job_state failed: " + e.message)
+  }
+  debug_assert(v13.first("SELECT 1 FROM processes WHERE pgid = 7777", []) is Ok(None), "v13 job process deleted")
+  let _ = v13.close()
 }
 
-test "parity(kept-viewer-bounded): kept_chats viewer query uses covering index without scanning other viewers" {
+test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan" {
   let db = sb_open_store()
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  for tid in 1..<4 {
+    let sk = "s-" + tid.to_string()
+    let ts = "1." + tid.to_string()
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES(?1,'chat','all','claude','cc','/w',?1,0,1,1)",
+        [base_codec::json_str(sk)],
+      ).is_ok(),
+      "seed session",
+    )
+    debug_assert(
+      db.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','CHAT',?2,'T',1,?3)",
+        [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(ts), base_codec::json_str(sk)],
+      ).is_ok(),
+      "seed thread",
+    )
+    debug_assert(
+      db.run(
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)",
+        [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(sk)],
+      ).is_ok(),
+      "seed thread_sessions",
+    )
+    debug_assert(
+      db.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','mine@x.com','hi',100)",
+        [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(ts)],
+      ).is_ok(),
+      "seed entry",
+    )
+    debug_assert(
+      db.run(
+        "INSERT OR REPLACE INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(?1,1,1,1,0)",
+        [sql_db::int64_to_json(tid.to_int64())],
+      ).is_ok(),
+      "seed thread_state",
+    )
+  }
   let seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<201 {
-      let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('other',?1)", [sql_db::int64_to_json(n.to_int64())])?
+    for n in 10..<210 {
+      let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('other@x.com',?1)", [sql_db::int64_to_json(n.to_int64())])?
     }
-    let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('mine',1)", [])?
-    let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('mine',3)", [])?
+    let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('mine@x.com',1)", [])?
+    let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('mine@x.com',3)", [])?
     Ok(())
   })
   debug_assert(seed.is_ok(), "seed kept_chats")
 
-  let sql = "SELECT thread FROM kept_chats WHERE viewer = ?1"
-  let mine_rows = match db.all(sql, [base_codec::json_str("mine")]) {
-    Ok(r) => r
-    Err(e) => panic(e.message)
+  // Real production readops_chats::viewer_chat_list (`chats` op) runs KEPT_CHATS_BY_VIEWER_SQL.
+  let viewer = base_codec::json_obj([("email", base_codec::json_str("mine@x.com")), ("workspace", base_codec::json_null())])
+  let res = conv_read(db, "chats", [("viewer", viewer), ("limit", base_codec::json_int(20))], now=10000L)
+  let rows = values(res)
+  debug_assert(rows.length() == 3, "expected 3 chats, got " + rows.length().to_string())
+  let mut kept_1 = false
+  let mut kept_2 = false
+  let mut kept_3 = false
+  for r in rows {
+    let id = field(r, "id")
+    let is_kept = prop(r, "archiveReminderDismissed") is Bool(true)
+    if id == "s-1" { kept_1 = is_kept }
+    if id == "s-2" { kept_2 = is_kept }
+    if id == "s-3" { kept_3 = is_kept }
   }
-  debug_assert(mine_rows.length() == 2, "mine has 2 kept chats")
-  let absent_rows = match db.all(sql, [base_codec::json_str("absent")]) {
-    Ok(r) => r
-    Err(e) => panic(e.message)
-  }
-  debug_assert(absent_rows.length() == 0, "absent has 0 kept chats")
+  debug_assert(kept_1 && !kept_2 && kept_3, "viewer_chat_list must mark s-1 and s-3 kept, s-2 unkept")
 
-  let plan = sb_explain(db, sql, [base_codec::json_str("mine")])
+  let plan = sb_explain(db, readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine@x.com")])
   debug_assert(plan.contains("SEARCH kept_chats USING COVERING INDEX"), plan)
   debug_assert(plan.contains("(viewer=?)"), plan)
   debug_assert(!plan.contains("SCAN kept_chats"), plan)
   let _ = db.close()
 }
 
-test "parity(features): overview_graduated_features advertises terminal, projects, and stationMove" {
-  let got = base_codec::json_stringify(base_codec::json_arr(overview_graduated_features()))
-  debug_assert(got == "[\"terminal\",\"projects\",\"stationMove\"]", "unexpected features: " + got)
-}
-
-test "parity(disabled-runtimes): disabled_runtimes_view returns canonical deduplicated runtime order" {
+test "parity(features): overview_capability_fields advertises terminal, projects, stationMove and canonical disabledRuntimes" {
   let cfg = base_codec::json_obj([
+    ("acceptAutoChats", base_codec::json_bool(true)),
     (
       "disabledRuntimes",
       base_codec::json_arr([
@@ -311,8 +427,11 @@ test "parity(disabled-runtimes): disabled_runtimes_view returns canonical dedupl
       ]),
     ),
   ])
-  let got = base_codec::json_stringify(disabled_runtimes_view(cfg))
-  debug_assert(got == "[\"dsh\",\"pi\"]", "unexpected disabledRuntimes: " + got)
-  let empty = base_codec::json_stringify(disabled_runtimes_view(base_codec::json_obj([])))
-  debug_assert(empty == "[]", "empty disabledRuntimes: " + empty)
+  let ov = overview_capability_fields(cfg, true)
+  let feats = base_codec::json_stringify(prop(ov, "features"))
+  debug_assert(feats == "[\"terminal\",\"projects\",\"stationMove\"]", "overview features mismatch: " + feats)
+  let disabled = base_codec::json_stringify(prop(ov, "disabledRuntimes"))
+  debug_assert(disabled == "[\"dsh\",\"pi\"]", "overview disabledRuntimes mismatch: " + disabled)
+  let empty = overview_capability_fields(base_codec::json_obj([]), false)
+  debug_assert(base_codec::json_stringify(prop(empty, "disabledRuntimes")) == "[]", "empty disabledRuntimes")
 }

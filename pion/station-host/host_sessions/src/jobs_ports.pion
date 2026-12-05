@@ -206,6 +206,38 @@ fn signal_number(name : String) -> Int {
   match name { "SIGKILL" => station_sys::SIG_KILL; "SIGSTOP" => 19; "SIGCONT" => 18; "SIGINT" => 2; "SIGHUP" => 1; _ => station_sys::SIG_TERM }
 }
 
+fn abs_i64(v : Int64) -> Int64 { if v < 0L { -v } else { v } }
+
+/// Aligns with Node `jobs.ts:446,857` (`leftBehind` + `stillOurs` + `forgetProcess`):
+/// only signals a positive PGID when not held by a running job, recorded in `processes`
+/// with `runtime == "job"`, and whose actual OS process start time matches within 5000 ms.
+fn end_left_behind_job(
+  db : sql_db::Db,
+  pgid : Int,
+  id : String,
+  running : Array[station_sessions_host::RunningJob],
+  unfollow : (String) -> Unit,
+  proc_start_ms : (Int) -> Option[Int64],
+  signal_group : (Int, Int) -> Unit,
+) -> Bool {
+  if pgid <= 0 { return false }
+  for r in running { if r.pgid == pgid { return false } }
+  let rec = match station_store::process_by_group(db, pgid.to_int64()) {
+    Ok(Some(p)) if p.runtime == "job" => p
+    _ => return false
+  }
+  let signalled = match proc_start_ms(pgid) {
+    Some(actual_ms) if abs_i64(actual_ms - rec.started_at) < 5000L => {
+      unfollow(id)
+      signal_group(pgid, station_sys::SIG_TERM)
+      true
+    }
+    _ => false
+  }
+  let _ = station_store::forget_process(db, pgid)
+  signalled
+}
+
 fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts {
   station_sessions_host::JobsHostPorts::{
     store_call:fn(op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.jobs_store(op,args,reply) },
@@ -213,12 +245,15 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       reply(if (self.fs.append_file)(path,text) { Ok(base_codec::json_null()) } else { Err(rpc_err("job log append failed")) })
     },
     end_left_behind:fn(pgid : Int, id : String, running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let mut held = false
-      for r in running { if r.pgid==pgid { held = true } }
-      if !held && pgid > 0 {
-        let _ = self.jobs.unfollow(id)
-        let _ = station_sys::proc_kill(pgid,station_sys::SIG_TERM,true)
-      }
+      let _ = end_left_behind_job(
+        self.db,
+        pgid,
+        id,
+        running,
+        fn(jid : String) { let _ = self.jobs.unfollow(jid) },
+        station_sys::proc_start_time_ms,
+        fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+      )
       reply(Ok(base_codec::json_null()))
     },
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {

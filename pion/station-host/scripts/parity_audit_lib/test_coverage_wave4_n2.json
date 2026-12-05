@@ -55,7 +55,7 @@
     },
     {
       "ts_file": "station/test/front-wire-golden.test.ts",
-      "status": "covered_existing",
+      "status": "partial",
       "pion_tests": [
         {
           "file": "pion/station/packages/front/src/front_test.pion",
@@ -63,8 +63,10 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "All 32 front wire ops and conn.close vs close distinction verified byte-for-byte against front-wire-golden.json in pion/station/packages/front."
+      "missing_assertions": [
+        "Live client FrontEndpoint/FrontConnection conn.close vs close wire byte emission assertions"
+      ],
+      "notes": "All 32 front wire ops verified byte-for-byte against front-wire-golden.json in front_test.pion; live client FrontEndpoint/FrontConnection wire emission checks remain partial."
     },
     {
       "ts_file": "station/test/gamepad-desktop.test.ts",
@@ -281,11 +283,16 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(inbound-existing-lookup): dedup, non-message UNIQUE, and entries_ts/deferred/downloaded EXPLAIN plans"
+          "test": "parity(inbound-existing-lookup): dedup, edited text preserved, non-message UNIQUE, Group outbound/quote, and production EXPLAIN plans"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
+          "test": "parity(inbound-existing-lookup): Store::insert_message read-only fast path returns duplicate while writer holds BEGIN IMMEDIATE"
         }
       ],
       "bugs_fixed": [
-        "station_store/src/store.pion: added missing `AND kind = 'message'` filter to MESSAGE_NUMBER_AT_SQL in insert_message_in_tx so non-message entries with the same ts are not falsely treated as duplicate messages"
+        "station_store/src/store_bounded.pion & store.pion: added `AND kind = 'message'` to MESSAGE_NUMBER_AT_SQL and added read-only fast path in Store::insert_message before acquiring write lock",
+        "host_sessions/src/connects_live.pion & group_live.pion: switched Group outbound dedup and inbound quote lookup to station_store::message_number_at so edit entries sharing a ts are not misclassified as messages"
       ],
       "missing_assertions": [
         "Full Slack Rig redelivery flow asserting zero file downloads and manually archived thread unhiding only on unseen mention"
@@ -375,7 +382,7 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(kept-viewer-bounded): kept_chats viewer query uses covering index without scanning other viewers"
+          "test": "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan"
         }
       ],
       "bugs_fixed": [],
@@ -444,11 +451,11 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(last-known-read-bounded): first message numbers from reads/deliveries including negatives and bounded plan"
+          "test": "parity(last-known-read-bounded): 40 viewers x 1000 threads, negative numbering, and bounded LAST_READ_N_SQL plan"
         }
       ],
       "bugs_fixed": [
-        "station_store/src/store.pion: replaced unbounded `SELECT MAX(n) FROM reads WHERE thread = ?1` with Node's bounded per-viewer LAST_READ_N_SQL and fixed Option[Int64] handling so negative read/delivery numbers produce next_n = -2 instead of 1"
+        "station_store/src/store_bounded.pion: replaced unbounded `SELECT MAX(n) FROM reads WHERE thread = ?1` with Node's bounded per-viewer LAST_READ_N_SQL and Option[Int64] negative-number handling"
       ],
       "missing_assertions": [
         "SQLite UDF row-visit counter proxy assertion (0 < visited <= 2048 across 40,000 reads)"
@@ -490,11 +497,13 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(left-behind-job-bounded): stopping job deletes only matching job process via PK seek"
+          "test": "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, end_left_behind_job signal guard, and v13 ran_at compat"
         }
       ],
       "bugs_fixed": [
-        "station_store/src/jobs_store.pion: replaced correlated scalar subquery (`SCAN processes`) in update_job_state with PK lookup JOB_PROCESS_TARGET_SQL + PK DELETE_JOB_PROCESS_SQL (`SEARCH processes USING INTEGER PRIMARY KEY`)"
+        "station_store/src/jobs_store.pion: replaced correlated scalar subquery (`SCAN processes`) in update_job_state with PK lookup JOB_PROCESS_TARGET_SQL + PK DELETE_JOB_PROCESS_SQL",
+        "host_sessions/src/jobs_ports.pion: guarded end_left_behind_job with processes runtime=='job' and 5000ms OS start-time check before signalling PGID",
+        "station_store/src/store_bounded.pion & host_main/src/schema.pion: added O(1) ensure_job_ran_at_column migration on v13 fast-path DB open"
       ],
       "missing_assertions": [
         "SQLite UDF row-visit counter proxy assertion (seen == 0 across 40 vs 400 unrelated process records during Jobs.stop)"
@@ -511,13 +520,13 @@
     },
     {
       "ts_file": "station/test/lend-renews-behind.test.ts",
-      "status": "deferred_gap",
+      "status": "partial",
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Early-renewal bounded wait (fresh token within bound, fallback to current token past bound with background completion) for Claude, Codex, and Antigravity CLI lends"
+        "Claude and Antigravity CLI early-renewal bounded wait (Codex early-renewal and 10s bound fallback are covered in pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts:806,818)"
       ],
-      "notes": "Bounded background lend-renewal timing tests require async OAuth/app-server/agy-models mock clock harness in host_upkeep."
+      "notes": "Codex early-renewal and 10s-bound fallback are covered on real Pion stations in pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts:806,818; Claude and Antigravity CLI lend renewal bounds remain deferred."
     },
     {
       "ts_file": "station/test/lifecycle-waits.test.ts",
@@ -531,7 +540,7 @@
     },
     {
       "ts_file": "station/test/link-preview.test.ts",
-      "status": "covered_existing",
+      "status": "partial",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
@@ -563,8 +572,10 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "All SSRF public-IP checks, HTML/OG head parsing, encoding refusal, redirect checking, and link classification covered in host_sessions."
+      "missing_assertions": [
+        "192 KiB JPEG thumbnail recompression and video-site oEmbed preview extraction"
+      ],
+      "notes": "SSRF public-IP checks, HTML/OG head parsing, encoding refusal, redirect checking, and link classification covered; 192 KiB JPEG compression and video oEmbed remain partial."
     },
     {
       "ts_file": "station/test/links.test.ts",
