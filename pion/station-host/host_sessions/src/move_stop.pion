@@ -23,6 +23,15 @@ fn MoveHandle::stopping(self : MoveHandle) -> Bool {
   s
 }
 
+// Releases the current turn slot (for Asked(req) or failed turn dispatch), clearing "moving", "stopping", and "busy".
+fn MoveHandle::release_turn(self : MoveHandle) -> Unit {
+  let m = self.state.lock()
+  m.set("moving",base_codec::json_stringify(base_codec::json_null()))
+  let _ = m.remove("stopping")
+  let _ = m.remove("busy")
+  self.state.unlock()
+}
+
 pub fn MoveHandle::stop_later(self : MoveHandle, by : String, done : host_http::Pending) -> Unit {
   if !self.asks.send(MoveAsk::Stop(by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }

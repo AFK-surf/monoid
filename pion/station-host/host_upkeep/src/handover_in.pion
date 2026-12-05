@@ -608,8 +608,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
       let waits : Array[(String,base_codec::Json)] = []
       for x in sf { waits.push(x) }
       waits.push(("at",base_codec::json_str(jstr(meta,"origin"))))
-      waits.push(("ws",base_codec::json_str(ws)))
-      note_arrived_stopped(self.data,keys,base_codec::json_obj(waits))?
+      note_arrived_stopped(self.data,keys,ws,base_codec::json_obj(waits))?
     }
     _ => ()
   }

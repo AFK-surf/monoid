@@ -22,4 +22,10 @@ test "a turn stops only while one is under way, by whom first asked it; a turn a
   let _ = st.remove("busy")
   m.state.unlock()
   debug_assert(m.take() && !m.stopping(), "the next turn goes")
+  // Regression for Asked(req) ending while stopped: release_turn clears "stopping" as well as "busy" and "moving".
+  debug_assert(m.stop_turn("lin@example.com"), "stopped during Asked turn")
+  debug_assert(m.stopping(), "stopping set")
+  m.release_turn()
+  debug_assert(!m.stopping(), "stopping cleared by release_turn")
+  debug_assert(m.take() && !m.stopping(), "subsequent POST /move starts cleanly without stale stopping")
 }

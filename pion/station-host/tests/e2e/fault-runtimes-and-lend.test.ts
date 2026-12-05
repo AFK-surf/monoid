@@ -952,6 +952,19 @@ test("a chat moved without the login it runs on: refused, it needs it there firs
   assert.equal(ahead.failed, null, JSON.stringify(ahead));
   assert.deepEqual(ahead.done, [`chats ${one.key}`], JSON.stringify(ahead));
   assert.equal(handedTo(a.data, one.key)?.station, b.id);
-  const stopped = await given("kept stopped on beta", () => readJson(join(b.data, "move", "arrived-stopped.json"))?.[one.key] ?? null, both);
-  assert.deepEqual(stopped, { module: "accounts", id: account, label: "Claude Max", at: a.id, ws: "w1" });
+  const stopped = await given("kept stopped on beta", () => {
+    const file = join(b.data, "move", "stopped.log");
+    if (!existsSync(file)) return null;
+    const entries = new Map<string, unknown>();
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line) continue;
+      const r = JSON.parse(line) as { k?: string; v?: unknown };
+      if (typeof r.k === "string") {
+        if ("v" in r) entries.set(r.k, r.v);
+        else entries.delete(r.k);
+      }
+    }
+    return entries.get(`chats ${one.key}`) ?? null;
+  }, both);
+  assert.deepEqual(stopped, { item: { module: "chats", id: one.key }, waitsFor: { module: "accounts", id: account, label: "Claude Max", at: a.id }, ws: "w1" });
 });

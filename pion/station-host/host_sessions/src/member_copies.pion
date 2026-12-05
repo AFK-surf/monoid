@@ -59,7 +59,10 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
       if !viewer.manages() { said(403,"only the workspace's owners and admins manage backup settings") }
       else {
         match self.copies.put_settings(w,self.data,ws,self.ask_json()) {
-          Ok(v) => reply(200,base_codec::json_stringify(v))
+          Ok(v) => {
+            if self.box.try_send(Request::PublishOverview) { wake() }
+            reply(200,base_codec::json_stringify(v))
+          }
           Err((status,why)) => said(status,why)
         }
       }

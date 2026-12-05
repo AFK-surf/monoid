@@ -33,7 +33,7 @@ fn arrived_here(data : String, box : host_runtime::Mailbox[Request], req : host_
   let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let item = prop(request,"item")
   if field(item,"module") == "" || field(item,"id") == "" { return Err("no item named") }
-  let going = host_upkeep::take_arrived(data,field(item,"module"),field(item,"id"))?
+  let going = host_upkeep::take_arrived(data,req.workspace,field(item,"module"),field(item,"id"))?
   let resumed : Array[base_codec::Json] = []
   let release = hooks_for(data,box).release
   for k in going {

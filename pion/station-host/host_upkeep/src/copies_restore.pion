@@ -45,11 +45,10 @@ fn copy_object(data : String, plane : host_mesh::PlaneInbox, stop : AtomicInt, h
   }
 }
 
-// The S3 target `id` of config.json's `backup`, its client and its key.
-fn s3_source(w : World, data : String, id : String) -> Option[(station_replica::S3Client, Bytes, station_replica::NormalizedS3Target)] {
+// The S3 target `id` of config.json's `backup`, its client and its key, wired to the copies handle's cancel token.
+fn s3_source(w : World, data : String, id : String, stop : host_runtime::CancelToken) -> Option[(station_replica::S3Client, Bytes, station_replica::NormalizedS3Target)] {
   for t in station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
     if t.id != id { continue }
-    let stop = host_runtime::CancelToken::new()
     let client = station_replica::S3Client::new(t, fn() -> Int64 { clock_now_ms(w) }, fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) })
     return Some((client, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t))
   }
@@ -57,8 +56,8 @@ fn s3_source(w : World, data : String, id : String) -> Option[(station_replica::
 }
 
 // One object of `origin`'s copy in the S3 target, opened (s3.ts `S3Place.read`): a batch of `gen`, its head, or a file
-// (`gen` empty) by its hash. None where the target keeps none.
-fn s3_object(client : station_replica::S3Client, key : Bytes, prefix : String, ws : String, origin : String, gen : String, name : String) -> Result[Option[Bytes], String] {
+// (`gen` empty) by its hash. None where the target keeps none; distinguishes "offline" from "error" (auth/decrypt/HTTP).
+fn s3_object(client : station_replica::S3Client, key : Bytes, prefix : String, ws : String, origin : String, gen : String, name : String) -> Result[Option[Bytes], (String, String)] {
   let base = station_replica::s3_known_base(prefix, key, ws, origin)
   let (logical, remote, ctx_origin) = if gen == "" { ("files/" + name, "files/" + station_replica::s3_file_tag(key, name), origin) }
   else if name == "head.json" { ("head/" + gen, "head/" + gen, station_replica::s3_origin_tag(key, origin)) }
@@ -66,14 +65,14 @@ fn s3_object(client : station_replica::S3Client, key : Bytes, prefix : String, w
   let sealed = match client.object_request("GET", base + remote + ".enc", Map::new(), Bytes::new(0)) {
     Ok(b) => b
     Err(NotFound) => return Ok(None)
-    Err(Offline) => return Err("S3 request failed or timed out")
-    Err(Auth) => return Err("S3 refused the credentials. Check the access keys and bucket permissions.")
-    Err(HttpError(status, _)) => return Err("S3 HTTP " + status.to_string())
-    Err(ProtocolError(_)) => return Err("Invalid S3 response")
+    Err(Offline) => return Err(("offline", "S3 request failed or timed out"))
+    Err(Auth) => return Err(("error", "S3 refused the credentials. Check the access keys and bucket permissions."))
+    Err(HttpError(status, _)) => return Err(("error", "S3 HTTP " + status.to_string()))
+    Err(ProtocolError(_)) => return Err(("error", "Invalid S3 response"))
   }
   match station_replica::sfb1_open(key, station_replica::Sfb1Context::{ws:ws,origin:ctx_origin,logical_path:logical}, sealed) {
     Ok(b) => Ok(Some(b))
-    Err(e) => Err("cannot open " + logical + " of the S3 copy: " + e)
+    Err(e) => Err(("error", "cannot open " + logical + " of the S3 copy: " + e))
   }
 }
 
@@ -112,21 +111,23 @@ pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String
 
 fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
-  let failed = fn(why : String) -> (String, String) { ("error", why) }
   // (where it is read from: an S3 target's, this station's own copies, another station's)
-  let s3 = if from.starts_with("s3:") { match s3_source(w, data, from.slice(3, from.length())) { Some(x) => Some(x); None => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured")) } } else { None }
+  let s3 = if from.starts_with("s3:") { match s3_source(w, data, from.slice(3, from.length()), self.stop_token) { Some(x) => Some(x); None => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured")) } } else { None }
   let get = fn(g : String, name : String) -> Result[Option[Bytes], String] {
-    match s3 { Some((client, key, t)) => s3_object(client, key, t.prefix, ws, origin, g, name); None => copy_object(data, plane, self.stop, here, ws, from, origin, g, name) }
+    match s3 {
+      Some((client, key, t)) => match s3_object(client, key, t.prefix, ws, origin, g, name) { Ok(v) => Ok(v); Err((_, why)) => Err(why) }
+      None => copy_object(data, plane, self.stop, here, ws, from, origin, g, name)
+    }
   }
   let mut head : Option[station_replica::Head] = None
   // (every file an S3 target keeps is asked of it: what it lacks is left out as a missing one)
   let all_files = s3.is_some()
   let held_files : Map[String, Bool] = Map::new()
   match s3 {
-    Some(_) => match get(gen, "head.json") {
+    Some((client, key, t)) => match s3_object(client, key, t.prefix, ws, origin, gen, "head.json") {
       Ok(Some(b)) => match base_codec::json_parse(b.to_string()) { Ok(j) => match station_replica::as_head(j) { Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => head = Some(h); _ => () }; Err(_) => () }
       Ok(None) => ()
-      Err(e) => return Err(("offline", e))
+      Err(e) => return Err(e)
     }
     None => {
       let held = if from == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
@@ -137,6 +138,21 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
     }
   }
   let head = match head { Some(h) => h; None => return Err(gone("that copy is not kept there")) }
+  match stage_restore_copy(data, ws, origin, gen, from, head, all_files, held_files, get) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = remove_tree_under_root(data, copy_dir(data))
+      return Err(e)
+    }
+  }
+  // (no launcher to start it again: it is taken back as the station next starts, copies.ts `restart: true`)
+  let _ = restart()
+  Ok(())
+}
+
+fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], String]) -> Result[Unit, (String, String)] {
+  let gone = fn(why : String) -> (String, String) { ("gone", why) }
+  let failed = fn(why : String) -> (String, String) { ("error", why) }
   let dir = copy_dir(data)
   let _ = remove_tree_under_root(data, restore_dir(data) + "/copy")
   if !station_sys::mkdir_p(dir + "/" + gen + "/log") || !station_sys::mkdir_p(dir + "/files") { return Err(failed("cannot make " + dir)) }
@@ -179,7 +195,5 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   if has_chats(data) { return Err(("notEmpty", "this station has chats of its own: a copy is taken back only into a new one")) }
   let ready = base_codec::json_obj([("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str(head.name)), ("from", base_codec::json_str(from))])
   match write_part(restore_dir(data) + "/ready.json", base_codec::json_stringify(ready).to_bytes()) { Ok(_) => (); Err(e) => return Err(failed(e)) }
-  // (no launcher to start it again: it is taken back as the station next starts, copies.ts `restart: true`)
-  let _ = restart()
   Ok(())
 }

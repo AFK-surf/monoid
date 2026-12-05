@@ -554,10 +554,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         // (asked again after this station's process was replaced as it went: one that went already went)
         else if self.hand_end(data,key,req.peer) == host_upkeep::HandEnd::Went { Ok(()) }
         else { match self.hand(w,data,plane,box,req.peer,name,req.workspace,key) { Ok(_) => { self.told_unused(w,data,plane,req.workspace,key); Ok(()) }; Err(e) => Err(e) } }
-        self.set("moving",base_codec::json_null())
-        let m = self.state.lock()
-        let _ = m.remove("busy")
-        self.state.unlock()
+        self.release_turn()
         self.back_ended(w,lang,plane,req,field(request,"told"),r)
       }
       Some(Pending) => self.pending_now(w,data,plane)
