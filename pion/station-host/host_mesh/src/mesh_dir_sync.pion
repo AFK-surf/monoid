@@ -73,10 +73,11 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
     Ok(a) => {
       self.applied.set(sid, word)
       self.publish(sid, a.json())
+      self.reconcile()
     }
+    // (tried again with the roster, after a pause: never at once, which would ask the endpoint in a loop)
     Err(e) => self.front_failed(e, now)
   }
-  if self.reconcile_again || !self.old_front { self.reconcile() }
 }
 
 /// This station's descriptor in `sid` announced (scope-directory.ts `#addresses`): a new revision only where it

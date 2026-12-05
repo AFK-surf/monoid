@@ -196,7 +196,7 @@ fn MeshDir::heard(self : MeshDir, a : DirAsked, r : PeerReply, now : Int64) -> U
           for k in left { self.known.push(k) }
           let _ = self.applied.remove(sid)
         }
-        Err(e) => self.front_failed(e, now)
+        Err(e) => { self.front_failed(e, now); return }
       }
       self.reconcile()
     }

@@ -243,3 +243,37 @@ test "mesh directory: a forged or foreign record refused whole, a station off th
   a.dir.db.close()
   b.dir.db.close()
 }
+
+test "mesh directory: an endpoint that refuses a configure is asked again only after a pause, never in a loop" {
+  let a = md_station(5, "e")
+  let b_id = md_id(md_seed(6))
+  a.dir.last_rosters = md_rosters([a.dir.id, b_id])
+  debug_assert(a.dir.apply_rosters().is_ok(), "rosters applied")
+  let mut asked = 0
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(MeshOp(_, _, reply))) => { asked += 1; reply.tell(Err("the endpoint is gone")) }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(asked == 1, "one configure asked")
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) { Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 0L) }; None => () }
+    _ => debug_assert(false, "the refusal is heard")
+  }
+  debug_assert(!(a.plane.input.try_recv() is Ok(Some(_))), "nothing asked again at once")
+  debug_assert(a.dir.roster_due == 1000L, "asked again a second later")
+  a.dir.db.close()
+}
+
+test "mesh plane: a scope configured before the endpoint is bound waits for it, then goes" {
+  let p = wr_plane(wr_cloud(""))
+  let queue = ReplyQueue::new()
+  p.mesh_op("iroh.meshConfigure", base_codec::json_obj([("scope", base_codec::json_str("s"))]), Reply::{ queue, token: 7L, wake: 0L })
+  debug_assert(!(queue.try_recv() is Ok(Some(_))), "no answer while unbound")
+  debug_assert(p.mesh_ops.held.length() == 1 && p.mesh_ops.calls.length() == 0, "held, not asked")
+  p.net.endpoint = 3L
+  p.mesh_ops_bound()
+  debug_assert(p.mesh_ops.held.length() == 0 && p.mesh_ops.calls.length() == 1, "asked once bound")
+}

@@ -856,6 +856,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if n.binding!=0L && d.id==n.binding {
     n.binding=0L
     n.endpoint=handle
+    self.mesh_ops_bound()
     if handle<0L { self.bind_failed(if d.error!="" { d.error } else { "no endpoint: "+d.json },now); return true }
     n.bind_wait=BIND_AGAIN_FIRST_MS
     // (the token it was bound with is held; a front kept across a handover may hold an endpoint bound before it)

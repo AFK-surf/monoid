@@ -95,7 +95,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   serverless station's `sleep.req` on station_mesh's `HubSleepState`. Frames of another role (`wake.pending`,
   `client.stations`) are never sent by a station.
 - `src/mesh_dir.pion`, `mesh_dir_sync.pion`, `mesh_dir_jobs.pion` are the mesh directory's thread (scope-sync.ts): it
-  never touches the endpoint itself, only through the plane (`mesh_plane.pion`: `MeshRosters`, `MeshOp`, `MeshWatch`).
+  never touches the endpoint itself, only through the plane (`mesh_plane.pion`: `MeshRosters`, `MeshOp`, `MeshWatch`); an
+  operation asked before the endpoint is bound waits for it, and one the endpoint refuses is asked again only with the
+  roster's backoff, never at once (a loop of them once filled the plane's inbox before the station was ready).
 - `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the
   request through the plane's loopback gateway, which carries it as a forwarded connection (`tcp: true`), one request
   a connection; the gateway takes only a door's JSON line, so a web page's request is refused there too.
