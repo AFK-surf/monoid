@@ -129,7 +129,8 @@ Profiles shared between stations are host_upkeep's share actor (`share*.pion`, i
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
 copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
 (host_sessions `borrow.pion`: a turn on a copy waits for its lend; a Codex login is renewed first by the app-server
-running on it here, a lend waiting 10 s at most). A share is lent only in the workspace its request was admitted in.
+running on it here, an Antigravity CLI sign-in by `agy models` on the share actor's renewer thread (`share_agy.pion`),
+a lend waiting 10 s at most). A share is lent only in the workspace its request was admitted in.
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 

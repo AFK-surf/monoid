@@ -23,7 +23,8 @@ pub enum ShareMsg {
   // A borrowed profile's login lent for a process here: its id, the session's workspace, whether the one lent before
   // was refused.
   Lend(String,String,Bool,host_mesh::Reply)
-  // A Codex login renewed by the Codex running on it here ("": done; else why not).
+  // A login renewed here, a Codex one by the Codex running on it, an Antigravity CLI one by `agy` ("": done; else why
+  // not).
   Renewed(String,String)
   // Where the sessions actor takes renewals of Codex logins it runs, and word of profile homes made here (their
   // transcripts linked): the queues and the system event that wakes it.
@@ -53,6 +54,7 @@ pub struct ShareHandle {
   roster_latch : host_mesh::RosterLatch
   roster_pending : AtomicInt
   seen : Mutex[Map[String,String]]
+  agy : AgyRenewer
 }
 
 // The workspaces' stations as the plane said last (index.ts `rosters`).
@@ -117,6 +119,7 @@ struct Sharing {
   // Each copy's generation, raised whenever its host says something of it: an answer asked before is not placed.
   gens : Map[String,Int]
   lending : Lending
+  agy : AgyRenewer
   mut sessions : Option[(Channel[String],Channel[Bool],Int64)]
   // What this station said of itself last (`share.autoChats`), the stations yet to be told it, and those told.
   mut auto_said : String
@@ -133,8 +136,9 @@ fn said_lang(w : World, data : String, zh : String, en : String) -> String {
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
-  let h = ShareHandle::{input:Channel::new(256),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new())}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:h.seen,statuses:None}
+  let input : Channel[ShareMsg] = Channel::new(256)
+  let h = ShareHandle::{input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input)}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:h.seen,statuses:None}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit {
@@ -151,6 +155,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
 }
 
 pub fn ShareHandle::stop(self : ShareHandle) -> Unit {
+  self.agy.stop()
   self.roster_latch.close()
   self.peers.close()
   self.answers.close()
