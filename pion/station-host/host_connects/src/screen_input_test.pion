@@ -1,0 +1,128 @@
+import "base_codec"
+import "station_common"
+
+fn test_capture(mac_ops : Array[base_codec::Json]) -> ScreenCapture {
+  ScreenCapture::{
+    next: fn() -> Result[DesktopPicture, String] { Err("unused") },
+    input: fn(mac : base_codec::Json, _linux : base_codec::Json, _portal : base_codec::Json) -> Result[Unit, String] {
+      mac_ops.push(mac)
+      Ok(())
+    },
+    screen: "desktop",
+    title: "test",
+    address: "",
+  }
+}
+
+fn send_key(inp : ScreenInput, pipe : ScreenCapture, kind : String, code : String, mods : Int) -> Unit {
+  let msg = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("t", base_codec::json_str("key")),
+      ("kind", base_codec::json_str(kind)),
+      ("key", base_codec::json_str(code)),
+      ("code", base_codec::json_str(code)),
+      ("mods", base_codec::json_int(mods)),
+    ]),
+  )
+  debug_assert(inp.receive(pipe, msg).is_ok(), "receive key")
+}
+
+fn send_ptr(inp : ScreenInput, pipe : ScreenCapture, kind : String, x : Double, y : Double, buttons : Int) -> Unit {
+  let msg = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("t", base_codec::json_str("pointer")),
+      ("kind", base_codec::json_str(kind)),
+      ("x", base_codec::json_num(x)),
+      ("y", base_codec::json_num(y)),
+      ("buttons", base_codec::json_int(buttons)),
+    ]),
+  )
+  debug_assert(inp.receive(pipe, msg).is_ok(), "receive pointer")
+}
+
+fn send_wheel(inp : ScreenInput, pipe : ScreenCapture, x : Double, y : Double, dx : Double, dy : Double) -> Unit {
+  let msg = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("t", base_codec::json_str("wheel")),
+      ("x", base_codec::json_num(x)),
+      ("y", base_codec::json_num(y)),
+      ("dx", base_codec::json_num(dx)),
+      ("dy", base_codec::json_num(dy)),
+    ]),
+  )
+  debug_assert(inp.receive(pipe, msg).is_ok(), "receive wheel")
+}
+
+fn mac_flags_of(v : base_codec::Json) -> Int {
+  station_common::json_int_field(v, "flags").unwrap_or(-1)
+}
+
+test "parity(screen-input): macOS click and drag with shift carry shift; shift up clears its own flag" {
+  let mac_ops : Array[base_codec::Json] = []
+  let pipe = test_capture(mac_ops)
+  let inp = ScreenInput::new()
+  let shift = 131072
+  send_key(inp, pipe, "down", "ShiftLeft", 8)
+  send_ptr(inp, pipe, "down", 0.3, 0.4, 1)
+  send_ptr(inp, pipe, "move", 0.35, 0.4, 1)
+  send_ptr(inp, pipe, "up", 0.35, 0.4, 0)
+  send_key(inp, pipe, "up", "ShiftLeft", 8)
+  send_ptr(inp, pipe, "move", 0.35, 0.4, 0)
+  debug_assert(mac_ops.length() == 6, "6 mac ops emitted")
+  debug_assert(mac_flags_of(mac_ops[0]) == shift, "shift down carries shift")
+  debug_assert(mac_flags_of(mac_ops[1]) == shift, "mouse down carries shift")
+  debug_assert(mac_flags_of(mac_ops[2]) == shift, "mouse drag carries shift")
+  debug_assert(mac_flags_of(mac_ops[3]) == shift, "mouse up carries shift")
+  debug_assert(mac_flags_of(mac_ops[4]) == 0, "shift up clears its own flag even when mods=8")
+  debug_assert(mac_flags_of(mac_ops[5]) == 0, "subsequent move has 0 flags")
+}
+
+test "parity(screen-input): macOS wheel with command, combined key mods, and dual meta keys" {
+  let mac_ops : Array[base_codec::Json] = []
+  let pipe = test_capture(mac_ops)
+  let inp = ScreenInput::new()
+  let cmd = 1048576
+  let ctrl = 262144
+  send_key(inp, pipe, "down", "MetaRight", 4)
+  send_wheel(inp, pipe, 0.5, 0.5, 0.0, -100.0)
+  send_key(inp, pipe, "down", "KeyC", 2)
+  send_key(inp, pipe, "up", "KeyC", 2)
+  send_key(inp, pipe, "down", "MetaLeft", 4)
+  send_key(inp, pipe, "up", "MetaRight", 4)
+  send_key(inp, pipe, "up", "MetaLeft", 4)
+  send_wheel(inp, pipe, 0.5, 0.5, 0.0, 100.0)
+  debug_assert(mac_ops.length() == 8, "8 mac ops emitted")
+  debug_assert(mac_flags_of(mac_ops[1]) == cmd, "wheel with MetaRight carries command")
+  debug_assert(mac_flags_of(mac_ops[2]) == (cmd | ctrl), "KeyC merges held command and own ctrl")
+  debug_assert(mac_flags_of(mac_ops[5]) == cmd, "MetaRight up keeps command while MetaLeft still held")
+  debug_assert(mac_flags_of(mac_ops[6]) == 0, "MetaLeft up clears command")
+  debug_assert(mac_flags_of(mac_ops[7]) == 0, "wheel after release has 0 flags")
+}
+
+test "parity(screen-input): release drops mouse button at last pointer with held flags, then each modifier without its own flag" {
+  let mac_ops : Array[base_codec::Json] = []
+  let pipe = test_capture(mac_ops)
+  let inp = ScreenInput::new()
+  let cmd = 1048576
+  let shift = 131072
+  inp.release(pipe)
+  debug_assert(mac_ops.length() == 0, "idle release emits nothing")
+  send_key(inp, pipe, "down", "MetaLeft", 4)
+  send_key(inp, pipe, "down", "ShiftLeft", 12)
+  send_ptr(inp, pipe, "down", 0.2, 0.3, 1)
+  send_ptr(inp, pipe, "move", 0.6, 0.7, 1)
+  mac_ops.clear()
+  inp.release(pipe)
+  debug_assert(mac_ops.length() == 3, "mouse up + 2 modifier ups")
+  debug_assert(station_common::json_str_field(mac_ops[0], "op") == Some("mouse"), "mouse released first")
+  debug_assert(station_common::json_str_field(mac_ops[0], "type") == Some("up"), "mouse up")
+  debug_assert(mac_flags_of(mac_ops[0]) == (cmd | shift), "mouse up carries both held modifiers")
+  debug_assert(station_common::json_str_field(mac_ops[1], "op") == Some("key"), "first modifier released")
+  let f1 = mac_flags_of(mac_ops[1])
+  debug_assert(f1 == shift || f1 == cmd, "first modifier up carries only the remaining modifier")
+  debug_assert(station_common::json_str_field(mac_ops[2], "op") == Some("key"), "second modifier released")
+  debug_assert(mac_flags_of(mac_ops[2]) == 0, "last modifier up carries 0 flags")
+  mac_ops.clear()
+  inp.release(pipe)
+  debug_assert(mac_ops.length() == 0, "second release emits nothing")
+}

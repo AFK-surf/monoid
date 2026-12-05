@@ -1,0 +1,149 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
+fn open_parity_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open :memory: failed: " + e.message)
+  }
+  match station_store::init_schema(db, 1) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema failed: " + e.message)
+  }
+  db
+}
+
+fn has_sqlite_index(db : sql_db::Db, name : String) -> Bool {
+  match db.first("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1", [base_codec::json_str(name)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+test "parity(running-jobs-queued): queued remote tasks are not counted as running by running_load" {
+  let db = open_parity_db()
+  let ins = fn(id : String, session : String, port : base_codec::Json, state : String, queued : Int) -> Unit {
+    let r = db.run(
+      "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, started_at, restarts, log, watch, queued) VALUES (?1, ?2, ?1, 'true', '/', ?3, ?1, ?4, 1000, 0, '/dev/null', 0, ?5)",
+      [
+        base_codec::json_str(id),
+        base_codec::json_str(session),
+        port,
+        base_codec::json_str(state),
+        base_codec::json_int(queued),
+      ],
+    )
+    debug_assert(r.is_ok(), "insert job " + id)
+  }
+  ins("remote_a", "remote:w:s:k", base_codec::json_null(), "running", 0)
+  ins("remote_b", "remote:w:s:k", base_codec::json_null(), "running", 1)
+  ins("local_1", "mine", base_codec::json_null(), "running", 0)
+  ins("svc_1", "mine", base_codec::json_int(8080), "running", 0)
+  ins("ended_1", "mine", base_codec::json_null(), "exited", 0)
+  let sr = db.run(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at) VALUES ('s1', 'chat', 's', 'claude', 'p1', '/tmp', 'tok1', 1, 1000, 1000)",
+    [],
+  )
+  debug_assert(sr.is_ok(), "insert running session")
+  let counts = match running_load(db) {
+    Ok(c) => c
+    Err(e) => {
+      panic("running_load failed: " + e.message)
+      abort()
+    }
+  }
+  debug_assert(counts.remote_tasks == 1, "only non-queued remote_a counted, got " + counts.remote_tasks.to_string())
+  debug_assert(counts.jobs == 1, "only local_1 counted as job, got " + counts.jobs.to_string())
+  debug_assert(counts.services == 1, "svc_1 counted as service, got " + counts.services.to_string())
+  debug_assert(counts.turns == 1, "one running session turn, got " + counts.turns.to_string())
+  let _ = db.close()
+}
+
+test "parity(redundant-decision-at): new store omits decision_checks_at, builds decision_checks_lately, retains existing old index, and skips large tables" {
+  let db = open_parity_db()
+  debug_assert(read_indexes(db).is_ok(), "read_indexes succeeds")
+  debug_assert(!has_sqlite_index(db, "decision_checks_at"), "new store omits redundant decision_checks_at")
+  debug_assert(has_sqlite_index(db, "decision_checks_lately"), "new store builds covering decision_checks_lately")
+  debug_assert(db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('a', 5, '{\"n\":1}')", []).is_ok(), "ins 1")
+  debug_assert(db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('a', 8, '{\"n\":2}')", []).is_ok(), "ins 2")
+  debug_assert(db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('b', 8, '{\"n\":3}')", []).is_ok(), "ins 3")
+  let query = "SELECT id, session, created_at, result FROM decision_checks WHERE id IN (SELECT MAX(id) FROM decision_checks WHERE created_at >= ?1 GROUP BY +session) ORDER BY created_at, id"
+  let plan_rows = match db.all("EXPLAIN QUERY PLAN " + query, [base_codec::json_int(6)]) {
+    Ok(rs) => rs
+    Err(e) => {
+      panic("explain failed: " + e.message)
+      abort()
+    }
+  }
+  let mut uses_covering = false
+  for r in plan_rows {
+    let detail = text_column(r, "detail")
+    if detail.contains("COVERING INDEX decision_checks_lately") {
+      uses_covering = true
+    }
+  }
+  debug_assert(uses_covering, "LATEST_DECISIONS uses COVERING INDEX decision_checks_lately")
+  // Existing store with old decision_checks_at retains it for old prepared statements.
+  debug_assert(db.exec("CREATE INDEX IF NOT EXISTS decision_checks_at ON decision_checks (created_at)").is_ok(), "create legacy index")
+  debug_assert(station_store::install_decision_time_index(db).is_ok(), "reinstall keeps legacy index")
+  debug_assert(has_sqlite_index(db, "decision_checks_at"), "existing decision_checks_at retained")
+  debug_assert(
+    db.all("SELECT id FROM decision_checks INDEXED BY decision_checks_at WHERE created_at >= ?1 ORDER BY created_at, id", [base_codec::json_int(8)]).is_ok(),
+    "old INDEXED BY decision_checks_at query still works",
+  )
+  // Missing both time indexes on a small store rebuilds only the covering index.
+  debug_assert(db.exec("DROP INDEX decision_checks_at; DROP INDEX decision_checks_lately").is_ok(), "drop both")
+  debug_assert(station_store::install_decision_time_index(db).is_ok(), "rebuild covering")
+  debug_assert(!has_sqlite_index(db, "decision_checks_at"), "does not rebuild redundant decision_checks_at")
+  debug_assert(has_sqlite_index(db, "decision_checks_lately"), "rebuilds covering decision_checks_lately")
+  // Large table (>= 64 rows) without decision_checks_lately is skipped in O(1) without blocking.
+  debug_assert(db.exec("DROP INDEX decision_checks_lately").is_ok(), "drop covering")
+  for i in 0..<70 {
+    debug_assert(
+      db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('bulk', ?1, '{}')", [base_codec::json_int(100 + i)]).is_ok(),
+      "bulk insert",
+    )
+  }
+  debug_assert(station_store::install_decision_time_index(db).is_ok(), "large table skip succeeds")
+  debug_assert(!has_sqlite_index(db, "decision_checks_lately"), "large table skips synchronous index build")
+  debug_assert(!has_sqlite_index(db, "decision_checks_at"), "large table never builds redundant index")
+  let _ = db.close()
+}
+
+test "parity(sandbox): configured_sandboxes validates l4es targets and colab GPU tiers" {
+  let cfg = match base_codec::json_parse(
+    "{\"sandboxes\":[" +
+    "{\"name\":\" gpu-box \",\"kind\":\"colab\",\"gpu\":\"L4\"}," +
+    "{\"name\":\"bad-gpu\",\"kind\":\"colab\",\"gpu\":\"V100\"}," +
+    "{\"name\":\"l4es-1\",\"target\":\"ssh://box-{name}.internal\"}," +
+    "{\"name\":\"missing-target\"}," +
+    "{\"name\":\"   \",\"target\":\"ssh://ignored\"}" +
+    "]}",
+  ) {
+    Ok(v) => v
+    Err(_) => {
+      panic("parse cfg")
+      abort()
+    }
+  }
+  let boxes = configured_sandboxes(cfg)
+  debug_assert(boxes.length() == 2, "only valid colab and l4es sandboxes kept")
+  debug_assert(boxes[0].name == "gpu-box", "colab name trimmed")
+  debug_assert(
+    match boxes[0].kind {
+      station_drivers::SandboxKind::Colab(gpu) => gpu == "L4"
+      _ => false
+    },
+    "colab GPU L4",
+  )
+  debug_assert(boxes[1].name == "l4es-1", "l4es name")
+  debug_assert(
+    match boxes[1].kind {
+      station_drivers::SandboxKind::L4es(t, _, _) => t == "ssh://box-{name}.internal"
+      _ => false
+    },
+    "l4es target",
+  )
+}
