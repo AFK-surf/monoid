@@ -107,6 +107,8 @@ struct RuntimeSession {
   mut wakes : Int
   // what this run read of each account's sign-ins, by its sub (login_sessions.pion)
   login_sessions : Map[String, LoginSessionsRead]
+  // `(sub + ":" + ws_id)` whose disk `cred:<ws>` deletion/overwrite failed; survives `account.switch` A -> B -> A.
+  cred_disk_delete_failed : Map[String, Bool]
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -350,6 +352,7 @@ fn new_runtime_session(
   startup_sync_pending : Bool,
   checked_db : Bool = false,
   device_writes : Option[DeviceWrites] = None,
+  cred_disk_delete_failed : Option[Map[String, Bool]] = None,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
@@ -409,6 +412,7 @@ fn new_runtime_session(
     device_seed: DeviceSeed::new(),
     wakes: 0,
     login_sessions: Map::new(),
+    cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
   }
 }
 

@@ -172,8 +172,9 @@ pub fn CloudSync::new(
   token : String = "",
   bound_sub : String = "",
   bound_session : String = "",
+  shared_delete_failed : Option[Map[String, Bool]] = None,
 ) -> CloudSync {
-  CloudSync::{
+  let cs = CloudSync::{
     sh: sh,
     db: db,
     origin: origin,
@@ -183,7 +184,7 @@ pub fn CloudSync::new(
     session_gen: 1L,
     cred_cache: Map::new(),
     cred_disk_invalidated: Map::new(),
-    cred_disk_delete_failed: Map::new(),
+    cred_disk_delete_failed: match shared_delete_failed { Some(m) => m; None => Map::new() },
     ws_fiber: None,
     cred_epoch_getter: None,
     seq_provider: None,
@@ -197,6 +198,8 @@ pub fn CloudSync::new(
     on_unauthorized_err: None,
     on_workspace_unauthorized: None,
   }
+  cs.retry_failed_cred_deletes()
+  cs
 }
 
 /// Immutably bind this live `CloudSync` to `(sub, session)`.
@@ -218,6 +221,7 @@ pub fn CloudSync::bind_account_context(
     self.session_gen += 1L
     self.stop_events_ws()
   }
+  self.retry_failed_cred_deletes()
   Ok(())
 }
 
@@ -355,6 +359,25 @@ pub fn CloudSync::origin(self : CloudSync) -> String {
   self.origin
 }
 
+fn CloudSync::cred_delete_fail_key(self : CloudSync, ws_id : String) -> String {
+  self.bound_sub + ":" + ws_id
+}
+
+fn CloudSync::retry_failed_cred_deletes(self : CloudSync) -> Unit {
+  let prefix = self.bound_sub + ":"
+  let fks = self.cred_disk_delete_failed.keys()
+  for i in 0..<fks.length() {
+    let fk = fks[i]
+    if fk.starts_with(prefix) {
+      let ws = fk.slice(prefix.length(), fk.length())
+      match store::delete_account_doc(self.db, cred_doc_name(ws)) {
+        sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(fk)
+        sql::SqlResult::Err(_) => self.cred_disk_invalidated.set(ws, true)
+      }
+    }
+  }
+}
+
 /// Evict cached member credentials for workspace `ws_id` so the next connection fetches a fresh one.
 pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : String) -> Unit {
   let prefix = ws_id + "/"
@@ -365,14 +388,16 @@ pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : Stri
     }
   }
   self.cred_disk_invalidated.set(ws_id, true)
+  let fk = self.cred_delete_fail_key(ws_id)
   match store::delete_account_doc(self.db, cred_doc_name(ws_id)) {
-    sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(ws_id)
+    sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(fk)
     sql::SqlResult::Err(_) => {
       // Fallback: try overwriting with empty marker so a cold restart won't parse the stale cred;
-      // if that also fails, keep `cred_disk_delete_failed` across `switch_db` so remount stays fail-closed.
+      // if that also fails, keep `(sub, ws)` in session-shared `cred_disk_delete_failed` so
+      // `switch_db` and `account.switch` A -> B -> A stay fail-closed and retry deletion.
       match store::put_account_doc(self.db, cred_doc_name(ws_id), "") {
-        sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(ws_id)
-        sql::SqlResult::Err(_) => self.cred_disk_delete_failed.set(ws_id, true)
+        sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(fk)
+        sql::SqlResult::Err(_) => self.cred_disk_delete_failed.set(fk, true)
       }
     }
   }
@@ -382,7 +407,6 @@ pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : Stri
 pub fn CloudSync::clear_all_credentials(self : CloudSync) -> Unit {
   self.cred_cache.clear()
   self.cred_disk_invalidated.clear()
-  self.cred_disk_delete_failed.clear()
 }
 
 /// Clear the in-memory bearer token on logout / session invalidation.
@@ -398,16 +422,7 @@ pub fn CloudSync::switch_db(self : CloudSync, new_db : sql::Sql) -> Unit {
   self.cred_cache.clear()
   self.cred_disk_invalidated.clear()
   self.db = new_db
-  // Re-attempt any previously failed `cred:<ws>` deletions on the newly mounted DB,
-  // keeping `cred_disk_invalidated` fail-closed if deletion still fails.
-  let fks = self.cred_disk_delete_failed.keys()
-  for i in 0..<fks.length() {
-    let ws = fks[i]
-    match store::delete_account_doc(new_db, cred_doc_name(ws)) {
-      sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(ws)
-      sql::SqlResult::Err(_) => self.cred_disk_invalidated.set(ws, true)
-    }
-  }
+  self.retry_failed_cred_deletes()
 }
 
 pub fn CloudSync::fetch_me_k(

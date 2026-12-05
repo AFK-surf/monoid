@@ -604,6 +604,7 @@ fn ClientCore::lock_append_k(
   body_of : (lock::LockState) -> Result[form::Json, protocol::CoreError],
   wait_for : Array[String],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  extra_may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   match self.held_lock_state(fence.ws) {
     Some(st) => if st.moved.is_some() {
@@ -620,7 +621,7 @@ fn ClientCore::lock_append_k(
     self.lock_signed_k(fence, kind, body_of, wait_for, 0, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       done()
       k(r)
-    })
+    }, extra_may_send=extra_may_send)
   })
 }
 
@@ -634,6 +635,7 @@ fn ClientCore::lock_signed_k(
   wait_for : Array[String],
   tries : Int,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  extra_may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let ws = fence.ws
   let sub = fence.sub
@@ -740,7 +742,7 @@ fn ClientCore::lock_signed_k(
           }
           views::AgainDecision::Otherwise => k(Err(self.lock_changed_err(ws, entry)))
           views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(err))
-          views::AgainDecision::ReSign => self.lock_signed_k(fence, kind, body_of, wait_for, tries + 1, k)
+          views::AgainDecision::ReSign => self.lock_signed_k(fence, kind, body_of, wait_for, tries + 1, k, extra_may_send=extra_may_send)
         }
       }
       LockCommit::Committed => {
@@ -765,7 +767,7 @@ fn ClientCore::lock_signed_k(
         self.lock_bring_and_confirm_k(fence, stations_before, entry, wait_for, k)
       }
     }
-  })
+  }, extra_may_send=extra_may_send)
 }
 
 /// The entry of `chain` that says what `e` says (its kind and body), the latest: the one `again_of`'s `Done` stands on.

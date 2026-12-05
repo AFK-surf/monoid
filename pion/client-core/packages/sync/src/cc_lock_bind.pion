@@ -646,6 +646,15 @@ fn ClientCore::keep_to_person_after_refresh(
   self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, 0, false)
 }
 
+fn ClientCore::personal_head(self : ClientCore) -> String {
+  let p = self.personal_pinned()
+  if p.length() == 0 {
+    ""
+  } else {
+    lock_entry_hash(p[p.length() - 1], native_lock_crypto())
+  }
+}
+
 fn ClientCore::keep_to_person_remove_k(
   self : ClientCore,
   fence : LockFence,
@@ -671,6 +680,7 @@ fn ClientCore::keep_to_person_remove_k(
     return
   }
   let gid = gone[idx]
+  let sign_head : Array[String] = [""]
   self.lock_append_k(fence, "device.remove", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     if self.account_epoch != epoch {
       return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
@@ -696,6 +706,7 @@ fn ClientCore::keep_to_person_remove_k(
       }
       None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
     }
+    sign_head[0] = self.personal_head()
     Ok(form::Json::Obj([("id", form::Json::Str(gid))]))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let mut interrupted = false
@@ -712,9 +723,14 @@ fn ClientCore::keep_to_person_remove_k(
       }
     }
     if interrupted {
+      if self.account_epoch == epoch && !self.is_bound_busy(sub) {
+        self.keep_to_person(ws)
+      }
       return
     }
     self.keep_to_person_remove_k(fence, ws, sub, root, key, epoch, gone, to_put, idx + 1, next_did)
+  }, extra_may_send=fn() -> Bool {
+    self.account_epoch == epoch && !self.is_bound_busy(sub) && self.personal_head() == sign_head[0]
   })
 }
 
@@ -744,6 +760,7 @@ fn ClientCore::keep_to_person_put_k(
     return
   }
   let (did, _, _, _) = to_put[idx]
+  let sign_head : Array[String] = [""]
   self.lock_append_k(fence, "device", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     if self.account_epoch != epoch {
       return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
@@ -780,6 +797,7 @@ fn ClientCore::keep_to_person_put_k(
       }
       None => ()
     }
+    sign_head[0] = self.personal_head()
     Ok(form::Json::Obj([
       ("id", form::Json::Str(did)),
       ("sub", form::Json::Str(sub)),
@@ -802,8 +820,13 @@ fn ClientCore::keep_to_person_put_k(
       }
     }
     if interrupted {
+      if self.account_epoch == epoch && !self.is_bound_busy(sub) {
+        self.keep_to_person(ws)
+      }
       return
     }
     self.keep_to_person_put_k(fence, ws, sub, root, key, epoch, to_put, idx + 1, next_did)
+  }, extra_may_send=fn() -> Bool {
+    self.account_epoch == epoch && !self.is_bound_busy(sub) && self.personal_head() == sign_head[0]
   })
 }

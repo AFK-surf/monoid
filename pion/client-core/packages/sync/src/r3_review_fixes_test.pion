@@ -581,3 +581,115 @@ test "r4 P2-1: failed disk cred delete stays fail-closed across switch_db remoun
   r3_must(pending.length() == 2, "must hit cloud instead of reusing undeleted stale disk cred after switch_db")
   r3_must(got_after_remount == "", "must not synchronously return stale cred-old")
 }
+
+test "r5 P1: extra_may_send aborts signed POST for stale key A when personal lock rotates to B before send, then commits only B" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "r5-p1", k, Some(k.a1_sign), st)
+  let _ = store::upsert_workspace(
+    core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+
+  let a1_id = lw_pub_hex(k.a1_base)
+  let a1_key = ed25519_key_id(k.a1_sign)
+  let ph = PlHost::new(k.a1_sign)
+  ph.id = Some(a1_key)
+  core.set_personal_host(ph.host())
+  let dev2_id = lw_pub_hex(lw_seed(96))
+  let dev2_pkey = ed25519_key_id(lw_seed(97))
+  let key_a = ed25519_key_id(k.a2_sign)
+  let key_b = ed25519_key_id(k.b_sign)
+
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(a1_id)),
+      ("key", lw_s(a1_key)),
+      ("label", lw_s("A1")),
+      ("sign_key", lw_s(a1_key)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let p1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("key", lw_s(dev2_pkey)),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_a)),
+  ]))
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1]), "u-alice"), "pin initial personal log with key A")
+
+  let g = lw_genesis(k, LW_WS)
+  let bind_e = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(root)),
+  ]))
+  match core.apply_lock_chain([g, bind_e], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply chain: " + e)
+  }
+
+  let cloud_posts : Array[String] = []
+  let cloud_personal : Array[base_codec::Json] = [lw_codec([pg, p1])]
+  // Defer the FIRST signed POST (simulating waiting on bearer refresh) and honor `may()` right before send!
+  let deferred_post : Array[Option[(String, () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)]] = [None]
+  let deferred_once : Array[Bool] = [false]
+  core.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "POST" {
+      let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
+      if !deferred_once[0] {
+        deferred_once[0] = true
+        deferred_post[0] = Some((b, may, k_cb))
+        return
+      }
+      if !may() {
+        k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted by may_send" }))
+        return
+      }
+      cloud_posts.push(b)
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+    } else {
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]) }))
+    }
+  })
+
+  // 1. Trigger `keep_to_person`: signs key_a and hands POST to cloud_lock_exec, which defers sending it.
+  core.keep_to_person(LW_WS)
+  let _ = rt.run_ready()
+  r3_must(deferred_post[0].is_some(), "first signed POST (key A) must be deferred waiting to send")
+  r3_must(cloud_posts.length() == 0, "no POST sent yet while deferred")
+
+  // 2. While the signed POST for key_a is waiting to send, personal lock rotates dev2's sign_key A -> B!
+  let p2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(dev2_id)),
+    ("key", lw_s(dev2_pkey)),
+    ("label", lw_s("Dev2")),
+    ("sign_key", lw_s(key_b)),
+  ]))
+  cloud_personal[0] = lw_codec([pg, p1, p2])
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1, p2]), "u-alice"), "pin rotated personal log with key B")
+
+  // 3. Deferred Cloud executor now checks `may()` right before sending -> MUST be false so key A is NEVER sent!
+  match deferred_post[0] {
+    Some((b, may, k_cb)) => {
+      r3_must(b.contains(key_a), "deferred entry was signed with stale key A")
+      r3_must(!may(), "extra_may_send must return false after personal_head rotated A -> B")
+      k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted by may_send" }))
+    }
+    None => panic("expected deferred POST")
+  }
+  let _ = rt.run_ready()
+
+  // 4. `keep_interrupted` releases dedup key and re-triggers `keep_to_person`, committing ONLY key B!
+  let mut saw_b = false
+  let mut saw_a = false
+  for i in 0..<cloud_posts.length() {
+    if cloud_posts[i].contains(dev2_id) {
+      if cloud_posts[i].contains(key_b) { saw_b = true }
+      if cloud_posts[i].contains(key_a) { saw_a = true }
+    }
+  }
+  r3_must(saw_b && !saw_a, "must abort stale POST A via extra_may_send and commit only rotated key B")
+}
