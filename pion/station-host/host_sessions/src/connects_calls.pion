@@ -32,6 +32,9 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
   let data = self.data
   let done = fn(res : Result[Answered,Refusal]) { match res { Ok(a) => self.told(200,if a.body is Null { base_codec::json_obj([]) } else { a.body },a.overview,a.changed,a.reconnect); Err(r) => self.refused(r) } }
   let res = match (call.method,n) {
+    ("GET",3) if parts[0] == "threads" && parts[2] == "relay" => relay_places(w,self,asker,seg(parts[1]))
+    ("GET",4) if parts[0] == "threads" && parts[2] == "relay" && parts[3] == "people" => relay_people(w,self,asker,seg(parts[1]),call.query)
+    ("POST",3) if parts[0] == "threads" && parts[2] == "relay" => match relay_post(w,self,asker,seg(parts[1]),input) { Ok(r) => { self.relayed(r); return }; Err(e) => Err(e) }
     ("POST",1) if parts[0] == "connects" => new_slack_connect(w,self,asker,input)
     ("POST",3) if parts[0] == "connects" && parts[2] == "move" => move_connect(w,self,asker,seg(parts[1]),input)
     ("GET",3) | ("PUT",3) | ("POST",3) if parts[0] == "connects" && parts[2] == "slack-app" => slack_app_route(w,data,asker,call.method,seg(parts[1]),input)

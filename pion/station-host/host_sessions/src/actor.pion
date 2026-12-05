@@ -78,7 +78,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
       build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer)
     }
-    let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane)
+    let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
     let publish = fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
     let mut last_auto = 0L
     let mut last_rig_reconcile = 0L
@@ -368,7 +368,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
             Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
-            Some(ConnectsDone(done)) => connects_door.done(owner,done,overview_for,connects_reload,publish)
+            Some(ConnectsDone(done)) => { if connects_door.done(w,db,owner,done,overview_for,connects_reload,publish) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
             Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
             Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
             Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
