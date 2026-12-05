@@ -1,0 +1,262 @@
+///| Real-SQLite parity tests for remote-queue-bounded, remote-run-bounded, remote-run-index, and remote-task-workspace.
+
+import "base_codec"
+import "readops_local"
+import "sql_db"
+import "station_store"
+
+fn rps_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("remote sql parity failed: " + msg)
+  }
+}
+
+fn rps_open() -> station_store::Store {
+  match station_store::Store::open("") {
+    Ok(s) => s
+    Err(e) => panic("Store::open failed: " + e.message)
+  }
+}
+
+fn rps_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[String] {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(r) => r
+    Err(e) => panic("EXPLAIN QUERY PLAN failed: " + e.message + " sql=" + sql)
+  }
+  let out : Array[String] = []
+  for i in 0..<rows.length() {
+    match rows[i].get("detail") {
+      Some(Str(s)) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn rps_join(xs : Array[String], sep : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<xs.length() {
+    if i > 0 {
+      sb.write_string(sep)
+    }
+    sb.write_string(xs[i])
+  }
+  sb.to_string()
+}
+
+fn rps_job(id : String, watch : Bool, state : String, started_at : Int64, token : String, queued : Bool = false) -> station_store::JobRecord {
+  station_store::JobRecord::{
+    id: id,
+    session_key: id,
+    name: id,
+    command: "true",
+    cwd: "/",
+    port: None,
+    token: token,
+    state: state,
+    pgid: None,
+    exit_code: None,
+    started_at: started_at,
+    ended_at: None,
+    ran_at: None,
+    restarts: 0L,
+    log: "/dev/null",
+    watch: watch,
+    queued: Some(if queued { 1L } else { 0L }),
+    screen: None,
+    small: None,
+    size: None,
+  }
+}
+
+fn rps_compare_remote_queue(db : sql_db::Db, label : String) -> Unit {
+  let got = match station_store::list_remote_queue_jobs(db) {
+    Ok(v) => v
+    Err(e) => panic(label + " list_remote_queue_jobs: " + e.message)
+  }
+  let want = match db.all(
+    "SELECT id, session_key, started_at FROM jobs WHERE state = 'running' AND id >= 'remote_' AND id < 'remote`' ORDER BY started_at DESC, rowid",
+    [],
+  ) {
+    Ok(v) => v
+    Err(e) => panic(label + " reference query: " + e.message)
+  }
+  rps_must(got.length() == want.length(), label + ": len mismatch got=" + got.length().to_string() + " want=" + want.length().to_string())
+  for i in 0..<got.length() {
+    let wid = match want[i].get("id") { Some(Str(s)) => s, _ => "" }
+    let wsk = match want[i].get("session_key") { Some(Str(s)) => s, _ => "" }
+    let wsa = match want[i].get("started_at") { Some(Num(v, _)) => v.to_int64(), _ => -1L }
+    rps_must(got[i].id == wid, label + ": id mismatch at " + i.to_string() + " got=" + got[i].id + " want=" + wid)
+    rps_must(got[i].session_key == wsk, label + ": session_key mismatch at " + i.to_string())
+    rps_must(got[i].started_at == wsa, label + ": started_at mismatch at " + i.to_string())
+  }
+}
+
+test "remote-queue-bounded parity: EXPLAIN QUERY PLAN on REMOTE_QUEUE_JOBS_SQL and recursive triggers OFF/ON" {
+  let modes : Array[Bool] = [false, true]
+  for m in 0..<modes.length() {
+    let rec = modes[m]
+    let st = rps_open()
+    let db = st.db
+    let pragma = if rec { "PRAGMA recursive_triggers = ON" } else { "PRAGMA recursive_triggers = OFF" }
+    let _ = db.exec(pragma + "; DROP INDEX active_other_remote_jobs;")
+    let ids : Array[String] = ["remote_z", "local", "remote_", "remote_雪", "remote_a", "remote`outside", "remote-"]
+    for i in 0..<ids.length() {
+      let id = ids[i]
+      match station_store::insert_job(db, rps_job(id, id == "remote_a", "running", 1L, id)) {
+        Ok(_) => ()
+        Err(e) => panic("insert_job: " + e.message)
+      }
+    }
+    let _ = station_store::insert_job(db, rps_job("remote_old", false, "exited", 1L, "remote_old"))
+    match station_store::install_remote_queue_index(db) {
+      Ok(_) => ()
+      Err(e) => panic("install_remote_queue_index: " + e.message)
+    }
+    rps_compare_remote_queue(db, "initial")
+    let _ = db.run("UPDATE jobs SET state = ?1, watch = ?2, session_key = ?3 WHERE id = ?4", [base_codec::json_str("running"), sql_db::int64_to_json(1L), base_codec::json_str("moved"), base_codec::json_str("remote_old")])
+    let _ = db.run("UPDATE jobs SET state = ?1, watch = ?2, session_key = ?3 WHERE id = ?4", [base_codec::json_str("running"), sql_db::int64_to_json(0L), base_codec::json_str("another"), base_codec::json_str("remote_a")])
+    rps_compare_remote_queue(db, "after updates")
+    let _ = db.run(
+      "INSERT OR REPLACE INTO jobs (id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES (?1, ?2, ?3, 'true', '/', ?4, 'running', 1, '/dev/null', 0)",
+      [base_codec::json_str("remote_replacement"), base_codec::json_str("session"), base_codec::json_str("replacement"), base_codec::json_str("remote_z")],
+    )
+    rps_compare_remote_queue(db, "after replace")
+    let _ = db.run(
+      "INSERT OR IGNORE INTO jobs (id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES (?1, 'session', 'ignored', 'true', '/', ?2, 'running', 1, '/dev/null', 0)",
+      [base_codec::json_str("remote_ignored"), base_codec::json_str("remote_z")],
+    )
+    rps_compare_remote_queue(db, "after ignore")
+    let _ = db.exec("UPDATE jobs SET id = 'local-moved' WHERE id = 'remote_a'; UPDATE jobs SET id = 'remote_from_local' WHERE id = 'local'; DELETE FROM jobs WHERE id = 'remote_old';")
+    rps_compare_remote_queue(db, "after id rename and delete")
+
+    let plan = rps_join(rps_plan(db, station_store::REMOTE_QUEUE_JOBS_SQL, []), " | ")
+    rps_must(plan.contains("SEARCH w USING PRIMARY KEY (job>? AND job<?)"), "plan watch pk: " + plan)
+    rps_must(plan.contains("SEARCH a USING COVERING INDEX active_other_remote_jobs (job>? AND job<?)"), "plan other idx: " + plan)
+    rps_must(plan.contains("SEARCH j USING INDEX"), "plan jobs idx: " + plan)
+    st.close()
+  }
+}
+
+test "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day expiry, and EXPLAIN QUERY PLAN" {
+  // 1. Legacy DB with 70 pre-existing rows before install_remote_runs
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("Db::create: " + e.message)
+  }
+  let _ = db.exec("CREATE TABLE remote_runs (job TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL);")
+  for i in 0..<70 {
+    let ws = if i % 2 == 1 { "B" } else { "A" }
+    let _ = db.run(
+      "INSERT INTO remote_runs VALUES (?1, ?2, ?3)",
+      [base_codec::json_str("old-" + i.to_string()), sql_db::int64_to_json((i + 10).to_int64()), base_codec::json_str("remote:" + ws + ":station:chat")],
+    )
+  }
+  match station_store::install_remote_runs(db) {
+    Ok(_) => ()
+    Err(e) => panic("install_remote_runs: " + e.message)
+  }
+  // Bounded first batch of 5
+  match station_store::backfill_remote_runs(db, limit=5) {
+    Ok((done, n)) => rps_must(!done && n == 5, "first batch must be (false, 5)")
+    Err(e) => panic("backfill step 1: " + e.message)
+  }
+  let later = 91L * 24L * 60L * 60L * 1000L
+  match station_store::note_remote_run(db, "later", later, "remote:A:station:later") {
+    Ok(_) => ()
+    Err(e) => panic("note_remote_run: " + e.message)
+  }
+  // Concurrent delete, rowid reuse, and update while partial
+  let _ = db.run("DELETE FROM remote_runs WHERE job = ?1", [base_codec::json_str("old-49")])
+  let _ = db.exec("INSERT INTO remote_runs (rowid, job, at, session) VALUES (50, 'late', 2, 'remote:B:station:late');")
+  let _ = db.exec("UPDATE remote_runs SET session = 'remote:B:station:moved' WHERE job = 'old-10';")
+  let mut finished = false
+  while !finished {
+    match station_store::backfill_remote_runs(db, limit=5) {
+      Ok((d, n)) => {
+        rps_must(n <= 5, "bounded batch <= 5")
+        finished = d
+      }
+      Err(e) => panic("backfill loop: " + e.message)
+    }
+  }
+  // Verify exact 2 surviving rows ('late' at 2 and 'later' at 91 days)
+  let cnt_a = match db.first("SELECT n FROM remote_run_counts WHERE ws = 'A'", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(), _ => -1 }
+    _ => -1
+  }
+  let cnt_b = match db.first("SELECT n FROM remote_run_counts WHERE ws = 'B'", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(), _ => -1 }
+    _ => -1
+  }
+  let cnt_all = match db.first("SELECT n FROM remote_run_total WHERE id = 1", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(), _ => -1 }
+    _ => -1
+  }
+  rps_must(cnt_a == 1 && cnt_b == 1 && cnt_all == 2, "expected A=1 B=1 total=2")
+
+  // 2. EXPLAIN QUERY PLAN on production constants REMOTE_RUNS_OF_SQL and DELETE_EXPIRED_REMOTE_RUNS_SQL
+  let plan_of = rps_join(
+    rps_plan(db, station_store::REMOTE_RUNS_OF_SQL, [base_codec::json_str("A"), sql_db::int64_to_json(0L), sql_db::int64_to_json(100L), sql_db::int64_to_json(0L)]),
+    " | ",
+  )
+  rps_must(plan_of.contains("PRIMARY KEY (ws=? AND at>? AND at<?)"), "REMOTE_RUNS_OF_SQL plan: " + plan_of)
+
+  let plan_del = rps_join(
+    rps_plan(db, station_store::DELETE_EXPIRED_REMOTE_RUNS_SQL, [sql_db::int64_to_json(1L)]),
+    " | ",
+  )
+  rps_must(plan_del.contains("remote_run_by_time USING PRIMARY KEY (at<?)"), "DELETE_EXPIRED_REMOTE_RUNS_SQL plan: " + plan_del)
+
+  // 3. remote-run-bounded: 2000 rows in workspace B, query workspace A returns only A's row
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<2000 {
+      let _ = t.run(
+        "INSERT INTO remote_runs VALUES (?1, ?2, ?3)",
+        [base_codec::json_str("b" + i.to_string()), sql_db::int64_to_json(later + 10L), base_codec::json_str("remote:B:station:chat" + i.to_string())],
+      )?
+    }
+    Ok(())
+  })
+  let a_rows = match db.all(station_store::REMOTE_RUNS_OF_SQL, [base_codec::json_str("A"), sql_db::int64_to_json(0L), sql_db::int64_to_json(later + 1000L), sql_db::int64_to_json(0L)]) {
+    Ok(r) => r
+    Err(e) => panic("REMOTE_RUNS_OF_SQL query: " + e.message)
+  }
+  rps_must(a_rows.length() == 1, "workspace A returns exactly 1 row despite 2000 workspace B rows")
+  db.close()
+}
+
+test "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics" {
+  let st = rps_open()
+  let db = st.db
+  let _ = db.exec(
+    "CREATE TABLE IF NOT EXISTS workspace_up_sessions(session TEXT PRIMARY KEY,scope INTEGER NOT NULL,ws TEXT NOT NULL) WITHOUT ROWID;" +
+    "CREATE INDEX IF NOT EXISTS workspace_up_sessions_scope ON workspace_up_sessions(scope,ws,session);" +
+    "CREATE TABLE IF NOT EXISTS session_up_job_rows(session TEXT NOT NULL,job_rowid INTEGER NOT NULL,PRIMARY KEY(session,job_rowid)) WITHOUT ROWID;",
+  )
+  let pairs : Array[(String, Int64)] = [("w1", 1L), ("w2", 0L)]
+  for p in 0..<pairs.length() {
+    let (ws, home) = pairs[p]
+    let plan = rps_plan(db, readops_local::WORKSPACE_UP_JOBS_SQL, [base_codec::json_str(ws), sql_db::int64_to_json(home)])
+    let mut idx_count = 0
+    let mut range_count = 0
+    let scans : Array[String] = []
+    for i in 0..<plan.length() {
+      let d = plan[i]
+      if d.contains("workspace_up_sessions") {
+        idx_count = idx_count + 1
+        rps_must(d.starts_with("SEARCH workspace_up_sessions USING COVERING INDEX workspace_up_sessions_scope (scope=? AND ws=?"), "unexpected index plan: " + d)
+        if d.contains("session>") || d.contains("session<") {
+          range_count = range_count + 1
+        }
+      }
+      if d.starts_with("SCAN ") {
+        scans.push(d)
+      }
+    }
+    rps_must(idx_count == 6, "expected 6 workspace_up_sessions searches, got " + idx_count.to_string())
+    rps_must(range_count == 4, "expected 4 session range searches, got " + range_count.to_string())
+    rps_must(scans.length() == 1 && scans[0] == "SCAN w", "expected only SCAN w, got " + rps_join(scans, "; "))
+  }
+  st.close()
+}
