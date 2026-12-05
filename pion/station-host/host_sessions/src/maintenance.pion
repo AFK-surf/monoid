@@ -6,7 +6,8 @@ import "station_jobs"
 import "station_sys"
 
 // Positive counts protect commands which outlive their HTTP request handler.
-// A negative count belongs exclusively to the maintenance worker.
+// -1 belongs exclusively to maintenance / in-flight handover.
+// -2 belongs to a chat held because it arrived stopped (idempotent on re-entry).
 struct RoomUses { counts : Mutex[Map[String,Int]] }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
@@ -14,6 +15,15 @@ fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
   let n = counts.get(key).unwrap_or(0)
   let ok = if exclusive { n == 0 } else { n >= 0 }
   if ok { counts.set(key,if exclusive { -1 } else { n+1 }) }
+  self.counts.unlock()
+  ok
+}
+
+fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
+  let counts = self.counts.lock()
+  let n = counts.get(key).unwrap_or(0)
+  let ok = n == 0 || n == -2
+  if n == 0 { counts.set(key,-2) }
   self.counts.unlock()
   ok
 }
@@ -27,7 +37,7 @@ fn RoomUses::end(self : RoomUses,key : String) -> Unit {
 
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
   let counts = self.counts.lock()
-  let held = counts.get(key) == Some(-1)
+  let held = counts.get(key).unwrap_or(0) < 0
   self.counts.unlock()
   held
 }
@@ -37,7 +47,7 @@ fn RoomUses::held_path(self : RoomUses, path : String) -> Bool {
   let counts = self.counts.lock()
   let mut hit = false
   for k in counts.keys() {
-    if counts.get(k) == Some(-1) && k.starts_with("/") && same_room(path, k) {
+    if counts.get(k).unwrap_or(0) < 0 && k.starts_with("/") && same_room(path, k) {
       hit = true
       break
     }
@@ -101,6 +111,43 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
   detach_warm_for_retry(owner,key)
   let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r,"last_active_at") { Num(d,_) => d.to_int64(); _ => return false }; _ => return false }
   lease_room(db,jobs,owner,key,at,false)
+}
+
+// A chat held because it arrived stopped: idempotent when already held as stopped (-2), never steals a maintenance/handover hold (-1).
+fn hold_for_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
+  if owner.rooms.held(key) { return owner.rooms.start_stopped(key) }
+  if owner.active.contains(key) { return false }
+  detach_warm_for_retry(owner,key)
+  let row = match db.first("SELECT workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0 AND archived_at IS NULL",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
+  let ws = match station_sys::realpath(text_column(row,"workspace")) { Some(s) => s; None => return false }
+  for j in jobs.list() {
+    if j.session != key && !same_room(j.cwd,ws) { continue }
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() || (j.port.is_some() && j.state is Exited) || j.stop_deadline_at.is_some() { return false }
+  }
+  owner.rooms.start_stopped(key)
+}
+
+fn handle_hold_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,ch : Channel[Bool]) -> Unit {
+  let held = hold_for_stopped(db,jobs,owner,key)
+  if held { cancel_waiting(owner,key) }
+  let _ = ch.send(held)
+}
+
+// Install stopped holds synchronously at actor startup BEFORE Serving / deliver_pending can schedule any waiting chat.
+fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,data : String,warn : (String) -> Unit) -> Unit {
+  for kv in host_upkeep::arrived_stopped(data) {
+    let key = kv.0
+    if hold_for_stopped(db,jobs,owner,key) {
+      cancel_waiting(owner,key)
+    } else {
+      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key)]) {
+        Ok(Some(_)) => {
+          if owner.rooms.start_stopped(key) { cancel_waiting(owner,key) } else { warn("move: could not hold arrived-stopped chat " + key + " at startup") }
+        }
+        _ => ()
+      }
+    }
+  }
 }
 
 fn exclusive_paths(db : sql_db::Db,key : String) -> Bool {

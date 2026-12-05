@@ -150,9 +150,11 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   let head = match head { Some(h) => h; None => return Err(gone("that copy is not kept there")) }
   match stage_restore_copy(data, ws, origin, gen, from, head, all_files, held_files, get) {
     Ok(_) => ()
-    Err(e) => {
-      let _ = remove_tree_under_root(data, copy_dir(data))
-      return Err(e)
+    Err((reason, why)) => {
+      match remove_tree_under_root(data, copy_dir(data)) {
+        Ok(_) => return Err((reason, why))
+        Err(clean_err) => return Err((reason, why + "; cleanup failed: " + clean_err))
+      }
     }
   }
   // (no launcher to start it again: it is taken back as the station next starts, copies.ts `restart: true`)

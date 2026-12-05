@@ -49,15 +49,6 @@ fn body_named(j : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-// JS `Array.from(text).slice(0, n).join("")`: the first `n` characters.
-fn first_chars(text : String, n : Int) -> String {
-  let ps = js_json::points(text)
-  if ps.length() <= n { return text }
-  let out : Array[String] = []
-  for i in 0..<n { out.push(ps[i]) }
-  out.join("")
-}
-
 fn iso(ms : Int64) -> String { js_json::format_iso_ms(ms) }
 
 fn num_of_j(j : base_codec::Json, k : String) -> Int64 { match base_codec::json_get(j, k) { Some(Num(d, _)) => d.to_int64(); _ => 0L } }

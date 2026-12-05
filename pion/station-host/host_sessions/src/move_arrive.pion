@@ -45,7 +45,7 @@ fn arrived_here(data : String, box : host_runtime::Mailbox[Request], req : host_
 
 // The chats kept stopped here held (as they arrive, `keys`; all of them as the station starts: none).
 fn hold_arrived(data : String, box : host_runtime::Mailbox[Request], keys : Option[Array[String]]) -> Unit {
-  let hold = hooks_for(data,box).hold
+  let hold = hold_stopped_for(box)
   for kv in host_upkeep::arrived_stopped(data) {
     match keys { Some(ks) if !ks.contains(kv.0) => continue; _ => () }
     let _ = hold(kv.0)

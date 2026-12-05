@@ -101,6 +101,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       adopt_left_turns(w,s,engine,db,owner,handed.turns)
       handed.settle()
       restore_handed(db,owner,handed,clock_now_ms(w),clock_monotonic_us()/1000L)
+      restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
       waits.start(w,s,runs,devices=devices)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
@@ -372,6 +373,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               if held { cancel_waiting(owner,key) }
               let _ = ch.send(held)
             }
+            Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
             Some(Moved(keys)) => {
               for key in keys.split("\n") { if key != "" { cancel_waiting(owner,key); detach_warm_for_retry(owner,key) } }
               publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)

@@ -185,7 +185,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       for k in keys { h.note("home:" + k,"") }
     }
     let hooks = hooks_for(data,box)
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hooks.hold,release:hooks.release,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:hooks.release,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
     ins.settle(w)
     gate.reset(host_upkeep::hand_ins_taking(w,data))
     while true {
@@ -399,6 +399,15 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   self.state.unlock()
 }
 
+fn hold_stopped_for(box : host_runtime::Mailbox[Request]) -> (String) -> Bool {
+  fn(key : String) -> Bool {
+    let ch : Channel[Bool] = Channel::new(1)
+    if !box.send(Request::HoldStopped(key,ch)) { return false }
+    wake()
+    ch.recv() == Some(true)
+  }
+}
+
 fn hooks_for(data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep::HandoverHooks {
   host_upkeep::HandoverHooks::{
     hold:fn(key : String) -> Bool {
@@ -434,13 +443,11 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     Ok(db) => { let needs = host_upkeep::chat_needs(db,ws,key); db.close(); let wanted = needs?; if wanted.length() > 0 { return Err(host_upkeep::needs_refusal(lang,wanted)) } }
     Err(e) => return Err(e.message)
   }
-  // (one that arrived here stopped goes on its way: no longer kept stopped here once gone)
+  // (one that arrived here stopped keeps its hold continuously through handover: zero Release window on failure, forgotten & released only after `gone`)
   let was_stopped = { let mut on = false; for kv in host_upkeep::arrived_stopped(data) { if kv.0 == key { on = true } }; on }
-  if was_stopped { (hooks_for(data,box).release)(key) }
-  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang,stopped_for:stopped_for}
-  let r = host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
-  match r { Ok(_) if was_stopped => host_upkeep::forget_arrived(data,[key]); Err(_) if was_stopped => { let _ = (hooks_for(data,box).hold)(key) }; _ => () }
-  r
+  if was_stopped && !(hold_stopped_for(box))(key) { return Err(host_upkeep::why_in(lang,"inTurn",[("chat",key)])) }
+  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang,stopped_for:stopped_for,already_held:was_stopped}
+  host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
 }
 
 // What hand-overs from here still owe the other stations (host_upkeep `settle_outs`), at start and before each turn.
@@ -469,12 +476,11 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
 }
 
 fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
-  // (a lend begun and not kept as this station stopped put right first)
+  // (ensure every arrived-stopped chat is held BEFORE settle_all can release any ready chat and trigger deliver_pending)
   let (here,_) = here_of(plane)
   let _ = here
-  self.settle_all(w,data,plane,box,"")
-  // (the chats that arrived stopped held again, waiting for what they need)
   hold_arrived(data,box,None)
+  self.settle_all(w,data,plane,box,"")
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
   while true {

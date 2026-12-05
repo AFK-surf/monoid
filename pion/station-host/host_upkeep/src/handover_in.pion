@@ -587,6 +587,15 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
       _ => ()
     }
   }
+  // Check whether any key is still in `coming:<ws>`: if none are, a previous attempt already committed `db.tx`
+  // (and failed later in `save_meta`), so we must NEVER delete `stopped.log` or release holds on retry.
+  let mut any_coming = false
+  for k in keys {
+    match db.first("SELECT 1 FROM sessions WHERE key=?1 AND ws=?2",[base_codec::json_str(k),base_codec::json_str("coming:" + ws)]) {
+      Ok(Some(_)) => { any_coming = true }
+      _ => ()
+    }
+  }
   // (one that arrived stopped: persist stopped.log and acquire hold BEFORE clearing `coming:` so deliver_pending never races ahead)
   let held_stopped : Array[String] = []
   match jget(meta,"stoppedFor") {
@@ -600,8 +609,10 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
       }
       for k in keys {
         if !(self.hold)(k) {
-          for hk in held_stopped { (self.release)(hk) }
-          forget_arrived(self.data,keys)
+          if any_coming {
+            for hk in held_stopped { (self.release)(hk) }
+            forget_arrived(self.data,keys)
+          }
           db.close()
           return Err("cannot hold arrived-stopped chat " + k)
         }
@@ -623,8 +634,10 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   db.close()
   match r {
     Err(e) => {
-      for hk in held_stopped { (self.release)(hk) }
-      if held_stopped.length() > 0 { forget_arrived(self.data,keys) }
+      if any_coming {
+        for hk in held_stopped { (self.release)(hk) }
+        if held_stopped.length() > 0 { forget_arrived(self.data,keys) }
+      }
       return Err(e.message)
     }
     Ok(_) => ()

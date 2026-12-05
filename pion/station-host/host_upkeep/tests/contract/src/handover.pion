@@ -72,7 +72,7 @@ fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Sp
 fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result[Unit,String] {
   let ins = host_upkeep::HandIns::{data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
   let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-  let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
+  let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-contract",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",already_held:false}
   host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
     let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
     if method == cut || (cut == "done-show" && base_codec::json_stringify(req).contains("\"done\":true")) { return Err("peer connection lost") }
@@ -384,7 +384,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   if case == "letter-race" {
     // (the other takes no letters; one comes as it goes, after its rows were sent: it stays here, nothing of it there)
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:""}
+    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-race",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",already_held:false}
     let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
       let method = match base_codec::json_get(req,"method") { Some(Str(m)) => m; _ => "" }
       if method == "handover.counts" {
@@ -466,7 +466,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     fs_write(w,b + "/sessions/chat/c-1/workspace/new.md","made there\n")?
     let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
-    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:""}
+    let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b),stopped_for:"",already_held:false}
     host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
       ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f))
     })?
@@ -512,6 +512,85 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let _ = station_store::save_handover_in(db,"h-m","{\"what\":1}"); db.close() }; Err(e) => return Err(e.message) }
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-m","\"method\":\"handover.drop\""),None).is_err(),"a record it cannot read is not let go")
     debug_assert(said(one(b,"SELECT COUNT(*) v FROM handover_in WHERE id='h-m' AND ?1=?1")) == "1","kept")
+    return Ok(())
+  }
+  if case == "stopped-remigrate-held" {
+    // P1-2: re-migrating an already-stopped chat with `already_held: true` never calls hold or release on pre-gone failure,
+    // preserving stopped.log and hold continuity; and on success, forgets stopped.log and releases only after `gone`.
+    let waits = base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str("own:cc@s0")),("label",base_codec::json_str("CC")),("at",base_codec::json_str("s0"))])
+    host_upkeep::note_arrived_stopped(a,[KEY],"w1",waits)?
+    let mut hold_calls = 0
+    let mut release_calls = 0
+    let hooks = host_upkeep::HandoverHooks::{
+      hold:fn(_ : String) -> Bool { hold_calls = hold_calls + 1; true },
+      release:fn(_ : String) -> Unit { release_calls = release_calls + 1 },
+      changed:fn(_ : Array[String]) -> Unit { () },
+    }
+    let o_fail = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-held-fail",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",already_held:true}
+    let fail_res = host_upkeep::hand_over(w,o_fail,hooks,fn(req : base_codec::Json, _ : Option[String]) -> Result[base_codec::Json,String] {
+      match base_codec::json_get(req,"method") { Some(Str("handover.drop")) => return Ok(base_codec::json_obj([])); _ => () }
+      Err("peer unreachable")
+    },fn(_ : base_codec::Json, _ : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { Err("peer unreachable") })
+    debug_assert(fail_res.is_err(),"hand_over fails when peer unreachable")
+    debug_assert(hold_calls == 0,"already_held skips hooks.hold on failure")
+    debug_assert(release_calls == 0,"already_held NEVER releases on pre-gone failure")
+    debug_assert(host_upkeep::arrived_stopped(a).length() == 1,"stopped.log preserved on pre-gone failure")
+    // Now succeed: already_held skips hooks.hold, commits gone, forgets stopped.log, and releases once.
+    let o_ok = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-held-ok",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",already_held:true}
+    host_upkeep::hand_over(w,o_ok,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)
+    },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
+    })?
+    debug_assert(hold_calls == 0,"already_held skips hooks.hold on success too")
+    debug_assert(release_calls == 1,"already_held releases once after gone")
+    debug_assert(host_upkeep::arrived_stopped(a).length() == 0,"stopped.log forgotten after gone")
+    return Ok(())
+  }
+  if case == "stopped-show-retry" {
+    // P1-3: handover.show retry after DB commit + save_meta failure stays re-entrant and never wipes stopped.log or releases hold.
+    let id = "h-show-retry"
+    let meta_path = b + "/replica/handover/in/" + id + ".json"
+    let meta = "{\"v\":1,\"id\":\"" + id + "\",\"origin\":\"A\",\"ws\":\"w1\",\"keys\":[\"" + KEY + "\"],\"step\":\"coming\",\"stoppedFor\":{\"module\":\"accounts\",\"id\":\"own:cc@A\",\"label\":\"CC\"}}"
+    if !fs_mkdir_p(w,b + "/replica/handover/in") { return Err("in dir") }
+    fs_write(w,meta_path,meta)?
+    match sql_db::Db::attach(b + "/stillfail.db") {
+      Ok(db) => {
+        let room = b + "/sessions/chat/c-1/workspace"
+        let _ = fs_mkdir_p(w,room)
+        let _ = db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + KEY + "','chat','thread','claude','cc','" + room + "','t',1,1,'coming:w1')")
+        db.close()
+      }
+      Err(e) => return Err(e.message)
+    }
+    let mut held = false
+    let mut releases = 0
+    let ins_idem = host_upkeep::HandIns::{
+      data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),
+      shown:fn(_ : Array[String]) -> Unit { () },
+      hold:fn(_ : String) -> Bool { held = true; true },
+      release:fn(_ : String) -> Unit { releases = releases + 1; held = false },
+      machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },
+    }
+    // First show commits DB and writes stopped.log + meta=shown.
+    debug_assert(ins_idem.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_ok(),"first show ok")
+    debug_assert(held && releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"held and stopped after first show")
+    // Simulate save_meta having failed on first attempt by reverting meta step back to "rows" (DB already left coming:w1).
+    fs_write(w,meta_path,meta)?
+    // Even if a non-reentrant hold fails on retry after DB commit, stopped.log and prior hold are NOT wiped!
+    let ins_fail = host_upkeep::HandIns::{
+      data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),
+      shown:fn(_ : Array[String]) -> Unit { () },
+      hold:fn(_ : String) -> Bool { false },
+      release:fn(_ : String) -> Unit { releases = releases + 1 },
+      machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },
+    }
+    debug_assert(ins_fail.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_err(),"non-reentrant hold fails")
+    debug_assert(releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"stopped.log and hold preserved after DB commit")
+    // Retry with idempotent hold succeeds and writes step=shown.
+    debug_assert(ins_idem.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_ok(),"idempotent retry succeeds")
+    debug_assert(held && releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"held and stopped after retry")
+    debug_assert(fs_read(w,meta_path).unwrap_or("").contains("\"shown\""),"meta marked shown")
     return Ok(())
   }
   Err("unknown case " + case)

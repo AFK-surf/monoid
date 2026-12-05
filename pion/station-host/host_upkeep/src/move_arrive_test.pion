@@ -63,7 +63,10 @@ test "restore_reserve refuses a second restore when ready.json is already staged
   db.close()
   debug_assert(station_sys::write_file_atomic(dir + "/restore/ready.json", "{\"origin\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}".to_bytes()), "wrote ready.json")
   let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let r = restore_reserve(dir, "w1", origin, "1111111111111111")
-  debug_assert(r.is_err(), "second restore refused when ready.json exists")
+  let r = restore_reserve(dir, "w1", origin, "1700000000000-1234abcd")
+  match r {
+    Err(e) => debug_assert(e == "a restore is already staged and waiting for restart", "expected staged-restore error, got: " + e)
+    Ok(_) => panic("second restore must be refused when ready.json exists")
+  }
   let _ = remove_tree_under_root("/tmp", dir)
 }
