@@ -25,6 +25,15 @@ fn ClientCore::wire_station_hooks(
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
   events.shared_lang = self.lang
+  let contacts = self.station_contacts
+  let clock = self.choose
+  let _ = self.station_contact(station)
+  events.on_contact = fn() -> Unit {
+    match contacts.get(station) {
+      Some(contact) => contact.heard(contact_clock(clock, rt))
+      None => ()
+    }
+  }
   // Wire acyclic bounded `/events` stream open span collection on every station (never captures `ClientCore`).
   let collector = self.events.woke.span_collector
   events.set_on_stream_span(fn(rec : StreamSpanRecord) -> Unit {
@@ -227,12 +236,16 @@ fn ClientCore::wire_station_hooks(
     self.station_memory_told(station, name, data)
   })
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
+    self.chat_moves_rows(st, rows)
+    self.local_outbox.retire_renamed_rows(st, rows)
     self.notices_rows_changed(st, rows, first)
   })
   events.set_on_overview_written(fn(st : String) -> Unit {
     self.choose_overview_came(st)
     self.forms_station_changed(st)
     self.station_origin_noted(st)
+    self.software_batch_overview(st)
+    self.read_profile_pace_if_shown(st)
   })
 }
 

@@ -70,6 +70,11 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+  let params = if call_name == "chat.send" || moved_operation(call_name) {
+    self.aim_chat_write(params)
+  } else {
+    params
+  }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
@@ -152,6 +157,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
+    "software.updateAll" => return self.call_software_update_all(id, params)
+    "widget.state" | "widget.setState" => return self.call_widget_state(id, call_name, params)
+    "workspace.renameStation" => return self.rename_station_mark(id, params)
     "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
     "app.update" | "picture" | "buddies" => return self.call_ask(id, call_name, params)
     "changelog.seen" => return self.call_changelog_seen(id)

@@ -397,8 +397,8 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
     base_codec::json_str(raw),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: true, before, after })
+    sql::SqlResult::Ok(writes) => {
+      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: writes > 0, before, after })
     }
   }
 }

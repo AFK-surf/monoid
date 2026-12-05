@@ -80,6 +80,7 @@ pub struct ChangingOverlay {
   pub fallback_method : Option[String]
   pub fallback_path : Option[String]
   pub previous_chat_json : Option[String]
+  pub mut done : Bool
 }
 
 pub struct LocalOutbox {
@@ -485,6 +486,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               fallback_method: j_opt_str(cj, "fallbackMethod"),
               fallback_path: j_opt_str(cj, "fallbackPath"),
               previous_chat_json: None,
+              done: j_bool(cj, "done"),
             })
           }
         }
@@ -537,7 +539,11 @@ pub fn LocalOutbox::pending_chat_count(self : LocalOutbox) -> Int {
 }
 
 pub fn LocalOutbox::pending_overlay_count(self : LocalOutbox) -> Int {
-  self.queued_overlays.length()
+  let mut count = 0
+  for ov in self.queued_overlays {
+    if !ov.done { count += 1 }
+  }
+  count
 }
 
 pub fn LocalOutbox::in_flight_thread_count(self : LocalOutbox) -> Int {
@@ -709,6 +715,34 @@ fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
     base_codec::JsonParseResult::Err(_) => ()
   }
   (code, recovery)
+}
+
+/// A reply confirms delivery before the transcript arrives. Keep that state with the
+/// message so a chat move can carry it to the destination without sending it again.
+fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key : String, n : Int) -> Bool {
+  for m in self.queued_messages {
+    if m.station == st && m.thread == th && m.client_key == key {
+      let prior = m.state
+      let seq = m.seq
+      m.state = "sent"
+      m.seq = Some(n)
+      match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        self.write_thread_outbox_in_burst(b, st, th)
+      }) {
+        sql::SqlResult::Ok(_) => {
+          self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
+          return true
+        }
+        sql::SqlResult::Err(_) => {
+          m.state = prior
+          m.seq = seq
+          return false
+        }
+      }
+    }
+  }
+  // The transcript may already have reconciled this key.
+  true
 }
 
 /// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`.
@@ -1008,13 +1042,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
                 match server_n_opt {
                   Some(server_n) => {
                     if ack_key == msg.client_key {
-                      // NEVER insert a synthetic half-baked `entry` row here; real entries arrive via SSE `thread` or fetch.
-                      let burst = sql::Burst::new(self.db)
-                      let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-                        self.reconcile_entry_in_burst(b, msg.thread, server_n, msg.client_key, station=Some(msg.station))
-                        reconciled = true
-                        sql::SqlResult::Ok(())
-                      })
+                      reconciled = self.keep_message_ack(msg.station, msg.thread, msg.client_key, server_n)
                     }
                   }
                   None => ()
@@ -1023,8 +1051,12 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
               base_codec::JsonParseResult::Err(_) => ()
             }
             if reconciled {
-              self.pump_thread(rt, msg.station, msg.thread)
+              if !self.move_queued_thread(rt, msg.station, msg.thread) {
+                self.pump_thread(rt, msg.station, msg.thread)
+              }
             }
+          } else if self.follow_moved_reply(rt, msg.station, reply, thread=Some(msg.thread)) {
+            // The same queued message will be sent to the destination.
           } else if reply.status >= 400 && reply.status < 500 {
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
             let (code, recovery) = parse_station_error(reply.body, reply.status)
@@ -1103,39 +1135,16 @@ pub fn LocalOutbox::apply_op(
     fallback_method: fb_method,
     fallback_path: fb_path,
     previous_chat_json: prev,
+    done: false,
   }
   // Never accept credential-bearing signin.fill into the outbox; cc_calls routes it directly via call_station_read.
   if op_kind == "signin.fill" {
     return sql::SqlResult::Err(shell::ShellError::{ message: "signin.fill cannot be queued in outbox" })
   }
   self.queued_overlays.push(ov)
-  let body_j = match req.body {
-    Some(b) => b
-    None => base_codec::json_null()
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_int(op_id)),
-    ("station", base_codec::json_str(st)),
-    ("chat", base_codec::json_str(chat_id)),
-    ("kind", base_codec::json_str(op_kind)),
-    ("method", base_codec::json_str(req.method)),
-    ("path", base_codec::json_str(req.path)),
-    ("body", body_j),
-  ]
-  match (fb_method, fb_path) {
-    (Some(fm), Some(fp)) => {
-      fields.push(("fallbackMethod", base_codec::json_str(fm)))
-      fields.push(("fallbackPath", base_codec::json_str(fp)))
-    }
-    _ => ()
-  }
-  let raw = base_codec::json_stringify(base_codec::json_obj(fields))
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run(sql_changing_put(), params=[base_codec::json_str(st), base_codec::json_int(op_id), base_codec::json_str(raw)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
+    keep_changing_overlay(b, ov)
   }) {
     sql::SqlResult::Err(e) => {
       let _ = self.remove_queued_overlay(st, op_id)
@@ -1152,6 +1161,7 @@ pub fn LocalOutbox::apply_op(
 
 fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, reply : HttpReply) -> Unit {
   if reply.status >= 200 && reply.status < 300 {
+    if self.keep_overlay_until_rows(ov) { return }
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)
     let burst = sql::Burst::new(self.db)
     let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -1202,7 +1212,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, r
 
 fn LocalOutbox::dispatch_overlay(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay) -> Unit {
   let ok_key = station_item_key(ov.station, ov.op_id.to_string())
-  if self.in_flight_overlays.get(ok_key).is_some() {
+  if ov.done || self.in_flight_overlays.get(ok_key).is_some() {
     return
   }
   let transport = match self.transport_for(ov.station) {
@@ -1255,7 +1265,9 @@ fn LocalOutbox::dispatch_overlay(self : LocalOutbox, rt : effect::Runtime, ov : 
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                     effect::Exit::Failed(_) => k(effect::Exit::Succeeded(()))
                     effect::Exit::Succeeded(freply) => {
-                      self.settle_overlay_reply(ov, freply)
+                      if !self.follow_moved_reply(rt, ov.station, freply, overlay=Some(ov)) {
+                        self.settle_overlay_reply(self.current_overlay(ov), freply)
+                      }
                       k(effect::Exit::Succeeded(()))
                     }
                   }
@@ -1266,7 +1278,9 @@ fn LocalOutbox::dispatch_overlay(self : LocalOutbox, rt : effect::Runtime, ov : 
             }
           }
           self.in_flight_overlays.remove(ok_key)
-          self.settle_overlay_reply(ov, reply)
+          if !self.follow_moved_reply(rt, ov.station, reply, overlay=Some(ov)) {
+            self.settle_overlay_reply(self.current_overlay(ov), reply)
+          }
           k(effect::Exit::Succeeded(()))
         }
       }

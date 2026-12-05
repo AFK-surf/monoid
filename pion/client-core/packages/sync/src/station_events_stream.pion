@@ -472,6 +472,17 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(_) => continue
       }
+      if ev_name == "chat-moved" {
+        match self.keep_moved_event(b, payload) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(committed)) => {
+            memory_events.push((ev_name, committed, false))
+            applied += 1
+          }
+          _ => ()
+        }
+        continue
+      }
       if is_memory_event(ev_name) {
         let again = match (ev.id, self.woke.told_head) {
           (Some(eid), Some(head)) => store::cursor_up_to(eid, head)
@@ -503,6 +514,9 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         sql::SqlResult::Ok(n) => {
           applied += n
           if n > 0 {
+            if ev_name == "session" && j_opt_str(payload, "from").is_some() {
+              memory_events.push(("session-came", payload, false))
+            }
             if ev_name == "session-removed" {
               match j_opt_str(payload, "key") {
                 Some(k) => if k.length() > 0 { removed_peek_sessions.push(k) }
@@ -946,6 +960,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       self.heard_at = rt.now()
       self.heard_wall_at = self.wall(rt)
+      let contact = self.on_contact
+      contact()
       let cur_uid = self.current_serving_link_uid()
       if stream_link_uid_box[0] == 0 && cur_uid != 0 {
         stream_link_uid_box[0] = cur_uid

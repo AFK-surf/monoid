@@ -60,6 +60,11 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.memory_docs.drop_stations(stations)
+  for st in stations {
+    self.chat_move_reads.remove(st)
+    self.profile_pace.remove(st)
+    self.profile_pace_reads.remove(st)
+  }
   self.link_cards.drop_stations(stations)
   self.station_resources.drop_stations(stations)
   self.board_drop_stations(stations)

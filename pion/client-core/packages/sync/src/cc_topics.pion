@@ -94,6 +94,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "tags" => self.evaluate_tags_topic(id, topic)
     "stationSearch" => self.evaluate_station_search_topic(id, topic)
     "driveTransfers" => self.evaluate_drive_transfers_topic(id, topic)
+    "profilePace" => self.evaluate_profile_pace_topic(id, topic)
     "screens" => self.evaluate_station_memory_topic(id, topic)
     "terminals" => self.evaluate_station_memory_topic(id, topic)
     "rigs" => self.evaluate_rigs_devices_topic(id, topic)

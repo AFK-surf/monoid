@@ -138,6 +138,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         } else if kind == "slackApp" {
           // (a connect's or Slack's write taken: its Slack apps read again)
           sess.core.slack_apps_again(at)
+        } else if kind == "stationMarks" {
+          emit_topic_refresh(sess, "stations")
+          emit_topic_refresh(sess, "station")
+          emit_topic_refresh(sess, "workspace")
         } else if kind == "overview" {
           refresh_stations = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)

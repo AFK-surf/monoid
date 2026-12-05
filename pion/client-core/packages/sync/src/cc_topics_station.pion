@@ -39,7 +39,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
   }
   let out : Array[present::StationInfo] = []
   let systems = self.kept_os(ws)
-  let listed = present::cj_arr(view, "stations")
+  let listed = present::cj_arr(self.station_marks_view(ws, view), "stations")
   for i in 0..<listed.length() {
     let s = listed[i]
     let id = match cj_string(s, "id") {
@@ -67,7 +67,10 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
       icon: match own { Some(i) => Some(i); None => os },
       os_icon: os.is_some(),
       online: !present::link_down(state, last, cause),
-      last_seen: present::pt_u64(present::cj_get(s, "last_seen")),
+      last_seen: match self.station_last_seen(address) {
+        Some(at) => Some(at)
+        None => present::pt_u64(present::cj_get(s, "last_seen"))
+      },
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
       joined: present::cj_true(s, "joined"),
     })

@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3088
+pub let CATALOG_COUNT : Int = 3090
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -917,6 +917,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.secure.noDeviceLock" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先在系统设置中为此设备开启登录密码或锁屏密码"), zh_tw: CatalogEntry::Plain("請先在系統設定中為此裝置開啟登入密碼或螢幕鎖定密碼"), en: CatalogEntry::Plain("Set a login password or screen lock in your device's system settings first"), ja: CatalogEntry::Plain("先にデバイスのシステム設定でログインパスワードまたは画面ロックを設定してください"), ko: CatalogEntry::Plain("먼저 시스템 설정에서 이 기기의 로그인 비밀번호나 화면 잠금을 설정하세요") })
     "core-misc.secure.notInFront" => Some(LangEntries::{ zh: CatalogEntry::Plain("still.fail 在后台时无法验证身份：请切回后重试"), zh_tw: CatalogEntry::Plain("still.fail 在背景時無法驗證身分：請切回後重試"), en: CatalogEntry::Plain("Couldn't verify it's you while still.fail is in the background: open it and try again"), ja: CatalogEntry::Plain("still.fail がバックグラウンドにある間は本人確認できません。アプリを前面に表示してからやり直してください"), ko: CatalogEntry::Plain("still.fail 앱이 백그라운드에 있을 때는 본인 확인을 할 수 없습니다. 앱을 열고 다시 시도하세요") })
     "core-misc.shareLooks.notTheFile" => Some(LangEntries::{ zh: CatalogEntry::Plain("下载到的文件不对"), zh_tw: CatalogEntry::Plain("下載到的檔案不對"), en: CatalogEntry::Plain("The downloaded file is not the right one"), ja: CatalogEntry::Plain("ダウンロードされたファイルが正しくありません"), ko: CatalogEntry::Plain("다운로드한 파일이 올바르지 않습니다") })
+    "core-misc.stationMark.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{name}」离线，等它上线后才能修改名字和图标"), zh_tw: CatalogEntry::Plain("「{name}」離線，等它上線後才能修改名稱和圖示"), en: CatalogEntry::Plain("{name} is offline: its name and icon can be changed once it is back online"), ja: CatalogEntry::Plain("「{name}」はオフラインです。オンラインに戻ってから名前とアイコンを変更できます"), ko: CatalogEntry::Plain("'{name}' 오프라인: 온라인 상태가 되면 이름과 아이콘을 변경할 수 있습니다") })
+    "core-misc.stationMark.unknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个工作区里没有这台 station"), zh_tw: CatalogEntry::Plain("這個工作區裡沒有這台 station"), en: CatalogEntry::Plain("This workspace has no such station"), ja: CatalogEntry::Plain("このワークスペースに該当する station はありません"), ko: CatalogEntry::Plain("이 워크스페이스에 해당 station이 없습니다") })
     "core-misc.terminal.closed" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个终端视图已经关闭"), zh_tw: CatalogEntry::Plain("這個終端機檢視已經關閉"), en: CatalogEntry::Plain("This terminal view is closed"), ja: CatalogEntry::Plain("このターミナルビューはすでに閉じられています"), ko: CatalogEntry::Plain("이 터미널 보기는 닫혔습니다") })
     "core-misc.terminal.garbled" => Some(LangEntries::{ zh: CatalogEntry::Plain("终端的数据读不懂，请重新打开"), zh_tw: CatalogEntry::Plain("終端機的資料讀不懂，請重新開啟"), en: CatalogEntry::Plain("The terminal's data could not be read; open it again"), ja: CatalogEntry::Plain("ターミナルのデータを読み取れませんでした。もう一度開いてください"), ko: CatalogEntry::Plain("터미널 데이터를 읽을 수 없습니다. 다시 열어 주세요") })
     "core-misc.terminal.noWire" => Some(LangEntries::{ zh: CatalogEntry::Plain("此处无法打开 station 的终端"), zh_tw: CatalogEntry::Plain("此處無法開啟 station 的終端機"), en: CatalogEntry::Plain("A station's terminal can't be opened here"), ja: CatalogEntry::Plain("ここでは station のターミナルを開けません"), ko: CatalogEntry::Plain("여기서는 station의 터미널을 열 수 없습니다") })
@@ -1428,8 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.reset.refills.model" => Some(LangEntries::{ zh: CatalogEntry::Plain("把本周 {model} 用掉的额度还回每周额度"), zh_tw: CatalogEntry::Plain("把本週 {model} 用掉的額度還回每週額度"), en: CatalogEntry::Plain("Gives back to your weekly limit what {model} used this week"), ja: CatalogEntry::Plain("今週 {model} が消費した分を週間の利用枠に戻します"), ko: CatalogEntry::Plain("이번 주 {model} 사용량을 주간 한도로 되돌립니다") })
     "core-views.present.reset.refills.session" => Some(LangEntries::{ zh: CatalogEntry::Plain("立即恢复 5 小时额度"), zh_tw: CatalogEntry::Plain("立即恢復 5 小時額度"), en: CatalogEntry::Plain("Refills your 5-hour limit now"), ja: CatalogEntry::Plain("5 時間の利用枠を今すぐ回復します"), ko: CatalogEntry::Plain("5시간 한도를 즉시 복구합니다") })
     "core-views.present.reset.refills.weekly" => Some(LangEntries::{ zh: CatalogEntry::Plain("立即恢复每周额度"), zh_tw: CatalogEntry::Plain("立即恢復每週額度"), en: CatalogEntry::Plain("Refills your weekly limit now"), ja: CatalogEntry::Plain("週間の利用枠を今すぐ回復します"), ko: CatalogEntry::Plain("주간 한도를 즉시 복구합니다") })
-    "core-views.present.reset.session" => Some(LangEntries::{ zh: CatalogEntry::Plain("5 小时重置"), zh_tw: CatalogEntry::Plain("5 小時重設"), en: CatalogEntry::Plain("5-hour reset"), ja: CatalogEntry::Plain("5 時間リセット"), ko: CatalogEntry::Plain("5시간 초기화") })
-    "core-views.present.reset.weekly" => Some(LangEntries::{ zh: CatalogEntry::Plain("每周重置"), zh_tw: CatalogEntry::Plain("每週重設"), en: CatalogEntry::Plain("Weekly reset"), ja: CatalogEntry::Plain("週間リセット"), ko: CatalogEntry::Plain("주간 초기화") })
     _ => catalog_entries_2(key)
   }
 }

@@ -1,0 +1,230 @@
+// Update installed runtimes in order. Restart the station only after they finish.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "protocol"
+
+struct SoftwareBatch {
+  id : Int64
+  station : String
+  epoch : Int64
+  gen : Int
+  items : Array[base_codec::Json]
+  mut step : Int
+  mut waiting : String
+  mut latest : Option[base_codec::Json]
+  mut timer : Option[effect::Fiber[Unit]]
+}
+
+fn ClientCore::software_batch_current(self : ClientCore, batch : SoftwareBatch) -> Bool {
+  match self.software_batches.get(batch.station) {
+    Some(active) => physical_equal(active, batch)
+    None => false
+  }
+}
+
+fn ClientCore::software_batch_stands(self : ClientCore, batch : SoftwareBatch) -> Bool {
+  self.software_batch_current(batch) && self.account_epoch == batch.epoch &&
+  self.station_gen(batch.station) == batch.gen && self.station_read_open(batch.station) &&
+  self.write_refused(batch.station).is_none()
+}
+
+fn ClientCore::software_batch_clear_wait(self : ClientCore, batch : SoftwareBatch) -> Unit {
+  batch.waiting = ""
+  match batch.timer {
+    Some(timer) => timer.interrupt()
+    None => ()
+  }
+  batch.timer = None
+}
+
+fn ClientCore::software_batch_finish(self : ClientCore, batch : SoftwareBatch, answer : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  if !self.software_batch_current(batch) {
+    return
+  }
+  self.software_batch_clear_wait(batch)
+  self.software_batches.remove(batch.station)
+  match answer {
+    Ok(value) => self.reply_later(protocol::CoreEvent::Ok(batch.id, value, None))
+    Err(err) => self.reply_later(protocol::CoreEvent::Err(batch.id, err))
+  }
+}
+
+fn ClientCore::software_batch_stale(self : ClientCore, batch : SoftwareBatch) -> Unit {
+  self.software_batch_finish(batch, Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+}
+
+fn ClientCore::software_batches_stop(self : ClientCore) -> Unit {
+  for st in self.software_batches.keys() {
+    match self.software_batches.get(st) {
+      Some(batch) => self.software_batch_stale(batch)
+      None => ()
+    }
+  }
+}
+
+fn ClientCore::software_batch_state(self : ClientCore, batch : SoftwareBatch, answer : base_codec::Json, may_wait : Bool) -> Unit {
+  let showing = match answer { base_codec::Json::Arr(xs) => xs; _ => [] }
+  let software = batch.items[batch.step]
+  let id = j_str(software, "id")
+  for item in showing {
+    if j_str(item, "id") != id {
+      continue
+    }
+    match j_str(item, "state") {
+      "failed" => {
+        let name = j_str(software, "name", fallback=id)
+        let words = j_str(item, "message", fallback=i18n::tr(self.lang, "station.core.retryInDetails"))
+        self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.updateFailed", [("name", name), ("error", words)]))))
+      }
+      "updating" => if may_wait {
+        batch.waiting = id
+        batch.timer = Some(self.rt.fork_quiet_named("software-update-deadline", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: the current runtime update must finish within the update deadline.
+          effect::sleep_k(900000, fn(done : effect::Exit[Unit]) -> Unit {
+            match done {
+              effect::Exit::Succeeded(_) => {
+                batch.timer = None
+                self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.updateUnfinished"))))
+              }
+              _ => ()
+            }
+            k(effect::Exit::Succeeded(()))
+          })
+        }))
+      }
+      _ => {
+        self.software_batch_clear_wait(batch)
+        batch.step += 1
+        self.software_batch_next(batch, answer)
+      }
+    }
+    return
+  }
+  self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.progressUnreadable"))))
+}
+
+fn ClientCore::software_batch_overview(self : ClientCore, st : String) -> Unit {
+  let batch = match self.software_batches.get(st) { Some(b) => b; None => return }
+  let overview = match self.choose_overview(st) { Some(v) => v; None => return }
+  let updates = match base_codec::json_get(overview, "updates") { Some(value) => value; None => return }
+  if !self.software_batch_stands(batch) {
+    self.software_batch_stale(batch)
+  } else if batch.waiting.length() > 0 {
+    self.software_batch_state(batch, updates, false)
+  } else {
+    batch.latest = Some(updates)
+  }
+}
+
+fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, previous : base_codec::Json) -> Unit {
+  if !self.software_batch_stands(batch) {
+    self.software_batch_stale(batch)
+    return
+  }
+  if batch.step >= batch.items.length() {
+    self.software_batch_finish(batch, Ok(previous))
+    return
+  }
+  let id = j_str(batch.items[batch.step], "id")
+  if id.length() == 0 {
+    self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.noSoftwareId"))))
+    return
+  }
+  let params = base_codec::json_obj([("station", base_codec::json_str(batch.station)), ("id", base_codec::json_str(id))])
+  let op = match ops_request("software.update", params) {
+    OpResult::Ok(value) => value
+    _ => {
+      self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.noSoftwareId"))))
+      return
+    }
+  }
+  batch.latest = None
+  let sent = self.station_send_k(batch.station, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-update", fn(got : StationGot) -> Unit {
+    if !self.software_batch_stands(batch) {
+      self.software_batch_stale(batch)
+      return
+    }
+    match got {
+      StationGot::Answered(status, value) if status >= 200 && status < 300 => {
+        if id == "station" {
+          self.software_batch_finish(batch, Ok(value))
+          return
+        }
+        let latest = batch.latest
+        let step = batch.step
+        self.software_batch_state(batch, value, true)
+        match latest {
+          Some(updates) if self.software_batch_current(batch) && batch.step == step && batch.waiting == id =>
+          self.software_batch_state(batch, updates, false)
+          _ => ()
+        }
+      }
+      StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
+      StationGot::NotAnswered(reason) => self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
+    }
+  }, on_drop=fn() -> Unit { self.software_batch_stale(batch) }, may=fn() -> Bool { self.software_batch_stands(batch) })
+  if !sent {
+    self.software_batch_finish(batch, Err(host_failure(self.lang, "offline")))
+  }
+}
+
+fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let st = j_str(params, "station", fallback=self.station)
+  match self.write_refused(st) {
+    Some(err) => return Some(protocol::CoreEvent::Err(id, err))
+    None => ()
+  }
+  let busy = invalid_params(i18n::tr(self.lang, "station.core.updateBusy"))
+  if self.software_batches.contains(st) {
+    return Some(protocol::CoreEvent::Err(id, busy))
+  }
+  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, waiting: "", latest: None, timer: None }
+  self.software_batches.set(st, batch)
+  let sent = self.station_get_k(st, "/overview", "software-overview", fn(got : StationGot) -> Unit {
+    if !self.software_batch_stands(batch) {
+      self.software_batch_stale(batch)
+      return
+    }
+    let overview = match got {
+      StationGot::Answered(status, value) if status >= 200 && status < 300 => value
+      StationGot::Answered(status, value) => {
+        self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
+        return
+      }
+      StationGot::NotAnswered(reason) => {
+        self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
+        return
+      }
+    }
+    let updates = match base_codec::json_get(overview, "updates") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => {
+        self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.updatesUnsupported"))))
+        return
+      }
+    }
+    let last : Array[base_codec::Json] = []
+    for update in updates {
+      if j_str(update, "state") == "updating" {
+        self.software_batch_finish(batch, Err(busy))
+        return
+      }
+      if present::cj_true(update, "installed") && present::cj_true(update, "updatable") &&
+      (present::cj_true(update, "newer") || present::cj_true(update, "downgrade") || j_str(update, "state") == "failed") {
+        if j_str(update, "id") == "station" { last.push(update) } else { batch.items.push(update) }
+      }
+    }
+    for item in last {
+      batch.items.push(item)
+    }
+    self.software_batch_next(batch, base_codec::json_arr(updates))
+  }, on_drop=fn() -> Unit { self.software_batch_stale(batch) }, may=fn() -> Bool { self.software_batch_stands(batch) })
+  if !sent {
+    self.software_batches.remove(st)
+    return Some(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
+  }
+  None
+}

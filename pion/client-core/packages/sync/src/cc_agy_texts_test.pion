@@ -228,6 +228,8 @@ test "agy: a station from before parts takes the file whole; a refusal takes the
   ag_must(sent.contains("\"text\":\"\"") && sent.contains(AG_PATH), "sent with it: " + sent)
   st.answer("POST", "/threads/4/messages", 200, "{\"n\":11}")
   let _ = rt.run_ready()
+  let key = j_str(shape_parse(sent), "clientKey")
+  b6b_event(core, "thread", "{\"id\":4,\"entries\":[{\"n\":11,\"kind\":\"message\",\"clientKey\":\"" + key + "\"}]}")
   // refused (too large): taken back
   ag_send(core, 2, "again")
   let _ = rt.run_ready()

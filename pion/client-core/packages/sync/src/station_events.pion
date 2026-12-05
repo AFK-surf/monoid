@@ -284,7 +284,7 @@ pub fn sql_chat_upsert() -> String {
   names.join(", ") +
   ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, " +
   exprs.join(", ") +
-  " FROM (SELECT ? AS json) AS r WHERE true"
+  " FROM (SELECT ? AS json) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6)"
 }
 
 pub fn sql_thread_upsert() -> String {
@@ -854,6 +854,7 @@ pub struct StationEvents {
   mut on_entry_client_key : (sql::Burst, Int, Int, String) -> Unit
   mut on_chat_client_key : (sql::Burst, String, String) -> Unit
   mut on_connected : () -> Unit
+  mut on_contact : () -> Unit
   mut on_lock_payload : (base_codec::Json) -> Unit
   mut on_lock_apply : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_missed : () -> Unit
@@ -972,6 +973,7 @@ pub fn StationEvents::new(
     on_entry_client_key: fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> Unit {},
     on_chat_client_key: fn(_b : sql::Burst, _cid : String, _ck : String) -> Unit {},
     on_connected: fn() -> Unit {},
+    on_contact: fn() -> Unit {},
     on_lock_payload: fn(_j : base_codec::Json) -> Unit {},
     on_lock_apply: None,
     on_missed: fn() -> Unit {},
@@ -1050,6 +1052,8 @@ fn is_memory_event(name : String) -> Bool {
   name == "login-screen" ||
   name == "letters" ||
   name == "job-log" ||
+  name == "stationMarks" ||
+  name == "usage" ||
   name == "billed-fallback" ||
   is_vault_event(name)
 }
@@ -1250,6 +1254,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> Unit { }
   self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> Unit { }
   self.on_connected = fn() -> Unit { }
+  self.on_contact = fn() -> Unit { }
   self.on_lock_payload = fn(_j : base_codec::Json) -> Unit { }
   self.on_lock_apply = None
   self.on_missed = fn() -> Unit { }

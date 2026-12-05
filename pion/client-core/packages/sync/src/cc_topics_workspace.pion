@@ -34,7 +34,7 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match views::project_workspace(self.db, ws, lang=self.lang) {
-    sql::SqlResult::Ok(Some(j)) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(Some(j)) => return Some(protocol::CoreEvent::Value(id, self.station_marks_view(ws, j), None))
     sql::SqlResult::Ok(None) => return Some(protocol::CoreEvent::Waiting(id))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -69,7 +69,40 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
     lang=host.lang,
     online=host.is_online,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => {
+      let rows : Array[base_codec::Json] = []
+      let marks : Map[String, base_codec::Json] = Map::new()
+      let clock = self.station_clock()
+      let items = match j { base_codec::Json::Arr(xs) => xs; _ => [] }
+      for row in items {
+        let st = j_str(row, "station")
+        let ws = choose_scope_of(st)
+        let kept = match marks.get(ws) {
+          Some(k) => k
+          None => {
+            let k = self.station_marks_kept(ws)
+            marks.set(ws, k)
+            k
+          }
+        }
+        let mut shaped = match base_codec::json_get(kept, j_str(row, "id")) {
+          Some(mark) => station_mark_over(row, mark)
+          None => row
+        }
+        match self.station_last_seen(st) {
+          Some(seen) => {
+            shaped = j_set_field(shaped, "lastSeen", base_codec::json_num(seen))
+            if !present::cj_true(shaped, "online") {
+              let (words, _) = present::station_state(false, false, "", Some(seen), false, 0.0, clock)
+              shaped = j_set_field(shaped, "stateText", base_codec::json_str(words))
+            }
+          }
+          None => ()
+        }
+        rows.push(shaped)
+      }
+      return Some(protocol::CoreEvent::Value(id, base_codec::json_arr(rows), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -154,10 +187,8 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
   ) {
-    // (its stations' last hours, `GET /profiles/pace`'s `profilePace`, are not read by this core: its pools are
-    // reckoned of the accounts' rows alone, as the TypeScript core's are before a station says them)
     sql::SqlResult::Ok(items) => {
-      let pools = present::profiles_overview(items, fn(_st : String) -> base_codec::Json { base_codec::Json::Null }, self.rt.now(), self.utc_offset_min)
+      let pools = present::profiles_overview(items, fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.rt.now(), self.utc_offset_min)
       return Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
