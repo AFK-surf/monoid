@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3194
+pub let CATALOG_COUNT : Int = 3197
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -700,6 +700,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.changelog.unreleased" => Some(LangEntries::{ zh: CatalogEntry::Plain("未发布"), zh_tw: CatalogEntry::Plain("未發布"), en: CatalogEntry::Plain("Unreleased"), ja: CatalogEntry::Plain("未リリース"), ko: CatalogEntry::Plain("출시 예정") })
     "core-misc.changelog.update" => Some(LangEntries::{ zh: CatalogEntry::Plain("更新到 {version} 后可用"), zh_tw: CatalogEntry::Plain("更新至 {version} 後可用"), en: CatalogEntry::Plain("Update to {version}"), ja: CatalogEntry::Plain("{version} にアップデートして利用"), ko: CatalogEntry::Plain("{version} 버전으로 업데이트") })
     "core-misc.cloud.already_member" => Some(LangEntries::{ zh: CatalogEntry::Plain("该邮箱的用户已在 workspace 中"), zh_tw: CatalogEntry::Plain("該信箱的使用者已在 workspace 中"), en: CatalogEntry::Plain("They're already in the workspace"), ja: CatalogEntry::Plain("このメールアドレスのユーザーはすでにワークスペースに参加しています"), ko: CatalogEntry::Plain("해당 이메일의 사용자는 이미 워크스페이스 멤버입니다") })
+    "core-misc.cloud.bad_response" => Some(LangEntries::{ zh: CatalogEntry::Plain("{brand} cloud 的回复无法解析：{error}"), zh_tw: CatalogEntry::Plain("{brand} cloud 的回覆無法解析：{error}"), en: CatalogEntry::Plain("Couldn't read {brand} cloud's reply: {error}"), ja: CatalogEntry::Plain("{brand} cloud の応答を読み取れませんでした：{error}"), ko: CatalogEntry::Plain("{brand} 클라우드 응답을 읽을 수 없습니다: {error}") })
     "core-misc.cloud.forbidden" => Some(LangEntries::{ zh: CatalogEntry::Plain("你在此 workspace 中没有此权限"), zh_tw: CatalogEntry::Plain("你在此 workspace 中沒有此權限"), en: CatalogEntry::Plain("You don't have permission for this"), ja: CatalogEntry::Plain("このワークスペースでこの操作を行う権限がありません"), ko: CatalogEntry::Plain("이 워크스페이스에서 이 작업을 수행할 권한이 없습니다") })
     "core-misc.cloud.invalid_email" => Some(LangEntries::{ zh: CatalogEntry::Plain("请填写对方登录 {brand} 所用的邮箱"), zh_tw: CatalogEntry::Plain("請填寫對方登入 {brand} 所用的信箱"), en: CatalogEntry::Plain("Use the email they sign in to {brand} with"), ja: CatalogEntry::Plain("相手が {brand} にサインインするメールアドレスを入力してください"), ko: CatalogEntry::Plain("상대방이 {brand}에 로그인할 때 사용하는 이메일을 입력하세요") })
     "core-misc.cloud.invalid_emoji" => Some(LangEntries::{ zh: CatalogEntry::Plain("不是有效的 emoji"), zh_tw: CatalogEntry::Plain("不是有效的 emoji"), en: CatalogEntry::Plain("That isn’t an emoji"), ja: CatalogEntry::Plain("有効な絵文字ではありません"), ko: CatalogEntry::Plain("유효한 이모지가 아닙니다") })
@@ -725,6 +726,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.cloud.too_many_stations" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 workspace 的 station 数量已达上限"), zh_tw: CatalogEntry::Plain("此 workspace 的 station 數量已達上限"), en: CatalogEntry::Plain("This workspace has as many stations as its plan allows"), ja: CatalogEntry::Plain("このワークスペースの station 数がプランの上限に達しています"), ko: CatalogEntry::Plain("이 워크스페이스의 station 수가 요금제 한도에 도달했습니다") })
     "core-misc.cloud.too_many_workspaces" => Some(LangEntries::{ zh: CatalogEntry::Plain("创建的 workspace 过多"), zh_tw: CatalogEntry::Plain("建立的 workspace 過多"), en: CatalogEntry::Plain("You've created too many workspaces"), ja: CatalogEntry::Plain("作成したワークスペースが多すぎます"), ko: CatalogEntry::Plain("생성한 워크스페이스가 너무 많습니다") })
     "core-misc.cloud.workspace_not_found" => Some(LangEntries::{ zh: CatalogEntry::Plain("找不到此 workspace，或你已不在其中"), zh_tw: CatalogEntry::Plain("找不到此 workspace，或你已不在其中"), en: CatalogEntry::Plain("Workspace not found, or you're no longer in it"), ja: CatalogEntry::Plain("ワークスペースが見つからないか、すでにメンバーではありません"), ko: CatalogEntry::Plain("워크스페이스를 찾을 수 없거나 더 이상 멤버가 아닙니다") })
+    "core-misc.comma.sign_in" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 Comma 应用里登录"), zh_tw: CatalogEntry::Plain("請在 Comma 應用程式裡登入"), en: CatalogEntry::Plain("Sign in from the Comma app"), ja: CatalogEntry::Plain("Comma アプリからサインインしてください"), ko: CatalogEntry::Plain("Comma 앱에서 로그인하세요") })
+    "core-misc.comma.unsupported" => Some(LangEntries::{ zh: CatalogEntry::Plain("Comma 账号不支持{what}"), zh_tw: CatalogEntry::Plain("Comma 帳號不支援{what}"), en: CatalogEntry::Plain("{what} is not available with Comma accounts"), ja: CatalogEntry::Plain("Comma アカウントでは{what}を利用できません"), ko: CatalogEntry::Plain("{what} 기능은 Comma 계정에서 사용할 수 없습니다") })
     "core-misc.composer.too_big" => Some(LangEntries::{ zh: CatalogEntry::Plain("超过 1 GB"), zh_tw: CatalogEntry::Plain("超過 1 GB"), en: CatalogEntry::Plain("Over 1 GB"), ja: CatalogEntry::Plain("1 GB を超えています"), ko: CatalogEntry::Plain("1 GB 초과") })
     "core-misc.composer.upload_failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("上传失败"), zh_tw: CatalogEntry::Plain("上傳失敗"), en: CatalogEntry::Plain("Upload failed"), ja: CatalogEntry::Plain("アップロードに失敗しました"), ko: CatalogEntry::Plain("업로드 실패") })
     "core-misc.composer.upload_missing" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 的上传源已丢失，请在新消息中重新添加附件。"), zh_tw: CatalogEntry::Plain("{name} 的上傳來源已遺失，請在新訊息中重新新增附件。"), en: CatalogEntry::Plain("The upload source for {name} is no longer available. Attach the file again in a new message."), ja: CatalogEntry::Plain("{name} のアップロード元が見つかりません。新しいメッセージでファイルを添付し直してください。"), ko: CatalogEntry::Plain("{name}의 업로드 원본을 찾을 수 없습니다. 새 메시지에 파일을 다시 첨부하세요.") })
@@ -1427,9 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.host.up_hours" => Some(LangEntries::{ zh: CatalogEntry::Plain("已运行 {hours} 小时"), zh_tw: CatalogEntry::Plain("已運作 {hours} 小時"), en: CatalogEntry::Plain("Up {hours}h"), ja: CatalogEntry::Plain("稼働 {hours} 時間"), ko: CatalogEntry::Plain("가동 {hours}시간") })
     "core-views.present.local_page" => Some(LangEntries::{ zh: CatalogEntry::Plain("本机管理页"), zh_tw: CatalogEntry::Plain("本機管理頁"), en: CatalogEntry::Plain("Local admin page"), ja: CatalogEntry::Plain("ローカル管理ページ"), ko: CatalogEntry::Plain("로컬 관리 페이지") })
     "core-views.present.models_o_series" => Some(LangEntries::{ zh: CatalogEntry::Plain("o 系列"), zh_tw: CatalogEntry::Plain("o 系列"), en: CatalogEntry::Plain("o series"), ja: CatalogEntry::Plain("o シリーズ"), ko: CatalogEntry::Plain("o 시리즈") })
-    "core-views.present.models_other" => Some(LangEntries::{ zh: CatalogEntry::Plain("其他"), zh_tw: CatalogEntry::Plain("其他"), en: CatalogEntry::Plain("Other"), ja: CatalogEntry::Plain("その他"), ko: CatalogEntry::Plain("기타") })
-    "core-views.present.need_help" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("要対応: {need}"), ko: CatalogEntry::Plain("처리 필요: {need}") })
-    "core-views.present.net.choosing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在选择线路"), zh_tw: CatalogEntry::Plain("正在選擇線路"), en: CatalogEntry::Plain("Routing…"), ja: CatalogEntry::Plain("経路を選択中"), ko: CatalogEntry::Plain("경로 선택 중") })
     _ => catalog_entries_2(key)
   }
 }

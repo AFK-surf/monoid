@@ -208,6 +208,10 @@ pub extern "C" fn pion_core_runtime_send(
       }
     }
     protocol::CoreRequest::Call(id, call_name, params, _) => {
+      if handle_comma_call(sess, id, call_name, params) {
+        let _ = drain_and_emit(sess)
+        return
+      }
       if call_name == "auth.begin" || call_name == "auth.cancel" {
         // Unify `login_gen` lifecycle: every new `auth.begin` or `auth.cancel` immediately
         // invalidates any in-flight `auth.complete` (token exchange, DB staging, or accounts write)!

@@ -3,6 +3,9 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.models_other" => Some(LangEntries::{ zh: CatalogEntry::Plain("其他"), zh_tw: CatalogEntry::Plain("其他"), en: CatalogEntry::Plain("Other"), ja: CatalogEntry::Plain("その他"), ko: CatalogEntry::Plain("기타") })
+    "core-views.present.need_help" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("要対応: {need}"), ko: CatalogEntry::Plain("처리 필요: {need}") })
+    "core-views.present.net.choosing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在选择线路"), zh_tw: CatalogEntry::Plain("正在選擇線路"), en: CatalogEntry::Plain("Routing…"), ja: CatalogEntry::Plain("経路を選択中"), ko: CatalogEntry::Plain("경로 선택 중") })
     "core-views.present.net.direct" => Some(LangEntries::{ zh: CatalogEntry::Plain("直连"), zh_tw: CatalogEntry::Plain("直連"), en: CatalogEntry::Plain("Direct"), ja: CatalogEntry::Plain("直接接続"), ko: CatalogEntry::Plain("직접 연결") })
     "core-views.present.net.hub" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub"), zh_tw: CatalogEntry::Plain("Hub"), en: CatalogEntry::Plain("Hub"), ja: CatalogEntry::Plain("Hub"), ko: CatalogEntry::Plain("Hub") })
     "core-views.present.net.hub_host" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub {host}"), zh_tw: CatalogEntry::Plain("Hub {host}"), en: CatalogEntry::Plain("Hub {host}"), ja: CatalogEntry::Plain("Hub {host}"), ko: CatalogEntry::Plain("Hub {host}") })
@@ -1400,9 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.slack.viewFigure" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看图表"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看圖表"), en: CatalogEntry::Plain("View the chart in still.fail"), ja: CatalogEntry::Plain("still.fail でチャートを表示"), ko: CatalogEntry::Plain("still.fail 내 차트 보기") })
     "station.slack.viewFigureAndFiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看图表和附件"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看圖表與附件"), en: CatalogEntry::Plain("View the chart and files in still.fail"), ja: CatalogEntry::Plain("still.fail でチャートとファイルを表示"), ko: CatalogEntry::Plain("still.fail 내 차트 및 첨부파일 보기") })
     "station.slack.viewFiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看附件"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看附件"), en: CatalogEntry::Plain("View the files in still.fail"), ja: CatalogEntry::Plain("still.fail でファイルを表示"), ko: CatalogEntry::Plain("still.fail 내 첨부파일 보기") })
-    "station.slack.viewSession" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看此会话"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看此工作階段"), en: CatalogEntry::Plain("View this session in still.fail"), ja: CatalogEntry::Plain("still.fail でこのセッションを表示"), ko: CatalogEntry::Plain("still.fail 내 이 세션 보기") })
-    "station.slackApi.appNotFound" => Some(LangEntries::{ zh: CatalogEntry::Plain("Slack 找不到此 app；配置 token 可能属于其他工作区"), zh_tw: CatalogEntry::Plain("Slack 找不到此 app；設定 token 可能屬於其他工作區"), en: CatalogEntry::Plain("Slack can't find this app; the config token may be from another workspace"), ja: CatalogEntry::Plain("Slack でこのアプリが見つかりません。設定トークンが別のワークスペースのものである可能性があります"), ko: CatalogEntry::Plain("Slack에서 이 앱을 찾을 수 없습니다. 설정 토큰이 다른 워크스페이스의 것일 수 있습니다") })
-    "station.slackApi.invalidAuth" => Some(LangEntries::{ zh: CatalogEntry::Plain("配置 token 无效，请重新填写"), zh_tw: CatalogEntry::Plain("設定 token 無效，請重新填寫"), en: CatalogEntry::Plain("Config token invalid; enter it again"), ja: CatalogEntry::Plain("設定トークンが無効です。再入力してください"), ko: CatalogEntry::Plain("설정 토큰이 유효하지 않습니다. 다시 입력하세요") })
     _ => catalog_entries_3(key)
   }
 }
