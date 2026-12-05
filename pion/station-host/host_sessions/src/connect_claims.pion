@@ -37,19 +37,284 @@ let PROBE_MS : Int64 = 2000L
 // A cursor past every one: a station whose pages all came is asked for none more.
 let PAST_ALL : String = "\u{ffff}"
 
-// A request asked of `peer` in `ws`, waited for `ms` at most: its answer, or None (refused, not reached, not in time).
-fn ask_within(plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64) -> Option[base_codec::Json] {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_timeout(ms) { Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }; _ => None }
+enum AskStatus {
+  AskGot(base_codec::Json)
+  AskBusy
+  AskUnreached
 }
 
-// The directory's version as this station last changed it ("dirv"), and the one `peer` was last told whole.
+enum ExchangeStatus {
+  // At least one shared full workspace exchanged and every attempted shared full workspace completed cleanly.
+  ExSynced
+  // Hit local `PEER_TRANSPORT_BUSY` before completing; caller must not poison tried/rtried and retries on capacity release.
+  ExBusy
+  // No shared full workspace needed an exchange right now (e.g. task-only / rig / already told); never marks told or tried.
+  ExNoSharedFull
+  // Remote refusal, timeout, or merge failure on at least one shared full workspace.
+  ExFailed
+}
+
+// A request asked of `peer` in `ws`, waited for `ms` at most, preserving local `PEER_TRANSPORT_BUSY` separately.
+fn ask_within_status(plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64) -> AskStatus {
+  let queue = host_mesh::ReplyQueue::new(1)
+  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  match queue.recv_timeout(ms) {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => AskStatus::AskGot(a.json())
+      Err(e) if e == host_mesh::PEER_TRANSPORT_BUSY => AskStatus::AskBusy
+      Err(_) => AskStatus::AskUnreached
+    }
+    _ => AskStatus::AskUnreached
+  }
+}
+
+// A request asked of `peer` in `ws`, waited for `ms` at most: its answer, or None (refused, not reached, not in time).
+fn ask_within(plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64) -> Option[base_codec::Json] {
+  match ask_within_status(plane,ws,peer,request,ms) { AskStatus::AskGot(j) => Some(j); _ => None }
+}
+
+// The directory's version as this station last changed it ("dirv"), and per-(peer, ws) sync/attempt markers.
 fn MoveHandle::dir_version(self : MoveHandle) -> Int64 { match self.get("dirv") { Num(n,_) => n.to_int64(); _ => 0L } }
 
 fn MoveHandle::dir_changed(self : MoveHandle) -> Unit { self.set("dirv",base_codec::json_int64(self.dir_version() + 1L)) }
 
-fn MoveHandle::told_whole(self : MoveHandle, peer : String) -> Bool { match self.get("told:" + peer) { Num(n,_) => n.to_int64() == self.dir_version(); _ => false } }
+fn dir_marker_key(prefix : String, peer : String, ws : String) -> String { prefix + peer + "\n" + ws }
+
+fn MoveHandle::told_whole_ws(self : MoveHandle, peer : String, ws : String) -> Bool {
+  match self.get(dir_marker_key("told:",peer,ws)) { Num(n,_) => n.to_int64() == self.dir_version(); _ => false }
+}
+
+fn MoveHandle::tried_ws(self : MoveHandle, peer : String, ws : String, from_heard : Bool) -> Int64 {
+  let prefix = if from_heard { "tried:" } else { "rtried:" }
+  match self.get(dir_marker_key(prefix,peer,ws)) { Num(n,_) => n.to_int64(); _ => -1L }
+}
+
+fn MoveHandle::needs_dir_sync(self : MoveHandle, peer : String, ws : String, from_heard : Bool) -> Bool {
+  let v = self.dir_version()
+  !self.told_whole_ws(peer,ws) && self.tried_ws(peer,ws,from_heard) != v
+}
+
+let DIR_PROBE_WORKERS : Int = 4
+let DIR_ROSTER_MAX : Int = 3
+let DIR_PROBE_QUEUE_MAX : Int = 256
+
+let DP_CLOSED : String = "\u{0}closed"
+let DP_SEQ : String = "\u{0}seq"
+let DP_TOK : String = "\u{0}tok"
+let DP_RF : String = "\u{0}rf"
+let DP_HQ : String = "\u{0}hq"
+let DP_RQ : String = "\u{0}rq"
+
+pub struct DirProbes {
+  state : Mutex[Map[String, String]]
+  wake : Channel[Bool]
+}
+
+fn DirProbes::new() -> DirProbes {
+  DirProbes::{ state: Mutex::new(Map::new()), wake: Channel::new(DIR_PROBE_WORKERS) }
+}
+
+fn dp_int(m : Map[String, String], k : String) -> Int64 {
+  match m.get(k) { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+}
+
+fn dp_list(m : Map[String, String], k : String) -> Array[String] {
+  let out : Array[String] = []
+  match m.get(k) {
+    Some(s) if s != "" => { for x in s.split("\n") { if x != "" { out.push(x) } } }
+    _ => ()
+  }
+  out
+}
+
+fn dp_set_list(m : Map[String, String], k : String, xs : Array[String]) -> Unit {
+  if xs.length() == 0 { let _ = m.remove(k) } else { m.set(k, xs.join("\n")) }
+}
+
+fn dp_count_prefix(m : Map[String, String], prefix : String) -> Int {
+  let mut n = 0
+  for k in m.keys() { if k.starts_with(prefix) { n = n + 1 } }
+  n
+}
+
+fn dp_pop_ready(m : Map[String, String], key : String) -> Option[String] {
+  let xs = dp_list(m, key)
+  let mut idx = -1
+  for i in 0..<xs.length() {
+    if !m.contains("f:" + xs[i]) { idx = i; break }
+  }
+  if idx < 0 { return None }
+  let picked = xs[idx]
+  let kept : Array[String] = []
+  for i in 0..<xs.length() { if i != idx { kept.push(xs[i]) } }
+  dp_set_list(m, key, kept)
+  Some(picked)
+}
+
+fn DirProbes::wake_locked(self : DirProbes, m : Map[String, String]) -> Unit {
+  if m.contains(DP_CLOSED) { return }
+  let mut pickable_heard = 0
+  for p in dp_list(m, DP_HQ) { if !m.contains("f:" + p) { pickable_heard = pickable_heard + 1 } }
+  let mut pickable_roster = 0
+  let roster_room = DIR_ROSTER_MAX - dp_int(m, DP_RF).to_int()
+  if roster_room > 0 {
+    for p in dp_list(m, DP_RQ) {
+      if !m.contains("f:" + p) {
+        pickable_roster = pickable_roster + 1
+        if pickable_roster >= roster_room { break }
+      }
+    }
+  }
+  let want = pickable_heard + pickable_roster
+  let mut tok = dp_int(m, DP_TOK).to_int()
+  while tok < DIR_PROBE_WORKERS && tok < want {
+    tok = tok + 1
+    m.set(DP_TOK, tok.to_string())
+    let _ = self.wake.send(true)
+  }
+}
+
+fn DirProbes::enqueue_locked(self : DirProbes, m : Map[String, String], peer : String, from_heard : Bool) -> Unit {
+  if m.contains(DP_CLOSED) || peer == "" || peer.contains("\n") || peer.contains("\u{0}") { return }
+  let hq = dp_list(m, DP_HQ)
+  let rq = dp_list(m, DP_RQ)
+  if from_heard {
+    let kept_rq : Array[String] = []
+    for x in rq { if x != peer { kept_rq.push(x) } }
+    dp_set_list(m, DP_RQ, kept_rq)
+    let _ = m.remove("br:" + peer)
+    if !hq.contains(peer) && hq.length() < DIR_PROBE_QUEUE_MAX {
+      hq.push(peer)
+      dp_set_list(m, DP_HQ, hq)
+    }
+  } else if !hq.contains(peer) && !rq.contains(peer) && rq.length() < DIR_PROBE_QUEUE_MAX {
+    rq.push(peer)
+    dp_set_list(m, DP_RQ, rq)
+  }
+  self.wake_locked(m)
+}
+
+fn DirProbes::enqueue(self : DirProbes, peer : String, from_heard : Bool) -> Unit {
+  let m = self.state.lock()
+  self.enqueue_locked(m, peer, from_heard)
+  self.state.unlock()
+}
+
+fn DirProbes::freed_seq(self : DirProbes) -> Int64 {
+  let m = self.state.lock()
+  let seq = dp_int(m, DP_SEQ)
+  self.state.unlock()
+  seq
+}
+
+fn DirProbes::park_busy_locked(self : DirProbes, m : Map[String, String], peer : String, from_heard : Bool, seq_before : Int64) -> Unit {
+  if m.contains(DP_CLOSED) || peer == "" || peer.contains("\n") || peer.contains("\u{0}") { return }
+  if dp_int(m, DP_SEQ) != seq_before {
+    self.enqueue_locked(m, peer, from_heard)
+    return
+  }
+  if from_heard {
+    let _ = m.remove("br:" + peer)
+    if m.contains("bh:" + peer) || dp_count_prefix(m, "bh:") < DIR_PROBE_QUEUE_MAX {
+      m.set("bh:" + peer, "1")
+    }
+  } else if !m.contains("bh:" + peer) {
+    if m.contains("br:" + peer) || dp_count_prefix(m, "br:") < DIR_PROBE_QUEUE_MAX {
+      m.set("br:" + peer, "1")
+    }
+  }
+}
+
+fn DirProbes::mark_busy(self : DirProbes, peer : String, from_heard : Bool, seq_before : Int64) -> Unit {
+  let m = self.state.lock()
+  self.park_busy_locked(m, peer, from_heard, seq_before)
+  self.state.unlock()
+}
+
+fn DirProbes::on_capacity_freed(self : DirProbes) -> Unit {
+  let m = self.state.lock()
+  if m.contains(DP_CLOSED) { self.state.unlock(); return }
+  m.set(DP_SEQ, (dp_int(m, DP_SEQ) + 1L).to_string())
+  let heard_peers : Array[String] = []
+  let roster_peers : Array[String] = []
+  for k in m.keys() {
+    if k.starts_with("bh:") { heard_peers.push(k.slice(3, k.length())) }
+    else if k.starts_with("br:") { roster_peers.push(k.slice(3, k.length())) }
+  }
+  for p in heard_peers { let _ = m.remove("bh:" + p) }
+  for p in roster_peers { let _ = m.remove("br:" + p) }
+  for p in heard_peers { self.enqueue_locked(m, p, true) }
+  for p in roster_peers { self.enqueue_locked(m, p, false) }
+  self.wake_locked(m)
+  self.state.unlock()
+}
+
+fn DirProbes::finish(self : DirProbes, peer : String, from_heard : Bool, busy : Bool, seq_before : Int64) -> Unit {
+  let m = self.state.lock()
+  let _ = m.remove("f:" + peer)
+  if !from_heard {
+    let rf = dp_int(m, DP_RF)
+    if rf > 0L { m.set(DP_RF, (rf - 1L).to_string()) }
+  }
+  if !m.contains(DP_CLOSED) {
+    if busy { self.park_busy_locked(m, peer, from_heard, seq_before) }
+    self.wake_locked(m)
+  }
+  self.state.unlock()
+}
+
+fn DirProbes::take(self : DirProbes) -> Option[(String, Bool)] {
+  while true {
+    let m = self.state.lock()
+    if m.contains(DP_CLOSED) { self.state.unlock(); return None }
+    let mut picked : Option[(String, Bool)] = None
+    match dp_pop_ready(m, DP_HQ) {
+      Some(p) => {
+        m.set("f:" + p, "1")
+        picked = Some((p, true))
+      }
+      None => {
+        let rf = dp_int(m, DP_RF).to_int()
+        if rf < DIR_ROSTER_MAX {
+          match dp_pop_ready(m, DP_RQ) {
+            Some(p) => {
+              m.set("f:" + p, "1")
+              m.set(DP_RF, (rf + 1).to_string())
+              picked = Some((p, false))
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    if picked is Some(_) {
+      self.wake_locked(m)
+      self.state.unlock()
+      return picked
+    }
+    self.state.unlock()
+    match self.wake.recv() {
+      None => return None
+      Some(_) => {
+        let m2 = self.state.lock()
+        let tok = dp_int(m2, DP_TOK)
+        if tok > 0L { m2.set(DP_TOK, (tok - 1L).to_string()) }
+        let closed = m2.contains(DP_CLOSED)
+        self.state.unlock()
+        if closed { return None }
+      }
+    }
+  }
+  None
+}
+
+fn DirProbes::close(self : DirProbes) -> Unit {
+  let m = self.state.lock()
+  let do_close = !m.contains(DP_CLOSED)
+  m.set(DP_CLOSED, "1")
+  self.state.unlock()
+  if do_close { self.wake.close() }
+}
 
 // Claims made or taken here told to the other stations of their workspaces, never waited on.
 fn tell_claims(plane : host_mesh::PlaneInbox, here : String, claims : Array[base_codec::Json]) -> Unit {
@@ -147,39 +412,105 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
 }
 
 // This station's directory of each workspace it shares with `peer` exchanged with it, `ms` at most each: both merged.
-// True: every page went both ways with every workspace shared with `peer`.
-fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
+// Records `told:<peer>\n<ws>` only for workspaces where `peer` is a full station and every page completed cleanly.
+// When `skip_tried` is Some(from_heard), records `tried:`/`rtried:` only on non-busy failed workspaces.
+fn MoveHandle::exchange_directory_status(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, skip_told : Bool = false, skip_tried : Option[Bool] = None) -> ExchangeStatus {
   let (_,home) = here_of(plane)
   let v = self.dir_version()
-  let mut whole = true
+  let mut attempted = 0
+  let mut hit_busy = false
+  let failed_ws : Array[String] = []
   for ws in host_upkeep::directory_workspaces(w,data,home) {
     if !full_stations_in(plane,ws).contains(peer) { continue }
+    if skip_told && self.told_whole_ws(peer,ws) { continue }
+    match skip_tried {
+      Some(from_heard) if self.tried_ws(peer,ws,from_heard) == v => continue
+      _ => ()
+    }
+    attempted = attempted + 1
     // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
     let mut mine = ""
     let mut theirs = ""
     let mut asked = false
     let mut pages = 0
+    let mut ws_whole = true
+    let mut ws_busy = false
     while true {
       let (claims,next) = host_upkeep::directory_page(w,data,ws,mine,host_upkeep::PAGE_SIZE)
       let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("connect.directory")),("workspace",base_codec::json_str(ws)),("claims",base_codec::json_arr(claims))]
       if asked { request.push(("after",base_codec::json_str(theirs))) }
-      match ask_within(plane,ws,peer,base_codec::json_obj(request),ms) {
-        Some(a) => {
+      match ask_within_status(plane,ws,peer,base_codec::json_obj(request),ms) {
+        AskStatus::AskGot(a) => {
           // (one not merged, or a let-go it called for that failed: not had whole, and asked again)
-          match self.merge_claims(w,data,plane,box,ws,prop(a,"claims"),"") { Err(e) => { io_eprintln(w,"connects: a station's connect directory not merged: " + e); whole = false; break }; Ok(_) => () }
+          match self.merge_claims(w,data,plane,box,ws,prop(a,"claims"),"") { Err(e) => { io_eprintln(w,"connects: a station's connect directory not merged: " + e); ws_whole = false; break }; Ok(_) => () }
           theirs = match prop(a,"nextCursor") { Str(c) if c != "" => c; _ => PAST_ALL }
         }
-        None => { whole = false; break }
+        AskStatus::AskBusy => { ws_busy = true; hit_busy = true; ws_whole = false; break }
+        AskStatus::AskUnreached => { ws_whole = false; break }
       }
       asked = true
       mine = if next == "" { PAST_ALL } else { next }
       if mine == PAST_ALL && theirs == PAST_ALL { break }
       pages = pages + 1
-      if pages >= 1000 { whole = false; break }
+      if pages >= 1000 { ws_whole = false; break }
+    }
+    if ws_whole && self.dir_version() == v {
+      self.set(dir_marker_key("told:",peer,ws),base_codec::json_int64(v))
+    } else if !ws_whole && !ws_busy {
+      failed_ws.push(ws)
     }
   }
-  if whole && self.dir_version() == v { self.set("told:" + peer,base_codec::json_int64(v)) }
-  whole
+  match skip_tried {
+    Some(from_heard) if self.dir_version() == v => {
+      let prefix = if from_heard { "tried:" } else { "rtried:" }
+      for ws in failed_ws { self.set(dir_marker_key(prefix,peer,ws),base_codec::json_int64(v)) }
+    }
+    _ => ()
+  }
+  if hit_busy { ExchangeStatus::ExBusy }
+  else if attempted == 0 { ExchangeStatus::ExNoSharedFull }
+  else if failed_ws.length() > 0 { ExchangeStatus::ExFailed }
+  else { ExchangeStatus::ExSynced }
+}
+
+// This station's directory of each workspace it shares with `peer` exchanged with it, `ms` at most each: both merged.
+// True: every page went both ways with every workspace shared with `peer` (at least one shared full workspace).
+fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64) -> Bool {
+  match self.exchange_directory_status(w,data,plane,box,peer,ms) { ExchangeStatus::ExSynced => true; _ => false }
+}
+
+fn MoveHandle::enqueue_roster_peers(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox) -> Unit {
+  if !plane.on_mesh() || !(self.get("dirLocal") is Arr(_)) { return }
+  let (here,home) = here_of(plane)
+  if here == "" { return }
+  let peers : Array[String] = []
+  for ws in host_upkeep::directory_workspaces(w,data,home) {
+    let r = plane_answer(plane,true,ws)
+    if !said_true(r,"current") { continue }
+    match base_codec::json_get(r,"stations") {
+      Some(Arr(xs)) => {
+        for x in xs {
+          let rig = match base_codec::json_get(x,"rig") { Some(Null) | None => false; _ => true }
+          let p = field(x,"id")
+          if p != "" && p != here && field(x,"mode") != "tasks" && !rig && self.needs_dir_sync(p,ws,false) && !peers.contains(p) {
+            peers.push(p)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  for p in peers { self.probes.enqueue(p,false) }
+}
+
+fn MoveHandle::run_dir_probe(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, from_heard : Bool) -> Unit {
+  let seq_before = self.probes.freed_seq()
+  if !(self.get("dirLocal") is Arr(_)) {
+    self.probes.finish(peer,from_heard,false,seq_before)
+    return
+  }
+  let status = self.exchange_directory_status(w,data,plane,box,peer,PROBE_MS,skip_told=true,skip_tried=Some(from_heard))
+  self.probes.finish(peer,from_heard,status is ExchangeStatus::ExBusy,seq_before)
 }
 
 // Before this station connects its connects as it starts (actor.pion): the directory brought in line with config.json,
@@ -193,7 +524,13 @@ pub fn MoveHandle::fence(self : MoveHandle, w : World, s : Scope, data : String,
   for ws in host_upkeep::directory_workspaces(w,data,home) { for p in full_stations_in(plane,ws) { if p != here && !peers.contains(p) { peers.push(p) } } }
   if peers.length() == 0 { return }
   let done : Channel[Bool] = Channel::new(peers.length())
-  for p in peers { spawn(s,fn() -> Unit { let _ = self.exchange_directory(w,data,plane,box,p,FENCE_MS); let _ = done.send(true) }) }
+  for p in peers {
+    spawn(s,fn() -> Unit {
+      let seq_before = self.probes.freed_seq()
+      if self.exchange_directory_status(w,data,plane,box,p,FENCE_MS) is ExchangeStatus::ExBusy { self.probes.mark_busy(p,false,seq_before) }
+      let _ = done.send(true)
+    })
+  }
   for _ in peers { match done.recv_timeout(FENCE_MS + 500L) { Ok(Some(_)) => (); _ => break } }
 }
 

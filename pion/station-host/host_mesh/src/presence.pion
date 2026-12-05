@@ -91,6 +91,7 @@ pub enum PlaneMessage {
   Watch(Reply)
   WatchRostersLatch(RosterLatch)
   WatchPeerHeard(PeerHeardLatch)
+  WatchOutboundFreed(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)
@@ -301,6 +302,12 @@ pub fn PlaneInbox::watch_rosters_latch(self : PlaneInbox, to : RosterLatch) -> B
 // `to` is woken non-blockingly whenever any admitted workspace peer request arrives (bus.ts `heard`).
 pub fn PlaneInbox::watch_peer_heard(self : PlaneInbox, to : PeerHeardLatch) -> Bool {
   let message=PlaneMessage::WatchPeerHeard(to)
+  self.input.send(move message)
+}
+
+// `to` is woken non-blockingly whenever an outbound peer exchange releases a transport capacity slot.
+pub fn PlaneInbox::watch_outbound_freed(self : PlaneInbox, to : RosterLatch) -> Bool {
+  let message=PlaneMessage::WatchOutboundFreed(to)
   self.input.send(move message)
 }
 
@@ -673,6 +680,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Watch(to))) => p.watchers.push(to)
       Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
       Ok(Some(WatchPeerHeard(l))) => p.net.heard_latches.push(l)
+      Ok(Some(WatchOutboundFreed(l))) => p.net.freed_latches.push(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
@@ -779,6 +787,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   for l in p.net.heard_latches { l.close() }
+  for l in p.net.freed_latches { l.close() }
   p.rescue_stop_all()
   p.tools.stop_all(w)
   for local in p.forwards.by_local.keys() { p.shut(local) }

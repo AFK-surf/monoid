@@ -32,7 +32,7 @@ let MAX_EXCHANGES_PER_PEER : Int = 8
 // A request's packed pieces at most (dirsync.ts `PACKED`) and its head.
 let MAX_BODY : Int = 17825792
 let MAX_HEAD : Int = 1048576
-let PEER_TRANSPORT_BUSY : String = "peer transport busy"
+pub let PEER_TRANSPORT_BUSY : String = "peer transport busy"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
@@ -363,10 +363,12 @@ struct PeerTransport {
   mut outside : Option[(PeerQueue,Int64)]
   // Non-blocking coalescing watchers told whenever any admitted workspace peer request arrives (bus.ts `heard`).
   heard_latches : Array[PeerHeardLatch]
+  // Non-blocking coalescing watchers told whenever an outbound peer exchange frees a capacity slot.
+  freed_latches : Array[RosterLatch]
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,heard_latches:[]}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,heard_latches:[],freed_latches:[]}
 }
 
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
@@ -459,6 +461,9 @@ fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
   if self.lock_sync.persons.busy_keys.length() > 0 {
     self.lock_sync.persons.busy_keys.clear()
     self.lock_sync.persons.dirty = true
+  }
+  for l in self.net.freed_latches {
+    l.notify()
   }
 }
 

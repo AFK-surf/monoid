@@ -265,4 +265,17 @@ test "PeerHeardLatch coalesces non-blockingly, respects cap, and wakes on admitt
   }
   heard.close()
   debug_assert(heard.take() is None, "closed PeerHeardLatch returns None")
+
+  // Plane::on_outbound_freed wakes watch_outbound_freed latches on outbound exchange completion only.
+  let freed = RosterLatch::new()
+  p.net.freed_latches.push(freed)
+  let q_in = exchange_for("st-b", "w1", Bytes::new(0), None, None, None, -1L, Read, 999999L)
+  p.on_outbound_freed(q_in)
+  debug_assert(!freed.wait_timeout(10L), "inbound exchange must not wake freed_latches")
+  let q_out_reply = Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }
+  let q_out_ex = exchange_for("st-b", "w1", Bytes::new(0), None, None, Some(q_out_reply), -1L, Read, 999999L)
+  p.on_outbound_freed(q_out_ex)
+  debug_assert(freed.wait_timeout(100L), "outbound exchange must wake freed_latches")
+  freed.close()
+  debug_assert(!freed.wait(), "closed freed latch returns false")
 }

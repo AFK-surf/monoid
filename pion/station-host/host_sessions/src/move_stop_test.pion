@@ -3,7 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 
 fn idle_mover() -> MoveHandle {
-  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new(),heard_latch:host_mesh::PeerHeardLatch::new(),roster_latch:host_mesh::RosterLatch::new()}
+  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new(),heard_latch:host_mesh::PeerHeardLatch::new(),roster_latch:host_mesh::RosterLatch::new(),freed_latch:host_mesh::RosterLatch::new(),probes:DirProbes::new()}
 }
 
 test "a turn stops only while one is under way in the same workspace, by whom first asked it; a turn after it is not stopped" {
@@ -30,49 +30,147 @@ test "a turn stops only while one is under way in the same workspace, by whom fi
   debug_assert(m.take("w1") && !m.stopping(), "subsequent POST /move starts cleanly without stale stopping")
 }
 
-test "note_peer_heard respects dirLocal, tried-per-version dedup, told_whole, and stop closes latches" {
+test "note_peer_heard enqueues off-turn_loop, respects per-ws told/tried, and stop closes latches" {
   let m = idle_mover()
-  // Before dirLocal is set (pre-fence), heard peers are ignored without poisoning tried:.
+  // Before dirLocal is set (pre-fence), heard peers are ignored without touching turns or probes.
   m.note_peer_heard("st-a", "w1")
   let p0 = m.pending.lock()
-  let has0 = p0.contains("heard:st-a")
+  let has_pending0 = p0.contains("heard:st-a") || p0.contains("nudged")
   m.pending.unlock()
-  debug_assert(!has0, "pre-fence note_peer_heard must not enqueue")
-  debug_assert(m.get("tried:st-a") is Null, "pre-fence note_peer_heard must not set tried")
+  debug_assert(!has_pending0, "note_peer_heard must never touch turn_loop pending")
 
-  // Once dirLocal is present, first heard enqueues once at dirv=0; duplicate at same dirv is skipped.
+  // Once dirLocal is present, heard enqueues into DirProbes (not self.turns) without pre-poisoning tried.
   m.set("dirLocal", base_codec::json_arr([]))
   m.note_peer_heard("st-a", "w1")
-  let p1 = m.pending.lock()
-  let got1 = p1.get("heard:st-a") == Some("w1")
-  p1.clear()
-  m.pending.unlock()
-  debug_assert(got1, "first heard enqueues heard:st-a")
+  debug_assert(m.tried_ws("st-a", "w1", true) == -1L, "note_peer_heard must not set tried before exchange outcome")
+  match m.probes.take() {
+    Some((peer, from_heard)) => {
+      debug_assert(peer == "st-a" && from_heard, "expected heard st-a from DirProbes")
+      m.probes.finish(peer, from_heard, false, 0L)
+    }
+    None => panic("expected st-a in DirProbes")
+  }
 
-  m.note_peer_heard("st-a", "w1")
-  let p2 = m.pending.lock()
-  let has2 = p2.contains("heard:st-a")
-  m.pending.unlock()
-  debug_assert(!has2, "duplicate heard at same dirv is deduplicated")
+  // Per-workspace told isolation (P2-4): syncing w1 skips w1 but keeps newly shared w2 eligible,
+  // and zero-exchange (no told set) leaves w1 eligible after task-only -> full promotion.
+  debug_assert(m.needs_dir_sync("st-r", "w1", true) && m.needs_dir_sync("st-r", "w1", false), "unexchanged peer stays eligible for both paths")
+  m.set(dir_marker_key("told:", "st-a", "w1"), base_codec::json_int64(m.dir_version()))
+  debug_assert(!m.needs_dir_sync("st-a", "w1", true) && !m.needs_dir_sync("st-a", "w1", false), "told w1 skipped on same dirv")
+  debug_assert(m.needs_dir_sync("st-a", "w2", true) && m.needs_dir_sync("st-a", "w2", false), "new shared workspace w2 still needs sync")
 
-  // Directory version bump allows retrying st-a.
+  // Version bump re-enables w1.
   m.dir_changed()
-  m.note_peer_heard("st-a", "w1")
-  let p3 = m.pending.lock()
-  let got3 = p3.get("heard:st-a") == Some("w1")
-  p3.clear()
-  m.pending.unlock()
-  debug_assert(got3, "heard after dir_changed re-enqueues")
-
-  // Once told_whole at current dirv, further heard is ignored.
-  m.set("told:st-b", base_codec::json_int64(m.dir_version()))
-  m.note_peer_heard("st-b", "w1")
-  let p4 = m.pending.lock()
-  let has4 = p4.contains("heard:st-b")
-  m.pending.unlock()
-  debug_assert(!has4, "told_whole peer is skipped")
+  debug_assert(m.needs_dir_sync("st-a", "w1", true), "dir_changed re-enables sync for w1")
 
   m.stop()
   debug_assert(m.heard_latch.take() is None, "stop closes heard_latch")
   debug_assert(!m.roster_latch.wait(), "stop closes roster_latch")
+  debug_assert(!m.freed_latch.wait(), "stop closes freed_latch")
+  debug_assert(m.probes.take() is None, "stop closes probes")
+}
+
+test "DirProbes retries busy peers when outbound capacity frees, closing lost-wakeup race" {
+  let probes = DirProbes::new()
+  // P1-1: both roster and heard hit PEER_TRANSPORT_BUSY; neither poisons tried/rtried; capacity release retries once with heard priority.
+  probes.enqueue("st-b", false)
+  let seq0 = probes.freed_seq()
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "st-b" && !h, "first attempt from roster")
+      probes.finish(p, h, true, seq0)
+    }
+    None => panic("expected roster st-b")
+  }
+  probes.enqueue("st-b", true)
+  let seq1 = probes.freed_seq()
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "st-b" && h, "second attempt from heard")
+      probes.finish(p, h, true, seq1)
+    }
+    None => panic("expected heard st-b")
+  }
+  // Capacity frees -> st-b is re-enqueued once with heard priority.
+  probes.on_capacity_freed()
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "st-b" && h, "retry after capacity release preserves heard priority")
+      probes.finish(p, h, false, probes.freed_seq())
+    }
+    None => panic("expected st-b retry after on_capacity_freed")
+  }
+
+  // Lost-wakeup race: on_capacity_freed fires while a Busy probe is finishing -> immediate re-enqueue without waiting for another release.
+  probes.enqueue("st-c", true)
+  let seq_before = probes.freed_seq()
+  match probes.take() {
+    Some((p, h)) => {
+      probes.on_capacity_freed()
+      probes.finish(p, h, true, seq_before)
+    }
+    None => panic("expected st-c")
+  }
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "st-c" && h, "concurrent capacity release re-enqueues immediately")
+      probes.finish(p, h, false, probes.freed_seq())
+    }
+    None => panic("expected immediate re-enqueue of st-c")
+  }
+  probes.close()
+}
+
+test "monotonic settle_wait_ms does not postpone handover recovery across frequent Pending wakeups" {
+  // P1-2: repeated wakeups every 30 s must still reach due at 60 s and double backoff thereafter.
+  let mut backoff = SETTLE_INITIAL_MS
+  let mut due = 1000L + backoff
+  debug_assert(settle_wait_ms(1000L, due) == 60000L, "initial wait 60s")
+  debug_assert(settle_wait_ms(31000L, due) == 30000L, "30s later only 30s remain")
+  debug_assert(settle_wait_ms(61000L, due) == 0L, "at 60s recovery is due")
+  backoff = settle_next_backoff(backoff)
+  due = 61000L + backoff
+  debug_assert(backoff == 120000L && settle_wait_ms(91000L, due) == 90000L, "backoff doubles to 120s and still counts down monotonically")
+  debug_assert(settle_next_backoff(SETTLE_MAX_MS) == SETTLE_MAX_MS, "backoff caps at 900s")
+}
+
+test "DirProbes offline roster probes never block online heard probes" {
+  // P2-3: 3 in-flight offline roster peers saturate DIR_ROSTER_MAX (3); online heard peers still dequeue
+  // immediately ahead of queued offline roster peers without waiting for offline probes to finish.
+  let probes = DirProbes::new()
+  for i in 0..<5 { probes.enqueue("off-" + i.to_string(), false) }
+  for i in 0..<DIR_ROSTER_MAX {
+    match probes.take() {
+      Some((p, h)) => debug_assert(p == "off-" + i.to_string() && !h, "expected off-" + i.to_string())
+      None => panic("expected roster probe " + i.to_string())
+    }
+  }
+  // All 3 roster slots are now occupied; an online heard peer must dequeue immediately on the reserved slot.
+  probes.enqueue("online-1", true)
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "online-1" && h, "online heard peer must preempt queued offline roster peers")
+      probes.finish(p, h, false, probes.freed_seq())
+    }
+    None => panic("expected online-1 while 3 offline roster probes are in flight")
+  }
+  // Finishing one offline roster probe frees a roster slot for the next queued offline peer.
+  probes.finish("off-0", false, false, probes.freed_seq())
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "off-3" && !h, "expected off-3 after off-0 finishes")
+      probes.finish(p, h, false, probes.freed_seq())
+    }
+    None => panic("expected off-3")
+  }
+  probes.finish("off-1", false, false, probes.freed_seq())
+  probes.finish("off-2", false, false, probes.freed_seq())
+  match probes.take() {
+    Some((p, h)) => {
+      debug_assert(p == "off-4" && !h, "expected off-4")
+      probes.finish(p, h, false, probes.freed_seq())
+    }
+    None => panic("expected off-4")
+  }
+  probes.close()
+  debug_assert(probes.take() is None, "closed DirProbes returns None")
 }
