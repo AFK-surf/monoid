@@ -303,7 +303,7 @@ fn ClientCore::pair_code_live_eligible(
   }
   let now_approvers = self.pair_sync_approvers(y)
   let allows_ws = fn(ws : String) -> Bool {
-    if !y.workspaces.contains(ws) {
+    if !y.workspaces.contains(ws) || !y.credentialed.contains(ws) {
       return false
     }
     match now_approvers.get(ws) {
@@ -330,76 +330,115 @@ fn ClientCore::pair_code_live_eligible(
   let person = lock::person_ws(y.sub)
   for w in wss {
     if has_personal && w == person {
+      let mut any_moved = false
       for hw in hello_wss {
         if self.moved_held(hw).is_some() && allows_ws(hw) {
-          return true
+          any_moved = true
         }
       }
-    } else if allows_ws(w) {
-      return true
+      if !any_moved {
+        return false
+      }
+    } else if !allows_ws(w) {
+      return false
     }
   }
-  false
+  true
 }
 
 fn ClientCore::pair_peer_current(self : ClientCore, y : PairTry, id : String, hello : base_codec::Json) -> Bool {
   self.pair_admission_current(y) && self.pair_hello_live_eligible(y, id, hello)
 }
 
-fn ClientCore::pair_confirm_peer_current(
-  self : ClientCore,
-  y : PairTry,
-  id : String,
-  met_wss : Array[String],
-) -> Bool {
+fn ClientCore::pair_confirm_peer_current(self : ClientCore, y : PairTry, m : PairMet) -> Bool {
   if !self.pair_admission_current(y) {
     return false
   }
-  if y.adopt.is_some() {
-    return pair_static_approver(y, id)
-  }
-  if y.personal.is_some() {
-    return self.pair_peer_live_eligible(y, id, [])
-  }
   match y.hello {
-    Some(checked) => return self.pair_peer_live_eligible(y, id, [checked.workspace])
-    None => ()
+    Some(checked) => self.pair_peer_live_eligible(y, m.id, [checked.workspace])
+    None => self.pair_code_live_eligible(y, m.id, m.hello, m.workspaces)
   }
-  let now_approvers = self.pair_sync_approvers(y)
-  let allows_ws = fn(ws : String) -> Bool {
-    if !y.workspaces.contains(ws) || !y.credentialed.contains(ws) {
-      return false
-    }
-    match now_approvers.get(ws) {
-      Some(ids) => ids.contains(id)
-      None => false
-    }
-  }
-  if met_wss.length() == 0 {
-    for hw in y.workspaces {
-      if allows_ws(hw) {
-        return true
-      }
-    }
+}
+
+fn pair_personal_requested(y : PairTry) -> Bool {
+  if y.adopt.is_some() {
     return false
   }
-  let carried_personal = match y.hello_parts {
+  if y.personal.is_some() {
+    return true
+  }
+  match y.hello_parts {
     Some(parts) => parts.carried_key.is_some()
     None => false
   }
+}
+
+fn pair_personal_allowed(y : PairTry, met_wss : Option[Array[String]]) -> Bool {
+  if !pair_personal_requested(y) {
+    return false
+  }
   let person = lock::person_ws(y.sub)
-  for w in met_wss {
-    if carried_personal && w == person {
-      for hw in y.workspaces {
-        if self.moved_held(hw).is_some() && allows_ws(hw) {
-          return true
+  match met_wss {
+    Some(wss) => wss.length() == 0 || wss.contains(person)
+    None => true
+  }
+}
+
+/// Strips any unrequested or unnegotiated `person:` workspace (and `chains` when personal admission was not allowed)
+/// from an `"approved"` reply, returning `(sanitized_json, effective_workspaces)`.
+fn pair_sanitize_approved(
+  y : PairTry,
+  met_wss : Option[Array[String]],
+  a : base_codec::Json,
+) -> (base_codec::Json, Array[String]) {
+  let personal_ok = pair_personal_allowed(y, met_wss)
+  let person = lock::person_ws(y.sub)
+  let inn : Array[String] = []
+  match base_codec::json_get(a, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) => {
+            if s.starts_with("person:") {
+              if personal_ok && s == person {
+                inn.push(s)
+              }
+            } else {
+              inn.push(s)
+            }
+          }
+          _ => ()
         }
       }
-    } else if allows_ws(w) {
-      return true
     }
+    _ => ()
   }
-  false
+  let inn = match y.adopt {
+    Some(ad) => if inn.contains(ad.ws) { inn } else { [] }
+    None => inn
+  }
+  let ws_json : Array[base_codec::Json] = []
+  for s in inn {
+    ws_json.push(base_codec::json_str(s))
+  }
+  let sanitized = match a {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k == "workspaces" {
+          out.push(("workspaces", base_codec::json_arr(ws_json)))
+        } else if k == "chains" && !personal_ok {
+          ()
+        } else {
+          out.push((k, v))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => a
+  }
+  (sanitized, inn)
 }
 
 /// Rebuilds a narrowed `hello` scoped to `id`'s remaining live-eligible workspaces when a multi-workspace `hello` lost

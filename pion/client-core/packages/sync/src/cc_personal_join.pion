@@ -348,10 +348,15 @@ fn ClientCore::personal_approved_now_k(
   self : ClientCore,
   y : PairTry,
   by : Option[String],
+  met_wss : Option[Array[String]],
   approved_in : Array[String],
   chains : Option[base_codec::Json],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
+  if !pair_personal_allowed(y, met_wss) {
+    k(Ok(()))
+    return
+  }
   let sub = self.membership.effective_sub()
   let person = lock::person_ws(sub)
   if !approved_in.contains(person) {
