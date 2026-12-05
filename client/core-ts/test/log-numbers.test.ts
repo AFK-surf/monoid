@@ -68,6 +68,43 @@ test("the indexes are made once: a database opened again makes none", async () =
   again.runner.shutdown();
 });
 
+test("non-empty upgrading log tables defer LOG_NUMBERS index builds to the background without blocking open", async () => {
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  const first = await opened(sql);
+  first.data.putItems("entry", ST, "7", Array.from({ length: 20 }, (_, i) => [i + 1, { n: i + 1 }]));
+  first.data.putItems("transcript", ST, "k1", Array.from({ length: 10 }, (_, i) => [i + 1, { i: i + 1 }]));
+  await run(first.data.written);
+  first.runner.shutdown();
+  // Simulate a database from before LOG_NUMBERS: entry & transcript hold rows, letter is empty.
+  for (const [name] of LOG_NUMBERS) sql.exec(`DROP INDEX IF EXISTS ${name}`);
+  const execs: string[] = [];
+  const exec = sql.exec.bind(sql);
+  sql.exec = (q: string) => {
+    execs.push(q);
+    return exec(q);
+  };
+  const { data, runner } = await opened(sql);
+  const createdOnOpen = execs.filter((q) => /CREATE INDEX/.test(q) && /_n ON/.test(q));
+  assert.deepEqual(createdOnOpen.map((q) => q.match(/(\w+_n) ON/)?.[1]), ["letter_n"], "only empty table index built synchronously on open");
+  // Queries still work via PK fallback before background indexing completes.
+  assert.deepEqual(data.logSpan("entry", ST, "7"), { min: 1, max: 20, count: 20 });
+  assert.equal(data.logCount("transcript", ST, "k1", 2, 5), 4);
+  assert.equal(data.logNumbers("entry", ST, "7").length, 20);
+  // Background step creates the remaining indexes after first views.
+  await run(data.logNumbersEnsured);
+  sql.exec = exec;
+  const made = sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('entry_n', 'letter_n', 'transcript_n') ORDER BY name").map((r) => String(r[0]));
+  assert.deepEqual(made, ["entry_n", "letter_n", "transcript_n"]);
+  for (const [q, params] of [
+    ["SELECT min(n), max(n), count(*) FROM entry WHERE station = ? AND thread = ?", [ST, 7]],
+    ["SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i", [ST, "k1"]],
+  ] as [string, readonly SqlValue[]][]) {
+    const plan = sql.all(`EXPLAIN QUERY PLAN ${q}`, params).map((r) => String(r[3]));
+    assert.ok(plan.some((p) => /USING COVERING INDEX (entry|transcript)_n\b/.test(p)), `${q}: ${plan.join("; ")}`);
+  }
+  runner.shutdown();
+});
+
 test("a window read to a log's end keeps its numbers: read again, or after a new item, or a page before it, none is read twice", async () => {
   const sql = new NodeSql(new DatabaseSync(":memory:"), true);
   const { data, runner } = await opened(sql);

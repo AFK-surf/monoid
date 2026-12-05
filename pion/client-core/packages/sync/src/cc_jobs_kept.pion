@@ -145,7 +145,7 @@ pub fn ClientCore::jobs_prune(self : ClientCore) -> Unit {
     let p = JobsPrune::{ db, epoch, turn, gone: false, fk }
     effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
       let _ = self.jobs_kept.count.count(true)
-      self.jobs_prune_step(p, 0L)
+      self.jobs_ensure_log_numbers(p)
     })
   })
 }
@@ -188,6 +188,21 @@ fn ClientCore::jobs_prune_finish(self : ClientCore, p : JobsPrune) -> Unit {
     self.jobs_prune_give_back(p)
   } else {
     (p.fk)(effect::Exit::Succeeded(()))
+  }
+}
+
+/// Builds any deferred `LOG_NUMBERS` covering indexes one per turn before pruning closed jobs (`#ensureLogNumbers`).
+fn ClientCore::jobs_ensure_log_numbers(self : ClientCore, p : JobsPrune) -> Unit {
+  if !self.jobs_prune_current(p) {
+    self.jobs_prune_finish(p)
+    return
+  }
+  if store::ensure_log_number_step(p.db) {
+    effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+      self.jobs_ensure_log_numbers(p)
+    })
+  } else {
+    self.jobs_prune_step(p, 0L)
   }
 }
 

@@ -847,9 +847,39 @@ export const LOG_NUMBERS: readonly (readonly [string, string])[] = [
   ["transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"],
 ];
 
+const LOG_NUMBER_TABLES: Readonly<Record<string, string>> = {
+  entry_n: "entry",
+  letter_n: "letter",
+  transcript_n: "transcript",
+};
+
 export function ensureLogNumbers(sql: Sql, snapshot?: SchemaSnapshot): void {
   const has = (name: string) => snapshot ? snapshot.indexes.has(name) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [name]).length > 0;
   for (const [name, statement] of LOG_NUMBERS) if (!has(name)) sql.exec(statement);
+}
+
+/// On open, create missing `LOG_NUMBERS` indexes synchronously only for empty tables (< 1 ms); return missing index
+/// names whose tables already hold rows so `Data.#ensureLogNumbers` builds them in the background after the first views
+/// (queries fall back to each table's primary key until its covering index lands).
+export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): string[] {
+  const has = (name: string) => snapshot ? snapshot.indexes.has(name) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [name]).length > 0;
+  const deferred: string[] = [];
+  for (const [name, statement] of LOG_NUMBERS) {
+    if (has(name)) continue;
+    const table = LOG_NUMBER_TABLES[name]!;
+    if (sql.all(`SELECT 1 FROM ${table} WHERE station >= '' LIMIT 1`).length === 0) {
+      sql.exec(statement);
+    } else {
+      deferred.push(name);
+    }
+  }
+  return deferred;
+}
+
+/// Creates one `LOG_NUMBERS` index by name (background upgrade step after cold open).
+export function ensureLogNumberIndex(sql: Sql, name: string): void {
+  const entry = LOG_NUMBERS.find(([n]) => n === name);
+  if (entry) sql.exec(entry[1]);
 }
 
 /// Where a station said a chat of its went (`moved`: station/src/replica/handover.ts, its `409 moved`, `GET /moved`,
@@ -1028,6 +1058,36 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
   if (cols !== null && cols.has("refused") && cols.has("agent_identity")) return false;
+  // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
+  // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
+  // `transcript` table (which can hold 256 MB–1 GB of unrelated tool outputs and blocked cold start for 10+ s).
+  // Incoming rows (`out = 0`) never carry `agent_identity`, and `slack_who` is unaffected.
+  if (cols !== null && cols.has("refused") && !cols.has("agent_identity")) {
+    sql.exec("BEGIN IMMEDIATE");
+    try {
+      sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+      sql.exec(`UPDATE slack_said
+        SET agent_identity = (
+          SELECT CASE WHEN json_valid(t.json)
+            THEN CASE WHEN json_type(t.json, '$.agentIdentity') = 'object' THEN json_extract(t.json, '$.agentIdentity') END
+          END
+          FROM transcript AS t
+          WHERE t.station = slack_said.station
+            AND t.session = slack_said.session
+            AND t.i = slack_said.i
+        )
+        WHERE rowid > 0 AND out = 1 AND agent_identity IS NULL`);
+      sql.exec("COMMIT");
+    } catch (e) {
+      try {
+        sql.exec("ROLLBACK");
+      } catch {
+        // Rolled back already.
+      }
+      throw e;
+    }
+    return false;
+  }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,
     user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
@@ -1035,12 +1095,11 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   )`);
   // `refused`: the tool itself refused the call (its result an error, not Slack's answer), so nothing left the station.
   // `agent_identity`: the model/effort/runtime of the running agent process when it sent an external post.
-  // Added after the table was: then it is filled again from the transcripts held.
   const addedRefused = cols !== null && !cols.has("refused");
   if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
   const addedIdentity = cols !== null && !cols.has("agent_identity");
   if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
-  return !had || addedRefused || addedIdentity;
+  return !had || addedRefused;
 }
 
 /// The Slack people a station's agents heard from (`slack_said`'s rows heard with a name), one row a person by their

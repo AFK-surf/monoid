@@ -49,7 +49,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
-  if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers(db) }
+  if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
   if missing(["shared_sidecar", "shared_mark", "shared_meta"]) {
     match ensure_shared_sidecar(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
