@@ -48,7 +48,11 @@ import type { Pressure } from "./admit.ts";
 import { type Jobs, named } from "./jobs.ts";
 
 export const WATCH_MS = 10_000;
-export const PRESSED_MS = 5000;
+/// Under pressure, a look every PRESSED_MS: a swapless machine goes from high to stalled in seconds.
+export const PRESSED_MS = 2000;
+/// What is paused goes on only after this many looks in a row without pressure: one look's ease (a paused command no
+/// longer allocating, the kernel's averages falling) is not memory to spare.
+export const EASED_LOOKS = 2;
 export const SETTLE_MS = 15_000;
 export const STOP_GRACE_MS = 5000;
 /// What is told under pressure and stopped when critical is at least this big: a small one would not help.
@@ -388,6 +392,10 @@ export class MemoryWatch {
   #toldPressed = new Set<string>();
   #pressedLevel: "high" | "critical" | null = null;
   #lastStop: number | null = null;
+  /// Looks in a row without pressure (EASED_LOOKS).
+  #eased = 0;
+  /// Since when every big command is paused while the memory stays under pressure: what is paused frees nothing.
+  #allPausedSince: number | null = null;
   #stopping = new Set<string>();
   /// The processes of the runtimes' commands as last seen, to know what one left behind (unitsOf's orphans).
   #remembered = new Map<number, Remembered>();
@@ -542,9 +550,12 @@ export class MemoryWatch {
     if (!pressed) {
       this.#pressedLevel = null;
       this.#toldPressed.clear();
-      await this.#resumeEarliest(units);
+      this.#allPausedSince = null;
+      this.#eased++;
+      if (this.#eased >= EASED_LOOKS) await this.#resumeEarliest(units);
       return pressure;
     }
+    this.#eased = 0;
     if (escalated) {
       const fields: Record<string, unknown> = {
         pressure,
@@ -581,7 +592,7 @@ export class MemoryWatch {
       this.#toldPressed.add(u.key);
       this.#tell(u, `This station's memory is under pressure, and your ${u.label} uses ${gib(u.bytes)}, among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.`);
     }
-    await this.#queue(units);
+    await this.#queue(units, pressure);
     const now = this.#fibers.now();
     // Nothing waits on what a command left behind: the largest goes, one a look.
     const orphan = units.find((u) => u.orphan === true && u.bytes >= TOLD_MIN && !this.#stopping.has(u.key));
@@ -655,14 +666,31 @@ export class MemoryWatch {
     }
   }
 
-  /// The agents' big commands under pressure: the earliest runs on, the others wait paused.
-  async #queue(units: readonly Unit[]): Promise<void> {
+  /// The agents' big commands under pressure: the earliest runs on, the others wait paused. Once every one is paused
+  /// and the memory stays high, going on would bring back what pressed it (a paused command frees nothing): after
+  /// SETTLE_MS the largest is stopped instead, so the rest can go on. Nothing goes on while critical.
+  async #queue(units: readonly Unit[], pressure: Pressure): Promise<void> {
     const big = units
       .filter((u) => u.job === null && u.orphan !== true && u.bytes >= PAUSED_MIN && !this.#stopping.has(u.key))
       .sort((a, b) => this.#since.get(a.key)! - this.#since.get(b.key)! || a.pids[0]! - b.pids[0]!);
-    if (big.length === 0) return;
+    if (big.length === 0) {
+      this.#allPausedSince = null;
+      return;
+    }
     const [first, ...rest] = big;
-    if (this.#paused.has(first!.key) && rest.every((u) => this.#paused.has(u.key))) await this.#resume(first!);
+    if (this.#paused.has(first!.key) && rest.every((u) => this.#paused.has(u.key))) {
+      const now = this.#fibers.now();
+      this.#allPausedSince ??= now;
+      if (pressure === "high" && now - this.#allPausedSince >= SETTLE_MS) {
+        const largest = [...big].sort((a, b) => b.bytes - a.bytes)[0]!;
+        this.#allPausedSince = null;
+        await this.#whose([largest]);
+        this.#lastStop = now;
+        await this.#stop(largest, `This station's memory stayed under pressure with every large command the agents run here paused, so it stopped your ${largest.label} (${gib(largest.bytes)}), the largest: letting it go on would have run the machine out of memory. Run it again with less at once, or on another station (station_task).`);
+      }
+      return;
+    }
+    this.#allPausedSince = null;
     const waiting = rest.filter((u) => !this.#paused.has(u.key));
     if (waiting.length === 0) return;
     await this.#whose(waiting);

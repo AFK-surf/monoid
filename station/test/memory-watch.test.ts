@@ -464,8 +464,10 @@ test("under pressure the agents' big commands queue: one runs, the rest wait pau
   assert.deepEqual(saved.at(-1), [40, 41, 50, 51]);
   await watch.look();
   assert.equal(r.signals.length, 4, "paused once");
-  // The pressure gone: one a look, earliest first.
+  // The pressure gone for EASED_LOOKS looks in a row: one a look, earliest first.
   r.state.pressure = "normal";
+  await watch.look();
+  assert.equal(r.signals.length, 4, "one look's ease is not memory to spare");
   await watch.look();
   assert.deepEqual(r.signals.slice(4), [[40, "SIGCONT"], [41, "SIGCONT"]]);
   assert.match(r.told.at(-1)![1], /command lean \(pid 40\), paused while .* goes on now/);
@@ -479,6 +481,39 @@ test("under pressure the agents' big commands queue: one runs, the rest wait pau
   await watch.close();
   assert.deepEqual(r.signals, [[40, "SIGCONT"], [41, "SIGCONT"], [50, "SIGCONT"], [51, "SIGCONT"]]);
   assert.deepEqual(saved.at(-1), []);
+});
+
+for (const later of ["critical", "high"] as const) test(`every big command paused and the memory still ${later}: none goes on; ${later === "critical" ? "the largest is stopped at once" : "after SETTLE_MS the largest is stopped"}`, async () => {
+  const r = rig();
+  const watch = new MemoryWatch({
+    clock: r.clock,
+    pressure: async () => r.state.pressure, table: async () => r.state.table, totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(), jobs: () => [], agents: async () => [{ pid: 21, session: "s2" }],
+    sessionAt: () => null, tell: (u: Unit, text) => void r.told.push([u.session, text]),
+    stopJob: async () => {}, signal: (pid, signal) => void r.signals.push([pid, signal]), self: 10,
+  });
+  const shell = (pid: number, gib: number, program: string) => [p(pid, 21, pid, 0.1, "zsh"), p(pid + 1, pid, pid, gib, program)];
+  r.state.table = [p(21, 20, 20, 0.5, "claude"), ...shell(30, 3, "python"), ...shell(40, 7, "python3")];
+  r.state.pressure = "high";
+  await watch.look();
+  assert.deepEqual(r.signals, [[40, "SIGSTOP"], [41, "SIGSTOP"]], "the later one waits");
+  // The earlier one ends; the later one, paused, holds its memory and the pressure stays.
+  r.state.table = [p(21, 20, 20, 0.5, "claude"), ...shell(40, 7, "python3")];
+  r.state.pressure = later;
+  r.signals.length = 0;
+  if (later === "high") {
+    await watch.look();
+    assert.deepEqual(r.signals, [], "not at once: the pressure may yet ease");
+    await Effect.runPromise(r.clock.adjust(`${SETTLE_MS} millis`));
+  }
+  const look = watch.look();
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  await stopping(r, look);
+  // (a paused one is let go on only to hear its SIGTERM)
+  assert.deepEqual(r.signals, [[40, "SIGTERM"], [41, "SIGTERM"], [40, "SIGCONT"], [41, "SIGCONT"], [40, "SIGKILL"], [41, "SIGKILL"]]);
+  assert.ok(!r.told.some(([, text]) => /goes on now/.test(text)), "never told it goes on");
+  if (later === "high") assert.ok(r.told.some(([who, text]) => who === "s2" && /every large command .* paused, so it stopped your command python3 \(pid 40\)/.test(text)));
+  await watch.close();
 });
 
 test("what a command left running after its shell ended stays its session's, and under pressure it is stopped first", async () => {
