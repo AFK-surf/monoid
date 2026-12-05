@@ -713,37 +713,34 @@ jobs:
             echo "c_shims_changed=true (event=$GITHUB_EVENT_NAME)"
             exit 0
           fi
-          pat='^(pion/station/packages/host_shim/native/|pion/station-main/packages/station_sys/native/|\.github/workflows/pion-station-main\.yml$)'
-          changed_files=""
+          base=""
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             before="${{ github.event.before }}"
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
-              && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1 \
-              && changed_files="$(git diff --name-only "$before" "$GITHUB_SHA" 2>/dev/null)"; then
-              :
-            else
-              echo "changed=true" >> "$GITHUB_OUTPUT"
-              echo "c_shims_changed=true (fallback: before unavailable)"
-              exit 0
+              && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
+              base="$before"
             fi
           else
-            if bash scripts/git-history.sh main >/dev/null 2>&1 \
-              && base="$(git merge-base origin/main HEAD 2>/dev/null)" \
-              && [ -n "$base" ] \
-              && changed_files="$(git diff --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
-              :
-            else
-              echo "changed=true" >> "$GITHUB_OUTPUT"
-              echo "c_shims_changed=true (fallback: merge-base unavailable)"
-              exit 0
+            if bash scripts/git-history.sh main >/dev/null 2>&1; then
+              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
             fi
           fi
-          if printf '%s\n' "$changed_files" | grep -qE "$pat"; then
+          if [ -z "$base" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "c_shims_changed=true"
-          else
+            echo "c_shims_changed=true (fallback: base unavailable)"
+            exit 0
+          fi
+          rc=0
+          git diff --quiet "$base" "$GITHUB_SHA" -- \
+            pion/station/packages/host_shim/native \
+            pion/station-main/packages/station_sys/native \
+            .github/workflows/pion-station-main.yml || rc=$?
+          if [ "$rc" -eq 0 ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "c_shims_changed=false"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=true (diff rc=$rc)"
           fi
 
       - uses: ./.github/actions/node

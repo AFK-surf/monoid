@@ -136,6 +136,9 @@ decide() {
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/(core-ts|i18n)/|shared/|rules/js/|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
   side_core=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/core-ts/src/(hosts/|core\.ts$|core/|auth-gen\.ts$|client-auth\.ts$|store\.ts$|protocol\.ts$|topic-policy\.ts$|station/(calls|link)\.ts$|sync/cloud\.ts$|views/(lock|vault)\.ts$|personal-lock\.ts$|adb\.ts$|lock-.*\.ts$)|station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/core-ts/e2e/|scripts/side\.sh$|scripts/e2e-local\.sh$)'; then side_core=true; fi
+  # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.
+  mac_build_macos=false
+  if has '^(station/src/platform/|scripts/station-bundle\.sh$|bin/stillfail$|station/native/helper/|station/test/station-bundle-builders\.test\.ts$)'; then mac_build_macos=true; fi
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
   station_host_macos=false
   if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi
@@ -164,6 +167,7 @@ print() {
     echo "station_windows_test=$station_windows_test"
     echo "side_core=$side_core"
     echo "cold_start=$cold_start"
+    echo "mac_build_macos=$mac_build_macos"
     echo "station_host_macos=$station_host_macos"
   }
 }

@@ -96,6 +96,7 @@ jobs:
       station_windows_test: ${{ steps.plan.outputs.station_windows_test }}
       side_core: ${{ steps.plan.outputs.side_core }}
       cold_start: ${{ steps.plan.outputs.cold_start }}
+      mac_build_macos: ${{ steps.plan.outputs.mac_build_macos }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
@@ -158,7 +159,7 @@ jobs:
           else
             missing_want="$BRANCH_NATIVES"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64"
+              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
@@ -1677,13 +1678,14 @@ jobs:
         run: sh .github/deploy.sh --dry-run $([ '${{ needs.plan.outputs.api }}' = true ] && echo api) ${{ needs.plan.outputs.parts }}
 
   # A branch: the TypeScript station's bundle main would release, built with the prebuilt native parts (unsigned,
-  # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout) unless this
-  # branch rebuilt pion-reader:darwin-arm64 (natives-mac-reader), in which case it runs on macos-15 to execute the
-  # newly built macOS reader binary directly without burning scarce hosted macOS concurrency on unchanged binaries.
+  # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
+  # linux-x64 and darwin-arm64 branch natives restored) unless this branch rebuilt pion-reader:darwin-arm64
+  # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
+  # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
   mac-build:
     needs: [plan, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
-    runs-on: ${{ needs.natives-mac-reader.result == 'success' && 'macos-15' || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.release_smoke == 'true') }}
+    runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - if: runner.os == 'Linux'
@@ -1694,7 +1696,9 @@ jobs:
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+        with:
+          targets: ${{ runner.os == 'macOS' && 'darwin-arm64' || 'linux-x64,darwin-arm64' }}
+          manifests: "${{ needs.plan.outputs.branch_manifests }}"
       - name: The TypeScript station's bundle (darwin-arm64)
         env:
           GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
