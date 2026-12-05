@@ -16,6 +16,13 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 const dump = process.env.FAKE_DUMP;
 const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  if (dump) appendFileSync(dump + '.version', '1\n');
+  const v = process.env.FAKE_AGY_CLI_VERSION ?? process.env.FAKE_AGY_VERSION ?? '1.5.20';
+  if (v === 'fail') process.exit(1);
+  process.stdout.write(`${v}\n`);
+  process.exit(0);
+}
 const promptAt = args.indexOf('-p');
 if (promptAt >= 0 && args[promptAt + 1] === '/usage') await printUsage();
 if (args[0] === 'models') renew();
@@ -265,7 +272,7 @@ function runStopHooks(convId, fullyIdle) {
     }
   }
 }
-if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null }) + '\n');
+if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, agyProxyUrl: process.env.AGY_LLM_GATEWAY_PROXY_URL ?? null, agyCaCert: process.env.AGY_CA_CERT ?? null, httpsProxy: process.env.HTTPS_PROXY ?? null, nodeDebug: process.env.NODE_DEBUG ?? null, nodeOptions: process.env.NODE_OPTIONS ?? null, nodeExtraCaCerts: process.env.NODE_EXTRA_CA_CERTS ?? null }) + '\n');
 const models = process.env.FAKE_AGY_SUBSCRIPTION
   ? {
       currentModelId: 'gemini-4-carbon-high',

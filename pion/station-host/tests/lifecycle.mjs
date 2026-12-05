@@ -4,6 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,6 +103,19 @@ try {
   assert.equal(describe.status, 200);
   assert.deepEqual((await describe.json()).load.gpus.find(gpu => gpu.name === expectedGpu.name), expectedGpu);
   assert.match(await cli("status"), /0\.1\.0/);
+  const mcpSock = join(data, "run", "mcp.sock");
+  const unixReq = (sockPath, path, method, body = "") => new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: sockPath, path, method, headers: { Host: "localhost", "Content-Type": "application/json" } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock must be 0o600");
+  assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock accepts Host: localhost and reaches /mcp auth");
+  assert.equal((await unixReq(mcpSock, "/health", "GET")).status, 404, "mcp.sock exposes only /mcp");
   const snapshot = JSON.parse(await cli("heap", "--json")).path;
   assert.equal(JSON.parse(await readFile(snapshot)).pid, a.child.pid);
   assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
@@ -119,12 +133,14 @@ try {
   assert.deepEqual(await a.ended, [0, null]);
   b.send({ op: "carried", carried: carry });
   assert.equal(await b.next("serving"), "admin");
+  assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock recreated 0o600 after handover");
+  assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves /mcp after handover");
   if (chromeFixture) await chromeFixture.chromeHandoverAfter(`http://127.0.0.1:${b.mcpPort}`, data, chrome);
   await farviewFixture?.adopted(`http://127.0.0.1:${b.mcpPort}`);
   b.send({ op: "drain" });
   assert.equal(await b.next("drained"), "idle");
   // A station taking over writes its own in run/ before this one has gone (a Node one's ports.json as it starts, its
-  // status.sock renamed in, hub.json as it takes the sessions up): this one leaves what is not its own as it stops.
+  // status.sock and mcp.sock renamed in, hub.json as it takes the sessions up): this one leaves what is not its own as it stops.
   const runDir = join(data, "run");
   const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, health: `{"pid":${process.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
   for (const [name, text] of Object.entries(taker)) {
@@ -133,11 +149,14 @@ try {
   }
   await writeFile(join(runDir, "status.sock.next"), "");
   await rename(join(runDir, "status.sock.next"), join(runDir, "status.sock"));
+  await writeFile(join(runDir, "mcp.sock.next"), "");
+  await rename(join(runDir, "mcp.sock.next"), join(runDir, "mcp.sock"));
   b.send({ op: "handover" });
   assert.deepEqual(await b.next("carry"), carry);
   assert.deepEqual(await b.ended, [0, null]);
   for (const [name, text] of Object.entries(taker)) assert.equal(await readFile(join(runDir, `${name}.json`), "utf8"), text, `the next station's ${name}.json left as it wrote it`);
   await access(join(runDir, "status.sock"));
+  await access(join(runDir, "mcp.sock"));
 
   // On its own, it leaves nothing of its own in run/ as it stops.
   await farviewFixture?.nodeAdopted();
@@ -150,10 +169,10 @@ try {
     for (let i = 0; ; i++) {
       try { await access(join(alone, "run", "mcp.json")); break; } catch { assert.ok(i < 200, "the station on its own never served"); await new Promise(r => setTimeout(r, 50)); }
     }
-    for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock"]) await access(join(alone, "run", name));
+    for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"]) await access(join(alone, "run", name));
     c.kill("SIGTERM");
     assert.deepEqual(await cEnded, [0, null]);
-    for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock"]) {
+    for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"]) {
       await assert.rejects(access(join(alone, "run", name)), `${name} left behind`);
     }
   } finally {

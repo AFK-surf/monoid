@@ -301,9 +301,10 @@ fn pid_in(path : String) -> Int64 {
 // own before this one has gone (a Node one renames its status.sock in and writes ports.json as it starts, hub.json as
 // it takes the sessions up), and the launcher's ports.json, its port, stays for the next (as Node leaves it). hub.json
 // and health.json are this process's by the pid they name (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
-fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64) -> Unit {
+fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
+  gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
   gone("health.json", pid_in(dir + "/health.json") == pid)
   gone("mcp.json", control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
   gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)

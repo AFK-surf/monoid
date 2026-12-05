@@ -39,6 +39,9 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String)
   if spec.runtime is Claude {
     match spec.opening_meta_json { Some(meta) => said.write_string(meta + "\n"); None => () }
   }
+  if spec.runtime is Agy && spec.bridge_script.is_some() {
+    said.write_string("agy_proxy=1\n")
+  }
   for k in identity_vars(spec.runtime) { said.write_string(k + "=" + station_drivers::env_get(spec.env,k).unwrap_or("") + "\n") }
   crypto::sha256_hex(said.to_string().to_bytes())
 }

@@ -375,7 +375,9 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 
 // `shown`: the port a launcher holding this door's listening socket is reached on (Windows' launcher carries its
 // connections here), taken as this door's authority too.
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1) -> Result[Unit, String] {
+// `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
+// TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -383,22 +385,28 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
     } else { History::new() }
     None => History::new()
   }
-  routes.get("/health", Health)
-  routes.get("/healthz", Health)
-  match door {
-    Admin => routes.get("/admin-api/events", Events)
-    LocalStatus => routes.get("/v1/status", Status)
-    Agents => ()
+  if !unix_socket {
+    routes.get("/health", Health)
+    routes.get("/healthz", Health)
+    match door {
+      Admin => routes.get("/admin-api/events", Events)
+      LocalStatus => routes.get("/v1/status", Status)
+      Agents => ()
+    }
   }
-  let port = match door {
-    LocalStatus => 0
-    _ => {
-      let bound = tcp_local_port(w, listener)
-      if bound <= 0 {
-        let _ = ready.send(false)
-        return Err("cannot determine listener port")
+  let port = if unix_socket {
+    0
+  } else {
+    match door {
+      LocalStatus => 0
+      _ => {
+        let bound = tcp_local_port(w, listener)
+        if bound <= 0 {
+          let _ = ready.send(false)
+          return Err("cannot determine listener port")
+        }
+        bound
       }
-      bound
     }
   }
   let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token)

@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "proc"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
@@ -188,6 +189,78 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
   }
 }
 
+extern "C" fn host_unix_socket_listening(path : Ptr) -> Int
+
+fn find_on_path(w : World, prog : String, path_env : String) -> Option[String] {
+  if prog == "" { return None }
+  if prog.contains("/") { return if fs_exists(w, prog) { Some(prog) } else { None } }
+  for dir in path_env.split(":") {
+    if dir != "" && fs_exists(w, dir + "/" + prog) { return Some(dir + "/" + prog) }
+  }
+  None
+}
+
+fn probe_agy_proxy_version(w : World, agent_env : Array[(String, String)], prof_env : Array[(String, String)]) -> Bool {
+  let mut eff_path = env_get(w, "PATH").unwrap_or("")
+  let env_map : Map[String, String] = Map::new()
+  for pair in agent_env {
+    env_map.set(pair.0, pair.1)
+    if pair.0 == "PATH" { eff_path = pair.1 }
+  }
+  for pair in prof_env {
+    env_map.set(pair.0, pair.1)
+    if pair.0 == "PATH" { eff_path = pair.1 }
+  }
+  let agy_bin = match find_on_path(w, "agy", eff_path) {
+    Some(p) => p
+    None => return false
+  }
+  let options = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_map }
+  let child = match proc::child_spawn(w, [agy_bin, "--version"], options) {
+    Ok(c) => c
+    Err(_) => return false
+  }
+  proc::child_close_stdin(w, child)
+  let out = StringBuilder::new()
+  let mut seen = 0
+  let deadline = clock_monotonic_us() / 1000L + 2000L
+  let mut done = false
+  while clock_monotonic_us() / 1000L < deadline {
+    match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+      Ok(Data(bytes)) if seen < 4096 => {
+        out.write_string("\n")
+        out.write_string(bytes.to_string())
+        seen = seen + bytes.length() + 1
+      }
+      _ => ()
+    }
+    match proc::child_read_stdout_timeout(w, child, 4096, 50) {
+      Ok(Data(bytes)) => if seen < 4096 {
+        out.write_string(bytes.to_string())
+        seen = seen + bytes.length()
+      }
+      Ok(Timeout) => ()
+      _ => { done = true; break }
+    }
+  }
+  if seen < 4096 {
+    match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+      Ok(Data(bytes)) => {
+        out.write_string("\n")
+        out.write_string(bytes.to_string())
+      }
+      _ => ()
+    }
+  }
+  if !done { let _ = proc::child_kill_tree(w, child) }
+  let status = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  match status {
+    Ok(Exited(0)) => station_drivers::agy_version_supports_proxy(out.to_string())
+    _ => false
+  }
+}
+
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
@@ -215,6 +288,30 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     }
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let agy_proxy_script = station_drivers::agy_upstream_proxy_path(assets, opts.sep)
+  let eff_node_exec = if runtime == "agy" {
+    station_drivers::hook_node(agy_proxy_script, fn(path : String) -> Bool { fs_exists(w, path) }, node_exec, opts.sep)
+  } else {
+    node_exec
+  }
+  let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  let agy_mcp_sock = station_drivers::agy_mcp_socket_path(data, opts.sep)
+  let agy_proxy = if (kind is station_drivers::RuntimeKind::Agy) &&
+  station_sys::os_name() != "win32" &&
+  (profile.access_kind is station_drivers::AccessKind::Subscription) &&
+  !opts.text_only && !opts.probe &&
+  fs_exists(w, agy_proxy_script) &&
+  program_on_path(w, eff_node_exec) &&
+  host_unix_socket_listening(agy_mcp_sock.as_cstr()) > 0 {
+    let tok_path = station_drivers::agy_token_path(profile.home, opts.sep)
+    let is_consumer = match station_sys::read_file_strict(tok_path) {
+      Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
+      Err(_) => false
+    }
+    is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, kind, opts.sep))
+  } else {
+    false
+  }
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
     "copilot" => find_copilot_sdk(w, data)
@@ -234,15 +331,15 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let spec = build_planned_launch_spec(
     kind,
-    opts,
+    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy },
     data,
     profile,
     row,
     instructions,
     skills,
     assets,
-    agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())),
-    node_exec,
+    agent_env,
+    eff_node_exec,
     sdk_dir,
     ckey,
     ctok,
@@ -252,6 +349,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     session_git_identity(data, db, row, home),
   )?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
+  if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" && !program_on_path(w, "agy") {
+    return Err(missing_runtime_error(runtime, "agy"))
+  }
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?

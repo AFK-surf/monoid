@@ -198,3 +198,67 @@ test "Antigravity CLI opened returns model_unsupported when non-empty catalog om
     Ok(_) => debug_assert(false, "empty catalog must fail")
   }
 }
+
+test "AgyState proxy reset signals advance monotonically, ignore malformed payloads, and enforce max re-arms cap" {
+  let data = scratch("agy-proxy-reset")
+  let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s-proxy")
+  let dir = data + "/run/agy-state/" + rid + "/run-1"
+  let st = match agy_state_in(Some(dir), data, "s-proxy") {
+    Ok(v) => v
+    Err(e) => panic("agy_state_in failed: " + e)
+  }
+  let write_sig = fn(body : String) -> Unit {
+    debug_assert(station_sys::write_file_atomic(dir + "/_proxy_reset.json", body.to_bytes()), "write signal")
+  }
+
+  // Pre-existing signal seeded before loop does not count as a fresh re-arm.
+  write_sig("{\"seq\":1,\"event\":\"reset\",\"level\":1,\"at\":100}")
+  st.seed_proxy_reset()
+  debug_assert(!st.check_proxy_reset(), "already seeded seq must not re-arm")
+
+  // Invalid event / level / non-monotonic seq are ignored.
+  write_sig("{\"seq\":2,\"event\":\"bogus\",\"level\":1}")
+  debug_assert(!st.check_proxy_reset(), "invalid event rejected")
+  write_sig("{\"seq\":2,\"event\":\"reset\",\"level\":3}")
+  debug_assert(!st.check_proxy_reset(), "level > 2 rejected")
+
+  // Four valid advancing signals re-arm; a 5th is rejected by AGY_PROXY_MAX_REARMS until ACP output resets the counter.
+  write_sig("{\"seq\":2,\"event\":\"reset\",\"level\":1}")
+  debug_assert(st.check_proxy_reset(), "re-arm 1")
+  write_sig("{\"seq\":3,\"event\":\"retry\",\"level\":1}")
+  debug_assert(st.check_proxy_reset(), "re-arm 2")
+  write_sig("{\"seq\":4,\"event\":\"reset\",\"level\":2}")
+  debug_assert(st.check_proxy_reset(), "re-arm 3")
+  write_sig("{\"seq\":5,\"event\":\"retry\",\"level\":2}")
+  debug_assert(st.check_proxy_reset(), "re-arm 4")
+  write_sig("{\"seq\":6,\"event\":\"reset\",\"level\":2}")
+  debug_assert(!st.check_proxy_reset(), "5th re-arm capped")
+
+  // Genuine ACP activity clears the cap for the next silent stretch.
+  st.reset_proxy_rearms()
+  write_sig("{\"seq\":7,\"event\":\"reset\",\"level\":1}")
+  debug_assert(st.check_proxy_reset(), "re-arm allowed after ACP activity reset")
+
+  // Station-owned unix://<data>/run/mcp.sock: host_unix_socket_listening rejects missing and non-socket paths,
+  // acp_opening emits unix:// uniformly for session/new and session/load, and identity_digest separates proxied runs.
+  let missing_sock = data + "/run/mcp.sock"
+  debug_assert(host_unix_socket_listening(missing_sock.as_cstr()) == 0, "missing mcp.sock must not listen")
+  let fake_file = data + "/not-a-socket"
+  debug_assert(station_sys::write_file_atomic(fake_file, "x".to_bytes()), "write regular file")
+  debug_assert(host_unix_socket_listening(fake_file.as_cstr()) == 0, "regular file must not pass socket probe")
+
+  let unix_mcp = station_drivers::acp_mcp_servers_json(station_drivers::agy_mcp_unix_url(data, "/"), "tok-unix")
+  let proxied_spec = station_drivers::DriverLaunchSpec::{
+    ..launch_of(station_drivers::RuntimeKind::Agy, []),
+    bridge_script: Some("/assets/agy-upstream-proxy.mjs"),
+    mcp_config_json: Some(unix_mcp),
+  }
+  let direct_spec = launch_of(station_drivers::RuntimeKind::Agy, [])
+  let run = acp_run_for("agy", "/h", "", "", "")
+  let new_open = base_codec::json_stringify(acp_opening(proxied_spec, run, "", false))
+  let load_open = base_codec::json_stringify(acp_opening(proxied_spec, run, "conv-1", true))
+  let expected_unix = station_drivers::agy_mcp_unix_url(data, "/")
+  debug_assert(new_open.contains(expected_unix) && !new_open.contains("http://127.0.0.1"), "session/new uses unix://")
+  debug_assert(load_open.contains(expected_unix) && !load_open.contains("http://127.0.0.1"), "session/load uses unix://")
+  debug_assert(identity_digest(proxied_spec, "sig") != identity_digest(direct_spec, "sig"), "proxied vs direct identity_digest differs")
+}

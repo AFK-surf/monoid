@@ -614,6 +614,11 @@ void host_awake_release(int pid) {
     }
 }
 
+int host_unix_socket_listening(const char *path) {
+    (void)path;
+    return 0;
+}
+
 #else
 #define _GNU_SOURCE
 #include <errno.h>
@@ -624,6 +629,7 @@ void host_awake_release(int pid) {
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -980,6 +986,59 @@ void host_awake_release(int pid) {
     kill(pid, SIGKILL);
     int st = 0;
     waitpid(pid, &st, 0);
+}
+
+/* Verifies that `path` is a live, owner-only (0600), non-symlink AF_UNIX socket actively accepting connections
+ * from a listener owned by the same effective UID (used to gate the Agy CONNECT proxy on `<data>/run/mcp.sock`). */
+int host_unix_socket_listening(const char *path) {
+    if (!path || !path[0]) return 0;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) return 0;
+    struct stat st;
+    if (lstat(path, &st) != 0) return 0;
+    if (!S_ISSOCK(st.st_mode)) return 0;
+    if (st.st_uid != geteuid()) return 0;
+    if ((st.st_mode & 0077) != 0) return 0;
+    strcpy(addr.sun_path, path);
+#ifdef __APPLE__
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return 0; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return 0; }
+#else
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return 0;
+#endif
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    int ok = 0;
+    if (rc == 0) {
+        ok = 1;
+    } else if (errno == EINPROGRESS) {
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+        int pr;
+        do { pr = poll(&pfd, 1, 500); } while (pr < 0 && errno == EINTR);
+        if (pr > 0) {
+            int err = 0;
+            socklen_t elen = sizeof(err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) ok = 1;
+        }
+    }
+    if (ok) {
+#ifdef __APPLE__
+        uid_t peer_uid = (uid_t)-1;
+        gid_t peer_gid = (gid_t)-1;
+        if (getpeereid(fd, &peer_uid, &peer_gid) < 0 || peer_uid != geteuid()) ok = 0;
+#else
+        struct ucred peer;
+        socklen_t plen = sizeof(peer);
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &plen) < 0 || peer.uid != geteuid()) ok = 0;
+#endif
+    }
+    close(fd);
+    return ok;
 }
 
 #endif

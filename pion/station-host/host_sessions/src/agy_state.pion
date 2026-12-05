@@ -12,6 +12,8 @@ struct AgyState {
   root : String
   leaf : String
   fd : Int
+  mut last_proxy_seq : Int64
+  mut proxy_rearms : Int
 }
 
 fn install_agy_hook(w : World, assets : String, home : String) -> Result[Unit,String] {
@@ -37,7 +39,7 @@ extern "C" fn host_agent_exit_handle(pid : Int) -> Int
 
 // No Antigravity CLI background state to follow: another runtime's turn, or one given no state directory.
 fn AgyState::unwatched() -> AgyState {
-  AgyState::{tracker:station_drivers::AgyStateTracker::new("",None),root:"",leaf:"",fd:-1}
+  AgyState::{tracker:station_drivers::AgyStateTracker::new("",None),root:"",leaf:"",fd:-1,last_proxy_seq:0L,proxy_rearms:0}
 }
 
 // The background state an Antigravity CLI turn of session `key` follows, in the directory its launch names under
@@ -58,7 +60,57 @@ fn agy_state_in(dir : Option[String], data : String, key : String) -> Result[Agy
   if !station_drivers::is_valid_agy_session_id(leaf) || !station_sys::mkdir_p(path) { return Err("cannot create Agy state directory") }
   let fd = host_agy_watch(path.as_cstr())
   if fd<0 { return Err("cannot watch Agy state") }
-  Ok(AgyState::{tracker:tracker,root:root,leaf:leaf,fd:fd})
+  Ok(AgyState::{tracker:tracker,root:root,leaf:leaf,fd:fd,last_proxy_seq:0L,proxy_rearms:0})
+}
+
+let AGY_PROXY_MAX_REARMS : Int = 4
+
+fn agy_read_proxy_signal(root : String, leaf : String) -> Option[(Int64, String, Int)] {
+  if root == "" || leaf == "" { return None }
+  let bytes = match station_sys::read_file_under_nofollow_capped(root, leaf + "/_proxy_reset.json", 4096L) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  let parsed = match base_codec::json_parse(bytes.to_string()) {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  let seq = match base_codec::json_get(parsed, "seq") {
+    Some(Num(n, _)) if n > 0.0 && n == n.to_int64().to_double() => n.to_int64()
+    _ => return None
+  }
+  let level = match base_codec::json_get(parsed, "level") {
+    Some(Num(n, _)) if n == 1.0 || n == 2.0 => n.to_int()
+    _ => return None
+  }
+  let event = match base_codec::json_get(parsed, "event") {
+    Some(Str(s)) if s == "reset" || s == "retry" => s
+    _ => return None
+  }
+  Some((seq, event, level))
+}
+
+fn AgyState::seed_proxy_reset(self : AgyState) -> Unit {
+  match agy_read_proxy_signal(self.root, self.leaf) {
+    Some((seq, _, _)) if seq > self.last_proxy_seq => self.last_proxy_seq = seq
+    _ => ()
+  }
+}
+
+fn AgyState::check_proxy_reset(self : AgyState) -> Bool {
+  match agy_read_proxy_signal(self.root, self.leaf) {
+    Some((seq, _, _)) if seq > self.last_proxy_seq => {
+      self.last_proxy_seq = seq
+      if self.proxy_rearms >= AGY_PROXY_MAX_REARMS { return false }
+      self.proxy_rearms = self.proxy_rearms + 1
+      true
+    }
+    _ => false
+  }
+}
+
+fn AgyState::reset_proxy_rearms(self : AgyState) -> Unit {
+  self.proxy_rearms = 0
 }
 
 fn AgyState::sync(self : AgyState, now : Int64) -> Unit {
