@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_shim"
 import "sql_db"
 import "station_sys"
 
@@ -37,7 +38,7 @@ fn handle_live_screen_tool(db : sql_db::Db, session : String, views : host_conne
   let id = field(args,"id").trim()
   if action == "" || action == "list" {
     if id != "" && id != "desktop" { return text_result("no screen "+id+" on this station (it has: desktop)",true) }
-    let pages = comma_pages_of(cloud_of(data))
+    let pages = comma_pages_of(data, None, host_shim::wall_ms().to_double() / 1000.0)
     let link = match pages {
       Some(p) => base_codec::json_str(field(p,"origin")+"/w/"+field(p,"workspace")+"/s/"+field(p,"station")+"/screen/desktop")
       None => base_codec::json_null()
