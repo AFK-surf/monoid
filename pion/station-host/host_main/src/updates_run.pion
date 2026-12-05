@@ -194,7 +194,9 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       self.resume_auto(w)
       self.auto_update(w, s, "a newer release out")
     }
-    RuntimeRead(kind, seen) => { self.apply_read(kind, item_of(seen)); self.changed(w) }
+    // Match Node `updates.ts:707-711`: apply each runtime as it arrives without broadcasting per-runtime overview bursts;
+    // `Checked` publishes once after all runtimes settle.
+    RuntimeRead(kind, seen) => self.apply_read(kind, item_of(seen))
     Checked => {
       self.checking = false
       self.checked_at = Some(clock_now_ms(w))

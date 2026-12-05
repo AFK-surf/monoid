@@ -448,14 +448,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(PostProgress(key, is_prog)) => {
               match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
             }
-            Some(PublishOverview) => {
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-              owner.comma_bridge.push_metadata_all()
-            }
-            Some(DeleteConnectFinish(done)) => {
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-              let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins))
-            }
+            Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+            Some(DeleteConnectFinish(done)) => { publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
             Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
               let due_ws : Array[String] = []
               for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
