@@ -88,11 +88,11 @@ fn ClientCore::with_local_search_messages(
   if !held.ready {
     return doc
   }
-  let names : Map[String, String] = Map::new()
+  let by_station : Map[String, views::StationBrief] = Map::new()
   let stations : Array[String] = []
   for brief in briefs {
     stations.push(brief.address)
-    names.set(brief.address, brief.name)
+    by_station.set(brief.address, brief)
   }
   let keys = stations.join("\n")
   if keys != held.station_keys {
@@ -115,7 +115,8 @@ fn ClientCore::with_local_search_messages(
     if messages.length() >= limit {
       break
     }
-    let chat = views::search_chat_item(hit.station, names.get(hit.station).unwrap_or(hit.station), hit.chat_id, Some(hit.thread), hit.last_active, search_decode(hit.chat_json))
+    let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
+    let chat = views::search_message_chat(brief, briefs.length() > 1, hit, self.viewer_marks, self.lang, now_ms=self.rt.now())
     let fields = search_marked(hit.text, words)
     fields.push(("station", base_codec::json_str(hit.station)))
     fields.push(("thread", base_codec::json_int(hit.thread)))

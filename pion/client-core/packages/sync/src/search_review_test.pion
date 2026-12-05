@@ -90,10 +90,18 @@ test "search review: offline chat search matches separate words in titles and pr
   core.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { rt.now() })
   let station = OPS_WS + "/st1"
   review_search_row(core, station, "title-match", 10, 0, "{\"title\":\"Admin local CLI\"}")
-  review_search_row(core, station, "preview-match", 11, 0, "{\"title\":\"Admin plans\",\"last\":{\"preview\":\"Use the CLI for this\"}}")
+  review_search_row(core, station, "preview-match", 11, 0, "{\"title\":\"Admin plans\",\"last\":{\"text\":\"Use the CLI for this\"}}")
   let view = dp_s(ws_search(core, 1, "admin cli"))
   ss_must(view.contains("\"id\":\"title-match\"") && view.contains("\"id\":\"preview-match\""), "title and preview match all words offline: " + view)
   ss_must(view.index_of("title-match") < view.index_of("preview-match"), "title match ranks before preview match")
+  review_search_row(core, station, "origin-match", 12, 0, "{\"title\":\"Rollout\",\"connect\":\"slack-1\",\"origin\":{\"channel\":\"C123\",\"channelName\":\"deployments\"}}")
+  review_search_row(core, station, "shared-origin-match", 14, 0, "{\"title\":\"Rollout\",\"connect\":\"feishu-1\",\"originKind\":\"feishu\",\"originText\":\"Feishu · deployments\"}")
+  let by_origin = dp_s(ws_search(core, 2, "rollout deployments"))
+  ss_must(by_origin.contains("\"id\":\"origin-match\""), "search includes the projected origin text")
+  ss_must(by_origin.contains("\"id\":\"shared-origin-match\""), "search keeps the origin already projected on a shared row")
+  review_search_row(core, station, "accents-match", 13, 0, "{\"title\":\"Équipe\"}")
+  let by_accent = dp_s(ws_search(core, 3, "équipe"))
+  ss_must(by_accent.contains("\"id\":\"accents-match\""), "title and query use the same Unicode lowercase")
   core.stop()
 }
 
@@ -105,12 +113,15 @@ test "search review: shareIn opens the older result shown by the picker" {
     review_search_row(core, station, "newer-" + n.to_string(), 100 + n, 0, "{\"title\":\"Other chat\"}")
   }
   review_search_row(core, station, "older", 1, 0, "{\"title\":\"Unique destination\",\"session\":\"old-session\",\"thread\":1}")
-  let view = dp_value(dp_sub(core, 1, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"A note\",\"query\":\"Unique destination\""))
+  let view = dp_value(dp_sub(core, 1, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"query\":\"Unique destination\""))
   ss_must(dp_s(view).contains("\"id\":\"older\""), "older result is offered by the picker")
-  let opened = ak_ok(core, 2, "shareIn.open", "{\"scope\":\"" + OPS_WS + "\",\"source\":\"A note\",\"station\":\"" + station + "\",\"id\":\"older\"}")
+  let opened = ak_ok(core, 2, "shareIn.open", "{\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"station\":\"" + station + "\",\"id\":\"older\"}")
   ss_must(present::cj_text(opened, "key") == Some(station + ":old-session"), "opens the exact selection")
   let composer = dp_value(dp_sub(core, 3, "composer", ",\"key\":\"" + station + ":old-session\""))
   ss_must(dp_s(composer).contains("A note"), "the selected chat receives the draft")
+  let reopened = dp_value(dp_sub(core, 4, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\""))
+  let choices = present::cj_arr(reopened, "items")
+  ss_must(choices.length() > 0 && present::cj_text(choices[0], "id") == Some("older"), "the next share pins the older destination")
   core.stop()
 }
 
@@ -123,7 +134,7 @@ test "search review: local and station messages keep their authors, snippets and
   let raw = "{\"id\":\"" + OPS_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":[{\"email\":\"lin@example.com\",\"name\":\"Lin\"}]}"
   let _ = store::upsert_workspace(core.db, OPS_WS, raw)
   core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { rt.now() })
-  review_search_row(core, station, "local", 10, 0, "{\"title\":\"Deployment Notes\",\"session\":\"run\",\"agents\":[]}")
+  review_search_row(core, station, "local", 10, 0, "{\"title\":\"Deployment Notes\",\"session\":\"run\",\"thread\":10,\"agents\":[],\"connect\":\"slack-1\",\"origin\":{\"channel\":\"C123\",\"channelName\":\"deployments\",\"teamName\":\"Engineering\"},\"last\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"plan **deploy**\"}}")
   db.entries.set(station + " 10", [(1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\"}")])
   db.said.push((station, 10, 1, 1, 1000L, "plan deploy"))
   db.said.push((station, 10, 2, 2, 1100L, "deploy without a cached entry"))
@@ -131,6 +142,15 @@ test "search review: local and station messages keep their authors, snippets and
   let _ = rt.run_ready()
   let local = ws_search_pushed(core, 1)
   ss_must(local.contains("Deployment Notes") && local.contains("\"by\":\"Lin\"") && local.contains("\"marks\":[{\"from\":5,\"to\":11}]") && local.contains("\"createdAt\":1000"), "local message projection: " + local)
+  let message_rows = present::cj_arr(present::cj_at(search_decode(local), "value"), "messages")
+  let result_chat = present::cj_at(message_rows[0], "chat")
+  let sidebar = dp_value(dp_sub(core, 2, "chats", ",\"scope\":\"" + OPS_WS + "\""))
+  let visible = present::cj_arr(present::cj_arr(sidebar, "days")[0], "items")[0]
+  ss_must(present::cj_text(result_chat, "originText") == Some("Slack · Engineering · #deployments"), "message chat projects the raw origin")
+  ss_must(present::cj_text(present::cj_at(result_chat, "last"), "preview") == Some("plan deploy"), "message chat projects the raw preview")
+  for field in ["id", "title", "agents", "thread", "last", "originKind", "originText"] {
+    ss_must(dp_s(present::cj_at(result_chat, field)) == dp_s(present::cj_at(visible, field)), "search and sidebar agree on " + field)
+  }
   let before = review_count_message_scans(db)
   rt.advance(150)
   rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"message\",\"hits\":[{\"thread\":10,\"seq\":2,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy without a cached entry\",\"at\":1100},{\"thread\":11,\"seq\":1,\"chat\":\"remote\",\"chatTitle\":\"Remote Changelog\",\"authorKind\":\"agent\",\"author\":\"session-1\",\"agentIdentity\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-6\"},\"text\":\"deploy complete\",\"at\":1200}]}]}")
@@ -189,6 +209,7 @@ test "search review: changes while the first station search is in flight request
   core.search_station_changed(OPS_WS + "/st1")
   rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[]}")
   let _ = rt.run_ready()
+  let _ = ws_search_pushed(core, 1)
   rt.advance(SEARCH_STALE_MS)
   rt.advance(SEARCH_SETTLE_MS)
   ss_must(ss_gets(remote).length() == 2 && ss_gets(remote)[1].ends_with("&again=1"), "a change noticed before the first result asks again")
@@ -216,5 +237,29 @@ test "search review: chatSearch keeps other stations' chats but restricts its me
   let _ = rt.run_ready()
   let view = ws_search_pushed(core, 1)
   ss_must(view.contains("deploy here") && !view.contains("deploy there"), "only this station contributes messages")
+  core.stop()
+}
+
+test "search review: repeated station changes let a slow search deliver before asking again" {
+  let rt = effect::Runtime::new()
+  let remote = HeldStation::new()
+  let core = ws_search_core(rt, remote)
+  let station = OPS_WS + "/st1"
+  let _ = ws_search(core, 1, "deploy")
+  let _ = rt.run_ready()
+  rt.advance(SEARCH_SETTLE_MS)
+  for _ in 0..<3 {
+    core.search_station_changed(station)
+    let _ = rt.run_ready()
+    rt.advance(SEARCH_STALE_MS)
+    rt.advance(SEARCH_SETTLE_MS)
+  }
+  ss_must(ss_gets(remote).length() == 1, "updates must leave the first slow search in flight")
+  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"one\",\"title\":\"deploy first answer\"}]}]}")
+  let _ = rt.run_ready()
+  ss_must(ws_search_pushed(core, 1).contains("deploy first answer"), "deliver the first answer before refreshing")
+  rt.advance(SEARCH_SETTLE_MS)
+  let asked = ss_gets(remote)
+  ss_must(asked.length() == 2 && asked[1].ends_with("&again=1"), "station changes coalesce into one follow-up")
   core.stop()
 }

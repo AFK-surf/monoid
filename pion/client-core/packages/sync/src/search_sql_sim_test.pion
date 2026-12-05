@@ -2,6 +2,8 @@
 
 import "base_codec"
 import "present"
+import "protocol"
+import "views"
 import "vault_core"
 
 fn sim_search_chat_row(c : SimChatRow) -> base_codec::Json {
@@ -41,42 +43,39 @@ fn search_sim_eligible(c : SimChatRow, doc : base_codec::Json, exclude : String)
   true
 }
 
-fn SimAccountDb::sim_search_listed_chats(self : SimAccountDb, p : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let readable = search_decode(p_str(p, 0))
-  let words = search_decode(p_str(p, 1))
-  let exclude = p_str(p, 2)
-  let limit = p_int(p, 3)
-  let title_rows : Array[base_codec::Json] = []
-  let rest_rows : Array[base_codec::Json] = []
+fn SimAccountDb::sim_search_listed_chats(self : SimAccountDb, p : Array[base_codec::Json], recent : Bool) -> Array[base_codec::Json] {
+  let station = p_str(p, 0)
+  let stations = if recent {
+    match search_decode(station) { base_codec::Json::Arr(items) => items; _ => [] }
+  } else {
+    []
+  }
+  let after = if recent { "" } else { p_str(p, 1) }
+  let exclude = p_str(p, if recent { 1 } else { 2 })
+  let limit = p_int(p, if recent { 2 } else { 3 })
+  let candidates : Array[SimChatRow] = []
   for key in self.chat_order {
     let c = match self.chats.get(key) { Some(c) => c; None => continue }
-    let name = match present::cj_text(readable, c.station) { Some(n) => n; None => continue }
-    let doc = search_decode(c.json)
-    if !search_sim_eligible(c, doc, exclude) {
-      continue
-    }
-    let title = present::cj_text(doc, "title").unwrap_or(c.id)
-    if search_sim_words(title, words) {
-      if title_rows.length() < limit {
-        title_rows.push(sim_search_chat_row(c))
-      }
-      continue
-    }
-    let parts = [title, name, search_text(doc, "originText"), search_text(present::cj_at(doc, "last"), "preview")]
-    for agent in present::cj_arr(doc, "agents") {
-      parts.push(search_text(agent, "agentText"))
-    }
-    if rest_rows.length() < limit && search_sim_words(parts.join("\n"), words) {
-      rest_rows.push(sim_search_chat_row(c))
+    let in_scope = if recent { search_sim_station(stations, c.station) } else { c.station == station }
+    if in_scope && protocol::compare_utf16(c.id, after) > 0 && search_sim_eligible(c, search_decode(c.json), exclude) {
+      candidates.push(c)
     }
   }
-  for r in rest_rows {
-    if title_rows.length() >= limit {
-      break
+  let sorted = views::js_sort(candidates, fn(a : SimChatRow, b : SimChatRow) -> Int {
+    if recent && a.last_active != b.last_active {
+      if a.last_active > b.last_active { -1 } else { 1 }
+    } else if a.station != b.station {
+      protocol::compare_utf16(a.station, b.station)
+    } else {
+      protocol::compare_utf16(a.id, b.id)
     }
-    title_rows.push(r)
+  })
+  let rows : Array[base_codec::Json] = []
+  for c in sorted {
+    if rows.length() >= limit { break }
+    rows.push(sim_search_chat_row(c))
   }
-  title_rows
+  rows
 }
 
 fn search_sim_station(stations : Array[base_codec::Json], station : String) -> Bool {
@@ -120,6 +119,8 @@ fn SimAccountDb::sim_search_listed_messages(self : SimAccountDb, p : Array[base_
         base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(seq), base_codec::json_int64(at),
         base_codec::json_str(text), base_codec::json_str(c.id), base_codec::json_int64(c.last_active),
         base_codec::json_str(c.json), base_codec::json_str(entry),
+        match c.pinned_at { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() },
+        base_codec::json_int(c.unread),
       ]))
       break
     }

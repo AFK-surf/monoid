@@ -1352,7 +1352,7 @@ test("local search limits only listed messages in scope and ranks title matches 
     const message = (station, thread, at, text) =>
       sql.run("INSERT INTO said (station,thread,seq,n,at,text) VALUES (?,?,1,1,?,?)", [station, thread, at, text]);
     put("ws/maple", "title", 0, 10, 10, { title: "Admin local CLI" });
-    put("ws/maple", "preview", 0, 11, 1000, { title: "Admin notes", last: { preview: "Try the CLI" } });
+    put("ws/maple", "preview", 0, 11, 1000, { title: "Admin notes", last: { text: "Try the CLI" } });
     put("ws/maple", "archived", 1, 12, 2000, { title: "Archived chat" });
     put("ws/maple", "excluded", 0, 13, 3000, { title: "Admin CLI newest", session: "excluded-session" });
     message("ws/maple", 10, 100, "admin uses the cli");
@@ -1368,6 +1368,12 @@ test("local search limits only listed messages in scope and ranks title matches 
     assert.deepEqual(found.items.map((item) => item.id), ["title", "preview"]);
     assert.deepEqual(found.messages.map((hit) => [hit.thread, hit.chat.title, hit.text]), [[10, "Admin local CLI", "admin uses the cli"]]);
     assert.equal(found.messagesMore, false);
+    for (let i = 0; i < 130; i++) {
+      put("ws/maple", `0-unrelated-${i}`, 0, 100 + i, 5000, { title: "Unrelated chat" });
+    }
+    put("ws/maple", "accented", 0, 14, 100, { title: "Équipe" });
+    const accented = await pion.call(sql, "l5real.listedSearch", { station: "ws/maple", query: "équipe" });
+    assert.deepEqual(accented.items.map((item) => item.id), ["accented"]);
   } finally {
     sql.close();
   }

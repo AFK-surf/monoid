@@ -1085,8 +1085,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       Some(c) => rows.push(sim_search_chat_row(c))
       None => ()
     }
-  } else if stmt == store::sql_search_listed_chats() {
-    for r in self.sim_search_listed_chats(p) {
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() {
+    for r in self.sim_search_listed_chats(p, stmt == store::sql_search_listed_recent()) {
       rows.push(r)
     }
   } else if stmt == store::sql_search_listed_messages() {

@@ -27,6 +27,7 @@ struct SearchHeld {
   /// The `authGen` of its station's workspace what it holds was asked in.
   mut gen : Int
   mut stale : Bool
+  mut refresh_after : Bool
   mut flight : Option[(Array[Bool], RequestHandle)]
 }
 
@@ -51,6 +52,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
 
 fn SearchHeld::cancel(self : SearchHeld) -> Unit {
   self.asking = 0L
+  self.refresh_after = false
   match self.flight {
     Some((active, handle)) => {
       self.flight = None
@@ -149,7 +151,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, flight: None }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, flight: None }
       self.station_searches.held.set(key, h)
       h
     }
@@ -159,7 +161,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   if h.gen != gen {
     h.found = None
     h.refused = None
-    h.asking = 0L
+    h.cancel()
     h.gen = gen
   }
   match h.refused {
@@ -169,9 +171,14 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
     }
     None => ()
   }
-  // (one not answered is asked again: what it said goes meanwhile)
+  if h.asking != 0L {
+    if again {
+      h.refresh_after = true
+    }
+    return
+  }
+  // A refresh leaves the last answer visible.
   h.refused = None
-  h.cancel()
   self.station_searches.next += 1L
   let n = self.station_searches.next
   h.asking = n
@@ -266,6 +273,10 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       protocol::topic_key(t) == key || t.name == "chatSubchats" || (t.name == "search" && self.search_matches_station(t, station))
     })
+    if h.refresh_after {
+      h.refresh_after = false
+      self.search_shown(h.topic, true)
+    }
   }
 }
 

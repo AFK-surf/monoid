@@ -132,6 +132,19 @@ fn ClientCore::evaluate_share_in_topic(self : ClientCore, id : Int64, topic : pr
     Some(k) => k
     None => base_codec::json_null()
   }
+  match all {
+    Some(rows) if query.length() == 0 && present::share_kept_at(rows, kept) < 0 => {
+      let station = present::cj_text(kept, "station").unwrap_or("")
+      let chat_id = present::cj_text(kept, "id").unwrap_or("")
+      if station.length() > 0 && chat_id.length() > 0 {
+        match self.share_in_target(scope_ws, station, chat_id) {
+          Some(row) => rows.push(row)
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
   let view = present::share_in_view(self.lang, scope_ws, source, all, found, self.share_in_station_rows(scope_ws), self.choose_kept_station(scope_ws), kept)
   let items : Array[base_codec::Json] = []
   for r in present::cj_arr(view, "items") {
