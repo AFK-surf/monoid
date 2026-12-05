@@ -2,6 +2,41 @@
 // Mirrors `station/src/api/routes/passwords.ts` 1:1.
 
 import "base_codec"
+import "host_native"
+import "station_cloud"
+import "station_ops"
+
+fn config_lang(w : World, data : String) -> station_ops::Lang {
+  let raw = match fs_read(w, data + "/config.json") {
+    Ok(s) => s
+    Err(_) => return station_ops::Lang::En
+  }
+  match base_codec::json_parse(raw) {
+    Ok(j) => match jstr_opt(j, "language") {
+      Some(l) => station_ops::lang_of(Some(l))
+      None => station_ops::Lang::En
+    }
+    Err(_) => station_ops::Lang::En
+  }
+}
+
+fn home_workspace_of(w : World, data : String) -> Option[String] {
+  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
+  store.home()
+}
+
+fn trim_end_ws(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 {
+    let c = s.code_unit_at(end - 1)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      end -= 1
+    } else {
+      break
+    }
+  }
+  s.slice(0, end)
+}
 import "lock"
 
 /// Member HTTP routes (`/passwords/requests`, `/passwords/grants`, `/passwords/denials`).

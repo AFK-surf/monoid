@@ -71,3 +71,13 @@ test "behind Windows' launcher run/ and the agents have its ports, the launcher 
   debug_assert(shown_port(53001, -1) == 53001, "on its own, or under Unix's launcher, the port listened on")
   debug_assert(serving_lines(53001, 53002) == "{\"serving\":\"admin\",\"port\":53001}\n{\"serving\":\"mcp\",\"port\":53002}\n", "serving lines")
 }
+
+test "P2-1: strip_passwords_field removes passwords plaintext while keeping other carried keys" {
+  let c = obj([
+    json::field("live.plans", json::JsonValue::JArr([])),
+    json::field("passwords", obj([json::field("boxes", json::JsonValue::JArr([]))])),
+    json::field("vault", obj([])),
+  ])
+  let stripped = strip_passwords_field(c)
+  debug_assert(json::stringify(stripped) == "{\"live.plans\":[],\"vault\":{}}", "passwords field stripped")
+}

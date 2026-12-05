@@ -236,7 +236,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if auto_iv > 0L && now_tick - last_auto >= auto_iv {
           last_auto = now_tick
           autoarchive_pass(w, db, jobs, owner, data, now_tick)
-          for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key); None => () } }
+          for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
           owner.archived.clear()
         }
         for item in term_ev.drain() {
@@ -332,7 +332,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
-              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key); None => () } }
+              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
               owner.archived.clear()
               ask.answer(r.status,"application/json",r.body)
               if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -571,7 +571,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
                 DeleteSession(key) => {
                   cancel_waiting(owner,key)
-                  match passwords { Some(pw) => pw.archive(key); None => () }
+                  match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () }
                   match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
                     (gone,Ok(outcome)) => { tell_removed(copies,db,key,gone); reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))]))) }
                     (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
@@ -636,7 +636,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key); None => () } }
+              for key in owner.archived { cancel_waiting(owner,key); remoting.archived(key); match passwords { Some(pw) => pw.archive(key, now_ms=clock_now_ms(w)); None => () } }
               owner.archived.clear()
               let _ = done.send(r)
               if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }

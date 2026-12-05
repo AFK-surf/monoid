@@ -62,6 +62,7 @@ pub struct HeldPasswordGrant {
 
 pub struct PasswordKeeper {
   mu : Mutex[Int]
+  frozen : Mutex[Bool]
   boxes : Mutex[Map[String, String]]
   held : Mutex[Map[String, HeldPasswordGrant]]
   /// In-flight single-use (`scope == "once"`) grants: `(session, lease)`.
@@ -73,10 +74,17 @@ pub struct PasswordKeeper {
 pub fn PasswordKeeper::new() -> PasswordKeeper {
   PasswordKeeper::{
     mu: Mutex::new(0),
+    frozen: Mutex::new(false),
     boxes: Mutex::new(Map::new()),
     held: Mutex::new(Map::new()),
     in_flight_once: Mutex::new(Map::new()),
   }
+}
+
+pub fn PasswordKeeper::is_frozen(self : PasswordKeeper) -> Bool {
+  let v = self.frozen.lock()
+  self.frozen.unlock()
+  v
 }
 
 /// Register a one-time X25519 private key for `request_id` and return its public key (`x25519:<hex>`).
@@ -90,6 +98,10 @@ pub fn PasswordKeeper::open_box(
     Err(e) => return Err(e)
   }
   let _ = self.mu.lock()
+  if self.is_frozen() {
+    self.mu.unlock()
+    return Err("station is handing over")
+  }
   let boxes = self.boxes.lock()
   boxes.set(request_id, crypto::bytes_to_hex(priv_key))
   self.boxes.unlock()
@@ -343,6 +355,10 @@ pub fn PasswordKeeper::commit_accept(
   held : HeldPasswordGrant,
 ) -> Result[Unit, String] {
   let _ = self.mu.lock()
+  if self.is_frozen() {
+    self.mu.unlock()
+    return Err("station is handing over")
+  }
   let boxes = self.boxes.lock()
   let still_held = boxes.get(req_id) == Some(expected_priv_hex)
   if still_held {
@@ -500,6 +516,10 @@ pub fn PasswordKeeper::spend(
   now_sec : Int64,
 ) -> Option[HeldPasswordGrant] {
   let _ = self.mu.lock()
+  if self.is_frozen() {
+    self.mu.unlock()
+    return None
+  }
   let held_map = self.held.lock()
   let h = match held_map.get(id) {
     Some(v) => {

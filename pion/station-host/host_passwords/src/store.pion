@@ -129,16 +129,76 @@ fn insert_new_request_row(db : sql_db::Db, req : base_codec::Json) -> Result[Uni
   }
 }
 
-/// P1-3: Atomically transition a `pending` request to a terminal status (`granted`/`denied`/`withdrawn`/`expired`).
-/// Returns `Ok(true)` iff exactly 1 pending row was updated; `Ok(false)` if already decided; `Err` on storage error.
-fn commit_pending_decision(db : sql_db::Db, id : String, new_status : String, updated_req : base_codec::Json) -> Result[Bool, String] {
+/// P1-3 & P2-3: Atomically transition a `pending` request to a terminal status
+/// (`granted`/`denied`/`withdrawn`/`expired`), close its approval card, and optionally
+/// insert its session notification inside a SINGLE SQLite transaction.
+/// Returns `Ok(true)` iff exactly 1 pending row was updated; `Ok(false)` if already decided.
+fn commit_pending_decision(
+  db : sql_db::Db,
+  id : String,
+  new_status : String,
+  updated_req : base_codec::Json,
+  now_ms : Int64 = 0L,
+  notify : Option[(String, String)] = None,
+) -> Result[Bool, String] {
   let body = base_codec::json_stringify(updated_req)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let n = t.run(
       "UPDATE password_requests SET status = ?2, body = ?3 WHERE id = ?1 AND status = 'pending'",
       [base_codec::json_str(id), base_codec::json_str(new_status), base_codec::json_str(body)],
     )?
-    Ok(n == 1)
+    if n != 1 {
+      return Ok(false)
+    }
+    if now_ms > 0L {
+      close_password_card_in_tx(t, updated_req, now_ms)?
+      match notify {
+        Some((session, text)) => notify_session_in_tx(t, session, text, now_ms)?
+        None => ()
+      }
+    }
+    Ok(true)
+  })
+  match res {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// P1-5: Withdraw all still-pending requests for an archived/deleted session inside one
+/// SQLite transaction, closing each approval card and returning the updated request JSONs.
+fn withdraw_pending_for_session(
+  db : sql_db::Db,
+  session : String,
+  now_ms : Int64,
+) -> Result[Array[(String, base_codec::Json)], String] {
+  let now_sec = now_ms / 1000L
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
+    let rows = t.all(
+      "SELECT id, body FROM password_requests WHERE session = ?1 AND status = 'pending'",
+      [base_codec::json_str(session)],
+    )?
+    let out : Array[(String, base_codec::Json)] = []
+    for row in rows {
+      let id = row_text(row, "id")
+      let req = match base_codec::json_parse(row_text(row, "body")) {
+        Ok(j) => j
+        Err(_) => continue
+      }
+      let updated = with_updated_fields(req, [
+        ("status", base_codec::json_str("withdrawn")),
+        ("decidedAt", base_codec::json_int64(now_sec)),
+      ])
+      let n = t.run(
+        "UPDATE password_requests SET status = 'withdrawn', body = ?2 WHERE id = ?1 AND status = 'pending'",
+        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(updated))],
+      )?
+      if n == 1 {
+        close_password_card_in_tx(t, updated, now_ms)?
+        out.push((id, updated))
+      }
+    }
+    Ok(out)
   })
   match res {
     Ok(v) => Ok(v)
@@ -162,9 +222,10 @@ fn update_pending_box(db : sql_db::Db, id : String, new_box : String) -> Result[
   }
 }
 
-/// P2-2: Atomically append a use audit entry inside a single SQLite write transaction,
+/// P2-2 & P2-4: Atomically append a use audit entry inside a single SQLite write transaction,
 /// keeping at most `MAX_USES_PER_REQUEST` (20) newest entries without clobbering concurrent writes.
-fn append_use_entry_in_db(db : sql_db::Db, id : String, command : String, host : String, now_ms : Int64) -> Option[base_codec::Json] {
+/// Returns `Err` on storage error so callers can log a warning rather than silently swallowing it.
+fn append_use_entry_in_db(db : sql_db::Db, id : String, command : String, host : String, now_ms : Int64) -> Result[Option[base_codec::Json], String] {
   let cmd = if command.length() > 500 { command.slice(0, 500) } else { command }
   let entry_fields : Array[(String, base_codec::Json)] = [
     ("at", base_codec::json_int64(now_ms / 1000L)),
@@ -207,8 +268,8 @@ fn append_use_entry_in_db(db : sql_db::Db, id : String, command : String, host :
     Ok(Some(updated))
   })
   match res {
-    Ok(v) => v
-    Err(_) => None
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
   }
 }
 
@@ -241,14 +302,14 @@ fn request_model_of(j : base_codec::Json) -> PasswordRequest {
   }
 }
 
-fn close_password_card(db : sql_db::Db, req : base_codec::Json, now_ms : Int64) -> Unit {
+fn close_password_card_in_tx(t : sql_db::Db, req : base_codec::Json, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   let thread_id = match ji64_opt(req, "thread") {
-    Some(t) if t > 0L => t
-    _ => return
+    Some(tid) if tid > 0L => tid
+    _ => return Ok(())
   }
   let card_ts = jstr(req, "cardTs")
   if card_ts == "" {
-    return
+    return Ok(())
   }
   let session = jstr(req, "session")
   let status = jstr(req, "status")
@@ -258,75 +319,71 @@ fn close_password_card(db : sql_db::Db, req : base_codec::Json, now_ms : Int64) 
     _ => ()
   }
   let outcome = base_codec::json_obj(outcome_fields)
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.first(
-      "SELECT n, card FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 LIMIT 1",
-      [sql_db::int64_to_json(thread_id), base_codec::json_str(card_ts), base_codec::json_str(session)],
-    )? {
-      Some(row) => {
-        let n = row_i64(row, "n").unwrap_or(0L)
-        if n > 0L {
-          let _ = t.run(
-            "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-            [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n), base_codec::json_str(session), sql_db::int64_to_json(now_ms)],
-          )?
-          let raw_card = row_text(row, "card")
-          match base_codec::json_parse(raw_card) {
-            Ok(Obj(cfields)) => {
-              let pw_fields = match base_codec::json_get(base_codec::json_obj(cfields), "password") {
-                Some(Obj(pf)) => pf.copy()
-                _ => []
-              }
-              base_codec::json_obj_set(pw_fields, "outcome", outcome)
-              base_codec::json_obj_set(cfields, "password", base_codec::json_obj(pw_fields))
-              let updated_card = base_codec::json_stringify(base_codec::json_obj(cfields))
-              let _ = t.run(
-                "UPDATE entries SET card = ?1 WHERE thread = ?2 AND n = ?3",
-                [base_codec::json_str(updated_card), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n)],
-              )?
+  match t.first(
+    "SELECT n, card FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(card_ts), base_codec::json_str(session)],
+  )? {
+    Some(row) => {
+      let n = row_i64(row, "n").unwrap_or(0L)
+      if n > 0L {
+        let _ = t.run(
+          "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+          [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n), base_codec::json_str(session), sql_db::int64_to_json(now_ms)],
+        )?
+        let raw_card = row_text(row, "card")
+        match base_codec::json_parse(raw_card) {
+          Ok(Obj(cfields)) => {
+            let pw_fields = match base_codec::json_get(base_codec::json_obj(cfields), "password") {
+              Some(Obj(pf)) => pf.copy()
+              _ => []
             }
-            _ => ()
+            base_codec::json_obj_set(pw_fields, "outcome", outcome)
+            base_codec::json_obj_set(cfields, "password", base_codec::json_obj(pw_fields))
+            let updated_card = base_codec::json_stringify(base_codec::json_obj(cfields))
+            let _ = t.run(
+              "UPDATE entries SET card = ?1 WHERE thread = ?2 AND n = ?3",
+              [base_codec::json_str(updated_card), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n)],
+            )?
           }
+          _ => ()
         }
       }
-      None => ()
     }
-    Ok(())
-  })
+    None => ()
+  }
+  Ok(())
 }
 
-fn notify_session_in_db(db : sql_db::Db, session : String, text : String, now_ms : Int64) -> Unit {
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let th = match t.first(
-      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
-      [base_codec::json_str(session)],
-    )? {
-      Some(r) => r
-      None => return Ok(())
-    }
-    let tid = match row_i64(th, "id") {
-      Some(v) => v
-      None => return Ok(())
-    }
-    let msg = station_store::NewMessage::{
-      thread: tid,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(text),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[session])?
-    Ok(())
-  })
+fn notify_session_in_tx(t : sql_db::Db, session : String, text : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let th = match t.first(
+    "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(session)],
+  )? {
+    Some(r) => r
+    None => return Ok(())
+  }
+  let tid = match row_i64(th, "id") {
+    Some(v) => v
+    None => return Ok(())
+  }
+  let msg = station_store::NewMessage::{
+    thread: tid,
+    ts: None,
+    author_kind: "station",
+    author: "station",
+    agent_identity: None,
+    text: Some(text),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  }
+  let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[session])?
+  Ok(())
 }
 
 fn post_password_card(

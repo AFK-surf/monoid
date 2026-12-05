@@ -119,8 +119,22 @@ fn default_carried() -> json::JsonValue {
     json::field("live.plans", json::JsonValue::JArr([])),
     json::field("live.tails", json::JsonValue::JArr([])),
     json::field("vault", obj([])),
-    json::field("passwords", obj([json::field("boxes", json::JsonValue::JArr([])), json::field("held", json::JsonValue::JArr([]))])),
   ])
+}
+
+/// P2-1: Strip the `"passwords"` field from the launcher's carried object once imported so
+/// decrypted grant secrets and box private keys are never retained in `self.carried`.
+fn strip_passwords_field(v : json::JsonValue) -> json::JsonValue {
+  match v {
+    JObj(fs) => {
+      let kept : Array[json::JsonField] = []
+      for f in fs {
+        if f.key != "passwords" { kept.push(f) }
+      }
+      obj(kept)
+    }
+    _ => v
+  }
 }
 
 fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, carried : json::JsonValue) -> Unit {
@@ -137,6 +151,7 @@ fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::P
   self.passwords = Some(pw)
   let cur = self.carried.lock()
   apply_carried_passwords(w, pw, cur)
+  self.carried.set(strip_passwords_field(cur))
   self.carried.unlock()
 }
 
@@ -172,10 +187,13 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
             for f in fs {
               if f.key != "passwords" { merged.push(f) }
             }
-            let pw_raw = base_codec::json_stringify(pw.carried_json(clock_now_ms(w) / 1000L))
-            match json::parse(pw_raw) {
-              Ok(pv) => merged.push(json::field("passwords", pv))
-              Err(_) => ()
+            // P1-1 & P1-4: freeze passwords service before exporting; omit `"passwords"` when empty.
+            match pw.freeze_for_handover(clock_now_ms(w) / 1000L) {
+              Some(pw_j) => match json::parse(base_codec::json_stringify(pw_j)) {
+                Ok(pv) => merged.push(json::field("passwords", pv))
+                Err(_) => ()
+              }
+              None => ()
             }
             obj(merged)
           }
@@ -191,12 +209,14 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
         JObj(fs) => {
           let carried_obj = obj(fs)
           let _ = self.carried.lock()
-          self.carried.set(carried_obj)
-          self.carried.unlock()
           match self.passwords {
-            Some(pw) => apply_carried_passwords(w, pw, carried_obj)
-            None => ()
+            Some(pw) => {
+              apply_carried_passwords(w, pw, carried_obj)
+              self.carried.set(strip_passwords_field(carried_obj))
+            }
+            None => self.carried.set(carried_obj)
           }
+          self.carried.unlock()
         }
         _ => return Err("invalid handover data")
       }

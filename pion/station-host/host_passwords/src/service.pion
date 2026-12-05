@@ -47,25 +47,6 @@ pub fn PasswordsService::new(
   }
 }
 
-fn config_lang(w : World, data : String) -> station_ops::Lang {
-  let raw = match fs_read(w, data + "/config.json") {
-    Ok(s) => s
-    Err(_) => return station_ops::Lang::En
-  }
-  match base_codec::json_parse(raw) {
-    Ok(j) => match jstr_opt(j, "language") {
-      Some(l) => station_ops::lang_of(Some(l))
-      None => station_ops::Lang::En
-    }
-    Err(_) => station_ops::Lang::En
-  }
-}
-
-fn home_workspace_of(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
-}
-
 fn PasswordsService::emit(self : PasswordsService, req : base_codec::Json, wake_session : String = "") -> Unit {
   let id = jstr(req, "id")
   let ws = jstr(req, "ws")
@@ -157,13 +138,23 @@ pub fn PasswordsService::ask_with(
   let command = jstr(args, "command")
   let person = jstr(args, "person").trim()
 
+  let _ = self.decision_mu.lock()
+  if self.keeper.is_frozen() {
+    self.decision_mu.unlock()
+    return Err("station is handing over")
+  }
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(e) => return Err(e.message)
+    Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
   }
   match ensure_passwords_schema(db) {
-    Err(e) => { db.close(); return Err(e) }
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
     Ok(_) => ()
+  }
+  if session_is_ended(db, session) {
+    db.close()
+    self.decision_mu.unlock()
+    return Err("chat is archived or deleted")
   }
   let ws = match db.first("SELECT ws FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => {
@@ -174,11 +165,12 @@ pub fn PasswordsService::ask_with(
   }
   if ws == "" {
     db.close()
+    self.decision_mu.unlock()
     return Err("unknown workspace for this session")
   }
   let owner = match person_for(db, session, person) {
     Ok(o) => o
-    Err(e) => { db.close(); return Err(e) }
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
   }
   let chat_title = match db.first("SELECT title FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => {
@@ -190,11 +182,11 @@ pub fn PasswordsService::ask_with(
   let id = "p_" + host_vault::ulid(now_ms)
   let priv_key = match station_sys::random_bytes(32) {
     Ok(b) => b
-    Err(e) => { db.close(); return Err("cannot generate box key: " + e) }
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err("cannot generate box key: " + e) }
   }
   let box_pub = match self.keeper.open_box(id, priv_key) {
     Ok(p) => p
-    Err(e) => { db.close(); return Err(e) }
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
   }
   let at = now_ms / 1000L
   let hosts_json = str_array_json(hosts)
@@ -255,10 +247,12 @@ pub fn PasswordsService::ask_with(
   match saved {
     Err(e) => {
       self.keeper.drop_box(id)
+      self.decision_mu.unlock()
       return Err(e)
     }
     Ok(_) => ()
   }
+  self.decision_mu.unlock()
   self.emit(req_json)
   Ok(base_codec::json_stringify(base_codec::json_obj([
     ("request", base_codec::json_str(id)),
@@ -311,16 +305,13 @@ pub fn PasswordsService::pending(
         ("status", base_codec::json_str("expired")),
         ("decidedAt", base_codec::json_int64(now_sec)),
       ])
-      match commit_pending_decision(db, id, "expired", expired) {
-        Ok(true) => {
-          self.keeper.drop_box(id)
-          close_password_card(db, expired, now_ms)
-        }
+      match commit_pending_decision(db, id, "expired", expired, now_ms=now_ms) {
+        Ok(true) => self.keeper.drop_box(id)
         _ => ()
       }
       continue
     }
-    if !self.keeper.has_box(id) {
+    if !self.keeper.has_box(id) && !self.keeper.is_frozen() {
       match station_sys::random_bytes(32) {
         Ok(priv_b) => match self.keeper.open_box(id, priv_b) {
           Ok(new_box) => match update_pending_box(db, id, new_box) {
@@ -373,6 +364,10 @@ pub fn PasswordsService::grant_with_lock(
 ) -> Option[String] {
   let id = jstr(grant_json, "request")
   let _ = self.decision_mu.lock()
+  if self.keeper.is_frozen() {
+    self.decision_mu.unlock()
+    return Some("station is handing over")
+  }
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
@@ -391,6 +386,12 @@ pub fn PasswordsService::grant_with_lock(
     self.decision_mu.unlock()
     return Some("only the requested person can approve this password request")
   }
+  let session = jstr(req, "session")
+  if session_is_ended(db, session) {
+    db.close()
+    self.decision_mu.unlock()
+    return Some("chat is archived or deleted")
+  }
   let now_sec = now_ms / 1000L
   let at = ji64_opt(req, "at").unwrap_or(0L)
   if jstr(req, "status") == "pending" && now_sec - at > PENDING_SECS {
@@ -398,10 +399,9 @@ pub fn PasswordsService::grant_with_lock(
       ("status", base_codec::json_str("expired")),
       ("decidedAt", base_codec::json_int64(now_sec)),
     ])
-    match commit_pending_decision(db, id, "expired", expired) {
+    match commit_pending_decision(db, id, "expired", expired, now_ms=now_ms) {
       Ok(true) => {
         self.keeper.drop_box(id)
-        close_password_card(db, expired, now_ms)
         db.close()
         self.decision_mu.unlock()
         self.emit(expired)
@@ -437,16 +437,6 @@ pub fn PasswordsService::grant_with_lock(
     ("matched", matched),
   ])
   let held_with_req = HeldPasswordGrant::{ ..held, request_json: base_codec::json_stringify(updated) }
-  match commit_pending_decision(db, id, "granted", updated) {
-    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist grant: " + e) }
-    Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
-    Ok(true) => ()
-  }
-  match self.keeper.commit_accept(id, priv_hex, held_with_req) {
-    Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
-    Ok(_) => ()
-  }
-  close_password_card(db, updated, now_ms)
   let lines : Array[String] = [
     "Password manager request " + id + " was approved (" + held.provider + ": " + held.matched_name + ").",
     "Use password_run with grant=\"" + id + "\" (mode: " + held.mode + (if held.hosts.length() > 0 { ", hosts: " + held.hosts.to_array().join(", ") } else { "" }) + ").",
@@ -459,8 +449,15 @@ pub fn PasswordsService::grant_with_lock(
     Some(u) if u != "" => lines.push("Username in STILLFAIL_USERNAME: " + u)
     _ => ()
   }
-  let session = jstr(req, "session")
-  notify_session_in_db(db, session, lines.join("\n"), now_ms)
+  match commit_pending_decision(db, id, "granted", updated, now_ms=now_ms, notify=Some((session, lines.join("\n")))) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist grant: " + e) }
+    Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
+    Ok(true) => ()
+  }
+  match self.keeper.commit_accept(id, priv_hex, held_with_req) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+    Ok(_) => ()
+  }
   db.close()
   self.decision_mu.unlock()
   self.emit(updated, wake_session=session)
@@ -480,6 +477,10 @@ pub fn PasswordsService::deny_with_lock(
 ) -> Option[String] {
   let id = jstr(deny_json, "request")
   let _ = self.decision_mu.lock()
+  if self.keeper.is_frozen() {
+    self.decision_mu.unlock()
+    return Some("station is handing over")
+  }
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
@@ -509,18 +510,17 @@ pub fn PasswordsService::deny_with_lock(
     ("status", base_codec::json_str("denied")),
     ("decidedAt", base_codec::json_int64(now_sec)),
   ])
-  match commit_pending_decision(db, id, "denied", updated) {
+  let reason_s = jstr(deny_json, "reason").trim()
+  let suffix = if reason_s != "" { ": " + reason_s } else { "" }
+  let session = jstr(req, "session")
+  let query = jstr(req, "query")
+  let notice = "Password manager request " + id + " (" + query + ") was denied" + suffix + "."
+  match commit_pending_decision(db, id, "denied", updated, now_ms=now_ms, notify=Some((session, notice))) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist denial: " + e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
     Ok(true) => ()
   }
   self.keeper.drop_box(id)
-  close_password_card(db, updated, now_ms)
-  let reason_s = jstr(deny_json, "reason").trim()
-  let suffix = if reason_s != "" { ": " + reason_s } else { "" }
-  let session = jstr(req, "session")
-  let query = jstr(req, "query")
-  notify_session_in_db(db, session, "Password manager request " + id + " (" + query + ") was denied" + suffix + ".", now_ms)
   db.close()
   self.decision_mu.unlock()
   self.emit(updated, wake_session=session)
@@ -536,6 +536,10 @@ pub fn PasswordsService::cancel(
 ) -> Result[String, String] {
   let rid = request_id.trim()
   let _ = self.decision_mu.lock()
+  if self.keeper.is_frozen() {
+    self.decision_mu.unlock()
+    return Err("station is handing over")
+  }
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
     Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
@@ -560,13 +564,12 @@ pub fn PasswordsService::cancel(
     ("status", base_codec::json_str("withdrawn")),
     ("decidedAt", base_codec::json_int64(now_sec)),
   ])
-  match commit_pending_decision(db, rid, "withdrawn", updated) {
+  match commit_pending_decision(db, rid, "withdrawn", updated, now_ms=now_ms) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Err("password request " + rid + " is already decided") }
     Ok(true) => ()
   }
   self.keeper.drop_box(rid)
-  close_password_card(db, updated, now_ms)
   db.close()
   self.decision_mu.unlock()
   self.emit(updated)
@@ -576,22 +579,37 @@ pub fn PasswordsService::cancel(
   ])))
 }
 
-fn PasswordsService::record_use(
+fn PasswordsService::record_use_err(
   self : PasswordsService,
   id : String,
   command : String,
   host : String,
   now_ms : Int64,
-) -> Unit {
+) -> Result[Unit, String] {
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(_) => return
+    Err(e) => return Err("audit db attach failed for " + id + ": " + e.message)
   }
-  let updated = append_use_entry_in_db(db, id, command, host, now_ms)
+  let res = append_use_entry_in_db(db, id, command, host, now_ms)
   db.close()
-  match updated {
-    Some(u) => self.emit(u)
-    None => ()
+  match res {
+    Ok(Some(u)) => { self.emit(u); Ok(()) }
+    Ok(None) => Ok(())
+    Err(e) => Err("audit write failed for " + id + ": " + e)
+  }
+}
+
+fn PasswordsService::record_use(
+  self : PasswordsService,
+  w : World,
+  id : String,
+  command : String,
+  host : String,
+  now_ms : Int64,
+) -> Unit {
+  match self.record_use_err(id, command, host, now_ms) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "passwords: " + e)
   }
 }
 
@@ -625,7 +643,7 @@ pub fn PasswordsService::run(
   }
   db.close()
   if ended {
-    self.archive(session)
+    self.archive(session, now_ms=clock_now_ms(w))
     return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
   }
   let now_sec = clock_now_ms(w) / 1000L
@@ -660,7 +678,7 @@ pub fn PasswordsService::run(
       while true {
         match use_ch.recv() {
           None => break
-          Some(host) => self.record_use(grant_id, command, host, clock_now_ms(w))
+          Some(host) => self.record_use(w, grant_id, command, host, clock_now_ms(w))
         }
       }
     })
@@ -709,22 +727,36 @@ pub fn PasswordsService::run(
   }
 }
 
-fn trim_end_ws(s : String) -> String {
-  let mut end = s.length()
-  while end > 0 {
-    let c = s.code_unit_at(end - 1)
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      end -= 1
-    } else {
-      break
+/// Drop all active and in-flight grants for an archived or deleted session (`P1-4`),
+/// and under `decision_mu` withdraw any still-pending requests, close their cards,
+/// and drop their one-time boxes (`P1-5`).
+pub fn PasswordsService::archive(self : PasswordsService, session : String, now_ms : Int64 = 0L) -> Unit {
+  let _ = self.decision_mu.lock()
+  self.keeper.archive(session)
+  let withdrawn : Array[base_codec::Json] = []
+  if self.db_path != "" {
+    match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+      Ok(db) => {
+        if ensure_passwords_schema(db).is_ok() {
+          match withdraw_pending_for_session(db, session, now_ms) {
+            Ok(items) => {
+              for item in items {
+                self.keeper.drop_box(item.0)
+                withdrawn.push(item.1)
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        db.close()
+      }
+      Err(_) => ()
     }
   }
-  s.slice(0, end)
-}
-
-/// Drop all active and in-flight grants for an archived or deleted session (`P1-4`).
-pub fn PasswordsService::archive(self : PasswordsService, session : String) -> Unit {
-  self.keeper.archive(session)
+  self.decision_mu.unlock()
+  for req in withdrawn {
+    self.emit(req)
+  }
 }
 
 /// Evict expired grants from memory (`P2-1`).
@@ -735,6 +767,15 @@ pub fn PasswordsService::sweep_expired(self : PasswordsService, now_sec : Int64)
 /// Export pending boxes and active grants for launcher memory handover (`P1-5`).
 pub fn PasswordsService::carried_json(self : PasswordsService, now_sec : Int64) -> base_codec::Json {
   self.keeper.carried_json(now_sec)
+}
+
+/// P1-1 & P1-4: Atomically serialize with all pending decisions, freeze the keeper against
+/// any further box/grant/spend mutations, and export the handover snapshot (`None` when empty).
+pub fn PasswordsService::freeze_for_handover(self : PasswordsService, now_sec : Int64) -> Option[base_codec::Json] {
+  let _ = self.decision_mu.lock()
+  let out = self.keeper.freeze_for_handover(now_sec)
+  self.decision_mu.unlock()
+  out
 }
 
 /// Restore pending boxes and active grants from launcher memory handover (`P1-5`).
