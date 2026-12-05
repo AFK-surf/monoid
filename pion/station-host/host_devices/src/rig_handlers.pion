@@ -345,7 +345,18 @@ fn handle_decide_station_use(
     }
     None => { if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return } }
   }
-  let mut approved_sync : Option[(RigState, String, base_codec::Json)] = None
+  if is_retry_delivery {
+    let rig = match rigs.get(rig_map_key(existing.ws, existing.rig)) {
+      Some(r) => r
+      None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
+    }
+    match deliver_committed_local_rig_grant(cfg, store, rigs, rig_mod, event_subs, rig, existing, auth_keys, now_ms, now_secs, already_verified=false) {
+      Ok(delivered_rec) => { let _ = reply.send(Ok(own_str(delivered_rec.to_json()))) }
+      Err(e) => { let _ = reply.send(Err(e)) }
+    }
+    return
+  }
+  let mut approved_rig : Option[RigState] = None
   if dec.approve {
     // P0: MUST verify owner's cryptographic signature against the authoritative chain keys before authorizing!
     let sg_json = match dec.signed_grant {
@@ -365,36 +376,28 @@ fn handle_decide_station_use(
     match rigs.get(rig_map_key(existing.ws, existing.rig)) {
       Some(rig) => {
         let peer_station = existing.station.unwrap_or(sg.body.station)
-        match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {
+        match rig.apply_signed_grant_with_keys(peer_station, sg, auth_keys, now_secs, now_secs) {
           Err(e) => { let _ = reply.send(Err(e)); return }
           Ok(_) => ()
         }
         match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
           Err(e) => { let _ = rig.verified_grants.remove(existing.id); let _ = reply.send(Err(e)); return }
-          Ok(_) => approved_sync = Some((rig, peer_station, sg_json))
+          Ok(_) => approved_rig = Some(rig)
         }
       }
       None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
     }
   }
   let updated = rig_use_proto::StationUseRecord::{
-    id: existing.id,
-    ws: existing.ws,
-    session: existing.session,
-    chat: existing.chat,
-    station: existing.station,
-    rig: existing.rig,
-    rig_name: existing.rig_name,
-    owner: existing.owner,
-    owner_email: existing.owner_email,
-    reason: existing.reason,
+    id: existing.id, ws: existing.ws, session: existing.session, chat: existing.chat,
+    station: existing.station, rig: existing.rig, rig_name: existing.rig_name,
+    owner: existing.owner, owner_email: existing.owner_email, reason: existing.reason,
     timeout: existing.timeout,
     status: if dec.approve { rig_use_proto::UseStatus::Granted } else { rig_use_proto::UseStatus::Denied },
     at: existing.at,
     exp: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
     until: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
-    delivered: Some(false),
-    device: existing.device,
+    delivered: Some(false), device: existing.device,
     why: if dec.approve { None } else { Some("denied") },
     signed: if dec.approve { dec.signed_grant } else { None },
     chain: if dec.approve { chain_val } else { None },
@@ -403,24 +406,18 @@ fn handle_decide_station_use(
     (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: dec.viewer, at: now_ms })
     _ => None
   }
-  if !is_retry_delivery {
-    match store.decide_rig_request_atomic(updated, card) {
-      Ok(_) => ()
-      Err(e) => {
-        match approved_sync { Some((rig, _, _)) => { let _ = rig.verified_grants.remove(existing.id) }; None => () }
-        let _ = reply.send(Err(e))
-        return
-      }
+  match store.decide_rig_request_atomic(updated, card) {
+    Ok(_) => ()
+    Err(e) => {
+      match approved_rig { Some(rig) => { let _ = rig.verified_grants.remove(existing.id) }; None => () }
+      let _ = reply.send(Err(e))
+      return
     }
   }
-  match approved_sync {
-    Some((rig, peer_station, sg_json)) => match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, existing, peer_station, sg_json, now_ms) {
-      Ok(_) => {
-        let delivered_rec = with_rig_request_delivered(updated)
-        let _ = store.end_rig_request_atomic(delivered_rec)
-        let _ = reply.send(Ok(own_str(delivered_rec.to_json())))
-      }
-      Err(e) => { let _ = rig.verified_grants.remove(existing.id); let _ = reply.send(Err(e)) }
+  match approved_rig {
+    Some(rig) => match deliver_committed_local_rig_grant(cfg, store, rigs, rig_mod, event_subs, rig, updated, auth_keys, now_ms, now_secs, already_verified=true) {
+      Ok(delivered_rec) => { let _ = reply.send(Ok(own_str(delivered_rec.to_json()))) }
+      Err(e) => { let _ = reply.send(Err(e)) }
     }
     None => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
   }
