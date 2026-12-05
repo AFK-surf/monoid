@@ -888,7 +888,7 @@ test "project_chats: day bucketing, pinned sorting, pending, changing (rename/pi
   }
   let day = 86400000.to_int64()
   let now = 1700000000000.to_int64()
-  add_fake_chat(fake, "ws/st-1", "c-today", 1, "Today Chat", now - 1000.to_int64(), None, false)
+  add_fake_chat(fake, "ws/st-1", "c-today", 1, "Today Chat", now - 1000.to_int64(), None, true)
   add_fake_chat(fake, "ws/st-1", "c-yest", 2, "Yesterday Chat", now - day, None, false)
   add_fake_chat(fake, "ws/st-1", "c-pin", 3, "Pinned Chat", now - day * 2.to_int64(), Some(now), false)
   add_fake_chat(fake, "ws/st-1", "c-arch", 4, "To Archive", now - 2000.to_int64(), None, false)
@@ -907,7 +907,7 @@ test "project_chats: day bucketing, pinned sorting, pending, changing (rename/pi
   fake.drafts.set("ws/st-1\u{01}c-today", "{\"text\":\"unfinished reply\"}")
   fake.draft_keys.push(("ws/st-1", "c-today"))
 
-  // Viewer marks: unread (last seq 10 > read 5) + quoted on c-today
+  // The row was stored unread (last seq 10 > read 5). The viewer also quoted c-today.
   let marks = ViewerMarks::new("alice@example.com")
   marks.set_read("ws/st-1", 1, 5)
   marks.set_quoted("ws/st-1", 1, true)

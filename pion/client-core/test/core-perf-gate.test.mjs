@@ -515,3 +515,31 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   assert.deepEqual(unprepared, KNOWN_UNPREPARED, "statements that do not prepare (KNOWN_UNPREPARED only falls)");
   assert.deepEqual(gaps, KNOWN_PLAN_GAPS, "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)");
 });
+
+test("scoped marks probe the composite key and return the same rows at 10 and 1000 marks", () => {
+  const source = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/sync/src/station_shared_row.pion"), "utf8");
+  const definition = source.slice(source.indexOf("let shared_mark_points_sql"));
+  const sql = literals(definition).slice(0, 2).map(({ value }) => value).join("");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE shared_mark (station TEXT, kind TEXT, k TEXT, v TEXT, PRIMARY KEY (station, kind, k)) WITHOUT ROWID");
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
+    assert.deepEqual(badOf(plan), []);
+    assert.ok(plan.some(({ detail }) => /SEARCH m USING PRIMARY KEY \(station=\? AND kind=\? AND k=\?\)/.test(detail)), JSON.stringify(plan));
+    const put = db.prepare("INSERT INTO shared_mark VALUES (?, ?, ?, ?)");
+    const read = db.prepare(sql);
+    put.run("example", "pin", "row-key", "9000");
+    put.run("example", "read", "2", "7");
+    put.run("other", "pin", "row-key", "1234");
+    const keys = JSON.stringify([["pin", "row-key"], ["read", "2"], ["hidden", "2"], ["dismissed", "2:12"]]);
+    const query = () => read.all({ 1: keys, 2: "example" }).map(({ kind, k, v }) => [kind, k, v]);
+    const add = (from, to) => { for (let i = from; i < to; ++i) put.run("example", "read", String(100 + i), "1"); };
+    add(0, 10);
+    const small = query();
+    add(10, 1000);
+    assert.deepEqual(small, [["pin", "row-key", "9000"], ["read", "2", "7"]]);
+    assert.deepEqual(query(), small);
+  } finally {
+    db.close();
+  }
+});

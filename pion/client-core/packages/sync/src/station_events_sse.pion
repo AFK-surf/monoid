@@ -110,11 +110,6 @@ fn StationEvents::apply_sse_pin(
 ) -> sql::SqlResult[Int] {
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let at_val = j_opt_u64(payload, "at")
-  let mark_v = match at_val { Some(v) => Some(v.to_string()); None => None }
-  match upsert_shared_mark_in_burst(b, self.station, "pin", sess, mark_v) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
   match b.all("SELECT archived, id, json FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
     base_codec::json_str(self.station),
     base_codec::json_str(sess),
@@ -439,14 +434,6 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "read" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    let key = th.to_string()
-    let prev = base_codec::parse_int64_str(read_shared_mark_in_burst(b, self.station, "read", key).unwrap_or("")).unwrap_or(0L)
-    if n.to_int64() > prev {
-      match upsert_shared_mark_in_burst(b, self.station, "read", key, Some(n.to_string())) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
     match set_read_in_burst(b, self.station, th, n) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(pos_opt) => {
@@ -464,11 +451,6 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "hidden" || ev_name == "muted" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     let flag_v = match j_opt_bool(payload, ev_name) { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-    let mark_v = if flag_v { Some("1") } else { None }
-    match upsert_shared_mark_in_burst(b, self.station, ev_name, th.to_string(), mark_v) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
     match patch_chats_for_thread_bool_in_burst(b, self.station, th, ev_name, flag_v) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(ids) => {
@@ -479,12 +461,7 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "kept" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    let flag_v = match j_opt_bool(payload, "kept") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-    let mark_v = if flag_v { Some("1") } else { None }
-    match upsert_shared_mark_in_burst(b, self.station, "kept", th.to_string(), mark_v) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
+    if j_opt_bool(payload, "kept").is_none() { return sql::SqlResult::Ok(0) }
     changed_chats.push("thread:" + th.to_string())
     return sql::SqlResult::Ok(1)
   }
@@ -494,11 +471,6 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "dismiss" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    let dk = th.to_string() + ":" + n.to_string()
-    match upsert_shared_mark_in_burst(b, self.station, "dismissed", dk, Some("1")) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
     // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json`
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
     let chat_rows = match b.all(
@@ -594,27 +566,9 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(cid),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    match self.tell_rows_gone(b, "id = ?", [base_codec::json_str(cid)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    // NEVER delete archived=1 rows on `chat-shared-removed`!
-    match b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(cid),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        changed_chats.push(cid)
-        return sql::SqlResult::Ok(1)
-      }
+    return match self.drop_shared_row_in_burst(b, cid, changed_chats) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
     }
   }
   if ev_name == "missed" {

@@ -482,8 +482,8 @@ fn build_listed_chat(
   match thread {
     Some(th) => {
       let tk = station_brief.address + ":" + th.to_string()
-      match marks.reads.get(tk) {
-        Some(read_seq) => {
+      match (db_unread, marks.reads.get(tk)) {
+        (None, Some(read_seq)) => {
           let last_seq = match base_codec::json_get(raw, "last") {
             Some(last_obj) => match j_opt_int(last_obj, "seq") {
               Some(s) => s
@@ -493,7 +493,7 @@ fn build_listed_chat(
           }
           unread = last_seq > read_seq
         }
-        None => ()
+        _ => ()
       }
       if marks.quoted_threads.get(tk).is_some() {
         quoted = true

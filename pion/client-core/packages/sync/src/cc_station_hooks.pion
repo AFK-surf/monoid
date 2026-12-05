@@ -42,7 +42,7 @@ fn ClientCore::wire_station_hooks(
       !events.heard_needs_refresh()
       if can_resume {
         let was_restored = events.take_restored()
-        if was_restored {
+        if was_restored || events.shared_viewer.is_none() {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
         }
         // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
@@ -64,7 +64,7 @@ fn ClientCore::wire_station_hooks(
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
           let _ = rt.fork_quiet_named("initial-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
             sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-              events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+              events.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
               k(effect::Exit::Succeeded(()))
             })
           })
@@ -102,7 +102,7 @@ fn ClientCore::wire_station_hooks(
     let heard_epoch = events.heard_reading()
     let _ = rt.fork_quiet_named("missed-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-        events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+        events.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
         k(effect::Exit::Succeeded(()))
       })
     })
@@ -186,7 +186,9 @@ fn ClientCore::wire_station_hooks(
     self.account_epoch
   })
   sync.set_on_resource_confirmed(fn(res_key : String, read_gen : Int64, admitted_ep : Int64) -> Unit {
-    let _ = self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep)
+    if self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep) && res_key == "chats:" + station {
+      self.history_stream_opened(station)
+    }
   })
   events.set_account_epoch_getter(fn() -> Int64 {
     self.account_epoch
@@ -460,6 +462,7 @@ fn ClientCore::schedule_marks_read(
   }
   if whole {
     mw.whole = true
+    sync.events.marks_pending = true
   }
   for i in 0..<sessions.length() {
     push_unique_str_cc(mw.sessions, sessions[i])
@@ -536,24 +539,20 @@ fn ClientCore::drain_marks_wanted(
     // `marks_follow_focus`; sync.ts `#marksAsk`)
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
-    let selves_before = ev.shared_selves.unwrap_or([])
+    if want_whole { ev.marks_pending = true }
     sync.fetch_marks_k(
       self.marks_priority(station),
       fn(ex : effect::Exit[Array[String]]) -> Unit {
         if want_whole && !mw.gone {
           ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
         }
-        if !mw.gone && ex is effect::Exit::Succeeded(_) &&
-        !str_arrays_equal_cc(selves_before, ev.shared_selves.unwrap_or([])) {
-          // The minimal sidecar cannot rederive mine or answered for a different Slack identity.
-          match ev.db.all("SELECT 1 FROM shared_sidecar WHERE station = ? LIMIT 1", params=[base_codec::json_str(station)]) {
-            sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-              let _ = self.rt.fork_quiet_named("shared-identity:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-                sync.fetch_snapshot_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit { done(effect::Exit::Succeeded(())) })
-              })
-            }
-            _ => ()
-          }
+        if !mw.gone && ex is effect::Exit::Succeeded(_) && ev.shared_refetch {
+          let _ = self.rt.fork_quiet_named("shared-identity:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            sync.fetch_snapshot_k(effect::priority_shown(), fn(answer : effect::Exit[Int]) -> Unit {
+              ev.heard_shared_snapshot(heard_epoch, answer is effect::Exit::Succeeded(_))
+              done(effect::Exit::Succeeded(()))
+            })
+          })
         }
         if !mw.gone && (mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0) {
           self.drain_marks_wanted(station, sync, mw)

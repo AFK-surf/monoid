@@ -271,9 +271,9 @@ class Loopback {
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
       named: { thread: { title: "交付排期" }, firstText: null, channelName: null },
       mineOf: [{ email: "lin@example.com" }],
-      said: { n: 7, authorKind: "agent", author: "s-1" }, ws: null,
+      said: { n: 12, other: 7, authorKind: "person", author: "lin@example.com" }, ws: null,
       answeredBy: [{ seq: 4, answer: "Yes", by: { email: "lin@example.com" } }, { seq: 6, by: { email: "sam@example.com" } }],
-      last: { seq: 7, authorKind: "person", author: "local", quotedOnly: true, text: "> earlier" },
+      last: { seq: 12, authorKind: "person", author: "local", quotedOnly: true, text: "> earlier" },
       need: { seq: 3 },
     }];
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
@@ -893,8 +893,9 @@ function readAccountDb(dir, read) {
   try { return read(db); } finally { db.close(); }
 }
 
-for (const scenario of ["shared", "marks", "stream"]) {
+for (const scenario of ["shared", "marks", "stream", "retell"]) {
   const testName = scenario === "stream" ? "shared SSE rewords an already saved chat as the language changes"
+    : scenario === "retell" ? "a held marks reply cannot overwrite a newer hidden event"
     : `first connection projects shared chats and viewer marks with ${scenario} first`;
   test(`live contract: ${testName}`, { timeout: 60_000 }, async (t) => {
     const station = await new Loopback().listen();
@@ -908,13 +909,13 @@ for (const scenario of ["shared", "marks", "stream"]) {
       said: { n: 12, authorKind: "agent", author: "s-hidden" },
     });
     station.stationMarks = {
-      reads: { 1: 7, 2: 4 }, pins: { "chat-1": 1700000000420 }, hidden: [2], muted: [1], kept: [1], dismissed: ["1:3"], selves: [],
+      reads: { 1: 10, 2: 4 }, pins: { "chat-1": 1700000000420 }, hidden: scenario === "retell" ? [] : [2], muted: [1], kept: [1], dismissed: ["1:3"], selves: [],
     };
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-shared-"));
     signedIn(dataDir, station);
     const core = new Core(dataDir, station.origin);
     const state = { step: scenario };
-    const first = scenario === "shared" ? "shared" : "marks";
+    const first = scenario === "shared" || scenario === "retell" ? "shared" : "marks";
     onAbort(t, core, station, state);
     const row = (db, id) => db.prepare("SELECT json, title, pinned_at, hidden, unread FROM chat WHERE id = ? AND archived = 0").get(id);
     const release = (kind) => {
@@ -931,16 +932,24 @@ for (const scenario of ["shared", "marks", "stream"]) {
         station.heard((e) => e.method === "GET" && e.url?.search === "?shared=1"),
         station.heard((e) => e.method === "GET" && e.url?.search === "?marks=1&own=1"),
       ]);
-      // The deterministic sync test also releases each reply and drains the scheduler before the next.
+      core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
+      await core.waitFor((m) => m.id === 10 && m.value, "empty sidebar subscription");
       await release(first);
-      if (first === "shared") {
-        core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
-        await core.waitFor((m) => m.id === 10 && m.value?.days?.some((d) => d.items?.some((r) => r.title === "交付排期")), "shared title before marks");
+      if (scenario === "retell") {
+        // The legacy row passes through while the shared list waits. Its frame acknowledges both ordered SSE events.
+        station.pushSse("hidden", { thread: 2, hidden: true }, "abc.1");
+        station.pushSse("chat-shared", { id: "legacy", session: "legacy", thread: 3, title: "Marks event received", lastActiveAt: 1700000000011 }, "abc.2");
+        await core.waitFor((m) => m.id === 10 && m.value?.days?.some((day) => day.items.some((item) => item.title === "Marks event received")), "SSE processed while marks reply is held");
       }
       await release(first === "shared" ? "marks" : "shared");
       const listHas = (m, id, title) => m.id === id && m.value?.days?.some((d) => d.daysAgo === -1 && d.items?.some((r) => r.title === title));
       core.send({ id: 11, subscribe: { topic: "chats", scope: "" } });
-      await core.waitFor((m) => listHas(m, 11, "交付排期"), "pinned shared title in sidebar");
+      const list = await core.waitFor((m) => listHas(m, 11, "交付排期"), "pinned shared title in sidebar");
+      const shown = list.value.days.flatMap((day) => day.items).find((r) => r.title === "交付排期");
+      assert.equal(shown.unread, false, "viewer wrote message 12 after read 10, preceding other message was 7");
+      for (const frame of core.messages.filter((m) => m.id === 10)) {
+        assert.ok(!JSON.stringify(frame).includes("s-hidden"), "the hidden chat never appears in the ordinary list");
+      }
       assert.equal(station.seen.filter((e) => e.url?.search === "?shared=1").length, 1);
 
       const named = scenario === "stream" ? { thread: { title: "新的排期" } } : station.stationChats[0].named;
@@ -970,6 +979,8 @@ for (const scenario of ["shared", "marks", "stream"]) {
         assert.match(projected.last.authorName, scenario === "stream" ? /admin/i : /管理员/);
         const hidden = row(db, "chat-hidden");
         assert.equal(hidden.hidden, 1);
+        assert.equal(JSON.parse(hidden.json).hidden, true);
+        assert.equal(db.prepare("SELECT v FROM shared_mark WHERE kind = 'hidden' AND k = '2'").get()?.v, "1");
         assert.equal(hidden.unread, 1);
         assert.equal(hidden.title, scenario === "stream" ? "New chat" : "新对话");
         const sidecar = db.prepare("SELECT digest, named, quoted_only, local_admin FROM shared_sidecar WHERE id = 'chat-1'").get();
