@@ -199,7 +199,7 @@ test("a chat shared with other workspaces is reached by their stations alone, fo
     assert.match(unasked.text, /shares no chat with your workspace/);
 
     // ── six hours unused: w9's share lapsed, said so; w2's goes on ──
-    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     db.exec("PRAGMA busy_timeout = 5000;");
     const row = db.prepare("SELECT shared FROM chat_shares WHERE session = ?").get(shared.key) as { shared: string };
     const lapsed = JSON.parse(row.shared).map((t: any) => (t.workspace === "w9" ? { ...t, used: Date.now() - SIX_HOURS - 1000 } : t));

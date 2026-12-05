@@ -591,7 +591,7 @@ else:
       const created = await response.text();
       assert.equal(response.status, 200, created);
       const foreign = JSON.parse(created).key;
-      const db = new DatabaseSync(join(data, "stillfail.db"));
+      const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
       let foreignToken;
       try {
         db.prepare("UPDATE sessions SET ws=? WHERE key=?").run("team-other", foreign);

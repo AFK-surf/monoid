@@ -1179,7 +1179,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     exp: nowSecs + 7200,
     device: devHome,
   });
-  const db = new DatabaseSync(join(rigDir, "stillfail.db"));
+  const db = new DatabaseSync(join(rigDir, "stillfail.db"), { timeout: 5000 });
   db.prepare("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
     .run("req-mig-owned", "ws-home", "s1", rigId, "user-lin", "ended", ownedReqBody);
   db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-owned", ownedUsedSecs);
@@ -2605,7 +2605,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     }
 
     // Use REAL Node `RigAdds.take` to write ownerB's signed AddBody for `vouched-rig` into `<wholeDir>/stillfail.db`!
-    const seedDb = new DatabaseSync(join(wholeDir, "stillfail.db"));
+    const seedDb = new DatabaseSync(join(wholeDir, "stillfail.db"), { timeout: 5000 });
     try {
       const nodeCloud = new Cloud(wholeDir);
       nodeCloud.reload(true);
