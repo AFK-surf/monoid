@@ -67,6 +67,9 @@ fn save_weixin_confirmed(
     }
   }
   if rebind_id != "" {
+    if host_upkeep::connect_busy(w, data, rebind_id) {
+      return Err(refusal(409, "connect " + rebind_id + " is moving to another station: edit it once it is there"))
+    }
     let cfg = base_codec::json_obj(read_config_obj(w, data))
     let _ = asker.mine(connects_of(cfg), rebind_id)?
     let mut existing = base_codec::json_null()

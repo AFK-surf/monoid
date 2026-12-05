@@ -275,7 +275,7 @@ fn connect_print(kind : String, own : base_codec::Json) -> String {
     "feishu" => field(own,"appId")
     "comma" => field(own,"token")
     "group" => field(own,"key")
-    "weixin" => { let b = field(own,"botId"); if b != "" { b } else { let t = field(own,"token"); if t != "" { t } else { field(own,"botToken") } } }
+    "weixin" => field(own,"token")
     _ => field(own,"botToken")
   }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }

@@ -143,7 +143,7 @@ fn Remoting::event_login_views(self : Remoting) -> Unit {
   }
   for v in active {
     let ws = match v.workspace { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }
-    let whole = login_json(v, false)
+    let whole = login_json(self.logins.machine_page_view(v), false)
     let key = base_codec::json_stringify(whole)
     if self.events.samples.login_views.get(v.id) == Some(key) { continue }
     self.events.samples.login_views.set(v.id, key)

@@ -59,6 +59,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
+  if path.starts_with("/browser/sign-ins/") { return Some(site_signin_member(w,db,owner,pool,connects,ask,path)) }
   if path.starts_with("/vault/") {
     let job = Grant(Member(ask,path.slice(6,path.length()),query))
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
@@ -72,7 +73,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "DELETE" && path.starts_with("/devices/") { return Some(remoting.delete_device(ask.viewer, path.slice(9,path.length()))) }
   if ask.method == "POST" && path == "/devices" { return Some(remoting.attach_device(ask)) }
   if ask.method == "POST" && path.starts_with("/devices/pair/") {
-    return remoting.airplay_pair_route(s,owner.stop,ask,path.slice(14,path.length()))
+    return remoting.device_pair_route(s,owner.stop,ask,path.slice(14,path.length()))
   }
   if ask.method == "POST" && path.starts_with("/devices/") && path.ends_with("/pair") {
     return Some(remoting.rebind_device(ask,path.slice(9,path.length()-5)))
@@ -80,12 +81,22 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "POST" && path == "/devices/scan" { return device_scan_route(db,pool,owner,ask) }
   if ask.method == "POST" && path == "/devices/airplay/install" { return remoting.airplay_installs.submit(pool, owner, ask) }
   if ask.method == "POST" && path == "/permissions/request" { return remoting.member_permission(pool,owner,ask) }
+  if ask.method == "PUT" && path == "/screen-service" {
+    if let Some(h) = connects {
+      if let Some(service) = h.screen_service { return member_screen_service(pool,service,ask,owner.data) }
+    }
+  }
   if ask.method == "POST" && (path == "/screens/browser" || host_connects::is_browser_screen_action(path)) {
     let live = match connects { Some(c) => c; None => return Some(said(503,"No Chrome browser is available on this station")) }
     let job = BrowserScreenAsked(BrowserScreenAsked::{connects:live,ask,path})
     return if pool.submit(job) { None } else { Some(said(503,"the station's browser is busy")) }
   }
   if let Some(connects) = connects {
+    let bits = path.split("/")
+    if (ask.method == "GET" && path == "/screens") || (bits.length() >= 4 && bits[1] == "screens" && (host_connects::agent_browser_screen_id(bits[2]).is_some() || host_connects::simulator_screen_id(bits[2]).is_some())) {
+      let job = MemberScreens(MemberScreens::{connects,ask,path,data:owner.data})
+      return if pool.submit(job) { None } else { Some(said(503,"the station's browser is busy")) }
+    }
     let viewer = ask.viewer
     let name = if viewer.name != "" { viewer.name } else { viewer.email }
     if let Some(response) = connects.desktop_screen_route(host_upkeep::config_lang(w,owner.data),ask.method,path,viewer.read_only(),name) {
@@ -105,6 +116,14 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
     if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
     if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
+    let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+  }
+  // (an owner's or admin's takeover of a connect whose station is down, and a drain of this station's connects before
+  // maintenance: connects/workspace.ts)
+  if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
+    let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
+    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins do that")) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }

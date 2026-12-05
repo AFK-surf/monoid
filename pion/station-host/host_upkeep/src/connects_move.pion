@@ -28,10 +28,14 @@ pub struct ConnectMoving {
   pub locals_to : String
   // This hand-over of it, as the station it goes to keeps it once it took it (`movedIn`): what `connect.holds` proves.
   pub transfer : String
+  // The term the move gives it there (0: one kept before terms were kept with a move).
+  pub epoch : Int64
 }
 
 fn ConnectMoving::to_json(self : ConnectMoving) -> base_codec::Json {
-  base_codec::json_obj([("id",base_codec::json_str(self.id)),("to",base_codec::json_str(self.to)),("ws",base_codec::json_str(self.ws)),("localsTo",base_codec::json_str(self.locals_to)),("transferId",base_codec::json_str(self.transfer))])
+  let f : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(self.id)),("to",base_codec::json_str(self.to)),("ws",base_codec::json_str(self.ws)),("localsTo",base_codec::json_str(self.locals_to)),("transferId",base_codec::json_str(self.transfer))]
+  if self.epoch > 0L { f.push(("epoch",base_codec::json_int64(self.epoch))) }
+  base_codec::json_obj(f)
 }
 
 // The connect id `id` of station `here` names, as the workspace knows it (remote.ts `knownOf`).
@@ -93,7 +97,7 @@ fn moves_kept(w : World, data : String, peer : String) -> Array[ConnectMoving] {
   for name in fs_list_dir(w,moving_dir(data)) {
     if !name.ends_with(".json") { continue }
     match read_json(w,moving_dir(data) + "/" + name) {
-      Ok(j) if jstr(j,"id") != "" && jstr(j,"to") != "" && (peer == "" || jstr(j,"to") == peer) => out.push(ConnectMoving::{id:jstr(j,"id"),to:jstr(j,"to"),ws:jstr(j,"ws"),locals_to:jstr(j,"localsTo"),transfer:jstr(j,"transferId")})
+      Ok(j) if jstr(j,"id") != "" && jstr(j,"to") != "" && (peer == "" || jstr(j,"to") == peer) => out.push(ConnectMoving::{id:jstr(j,"id"),to:jstr(j,"to"),ws:jstr(j,"ws"),locals_to:jstr(j,"localsTo"),transfer:jstr(j,"transferId"),epoch:epoch_of(j,"epoch")})
       _ => ()
     }
   }
@@ -144,7 +148,9 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let transfer = match random_token() { Ok(t) => t; Err(e) => return Err(e) }
-  let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here,transfer:transfer}
+  // (one term past every one it saw: the directory's and its entry's)
+  let term = next_claim_epoch(directory_epoch(w,data,here,ws,id),epoch_of(entry,"epoch"))
+  let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here,transfer:transfer,epoch:term}
   // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
   // this one, settled first: taken there already, its end here done again, never asked again)
   for k in moves_kept(w,data,"") {
@@ -181,7 +187,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
     given.push(kv)
   }
   given.push(("workspace",base_codec::json_str(ws)))
-  given.push(("epoch",base_codec::json_int64(next_epoch(jget(entry,"epoch")))))
+  given.push(("epoch",base_codec::json_int64(term)))
   // (where its Feishu chats' words go, handed on with it so the station taking it neither begins a flat chat's
   // conversation anew nor reads again what was heard here; a file that cannot be read stops the move, never lost)
   let threads_part = if jstr(entry,"kind") == "feishu" { feishu_threads_snapshot(data,id)? } else { None }
@@ -207,6 +213,12 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
 // the other's, the other stations told, the move no longer kept.
 // `drop_threads`: the other took its Feishu part (or none was sent, or it proved this very hand-over), so it goes here.
 fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool) -> Result[Unit,String] {
+  // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
+  // delete; the taker tells it, a station pushing only claims it holds)
+  match (entry_of(w,data,m.id)?,m.epoch > 0L) {
+    (Some(e),true) => { let _ = directory_merge(w,data,[moved_claim(e,m.id,here,m.ws,m.to,m.epoch)])? }
+    _ => ()
+  }
   update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(fields,"connects") { Some(Arr(a)) => a; _ => return Ok(false) }
     let kept : Array[base_codec::Json] = []
@@ -222,7 +234,8 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
   // (where its Feishu chats' words go is the other's now; one that cannot be let go is said, the move done all the same)
   if drop_threads { match feishu_threads_drop(data,m.id) { Ok(_) => (); Err(e) => io_eprintln(w,"connects: a moved connect's Feishu threads not let go here: " + e) } }
   for p in others {
-    if p == here || p == m.to { continue }
+    if p == here { continue }
+    if p == m.to { continue }
     tell(p,base_codec::json_obj([("method",base_codec::json_str("connect.moved")),("workspace",base_codec::json_str(m.ws)),("connect",known_of(m.id,here)),("station",base_codec::json_str(m.to))]))
   }
   done_moving(w,data,m.id)
@@ -345,7 +358,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
     "feishu" => jstr(own,"appId")
     "comma" => jstr(own,"token")
     "group" => jstr(own,"key")
-    "weixin" => { let b = jstr(own,"botId"); if b != "" { b } else { let t = jstr(own,"token"); if t != "" { t } else { jstr(own,"botToken") } } }
+    "weixin" => jstr(own,"token")
     _ => jstr(own,"botToken")
   }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
@@ -355,7 +368,9 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // `settleMoving`): it does, the move ends here as it would have (what of its end a stop cut short done again); it does
 // not, it never moved; not answered, kept.
 // True: one was settled (gone, or here again to run).
-pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String]) -> Bool {
+// `whole`: whether the directory of the station a move went to came whole just now (connect_directory.pion): one that
+// says it holds it not settles nothing until it did, since it may have moved it on to a third station (H→S lost, S→T).
+pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None) -> Bool {
   let mut went = false
   for m in moves_kept(w,data,peer) {
     let entry = match entry_of(w,data,m.id) { Ok(Some(e)) => e; Ok(None) => base_codec::json_obj([]); Err(_) => continue }
@@ -366,7 +381,22 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
       match handed_off(w,data,here,m,tell,others(m.ws),threads_taken) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
-    } else { done_moving(w,data,m.id); went = true }
+    } else {
+      match whole { Some(f) if !f(m.to) => continue; _ => () }
+      // (and the directory here says so too: one it says another holds, or removed, is let go, never run again here;
+      // one it says the station asked holds after all waits for that station's word; a let-go that fails keeps it)
+      let known = known_of(m.id,here)
+      match directory_get(w,data,m.ws,jstr(known,"id"),jstr(known,"origin")) {
+        Some(c) if jstr(c,"holder") != here || jtrue(c,"removed") => {
+          if jstr(c,"holder") == m.to && !jtrue(c,"removed") { continue }
+          match connect_yield(w,data,m.id,c) { Ok(_) => { done_moving(w,data,m.id); went = true }; Err(e) => io_eprintln(w,"connects: a connect another station holds not let go yet: " + e) }
+          continue
+        }
+        _ => ()
+      }
+      done_moving(w,data,m.id)
+      went = true
+    }
   }
   went
 }
@@ -402,12 +432,19 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
     _ => ()
   }
   match entry_of(w,data,id)? { Some(_) => return Err("that connect runs on this station already"); None => () }
+  // (a station moving one the directory says a third holds in as new a term or newer: it lost it, and moves nothing)
+  let known = jget(request,"connect")
+  let given = epoch_of(entry,"epoch")
+  let dir = directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin"))
+  match dir { Some(c) if !jtrue(c,"removed") && jstr(c,"holder") != peer && jstr(c,"holder") != here && epoch_of(c,"epoch") >= given => return Err("that connect is held by another station in a newer term"); _ => () }
+  // (its term: the one it was given, past any the directory here knows)
+  let mut term = if given > 0L { given } else { 1L }
+  match dir { Some(c) if jstr(c,"holder") != here && epoch_of(c,"epoch") + 1L > term => term = epoch_of(c,"epoch") + 1L; _ => () }
   let placed : Array[(String,base_codec::Json)] = []
   // (its own id and workspace here, and the one hand-over it came by now, never one it came by before)
   for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" && k != "movedIn" && k != "movedInFeishuThreads" && k != "epoch" { placed.push(kv) } }
   placed.push(("id",base_codec::json_str(id)))
-  // (its term as the station it left gave it; a malformed one dropped)
-  match base_codec::json_get(entry,"epoch") { Some(Num(n,r)) if is_epoch(n) => placed.push(("epoch",base_codec::Json::Num(n,r))); _ => () }
+  placed.push(("epoch",base_codec::json_int64(term)))
   if ws != home { placed.push(("workspace",base_codec::json_str(ws))) }
   // (the hand-over it came by, kept with it in the one write that makes it this station's)
   if jstr(request,"transferId") != "" { placed.push(("movedIn",base_codec::json_str(jstr(request,"transferId")))) }
@@ -420,6 +457,8 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   if threads_taken { feishu_threads_import(data,id,jget(request,"feishuThreads"))? }
   // (its part taken by this very hand-over, kept with it: what `connect.holds` says, never this version alone)
   if threads_taken && jstr(request,"transferId") != "" { placed.push(("movedInFeishuThreads",base_codec::json_bool(true))) }
+  // (claimed before its entry makes it run here, in the directory as the station it left says it)
+  let _ = directory_merge(w,data,[claim_of_entry(base_codec::json_obj(placed),jstr(known,"id"),jstr(known,"origin"),ws,here,term)])?
   // (its entry the one step that makes it this station's: `connect.holds` says so once it is written, not before)
   update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
@@ -494,11 +533,6 @@ pub fn whole_accounts(w : World, data : String, here : String, home : String, ws
     if !had { out.push((pid,pid,"own:" + pid + "@" + here)) }
   }
   Ok(out)
-}
-
-// A connect's term (workspace.ts `nextEpoch`): one more each time it moves (none before its first move: 1).
-fn next_epoch(epoch : base_codec::Json) -> Int64 {
-  match epoch { Num(n,_) if is_epoch(n) => n.to_int64() + 1L; _ => 1L }
 }
 
 // A whole positive term, as JSON says it (at most 2^53 - 1: JavaScript's safe integers).

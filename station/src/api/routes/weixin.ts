@@ -105,6 +105,7 @@ export const weixinRoutes = (deps: WeixinRoutesDeps): Route[] => {
     if (rebindId !== null && rebindId !== "") {
       if (made.confirmed === null) throw new Refused(400, tr(r.lang, "station.weixin.notRegistered"));
       const id = mine(r, rebindId);
+      if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
       const existing = connectsRaw(raw()).find((c: Json) => c?.id === id && c?.kind === "weixin");
       if (!existing) throw new Refused(404, `unknown connect ${id}`);
       const prevBotId = typeof existing?.weixin?.botId === "string" ? existing.weixin.botId : "";

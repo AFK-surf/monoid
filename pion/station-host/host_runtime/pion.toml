@@ -7,11 +7,11 @@ net = { workspace = true }
 proc = { workspace = true }
 
 [link.linux]
-c_sources = ["native/sock_fin.c"]
+c_sources = ["native/sock_fin.c", "native/process_identity.c"]
 
 [link.macos]
-c_sources = ["native/sock_fin.c"]
+c_sources = ["native/sock_fin.c", "native/process_identity.c"]
 
 [link.windows]
-c_sources = ["native/sock_fin.c"]
+c_sources = ["native/sock_fin.c", "native/process_identity.c"]
 libs = ["ws2_32", "advapi32", "kernel32"]

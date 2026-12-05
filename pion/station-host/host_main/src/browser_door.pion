@@ -1,9 +1,7 @@
-import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
 import "http"
-import "sql_db"
 
 fn register_browser_door(routes : host_http::Routes, data : String, connects : host_connects::ConnectsHandle) -> Unit {
   routes.prefix_any("/browser/",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
@@ -24,18 +22,11 @@ fn register_browser_door(routes : host_http::Routes, data : String, connects : h
     }
     let handle = connects.clone()
     host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
-      if browser_live_session(data,session) {
+      if host_connects::browser_live_session(data,session) {
         host_connects::serve_chrome_websocket(w,fd,move initial,stop,move handle,session,reply)
       } else {
         host_connects::reject_browser_websocket(w,fd,stop,404,"no such chat session")
       }
     })
   }))
-}
-
-fn browser_live_session(data : String, session : String) -> Bool {
-  let db = match sql_db::Db::attach(data+"/stillfail.db") { Ok(db) => db; Err(_) => return false }
-  let known = db.first("SELECT 1 AS known FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(session)]) is Ok(Some(_))
-  db.close()
-  known
 }

@@ -183,6 +183,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "repo-index.json", class: "bounded-ephemeral", what: "the repositories found on the machine", maxBytes: 64 * MiB },
   { name: UPKEEP_STATE_FILE, class: "bounded-ephemeral", what: "persistent timestamps and idle-rebuildable memo for periodic upkeep", maxBytes: MiB, reclaim: "Upkeep / Hub: rewritten in place, idleMeasured capped at 4096" },
   { name: "remote-connects.json", class: "authoritative", what: "connects of other stations (connects/keys.ts)" },
+  { name: "connects-directory.json", class: "authoritative", what: "the workspaces' connect directory, no secrets (connects/directory.ts)" },
   { name: "comma-tasks.json", class: "authoritative", what: "Comma's tasks" },
   { name: "comma-stats.db", class: "authoritative", what: "Comma's statistics" },
   { name: "comma-stats.db-*", class: "authoritative", what: "Comma's statistics' log and shared memory" },

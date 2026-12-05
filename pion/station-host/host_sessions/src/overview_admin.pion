@@ -125,8 +125,10 @@ fn build_overview_fields(
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
-  let result = base_codec::json_obj([
+  let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
+    // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
+    ("connectDirectory", host_upkeep::directory_view(w, data, ws_id, field(cloud, "station"))),
     ("profiles", base_codec::json_arr(visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer),profile_logins,viewer))),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
@@ -200,19 +202,12 @@ fn build_overview_fields(
     })),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
-  ])
-  match elevation {
-    Some(elev) => match result {
-      Obj(fs) => {
-        let next : Array[(String, base_codec::Json)] = []
-        for kv in fs { next.push(kv) }
-        next.push(("elevation", elev.view(manages)))
-        base_codec::json_obj(next)
-      }
-      _ => result
-    }
-    None => result
+  ]
+  if let Some(h) = connects {
+    if let Some(service) = h.screen_service { overview.push(("screenService",service.view(manages))) }
   }
+  if let Some(elev) = elevation { overview.push(("elevation",elev.view(manages))) }
+  base_codec::json_obj(overview)
 }
 
 fn publish_overview(
@@ -385,6 +380,8 @@ fn admin_put_connect(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
   }
+  // (moving to another station: edited once it is there, never a snapshot the move sends written over)
+  if host_upkeep::connect_busy(w, data, connect_id) { return reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: edit it once it is there"))]))) }
   let (prev_is_group, prev_group_enabled, prev_group_sig) = {
     let mut is_g = false
     let mut en = false
@@ -452,6 +449,7 @@ fn admin_delete_connect_begin(
   connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
 ) -> Result[Option[Channel[Bool]], host_http::Reply] {
+  if host_upkeep::connect_busy(w, data, connect_id) { return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: delete it once it is there"))])))) }
   let prev_weixin : Array[host_connects::LiveConnectConfig] = []
   for c in host_connects::read_connects_config_path(data) {
     if c.id == connect_id && c.kind == "weixin" {

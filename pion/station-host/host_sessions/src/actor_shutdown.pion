@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_passwords"
+import "host_connects"
+import "sql_db"
 
 // Small lifecycle helpers factored out of `actor.pion` to keep the actor file within the 800-line budget.
 
@@ -7,9 +9,12 @@ fn release_archived_passwords(passwords : Option[host_passwords::PasswordsServic
   match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
 }
 
-fn drain_archived(w : World, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService]) -> Unit {
+fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle]) -> Unit {
   for key in owner.archived {
-    cancel_waiting(owner,key); owner.cmft.drop(key)
+    cancel_waiting(owner,key)
+    owner.cmft.drop(key)
+    end_archived_site_signins(w,db,owner,key)
+    if let Some(browser) = connects { browser.archive_browser(key) }
     remoting.archived(key)
     release_archived_passwords(passwords,key,clock_now_ms(w))
   }

@@ -26,12 +26,23 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
   which a handover between the engines takes up as it is.
 - The browser actor owns browser startup and CDP operations independently of the connects registry. On cancellation it refuses queued requests before joining its processes.
+- Profile sign-ins open a separate Chrome context. Only the opening workspace can list or view its page. The
+  page saves its cookies and passkeys to the profile home before its context is disposed.
 - Chrome opens at most one station-owned process. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
-- Farview launches use `proc::SpawnOptions.env_set` + `host_runtime::with_child`
-  with `FV_STATE_DIR` / `FV_PROFILE_DIR` / `FV_TAB_ID` env vars, waiting for
-  `host.json` before reporting ready; `sign_in` requires an injected
-  `SignInCardSink` (no silent noop).
+- Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
+  `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host
+  gets `FV_STATE_DIR`, `FV_PROFILE_DIR`, `FV_TAB_ID` and a loopback bind; `host.json` must match the child before the
+  tool reports its agent port. The browser actor listens on each live tab's frame port for page-open and close events.
+  Its popup gets the same profile and the opener's window identity. The browser actor adopts live tabs by their
+  original screen IDs at handover after checking each process’s executable identity and directory. The live host’s
+  `FV_TAB_ID` identifies its window within the profile. A page-opened window may have a different ID from its screen.
+  Archive and tab replacement use the same check before stopping a detached host. Keep the record if its process
+  cannot be identified or stopped.
+- Shared screen lists and events carry a browser's site. Only a view that opened the tab gets its address, up to 2048
+  UTF-16 units. Chrome installs a chat tab’s virtual passkey authenticator before its first script. A breakpoint in an
+  isolated world lets the station restore it before scripts run in a new top-level document. The chat’s tabs share its keys.
 - Screen views share one control registry with the desktop MCP tools. Read-only views never inject input. A view releases its held pointer buttons and keys before leaving or changing to watch only.
+- Windows screen-service setup runs the bundled installer on a dedicated worker. It binds installation to the station's Windows user and asks through UAC when the user is a limited administrator. Agents' computer control never uses the LocalSystem service.
 - Interactive member PTY sessions are served via `serve_terminal_duplex` (taking
   an already-authenticated `TerminalViewer` and duplex fd, entering a cancellable
   `Reactor` before the first byte for async PTY stdout push and idle cancel).

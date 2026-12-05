@@ -4745,6 +4745,16 @@ export class Store {
     return this.#all("SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id = s.thread WHERE s.connect = ?", connect).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));
   }
 
+  /// A page of the threads a connect's sessions of workspace `ws` take part in here (`home`: whether `ws` is this
+  /// station's home one, whose sessions may say none), by channel and thread after `(channel, threadTs)`, at most
+  /// `limit`: what a station that took the connect over routes back here (connects/workspace.ts `connect.threadsOwned`).
+  connectThreadsIn(connect: string, ws: string, home: boolean, channel: string, threadTs: string, limit: number): { channel: string; threadTs: string }[] {
+    return this.#all(
+      "SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id = s.thread JOIN sessions x ON x.key = s.session WHERE s.connect = ?1 AND (x.ws = ?2 OR (?3 AND x.ws IS NULL)) AND (t.channel > ?4 OR (t.channel = ?4 AND t.thread_ts > ?5)) ORDER BY t.channel, t.thread_ts LIMIT ?6",
+      connect, ws, home ? 1 : 0, channel, threadTs, limit,
+    ).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));
+  }
+
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
   keptChats(viewer: string | null): Set<number> {
     const rows = viewer === null ? this.#all("SELECT DISTINCT thread FROM kept_chats")

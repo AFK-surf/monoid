@@ -9,7 +9,8 @@ the same.
 
 - **libadb 0.7.0** (src/keys/store.rs; client/): Android's sandbox denies hard links. Publish a new private adb key
   with `renameat2(RENAME_NOREPLACE)` there, so the complete key appears atomically without overwriting an existing
-  identity that may already be trusted. Other platforms keep upstream's hard-link publication.
+  identity that may already be trusted. Other platforms keep upstream's hard-link publication. `src/keys/cert.rs` also
+  builds the Android TV Remote v2 client identity and reads the paired TV's RSA key using the same X.509 library.
 
 - **PermissionFlow** (Swift, EYHN/PermissionFlow at 9b02967, as Cue's Computer Use pins it; only SystemSettingsKit and
   PermissionFlow; station/native/screen uses it for its permission window)

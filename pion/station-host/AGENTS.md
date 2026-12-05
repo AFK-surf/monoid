@@ -358,7 +358,30 @@ entry kept `movedInFeishuThreads` with the hand-over it came by: one a host of b
 stays here), an unreadable file on
 either side refusing the move, never written over; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
-connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
+connects again as config.json says (one gone let go from the registry too). The workspace's connect directory (Node's
+`connects-directory.json`, host_upkeep `connect_directory.pion`: claims ordered by `epoch` then `claimHash`, Node's
+vectors, each add, edit, delete, move, take and takeover one term past every one seen) is kept by the mover
+(`connect_claims.pion`): brought in line with config.json as stations are settled with, exchanged as `connect.directory`
+before the actor starts its connects (`fence`, 2.5 s at most, none answering lets it start; on a thread of its own,
+the actor serving meanwhile and starting them on `ConnectsFenced`, at once where config.json names no connect, whose
+station fences all the same to have the workspace's directory: `tests/e2e/connect-directory.test.ts`) and with a station heard
+from that was not told its latest, `connect.claim` told on every change; a claim that takes a connect of this
+station's yields it (config.json, its threads and move let go, `remote-connects.json` pointing its chats at the holder),
+never while a move of it to that very holder settles it; nothing is taken because a station went quiet. Only full
+stations take part (the roster's `mode: "tasks"` or `rig` ones neither told nor heard, a claim one holds dropped); a
+station pushes only claims it holds (the taker of a move tells it), directories and a takeover's threads go a page at a
+time by cursor (`directory_page`, `threads_owned_answer` of the workspace asked alone), told whole only once every page
+went both ways. Full stations trust each other here as for `connect.take`, `share.*` and `move.*`: no claim is signed
+and the cloud neither issues nor arbitrates one; task-only stations and rigs are what is kept out. Every connect here
+whose claim lost to the directory's is let go at each merge (`directory_yields`), so one cut short is done with the same
+claim next time; a merge or let-go that fails fails the exchange (`exchange_directory` false) and keeps the move, and
+`settle_connect_moves` lets go, never resumes, one the directory says another holds; a station heard from is asked once a
+directory version (`tried:`), never at each request. Only an
+owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
+only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
+down station's connect here under its own id, then routes the threads the stations
+that answer `connect.threadsOwned` run chats of; `POST /connects/drain` moves every connect of the workspace here to one
+station as a whole move moves them. A connect whose move is kept is neither edited nor deleted (409). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
 (replica/module.ts `RETIRE_STARTS`), `DELETE /retire` answers that nothing retires here and `POST /retire/again` that
 nothing is to try again, as does station_retire (`retire_tool.pion`, hidden from tools/list); of the peers' `retire.*` (`retire_asked.pion`) only `retire.ask`'s `preview`,
@@ -506,8 +529,9 @@ launcher's ports.json; a station taking over writes its own there before this on
 The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
 and every outbound request, WebSocket and TLS socket (connects, the update feed and command, the admin CLI, the vault's
 proxy) goes through host_native's private shell (`host_native/native/net.h`: `hn_http`, `host_native/native/sock.c`,
-`host_native/src/net.pion`), each call answered on the thread that waits for it. Trust is Mozilla's roots plus the CA file `SSL_CERT_FILE` (else
-`NODE_EXTRA_CA_CERTS`) names, as the full Pion station's. Randomness is the system's (`hn_random`). Keep it so:
+`host_native/src/net.pion`), each call answered on the thread that waits for it. Web PKI uses Mozilla's roots plus the CA file `SSL_CERT_FILE` (else `NODE_EXTRA_CA_CERTS`), as the full Pion
+station does. Android TV Remote v2 pairs with a fresh client identity and verifies the TV's saved certificate
+fingerprint for control. Randomness is the system's (`hn_random`). Keep it so:
 `scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most), Apple's own or
 Windows' own DLLs.
 
@@ -564,7 +588,7 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shards, apart from `station-host`'s build and
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (three shards, apart from `station-host`'s build and
 CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the

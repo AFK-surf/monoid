@@ -9,6 +9,15 @@ import "station_common"
 pub let PROCESS_JOBS_VERSION : Int = 1
 pub let JOB_NOTICES_KEEP : Int = 50
 
+pub let REMOTE_QUEUE_JOBS_SQL : String =
+"SELECT * FROM (" +
+" SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w" +
+"  CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`'" +
+" UNION ALL" +
+" SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_other_jobs a INDEXED BY active_other_remote_jobs" +
+"  CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`'" +
+") ORDER BY started_at DESC, queue_rowid"
+
 pub struct JobRecord {
   pub id : String
   pub session_key : String
@@ -536,13 +545,7 @@ pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], 
   let has_watch = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let has_other_idx = match db.has_schema("index", "active_other_remote_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let sql = if has_watch && has_other_idx {
-    "SELECT * FROM (" +
-    " SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w" +
-    "  CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`'" +
-    " UNION ALL" +
-    " SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_other_jobs a INDEXED BY active_other_remote_jobs" +
-    "  CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`'" +
-    ") ORDER BY started_at DESC, queue_rowid"
+    REMOTE_QUEUE_JOBS_SQL
   } else {
     "SELECT id, session_key, started_at, queued, screen, small FROM jobs WHERE id >= 'remote_' AND id < 'remote`' AND state = 'running' ORDER BY started_at DESC, rowid"
   }
@@ -684,13 +687,21 @@ pub fn note_remote_run(
   session_key : String,
 ) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_note_remote_run", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
+    let _ = t.run(
       "INSERT OR IGNORE INTO remote_runs (job, at, session) VALUES (?1, ?2, ?3)",
       [base_codec::json_str(job_id), sql_db::int64_to_json(at_ms), base_codec::json_str(session_key)],
-    ) {
-      Ok(_) => Ok(())
-      Err(e) => Err(e)
+    )?
+    let indexed = match t.has_schema("table", "remote_run_progress")? {
+      false => false
+      true =>
+      match t.first("SELECT done FROM remote_run_progress WHERE id = 1", [])? {
+        Some(r) => row_i64(r, "done", 0L) == 1L
+        None => false
+      }
     }
+    let del_sql = if indexed { DELETE_EXPIRED_REMOTE_RUNS_SQL } else { "DELETE FROM remote_runs WHERE at < ?1" }
+    let _ = t.run(del_sql, [sql_db::int64_to_json(at_ms - REMOTE_RUNS_MS)])?
+    Ok(())
   })
 }
 
