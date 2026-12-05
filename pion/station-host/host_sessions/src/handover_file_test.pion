@@ -218,3 +218,36 @@ test "what a taken-up process tells of its allowance is put to no token until th
   let own = ActiveCredential::{ token: Some("held"), known: true }
   debug_assert(own.usage_token() == Some("held"), "a process started here: its token")
 }
+
+test "notices told and not taken go with a handover both ways: a cold session's too, each told again where it is taken up" {
+  let data = scratch("handover-notices")
+  debug_assert(station_sys::mkdir_p(data + "/run/runners"), "runners dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, last_active_at INTEGER, archived_at INTEGER)", [])
+  let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:cold','codex',1000,NULL),('chat:gone','claude',1000,5)", [])
+  let told : Map[String, Array[String]] = Map::new()
+  told.set("chat:cold", ["a job ended", "a letter came"])
+  told.set("chat:gone", ["not for an archived one"])
+  // (no runner, no wait: only what it was told keeps it in the handover)
+  let left = left_running(db, data, 4000L, [], Map::new(), notices=told)
+  debug_assert(left.length() == 1 && field(left[0], "key") == "chat:cold" && field(left[0], "runtime") == "codex", "the cold one alone: " + base_codec::json_stringify(base_codec::json_arr(left)))
+  debug_assert(base_codec::json_stringify(prop(left[0], "notices")) == "[\"a job ended\",\"a letter came\"]", "its notices in order: " + base_codec::json_stringify(left[0]))
+  debug_assert(prop(left[0], "turn") is Null && prop(left[0], "waitingMs") is Null, "nothing else of it")
+  // Taken up: Node's snapshot read back, its notices by session, empty ones none.
+  let snaps = [left[0], base_codec::json_obj([("key", base_codec::json_str("chat:none")), ("notices", base_codec::json_arr([]))])]
+  let back = handed_notices(snaps)
+  debug_assert(back.length() == 1 && back.get("chat:cold").unwrap_or([]) == ["a job ended", "a letter came"], "read back")
+}
+
+test "a session told a notice it has not taken has input pending: its wait is not given over it" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE deliveries (session TEXT, thread INTEGER, delivered_at INTEGER)", [])
+  let _ = db.run("CREATE TABLE letter_deliveries (session TEXT, thread INTEGER, delivered_at INTEGER)", [])
+  let _ = db.run("CREATE TABLE threads (id INTEGER PRIMARY KEY, hidden_by TEXT)", [])
+  let _ = db.run("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, left_at INTEGER)", [])
+  let n = InboxNotices::new()
+  debug_assert(!has_pending_delivery(db, "chat:x", notices=Some(n)), "none at first")
+  n.pending.set("chat:x", [InboxNotice::{ id: 1L, at: 1L, text: "a job ended" }])
+  debug_assert(has_pending_delivery(db, "chat:x", notices=Some(n)), "a notice waiting is input pending")
+  debug_assert(!has_pending_delivery(db, "chat:y", notices=Some(n)), "another's is not")
+}

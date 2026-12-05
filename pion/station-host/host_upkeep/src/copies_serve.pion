@@ -78,6 +78,8 @@ fn serve_replica(w : World, data : String, root : String, req : host_mesh::PeerR
   }
   if method == "replica.list" { answered_bytes(req, [], base_codec::json_stringify(kept_origins(root, ws)).to_bytes()); return }
   match method {
+    // (any station of the workspace may ask, as it may for the batches themselves: every member reads every chat)
+    "replica.chat" => h.chats.asked(root, ws, origin, req, request)
     "replica.held" => answered_bytes(req, [], base_codec::json_stringify(held_json(kept_held(root, ws, origin))).to_bytes())
     "replica.get" => {
       let gen = match base_codec::json_get(request, "gen") { Some(Str(g)) => g; _ => "" }

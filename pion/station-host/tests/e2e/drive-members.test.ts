@@ -60,8 +60,8 @@ test("members' drive over the member door: upload, list, read whole with its hea
     const joinedView = json((await adminRaw(joined.conn, "GET", "/drive")).body);
     assert.deepEqual(joinedView.roots.map((r: any) => r.path), [joinedRoot], "the joined workspace's own folders alone");
     assert.equal(joinedView.manage, false);
-    // (copies between stations are not made here yet: said so, as the overview's drive is GET /drive's)
-    for (const v of [view, lookerView, joinedView]) assert.equal(v.transfers, false);
+    // (copies into the drive, from its own folders or another station's, are made here: routes/transfers.ts)
+    for (const v of [view, lookerView, joinedView]) assert.equal(v.transfers, true);
     const overview = JSON.parse((await adminRaw(home.conn, "GET", "/overview")).body.toString());
     assert.deepEqual(overview.drive.roots, view.roots, "the overview's roots are GET /drive's");
     assert.equal(overview.drive.anywhere, true);
@@ -427,6 +427,23 @@ test("members' drive over the member door: upload, list, read whole with its hea
 
     // Its transfers are its own: none yet.
     assert.deepEqual(json((await adminRaw(joined.conn, "GET", "/drive/transfers")).body), { transfers: [] });
+    // A grant another station reads with (asked over the door by a member who may change the station: admin.ts
+    // `readOnlyMay`), and a copy within this station, run apart and told as it ends: the asker's alone.
+    const asJson = { "content-type": "application/json" };
+    const granted = await adminRaw(home.conn, "POST", "/drive/grant", asJson, Buffer.from(JSON.stringify({ root: homeRoot, names: ["a b.bin"], move: true })));
+    assert.equal(granted.status, 200, granted.body.toString());
+    assert.match(json(granted.body).grant, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    assert.equal((await adminRaw(looker.conn, "POST", "/drive/grant", asJson, Buffer.from(JSON.stringify({ root: homeRoot, names: ["a b.bin"] })))).status, 403);
+    mkdirSync(join(homeRoot, "copied"), { recursive: true });
+    const started = await adminRaw(home.conn, "POST", "/drive/transfers", asJson, Buffer.from(JSON.stringify({ from: { root: homeRoot, names: ["a b.bin"] }, to: { root: homeRoot, path: "copied" } })));
+    assert.equal(started.status, 200, started.body.toString());
+    const id = json(started.body).transfer.id;
+    const done = await given("the copy done", async () => {
+      const all = json((await adminRaw(home.conn, "GET", "/drive/transfers")).body).transfers;
+      return all.find((t: any) => t.id === id && t.state === "done");
+    });
+    assert.equal(done.items, undefined, "listed without what it copies");
+    assert.deepEqual(readFileSync(join(homeRoot, "copied", "a b.bin")), bytes, "copied byte for byte");
   } finally {
     for (const ep of eps) await ep.close();
     await station.stop();

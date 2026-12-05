@@ -263,6 +263,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
+    // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
+    let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
@@ -274,6 +276,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
     })
     let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
+    // (the repositories, settings, jobs and sizes a move carries, as the station taking them answers)
+    let move_items = host_sessions::MoveItems::start(w,owners,data,plane,sessions)
     let rig_bridge_ch = spawn_rig_host_bridge(w,owners,data,ver,plane,devices)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
@@ -367,9 +371,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     rig_bridge_ch.close()
     share.stop()
     copies.stop()
+    drives.stop()
     resources.stop()
     exports.close()
     moves.stop()
+    move_items.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
