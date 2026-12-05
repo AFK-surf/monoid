@@ -1349,12 +1349,23 @@ test("runtime SQLite corruption rebuilds the account with its six local tables, 
   assert.ok(!fs.existsSync(marker) && !fs.existsSync(rescue));
   db = new DatabaseSync(file);
   assert.deepEqual(db.prepare("SELECT json FROM draft").all().map(r=>r.json),["after recovery"]);
-  db.prepare("INSERT INTO draft VALUES ('st','ts','from TS')").run();
   db.close();
+
+  // A TS rebuild removes the damaged database and its flag. It does not own the Pion snapshot.
+  const { MIGRATIONS, VERSION } = await import("../../../client/core-ts/src/db/schema.ts");
+  fs.writeFileSync(marker,JSON.stringify({error:"SQLITE_CORRUPT"}));
   fs.writeFileSync(rescue,JSON.stringify({id:"another-batch",rescued:saved}));
+  fs.unlinkSync(file);
+  db = new DatabaseSync(file);
+  try {
+    for (const migration of MIGRATIONS) db.exec(migration);
+    db.exec("PRAGMA user_version=" + VERSION);
+    db.exec("INSERT INTO draft VALUES ('st','kept','TS edit'),('st','ts','from TS')");
+  } finally { db.close(); }
+  fs.unlinkSync(marker);
   await close(await boot());
   db = new DatabaseSync(file);
-  assert.deepEqual(db.prepare("SELECT json FROM draft ORDER BY chat").all().map(r=>r.json),["saved","after recovery","from TS"]);
+  assert.deepEqual(db.prepare("SELECT json FROM draft ORDER BY chat").all().map(r=>r.json),["saved","TS edit","from TS"]);
   assert.equal(db.prepare("SELECT value FROM meta WHERE key='recovery_id'").get().value,"another-batch");
   db.close();
   assert.equal(fs.existsSync(rescue),false);
