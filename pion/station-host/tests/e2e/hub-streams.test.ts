@@ -153,9 +153,9 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   await given("station host sample", () => text(1).includes("event: host"), detail);
   control({ type: "state.event", workspace: "w1", kind: "ways", key: "record", seq: 1, from: peer,
     value: { relays: [], off: [], at: 110, station: peer }, deleted: false });
-  const ways = await given("workspace ways multicast", () => frames.find((f) => f.kind === "MDATA" && f.targets.includes(1) && f.targets.includes(2)), detail);
+  const ways = await given("workspace ways multicast", () => frames.find((f) =>
+    f.kind === "MDATA" && f.targets.includes(1) && f.targets.includes(2) && /^event: ways$/m.test(Buffer.from(f.body).toString())), detail);
   assert.ok(ways.kind === "MDATA" && ways.flags === FLAG_SSE_PRIO);
-  assert.match(Buffer.from(ways.body).toString(), /event: ways/);
   open(3, "/admin/api/overview", false, "invalid");
   const h3 = await head(3);
   assert.ok(h3.kind === "RES" && h3.meta.status === 401 && h3.flags & FLAG_FIN);
