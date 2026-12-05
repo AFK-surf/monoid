@@ -204,6 +204,12 @@ epoch), built on a thread of a build's own from this station's `outflowUsage`/`o
 (`comma_index_rows.pion`); it answers other stations' `outflow.read` of usage and chats off the sessions actor and tells
 them `comma.changed` with this station's reads (`comma_activity.pion`, `OwnerActivity`). host_connects' Comma worker
 pages both indexes to Comma (`comma_index_io.pion`) through `CommaBridge.index_in`; with no keeper running none is sent.
+A Task Comma asks a connect to run on another station of its workspace (`task.invite` `start.station`,
+station/src/comma/relayed.ts) is asked there as `comma.task` (host_connects `comma_relay_io.pion`, `CommaRpcKind::Relay`
+answered by host_sessions `comma_relay.pion` off the worker), its place kept in comma-tasks.json in Node's shape
+(`targetStation`; there `relayStation` and `workspace`, the connect known as `<connect>@<station>`); what that station's
+sessions ask of Comma goes to `CommaBridge.relayed_out` and back as `comma.task_back`, answered on the connect's station
+only for a Task that runs on the asking station (`CommaOutboundCmd::Ask`).
 
 Chats shared with other workspaces (station/src/xshare/index.ts, api/routes/xshare.ts) are host_sessions' `XShares`
 (`xshare*.pion`, a thread of its own and one more reading and writing for other workspaces' stations): it keeps

@@ -14,6 +14,7 @@ enum PendingKind {
   Post(String, Channel[Result[String, String]])
   // (task, session, seq, msg_id_opt, index, expected_size, dest_path, tmp_path, offset, reply)
   FileChunk(String, String, Int64, Option[String], Int, Int64, String, String, Int64, Channel[Result[Unit, String]])
+  Raw(Channel[Result[String, String]])
 }
 
 struct PendingAsk {
@@ -57,6 +58,7 @@ fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
   match cmd {
     PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
     DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
+    Ask(_, _, _, ms, _) => ms
     PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
     Notify(method, _) => comma_notice_timeout_ms(method)
   }
@@ -66,6 +68,7 @@ fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
   match cmd {
     PostTask(ws, _, _, _, _, _, _, _, _) => ws
     DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
+    Ask(ws, _, _, _, _) => ws
     PushMetadata | Disconnect(_) | Notify(_, _) => ""
   }
 }
@@ -74,6 +77,7 @@ fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
   match cmd {
     PostTask(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    Ask(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     PushMetadata | Disconnect(_) | Notify(_, _) => ()
   }
 }
@@ -155,6 +159,7 @@ fn fail_all_pending(pending : Map[String, PendingAsk], posting : Map[String, Pos
           let _ = hc_path_unlink(tmp_path.as_cstr())
           let _ = ch.send(Err(reason))
         }
+        Raw(ch) => { let _ = ch.send(Err(reason)) }
         Hello => ()
       }
       None => ()
@@ -183,6 +188,7 @@ fn expire_pending(now_ms : Int64, pending : Map[String, PendingAsk], posting : M
           let _ = hc_path_unlink(tmp_path.as_cstr())
           let _ = ch.send(Err("comma file download timed out"))
         }
+        Raw(ch) => { let _ = ch.send(Err("comma request timed out")) }
         Hello => ()
       }
       None => ()
@@ -296,6 +302,22 @@ fn dispatch_outbound_item(
       pending.set(rid, PendingAsk::{ deadline_ms: item.deadline_ms, kind: PendingKind::Post(key, reply) })
       (next_req_id + 1, false, false, last_meta)
     }
+    Ask(_, method, params_json, _, reply) => {
+      let params = match base_codec::json_parse(params_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      let rid = "st-" + next_req_id.to_string()
+      let frame = base_codec::json_obj([
+        ("type", base_codec::json_str("request")),
+        ("id", base_codec::json_str(rid)),
+        ("method", base_codec::json_str(method)),
+        ("params", params),
+      ])
+      if !ws_send_json(ws, frame) {
+        let _ = reply.send(Err("comma websocket write failed"))
+        return (next_req_id + 1, true, false, last_meta)
+      }
+      pending.set(rid, PendingAsk::{ deadline_ms: item.deadline_ms, kind: PendingKind::Raw(reply) })
+      (next_req_id + 1, false, false, last_meta)
+    }
     DownloadFile(_, task, session, seq, msg_id_opt, index, expected_size, dest_path, reply) => {
       if expected_size <= 0L {
         if write_atomic_bytes(dest_path, Bytes::new(0)) { let _ = reply.send(Ok(())) }
@@ -337,6 +359,15 @@ fn handle_pending_reply(
   let _ = pending.remove(rid)
   match p.kind {
     Hello => (next_req_id, false)
+    Raw(ch) => {
+      if mtype == "error" {
+        let err = j_str(msg, "error")
+        let _ = ch.send(Err(if err != "" { err } else { "Comma refused it" }))
+      } else {
+        let _ = ch.send(Ok(base_codec::json_stringify(base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null()))))
+      }
+      (next_req_id, false)
+    }
     Post(pkey, ch) => {
       let _ = posting.remove(pkey)
       if mtype == "error" {

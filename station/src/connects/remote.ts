@@ -12,7 +12,8 @@
 // RemoteSurface asking the station it runs on, and whose people and channels go into its own names books; one it was
 // moved to has it in config.json under that same id. So a chat's session, and the thread it is in, keep the connect's
 // id as the connect moves. A Comma connect's Tasks run where the connect is (its protocol keeps them in its station's
-// store), as does a single-session connect's one session.
+// store), but those Comma asks to run on another station (comma/relayed.ts, on its own requests), as does a
+// single-session connect's one session.
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";

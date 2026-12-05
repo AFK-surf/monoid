@@ -110,6 +110,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
       let _ = comma_bridge.index_kept.fetch_add(1)
       spawn(s,fn() -> Unit { run_comma_indexes(w,s,data,comma_bridge,plane) })
+      spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
       counter.changed("")
       match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
       let plane_said : Option[host_mesh::PlaneSaidLatch] = match plane {
@@ -777,6 +778,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       connect_inbound.close()
       comma_bridge.rpc_in.close()
       comma_bridge.index_in.close()
+      comma_bridge.relayed_out.close()
       group_bridge.rpc_in.close()
       group_shell.req_tx.close()
       group_router.close_all()

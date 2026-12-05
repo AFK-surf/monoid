@@ -13,15 +13,74 @@ fn row_id(row : Map[String,base_codec::Json], name : String) -> Result[Int64,sql
   }
 }
 
+fn latest_turn_person(db : sql_db::Db, session : String) -> Result[Option[String],sql_db::SqlError] {
+  match db.first("SELECT person FROM turns WHERE session_key=?1 AND person IS NOT NULL AND person NOT IN ('', 'system:auto') ORDER BY started_at DESC LIMIT 1",[base_codec::json_str(session)])? {
+    Some(r) => Ok(optional(text_column(r,"person")))
+    None => Ok(None)
+  }
+}
+
+fn caller_thread_id(db : sql_db::Db, caller : String) -> Result[Option[Int64],sql_db::SqlError] {
+  let anchor = station_store::conversation_of(db, caller)?
+  match db.first("SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.home=?1 AND m.session=?2 ORDER BY m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(anchor),base_codec::json_str(caller)])? {
+    Some(r) => return Ok(Some(row_id(r,"id")?))
+    None => ()
+  }
+  match db.first("SELECT m.thread AS id FROM thread_sessions m WHERE m.session=?1 ORDER BY COALESCE((SELECT d.rowid FROM deliveries d WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1),-1) DESC, m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(caller)])? {
+    Some(r) => Ok(Some(row_id(r,"id")?))
+    None => Ok(None)
+  }
+}
+
+fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  match latest_turn_person(db, session)? {
+    Some(p) => return Ok(p)
+    None => ()
+  }
+  match caller_thread_id(db, session)? {
+    Some(tid) => match db.first("SELECT created_by FROM threads WHERE id=?1",[sql_db::int64_to_json(tid)])? {
+      Some(r) => {
+        let by = text_column(r,"created_by")
+        if by != "" { return Ok(by) }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  match fallback_created_by {
+    Str(s) if s != "" => Ok(s)
+    _ => Ok("local")
+  }
+}
+
 fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  let now = clock_now_ms(w)
+  let lang = host_upkeep::config_lang(w,data)
+  let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  create_chat_in_db(db,data,session,args,now,lang,cloud,
+    fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
+    fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] { peer_profile(w,data,ws,home,rt,mod,"") },
+    fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
+  )
+}
+
+fn create_chat_in_db(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  args : base_codec::Json,
+  now : Int64,
+  lang : host_upkeep::Words,
+  cloud : base_codec::Json,
+  find_preset : (String, Option[String]) -> Option[base_codec::Json],
+  pick_profile : (String, String, String, Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError],
+  mkdir_fn : (String) -> Bool,
+) -> Result[String,sql_db::SqlError] {
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
   let caller = base_codec::json_str(session)
-  let now = clock_now_ms(w)
   let at = sql_db::int64_to_json(now)
-  let lang = host_upkeep::config_lang(w,data)
-  let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
   db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let userkey = field(args,"key")
     if userkey != "" {
@@ -32,7 +91,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     }
     let src = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL",[caller])? { Some(r) => r; None => return Err(reject("unknown chat")) }
     let preset_name = field(args,"preset").trim()
-    let preset_opt = if preset_name != "" { find_preset_by_name_or_id(w, data, preset_name, ws=optional(text_column(src,"ws"))) } else { None }
+    let preset_opt = if preset_name != "" { find_preset(preset_name, optional(text_column(src,"ws"))) } else { None }
     if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
@@ -72,13 +131,14 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
       match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
       if rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
         let mod = match use_model { Str(s) => optional(s); _ => None }
-        let profile = peer_profile(w,data,ws,field(cloud,"workspace"),rt,mod,"")?
+        let profile = pick_profile(ws,field(cloud,"workspace"),rt,mod)?
         use_rt = base_codec::json_str(rt)
         use_prof = base_codec::json_str(profile.id)
       }
     }
     let title = prop(args,"title")
-    let (key,thread) = new_chat(w,t,data,field(args,"title"),sql_db::row_val(src,"created_by"),use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now)?
+    let opener = base_codec::json_str(resolve_chat_opener(t,session,sql_db::row_val(src,"created_by"))?)
+    let (key,thread) = new_chat_with_mkdir(t,data,field(args,"title"),opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn)?
     set_created_chat_options(t,key,args,model,field(model,"profile")!="",false)?
     match preset_opt {
       Some(p) => {
@@ -191,13 +251,17 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, referen
 }
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {
+  archive_chat_at(db,jobs,owner,caller,key,clock_now_ms(w))
+}
+
+fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String, now : Int64, home_ws : String = "") -> Result[String,sql_db::SqlError] {
   if caller == Some(key) { return Err(reject("archive another chat, not your own")) }
   if owner.rooms.held(key) { return Err(reject("workspace maintenance in progress")) }
   let target = base_codec::json_str(key)
   let src = match caller { Some(k) => base_codec::json_str(k); None => base_codec::json_null() }
-  let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND c.ws IS s.ws))",[target,src])? { Some(r) => r; None => return Err(reject("unknown chat")) }
+  let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND COALESCE(c.ws,?3)=COALESCE(s.ws,?3)))",[target,src,base_codec::json_str(home_ws)])? { Some(r) => r; None => return Err(reject("unknown chat")) }
   if text_column(row,"archived_by") == "manual" { return Ok("Already archived "+key) }
-  let outcome = station_store::archive_session(db,key,clock_now_ms(w))?
+  let outcome = station_store::archive_session(db,key,now)?
   for archived in outcome.sessions {
     told_session(owner,archived)
     owner.archived.push(archived)
@@ -206,7 +270,7 @@ fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, own
     end_left_of(owner,archived)
     for j in jobs.list(Some(archived)) {
       if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
-        match jobs.stop(j.id,clock_now_ms(w),true) {
+        match jobs.stop(j.id,now,true) {
           Ok(_) => {
             let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
           }
@@ -216,6 +280,90 @@ fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, own
     }
   }
   Ok("Archived "+key)
+}
+
+fn archive_chat_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, caller : String, given : String) -> Result[String,sql_db::SqlError] {
+  archive_chat_tool_at(db,jobs,owner,cloud,caller,given,clock_now_ms(w))
+}
+
+fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, caller : String, given : String, now : Int64) -> Result[String,sql_db::SqlError] {
+  let raw = given.trim()
+  if raw == "" { return Err(reject("chat is required")) }
+  let caller_ws = match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(caller)])? {
+    Some(r) => optional(text_column(r,"ws")).unwrap_or(field(cloud,"workspace"))
+    None => field(cloud,"workspace")
+  }
+  let stripped_target = raw.split("?")[0]
+  let linked_target = match peer_link_key(cloud,caller_ws,stripped_target) {
+    Ok(v) => v
+    Err(e) if e.message == "unknown chat in this workspace" => {
+      let key = match peer_chat_location(stripped_target) { Some((_,_,k)) => k; None => stripped_target }
+      if db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)])?.is_some() {
+        return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+      }
+      return Err(reject("unknown chat"))
+    }
+    Err(e) => return Err(e)
+  }
+  let home_ws = field(cloud,"workspace")
+  let row = if linked_target.is_some() || !stripped_target.contains("/") {
+    let target_key = linked_target.unwrap_or(stripped_target)
+    match db.first("SELECT ws FROM sessions WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)",[base_codec::json_str(target_key)])? {
+      Some(sr) => {
+        let target_ws = optional(text_column(sr,"ws")).unwrap_or(home_ws)
+        if target_ws != caller_ws {
+          return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+        }
+        match caller_thread_id(db,target_key)? {
+          Some(tid) => match db.first("SELECT * FROM threads WHERE id=?1",[sql_db::int64_to_json(tid)])? {
+            Some(tr) => {
+              let th_home = text_column(tr,"home")
+              if th_home != "" {
+                let in_ws = db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(th_home),base_codec::json_str(home_ws),base_codec::json_str(caller_ws)])?.is_some()
+                if !in_ws {
+                  return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+                }
+              }
+              tr
+            }
+            None => return Err(reject("unknown chat"))
+          }
+          None => return Err(reject("unknown chat"))
+        }
+      }
+      None => return Err(reject("unknown chat"))
+    }
+  } else {
+    match peer_thread(db,cloud,caller_ws,raw) {
+      Ok(r) => r
+      Err(e) if e.message == "unknown chat in this workspace" => {
+        let slash = stripped_target.index_of("/")
+        if slash > 0 && slash < stripped_target.length() - 1 && !stripped_target.contains("://") {
+          if db.first("SELECT 1 FROM threads WHERE channel=substr(?1,1,instr(?1,'/')-1) AND thread_ts=substr(?1,instr(?1,'/')+1) LIMIT 1",[base_codec::json_str(stripped_target)])?.is_some() {
+            return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+          }
+        }
+        return Err(reject("unknown chat"))
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  if text_column(row,"surface") != "chat" { return Err(reject("only still.fail chats can be archived with chat_archive")) }
+  let target_tid = row_id(row,"id")?
+  match caller_thread_id(db,caller)? {
+    Some(cid) if cid == target_tid => return Err(reject("archive another chat, not your own"))
+    _ => ()
+  }
+  let home = text_column(row,"home")
+  if home == "" {
+    if text_column(row,"hidden_by") == "manual" { return Ok("Already archived "+raw) }
+    let _ = station_store::hide_thread(db,target_tid,now)?
+    return Ok("Archived "+raw)
+  }
+  if station_store::conversation_of(db,caller)? == station_store::conversation_of(db,home)? {
+    return Err(reject("archive another chat, not your own"))
+  }
+  archive_chat_at(db,jobs,owner,Some(caller),home,now,home_ws=field(cloud,"workspace"))
 }
 
 fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
@@ -232,6 +380,10 @@ fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::J
 
 // `fixed_id`: the chat's id where the asker's key makes it (a handoff's, lifecycle.ts `newSession`), else a new one.
 fn new_chat(w : World, t : sql_db::Db, data : String, title_text : String, creator : base_codec::Json, runtime : base_codec::Json, profile : base_codec::Json, model : base_codec::Json, effort : base_codec::Json, workspace : base_codec::Json, now : Int64, fixed_id : Option[String] = None) -> Result[(String,Int64),sql_db::SqlError] {
+  new_chat_with_mkdir(t,data,title_text,creator,runtime,profile,model,effort,workspace,now,fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },fixed_id=fixed_id)
+}
+
+fn new_chat_with_mkdir(t : sql_db::Db, data : String, title_text : String, creator : base_codec::Json, runtime : base_codec::Json, profile : base_codec::Json, model : base_codec::Json, effort : base_codec::Json, workspace : base_codec::Json, now : Int64, mkdir_fn : (String) -> Bool, fixed_id : Option[String] = None) -> Result[(String,Int64),sql_db::SqlError] {
   let at = sql_db::int64_to_json(now)
   let id = match fixed_id { Some(i) => i; None => match station_sys::random_hex(5) { Ok(s) => "c-"+s; Err(e) => return Err(reject(e)) } }
   let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
@@ -245,6 +397,6 @@ fn new_chat(w : World, t : sql_db::Db, data : String, title_text : String, creat
   let row = match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?5) RETURNING id",[ts,title,creator,at,keyarg])? { Some(r) => r; None => return Err(reject("could not open thread")) }
   let thread = row_id(row,"id")?
   let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,'ember',?)",[sql_db::row_val(row,"id"),keyarg,at])?
-  if !fs_mkdir_p(w,wd) { return Err(reject("could not create chat workspace")) }
+  if !mkdir_fn(wd) { return Err(reject("could not create chat workspace")) }
   Ok((key,thread))
 }
