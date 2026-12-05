@@ -123,15 +123,18 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
   }
   let daily = cj_num(raw, "todayRxBytes").is_some()
   let (rx, tx) = if daily { (num("todayRxBytes"), num("todayTxBytes")) } else { (num("rxBytes"), num("txBytes")) }
-  let loss = if sent >= 100.0 && lost / sent >= 0.01 {
-    let pct = lost / sent * 100.0
-    base_codec::json_obj([
-      ("text", base_codec::json_str(i18n::tr(lang, "core-views.present.net.loss", args=[("percent", js_fixed1(pct))]))),
-      ("level", base_codec::json_str(if pct >= 10.0 { "red" } else { "amber" })),
-    ])
-  } else {
-    base_codec::json_null()
+  let loss_of = fn(s : Double, l : Double) -> base_codec::Json {
+    if s >= 100.0 && l / s >= 0.01 {
+      let pct = l / s * 100.0
+      base_codec::json_obj([
+        ("text", base_codec::json_str(i18n::tr(lang, "core-views.present.net.loss", args=[("percent", js_fixed1(pct))]))),
+        ("level", base_codec::json_str(if pct >= 10.0 { "red" } else { "amber" })),
+      ])
+    } else {
+      base_codec::json_null()
+    }
   }
+  let loss = loss_of(sent, lost)
   let total = if daily {
     i18n::tr(lang, "core-views.present.net.total_today", args=[("down", js_bytes(rx)), ("up", js_bytes(tx))])
   } else {
@@ -144,7 +147,7 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
       _ => ()
     }
   }
-  base_codec::json_obj([
+  let out : Array[(String, base_codec::Json)] = [
     ("path", cj_at(reached, "path")),
     ("via", cj_at(reached, "via")),
     ("rtt", rtt),
@@ -157,7 +160,27 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
     ("loss", loss),
     ("measured", measured),
     ("lan", base_codec::json_arr(lan)),
-  ])
+  ]
+  if path_of == Some("hub") {
+    out.push(("hub", base_codec::json_bool(true)))
+  }
+  let p2p_raw = cj_at(raw, "p2p")
+  if cj_is_obj(p2p_raw) {
+    let p2p_reached = present_way(p2p_raw, relay_name, lang)
+    let p2p_rtt = match cj_num(p2p_raw, "rttMs") {
+      Some(ms) => nl_figure(ms)
+      None => base_codec::json_null()
+    }
+    let p2p_sent = match cj_num(p2p_raw, "sent") { Some(n) => n; None => 0.0 }
+    let p2p_lost = match cj_num(p2p_raw, "lost") { Some(n) => n; None => 0.0 }
+    out.push(("p2p", base_codec::json_obj([
+      ("path", cj_at(p2p_reached, "path")),
+      ("via", cj_at(p2p_reached, "via")),
+      ("rtt", p2p_rtt),
+      ("loss", loss_of(p2p_sent, p2p_lost)),
+    ])))
+  }
+  base_codec::json_obj(out)
 }
 
 // ── terminal.ts ──
