@@ -49,8 +49,8 @@ fn hub_route(path : String) -> String {
 
 fn hub_iroh_only(path : String, headers : Array[(String, String)]) -> Bool {
   let route = hub_route(path)
-  if route.starts_with("/lock") || route == "/drive/read" || route == "/drive/upload"
-  || route.starts_with("/preview/") {
+  if route == "/lock" || route.starts_with("/lock/") || route.starts_with("/mesh/leaf")
+  || route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/") {
     return true
   }
   for pair in headers {

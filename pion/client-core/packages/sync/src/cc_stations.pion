@@ -72,6 +72,7 @@ pub fn ClientCore::attach_station_transport(
   serving_link_getter : Option[() -> (Int, Int64)] = None,
   streams : Option[StationStreams] = None,
   event_stream : Option[StationEventStream] = None,
+  mesh_health_k : Option[(Bool, (effect::Exit[Bool]) -> Unit) -> Unit] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -99,6 +100,7 @@ pub fn ClientCore::attach_station_transport(
     self.sync.set_transport(transport)
     self.events.set_transport(transport)
     self.events.set_event_stream(event_stream)
+    self.events.woke.mesh_health_k = mesh_health_k
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
     self.events.wants_host = self.host_wanted(station)
     self.events.wants_open = Some(self.transcript_open_keys(station))
@@ -117,6 +119,7 @@ pub fn ClientCore::attach_station_transport(
           sy.set_transport(transport)
           ev.set_transport(transport)
           ev.set_event_stream(event_stream)
+          ev.woke.mesh_health_k = mesh_health_k
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
           ev.wants_host = self.host_wanted(station)
           ev.wants_open = Some(self.transcript_open_keys(station))
@@ -138,6 +141,7 @@ pub fn ClientCore::attach_station_transport(
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
       ev.set_event_stream(event_stream)
+      ev.woke.mesh_health_k = mesh_health_k
       ev.viewer_email = self.events.viewer_email
       ev.viewer_selves = self.events.viewer_selves
       let sy = SyncScheduler::new(target_ws, station, ev, transport)
@@ -183,6 +187,12 @@ pub fn ClientCore::attach_mesh_station_transport(
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     event_stream=Some(ctrl.event_stream()),
+    mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+      match ctrl.mesh_inst {
+        Some(m) => m.health_change_k(ctrl.config.peer_id, was, k, link_scope=ctrl.config.link_scope)
+        None => k(effect::Exit::Failed(effect::EffectError::Custom("mesh_not_started")))
+      }
+    }),
   )
   let ep = ctrl.live_admitted_cred_epoch()
   if ep > 0L {
