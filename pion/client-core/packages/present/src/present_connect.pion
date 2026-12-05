@@ -202,3 +202,41 @@ pub fn present_connect(c : base_codec::Json, lang : String) -> base_codec::Json 
   }
   out
 }
+
+/// `views.ts` `connectAuto`: a connect's automatic run as its page shows it (ConnectView `auto`, station
+/// sessions/model-tiers.ts): the decision models its station said with it (`autoModels`, none from a station before
+/// it: then nothing), its own run and its Workers'; nothing where none is verified and none is on.
+pub fn connect_auto(connect : base_codec::Json) -> Option[base_codec::Json] {
+  let listed = match cj_get(connect, "autoModels") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let models : Array[(String, String)] = []
+  for m in listed {
+    match cj_string(m, "id") {
+      Some(id) => models.push((id, match cj_string(m, "name") { Some(n) => n; None => id }))
+      None => ()
+    }
+  }
+  let run_of = fn(bind : base_codec::Json) -> Option[base_codec::Json] {
+    match cj_string(cj_at(bind, "auto"), "decisionModel") {
+      Some(id) if id != "" => {
+        let mut name = id
+        for m in models { if m.0 == id { name = m.1; break } }
+        Some(base_codec::json_obj([("decisionModel", base_codec::json_str(id)), ("decisionName", base_codec::json_str(name))]))
+      }
+      _ => None
+    }
+  }
+  let run = run_of(cj_at(connect, "bind"))
+  let worker = if cj_string(connect, "kind") == Some("comma") { run_of(cj_at(connect, "workerBind")) } else { None }
+  if models.length() == 0 && run.is_none() && worker.is_none() {
+    return None
+  }
+  let shown : Array[base_codec::Json] = []
+  for m in models { shown.push(base_codec::json_obj([("id", base_codec::json_str(m.0)), ("name", base_codec::json_str(m.1))])) }
+  let fs : Array[(String, base_codec::Json)] = [("models", base_codec::json_arr(shown))]
+  match run { Some(r) => fs.push(("run", r)); None => () }
+  match worker { Some(r) => fs.push(("worker", r)); None => () }
+  Some(base_codec::json_obj(fs))
+}

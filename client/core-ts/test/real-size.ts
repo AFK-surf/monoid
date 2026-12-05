@@ -399,6 +399,14 @@ function connectsOf(station: number): J[] {
     // (the first of each station's made by the viewer, the workspace's owner, who set up its Slack: `connects mine`)
     createdBy: n === 1 ? { id: PEOPLE[0].email, name: PEOPLE[0].name } : { id: pick(PEOPLE, station + n).email, name: pick(PEOPLE, station + n).name }, sessions: 30 + station * 7 + n * 3, session: n === 2 ? `k-${s.id}-3` : null,
     ...(station === 0 && n === 1 ? { startsOnStations: [STATIONS[0]!.id, STATIONS[1]!.id] } : {}),
+    // (the decision models its automatic run may ask, and the third's on, not the one the pages open: station
+    // sessions/model-tiers.ts)
+    autoModels: [{ id: "jev-latest", name: "Jev" }, { id: "qwen3.6-flash", name: "Qwen3.6 Flash" }],
+    ...(n === 3 ? { bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profile: null, auto: { decisionModel: "jev-latest", tiers: {
+      low: { runtime: "codex", model: "gpt-6-astra", effort: "low", profile: null },
+      medium: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profile: null },
+      high: { runtime: "claude", model: "claude-opus-5-5", effort: "max", profile: null },
+    } } } } : {}),
   });
   const feishu: J = {
     id: "c-feishu-1", name: "飞书助手", team: null, enabled: true, kind: "feishu", mode: "multi-session", requireMention: true, bind: { runtime: "claude", model: null, effort: null, profile: null },

@@ -394,6 +394,7 @@ fn fixture_reset() -> Unit {
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   fx_worker_model.v = ""
+  fx_auto_run.v = ""
   fx_runs_none.v = false
   rigs_fixture_reset()
   move_fixture_reset()
@@ -1510,7 +1511,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
-    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" => "connect:ws1/st1#k1"
+    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -3169,6 +3170,17 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
+    // connect k1 on a station with decision models (settings-connect-auto): its automatic run offered, on as asked
+    "connects" if mode == "settings-connect-auto" || mode == "settings-connect-auto-on" => match fixture_topic("settings-connect", name, params) {
+      Some(v) => Some(fx_with_auto(v, mode == "settings-connect-auto-on"))
+      None => None
+    }
+    // a Comma connect's Router on its automatic run, its Workers following it (-comma-auto) or on one of their own
+    // (-comma-auto-worker)
+    "connects" if mode == "settings-connect-comma-auto" || mode == "settings-connect-comma-auto-worker" => match fixture_topic("settings-connect-comma", name, params) {
+      Some(v) => Some(fx_with_auto(v, true, worker=mode == "settings-connect-comma-auto-worker"))
+      None => None
+    }
     "connects" =>
     Some(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
       "settings-connect-comma" => fx_connect_as("comma")
@@ -4051,6 +4063,13 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
       Some(Ok(obj([("saved", mbt_compat::MbtJson::True)])))
     }
     "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
+    // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
+    "connect.put" if field(field(field(p, "input"), "bind"), "auto") is Some(_) => {
+      fx_auto_run.v = text(field(field(field(p, "input"), "bind"), "auto"), "decisionModel")
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "pick.save" | "pick.set" if text(p, "of").starts_with("connect-tier:") => Some(Ok(obj([])))
     // its × (`workerBind: null`): back on the Router's
     // its × (`workerBind: null`): back on the Router's
     "connect.put" if field(field(p, "input"), "workerBind") is Some(mbt_compat::MbtJson::Null) => {
@@ -4994,5 +5013,46 @@ fn fx_cc_follows() -> Array[(String, mbt_compat::MbtJson)] {
     [("allowAuto", mbt_compat::MbtJson::True), ("allow", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st1"), mbt_compat::MbtJson::String("st2")]))]
   } else {
     []
+  }
+}
+
+///|
+/// The connects' list of settings-connect with connect k1's automatic run (ConnectView `auto`): its station's decision
+/// models, and its run where turned on (`fx_auto_run`).
+fn fx_with_auto(v : mbt_compat::MbtJson, on : Bool, worker : Bool = false) -> mbt_compat::MbtJson {
+  let run = if fx_auto_run.v != "" { fx_auto_run.v } else if on { "jev-latest" } else { "" }
+  match v {
+    mbt_compat::MbtJson::Object(o) => {
+      let m = o.copy()
+      match m.get("items") {
+        Some(mbt_compat::MbtJson::Array(items)) if items.length() > 0 => {
+          let out = mbt_compat::arr_map(items, fn(x) { x })
+          match items[0] {
+            mbt_compat::MbtJson::Object(io) => {
+              let first = io.copy()
+              let models = mbt_compat::MbtJson::Array([obj([("id", str("jev-latest")), ("name", str("Jev"))]), obj([("id", str("qwen3.6-flash")), ("name", str("Qwen3.6 Flash"))])])
+              let fs : Array[(String, mbt_compat::MbtJson)] = [("models", models)]
+              if run != "" {
+                fs.push(("run", obj([("decisionModel", str(run)), ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" }))])))
+              }
+              if worker {
+                fs.push(("worker", obj([("decisionModel", str("qwen3.6-flash")), ("decisionName", str("Qwen3.6 Flash"))])))
+                match first.get("connect") {
+                  Some(mbt_compat::MbtJson::Object(c)) => { let cm = c.copy(); cm.set("workerBindOn", mbt_compat::MbtJson::True); first.set("connect", mbt_compat::MbtJson::Object(cm)) }
+                  _ => ()
+                }
+              }
+              first.set("auto", obj(fs))
+              out[0] = mbt_compat::MbtJson::Object(first)
+            }
+            _ => ()
+          }
+          m.set("items", mbt_compat::MbtJson::Array(out))
+        }
+        _ => ()
+      }
+      mbt_compat::MbtJson::Object(m)
+    }
+    other => other
   }
 }

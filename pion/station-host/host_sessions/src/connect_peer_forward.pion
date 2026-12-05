@@ -409,7 +409,7 @@ fn maybe_forward_connect_inbound(
 fn dispatch_connect_inbound(
   w : World,
   db : sql_db::Db,
-  data : String,
+  owner : TurnOwner,
   remoting : Remoting,
   connects : Option[host_connects::ConnectsHandle],
   plane : Option[host_mesh::PlaneInbox],
@@ -425,14 +425,14 @@ fn dispatch_connect_inbound(
   } else {
     None
   }
-  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done) {
     Handled => false
     ForwardFailed => {
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
       false
     }
     Local => {
-      let v = handle_connect_inbound(w, db, data, ev)
+      let v = handle_connect_inbound(w, db, owner, ev)
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, v) }
       v
     }

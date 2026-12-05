@@ -199,6 +199,20 @@ its turn held until they answer or five seconds pass, each call carrying the tur
 `cmft.draft` and `cmft.usage` go over the connect's socket (host_connects `comma_notices.pion`: a usage report the
 socket could not take is kept, 256 at most, and sent again first).
 
+A connect's automatic run (`bind.auto`, a Comma Worker's `workerBind.auto`: station/src/sessions/model-tiers.ts) is
+host_sessions' `model_tiers.pion`: the sessions actor never asks a model. A new session of such a connect (a platform
+thread's in `connects_live.pion`, a dispatch's in `cmft_dispatch.pion` where Cue names no runtime or model) is made on
+`medium` (its accounts kept whole, picked as a dispatch's are: `tier_pick`) and held (`TierWaits`, passed by in
+`deliver_pending`) until a monotonic deadline `TIER_DECISION_MS` after it was queued, which the actor's own wait wakes it
+for (`waiting_delay_ms`, `fire_due_waiting`): a wait pool thread asks the decision model of a profile the connect's
+workspace may use and can use now (`TierJob`, for what is left of the deadline); `Request::TierDecided` puts it on its
+tier where it is still held and no turn of it began, and one after its deadline is dropped. No decision model, no
+answer in time, an error or a full pool: `medium`. A dispatch's tier is kept in its `meta_json` (`_auto_tier`) and its
+target's fingerprint is the run's (`cmft_auto_signature`), so later dispatches neither ask again nor pull it back to
+`medium`. `PUT /connects/:id` checks the run as `bindOf` does (`connect_put.pion` `bind_with_auto`: a tier named alone
+put on the run as it is then, its decision model unchanged or one `dec_models_list` names for the connect's
+workspace) and the overview says each connect's `autoModels` (`tests/e2e/cmft-auto-tiers.test.ts`).
+
 Comma's copy of the workspace (station/src/comma/stats.ts, peer.ts) is host_sessions' index keeper
 (`comma_indexes.pion`, its own thread): the Stats and Task indexes in `<data>/comma-indexes/<sha256 of the workspace>.db`
 with Node's tables, meta keys and prune trigger (`comma_index_db.pion`, so a hand-over between the engines keeps Comma's

@@ -27,6 +27,8 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Clock, Effect, Fiber } from "effect";
 import { liveClock, wall, within } from "../ops/fibers.ts";
+import { askOf, chooseTier, decisionTransport } from "./model-tiers.ts";
+import type { Capability } from "./decision.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
@@ -89,7 +91,7 @@ import { BoardDrafts } from "./board-drafts.ts";
 import { Clones } from "./clones.ts";
 import { type Roots, roots as machineRoots } from "../read/machine.ts";
 import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, toldResumeLost } from "./afresh.ts";
-import { serves } from "./pool.ts";
+import { serves, usable } from "./pool.ts";
 import { archive, archiveBy } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
 import { type PeerDeliveryRequest, type PeerSender, sendDelivery } from "./others.ts";
@@ -3000,9 +3002,11 @@ export class Hub {
   /// A session for a connect: the connect's own profile when it keeps to one (and it still can run it); else any of its
   /// runtime, the model's first (pool.ts). A message sent to a model (`model`) starts one on that model instead, on any
   /// profile of the connect's workspace that runs it.
-  async createSession(config: HubConfig, key: string, connect: Connect, scope: "thread" | "all", message: InboundMessage | null, title: string | null, createdBy: string | null): Promise<void> {
+  async createSession(config: HubConfig, key: string, given: Connect, scope: "thread" | "all", message: InboundMessage | null, title: string | null, createdBy: string | null): Promise<void> {
     const home = this.workspaces()[0] ?? null;
     const chosen = message?.model ?? null;
+    // (an automatic run's: the tier its first message is, the connect's own run otherwise)
+    const connect = chosen === null && message !== null && given.bind.auto !== undefined ? await this.tiered(key, given, message.text) : given;
     const runtime = chosen === null ? connect.bind.runtime : runtimeNamed(chosen.runtime);
     if (runtime === null) throw new PermanentSessionError(`unknown runtime ${chosen?.runtime}`);
     const model = chosen === null ? (connect.bind.model ?? null) : chosen.model;
@@ -3055,6 +3059,22 @@ export class Hub {
     if (boundFits.length !== 1 && billedPerUse(profile) && pool.some((p) => !billedPerUse(p))) {
       this.noteBilledFallback({ session: key, workspace: connect.workspace ?? null, runtime, profile });
     }
+  }
+
+  /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
+  /// usable now and with that model verified (none: no such profile).
+  decisionTransport(model: string, ws: string | null) {
+    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
+    return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
+  }
+
+  /// The connect as a new session of it runs: its automatic run's tier for the first message `text` (model-tiers.ts),
+  /// `medium` where no decision model answers in time.
+  async tiered(key: string, connect: Connect, text: string): Promise<Connect> {
+    const auto = connect.bind.auto!;
+    const choice = await chooseTier(text, askOf(this.decisionTransport(auto.decisionModel, connect.workspace ?? null)), this.clock);
+    log.info("hub", "automatic run's tier chosen", { session: key, connect: connect.id, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
+    return { ...connect, bind: auto.tiers[choice.tier] };
   }
 
   /// Reports an automatic fallback to a billed-per-use profile unless the session was handed over.
