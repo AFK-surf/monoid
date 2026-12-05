@@ -7,6 +7,7 @@ import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
@@ -375,7 +376,47 @@ fn MemberHostJob::run(self : MemberHostJob, w : World) -> Unit {
   self.ask.answer(200, "application/json", base_codec::json_stringify(member_host_json(w, self.data)))
 }
 
-// P1-1 R3: Parse `access` BEFORE `runtime` so keyed / Vertex profiles omitting `runtime` succeed (client/core-ts/src/forms.ts:1240,1253).
+// P1-2 R5: Build canonical `station_drivers::Profile` from config.json object and delegate runtime derivation to `station_drivers::profile_runtimes`.
+fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
+  let id = field(p, "id")
+  let raw_rt = field(p, "runtime").trim()
+  let access = prop(p, "access")
+  let kind = field(access, "kind").trim()
+  let eff_rt = if raw_rt != "" {
+    station_drivers::runtime_kind_from_str(raw_rt)
+  } else if kind == "openai-api" {
+    Some(station_drivers::RuntimeKind::Codex)
+  } else {
+    None
+  }
+  let base = station_drivers::Profile::default(id, eff_rt, field(p, "home"))
+  let opt_field = fn(k : String) -> Option[String] {
+    let v = field(access, k).trim()
+    if v == "" { None } else { Some(v) }
+  }
+  let svc = field(p, "service").trim()
+  station_drivers::Profile::{
+    ..base,
+    access_kind: station_drivers::access_kind_from_str(kind),
+    access_key: field(access, "key"),
+    access_provider: opt_field("provider"),
+    access_endpoint: opt_field("endpoint"),
+    access_protocol: opt_field("protocol"),
+    access_service: if svc == "" { opt_field("service") } else { Some(svc) },
+    access_login: prop(access, "login") is Bool(true),
+  }
+}
+
+fn resolved_profile_runtimes(p : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for rk in station_drivers::profile_runtimes(driver_profile_of_json(p)) {
+    let s = station_drivers::runtime_kind_to_str(rk)
+    if !out.contains(s) { out.push(s) }
+  }
+  out
+}
+
+// P1-1 & P1-2 R5: Reuse `station_drivers::protocol_from_str` & `station_drivers::profile_runtimes` (no hand-written provider tables).
 fn validate_keyed_profile_input(body : base_codec::Json) -> Result[(String, String, String, base_codec::Json), String] {
   let access = prop(body, "access")
   if !(access is Obj(_)) { return Err("access object is required") }
@@ -385,47 +426,45 @@ fn validate_keyed_profile_input(body : base_codec::Json) -> Result[(String, Stri
   if kind != "anthropic-api" && kind != "openai-api" && kind != "api-provider" && kind != "opencode-go" && kind != "env" {
     return Err("unknown access " + kind)
   }
-  let provider = if kind == "api-provider" { field(access, "provider").trim() } else { "" }
   let raw_rt = field(body, "runtime").trim()
-  let runtime = if raw_rt != "" {
-    if !known_runtime_name(raw_rt) { return Err("unknown runtime " + raw_rt) }
-    raw_rt
-  } else if kind == "env" {
+  if raw_rt != "" && !known_runtime_name(raw_rt) {
+    return Err("unknown runtime " + raw_rt)
+  }
+  if kind == "env" && raw_rt == "" {
     return Err("runtime is required for env profile")
-  } else if kind == "openai-api" {
-    "codex"
-  } else if provider == "google-vertex" {
-    // P1-2: station_drivers/src/providers.pion:470-472 — google-vertex supports agy alone.
-    "agy"
-  } else {
-    "claude"
-  }
-  if kind == "anthropic-api" && runtime != "claude" {
-    return Err("anthropic-api is only supported for claude")
-  }
-  if kind == "openai-api" && runtime != "codex" {
-    return Err("openai-api is only supported for codex")
   }
   if kind == "api-provider" {
+    let provider = field(access, "provider").trim()
     if provider == "" { return Err("access.provider is required for api-provider") }
-    if provider == "google-vertex" && runtime != "agy" {
-      return Err("google-vertex is only supported for agy")
-    }
     let ep = field(access, "endpoint").trim()
     if ep != "" && !ep.starts_with("http://") && !ep.starts_with("https://") {
       return Err("access.endpoint must be an http(s) URL")
     }
     let proto = field(access, "protocol").trim()
-    if proto != "" && proto != "openai" && proto != "anthropic" && proto != "openai-responses" {
+    if proto != "" && station_drivers::protocol_from_str(proto).is_none() {
       return Err("unknown access.protocol " + proto)
     }
   }
   if kind == "anthropic-api" || kind == "openai-api" || kind == "opencode-go" {
     if field(access, "key").trim() == "" { return Err("access.key is required") }
   }
+  if kind != "env" {
+    let cand = base_codec::json_obj([
+      ("id", base_codec::json_str("cand")),
+      ("access", access),
+    ])
+    let rts = resolved_profile_runtimes(cand)
+    if rts.length() == 0 {
+      return Err("no supported runtime for access " + kind)
+    }
+    if raw_rt != "" && !rts.contains(raw_rt) {
+      return Err(kind + " is not supported for " + raw_rt)
+    }
+  }
+  let store_rt = if kind == "env" || raw_rt != "" { raw_rt } else if kind == "openai-api" { "codex" } else { "" }
   let raw_name = field(body, "name").trim()
-  let label = if raw_name != "" { raw_name } else if kind == "api-provider" { field(access, "provider").trim() } else { runtime + "-" + kind }
-  Ok((runtime, kind, label, access))
+  let label = if raw_name != "" { raw_name } else if kind == "api-provider" { field(access, "provider").trim() } else if store_rt != "" { store_rt + "-" + kind } else { kind }
+  Ok((store_rt, kind, label, access))
 }
 
 // P1-3: Avoid colliding with BOTH config.json profile IDs AND existing directories under `<data>/homes`.
@@ -511,10 +550,10 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(self.label)),
-      ("runtime", base_codec::json_str(self.runtime)),
       ("home", base_codec::json_str(home)),
       ("access", access),
     ]
+    if self.runtime != "" { fields.push(("runtime", base_codec::json_str(self.runtime))) }
     for k in ["models", "enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
       match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }
     }
@@ -559,7 +598,7 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
   }
   let body = match base_codec::json_parse(body_raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   let mut conflict = false
-  let mut created_home = ""
+  // P1-3 R5: Never unlink pre-existing credentials; stage exclusive dir inside lock and clean up only exclusive resources inside lock.
   match host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let existing_list : Array[base_codec::Json] = []
     match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
@@ -573,15 +612,28 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
     }
     let home = data + "/homes/" + id
     let existed = station_sys::read_dir(home).is_some()
-    if !station_sys::mkdir_p(home) { return Err("cannot prepare machine profile home") }
-    if !existed { created_home = home }
-    if runtime == "codex" {
+    let codex_src = if runtime == "codex" {
       let user_home = env_get(w, "HOME").unwrap_or(".")
       let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
-      let src = codex_home + "/auth.json"
+      codex_home + "/auth.json"
+    } else {
+      ""
+    }
+    if !existed {
+      let stage = data + "/homes/.stage-" + id + "-" + station_sys::random_hex(4).unwrap_or("s")
+      if !station_sys::mkdir_p(stage) { return Err("cannot prepare machine profile home") }
+      if runtime == "codex" && !station_sys::symlink(codex_src, stage + "/auth.json") {
+        let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
+        return Err("cannot link Codex auth.json")
+      }
+      if !station_sys::rename(stage, home) {
+        let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
+        return Err("cannot place machine profile home")
+      }
+    } else if runtime == "codex" {
       let dst = home + "/auth.json"
-      let _ = station_sys::unlink(dst)
-      if !station_sys::symlink(src, dst) {
+      let has_dst = station_sys::readlink(dst).is_some() || !(station_sys::read_file_strict(dst) is Err(station_sys::StrictReadErr::NotFound))
+      if !has_dst && !station_sys::symlink(codex_src, dst) {
         return Err("cannot link Codex auth.json")
       }
     }
@@ -600,16 +652,13 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
     Ok(true)
   }) {
     Ok(_) => Ok(id)
-    Err(e) => {
-      if created_home != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(created_home) }
-      Err((if conflict { 409 } else { 500 }, e))
-    }
+    Err(e) => Err((if conflict { 409 } else { 500 }, e))
   }
 }
 
-// P1-4: Persist validated enabled/workspaces/withheld/priority/disabledModels/maxConcurrentSessions on machine profile.
+// P1-4 & P2 R5: Persist validated manager fields on machine profile (excluding `enabled`, matching PUT machine rule).
 fn append_profile_manager_fields(fields : Array[(String, base_codec::Json)], body : base_codec::Json) -> Unit {
-  for k in ["enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
+  for k in ["priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
     match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }
   }
 }

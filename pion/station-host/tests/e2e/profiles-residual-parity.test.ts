@@ -86,8 +86,9 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     assert.equal((await call(owner, "PUT", "/profiles/priorities", { priorities: { [pid]: 2 } })).status, 200);
     assert.equal((await call(owner, "PUT", "/profiles/priorities", { priorities: { [pid]: null } })).status, 200, "null clears priority");
 
-    // P1-4: POST /profiles/machine verifies real machine login (not signed in -> 400, never blindly 200).
+    // P1-4 & P2 R5: POST /profiles/machine verifies real machine login and rejects `enabled` just like PUT.
     assert.equal((await call(viewer, "POST", "/profiles/machine", { runtime: "claude" })).status, 403);
+    assert.equal((await call(owner, "POST", "/profiles/machine", { runtime: "claude", enabled: false })).status, 400, "machine profile cannot be created paused");
     assert.equal((await call(owner, "POST", "/profiles/machine", { runtime: "bogus" })).status, 400);
     const mach = await call(owner, "POST", "/profiles/machine", { runtime: "claude" });
     assert.ok(mach.status === 400 || mach.status === 200, `expected verified 400 or 200 from machine login probe, got ${mach.status}: ${mach.body}`);

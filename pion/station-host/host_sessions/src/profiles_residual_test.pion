@@ -31,21 +31,27 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   debug_assert(base_codec::json_get(prop(unpaused, "share"), "hostOff") is Some(Bool(true)), "hostOff stays true")
   debug_assert(base_codec::json_get(unpaused, "enabled") is Some(Bool(false)), "enabled stays false while hostOff")
 
-  // P1-1 R3: keyed / Vertex profiles omitting `runtime` infer runtime from access.kind; `env` still requires runtime.
+  // P1-1 & P1-2 R5: Reuse station_drivers::protocol_from_str & station_drivers::profile_runtimes.
   match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-ant-1"))]))])) {
-    Ok((rt, kind, _, _)) => debug_assert(rt == "claude" && kind == "anthropic-api", "inferred claude for anthropic-api")
+    Ok((rt, kind, _, _)) => debug_assert(rt == "" && kind == "anthropic-api", "anthropic-api omits runtime; runtimes derived via station_drivers")
     Err(e) => panic("anthropic-api without runtime should succeed: " + e)
   }
-  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("vertex"))]))])) {
-    Ok((rt, kind, label, _)) => debug_assert(rt == "claude" && kind == "api-provider" && label == "vertex", "vertex without runtime succeeds")
-    Err(e) => panic("vertex without runtime should succeed: " + e)
-  }
-  // P1-2 R4: google-vertex defaults to agy and rejects claude.
   match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])) {
-    Ok((rt, kind, label, _)) => debug_assert(rt == "agy" && kind == "api-provider" && label == "google-vertex", "google-vertex defaults to agy")
-    Err(e) => panic("google-vertex without runtime should default to agy: " + e)
+    Ok((rt, kind, label, _)) => debug_assert(rt == "" && kind == "api-provider" && label == "google-vertex", "google-vertex accepted without runtime")
+    Err(e) => panic("google-vertex without runtime should succeed: " + e)
   }
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])).is_err(), "google-vertex rejects claude")
+  // P1-1 R5: Accept client form protocols `chat_completions` and `responses`.
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("chat_completions"))]))])).is_ok(), "chat_completions protocol accepted")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("responses"))]))])).is_ok(), "responses protocol accepted")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("bogus_proto"))]))])).is_err(), "unknown protocol rejected")
+  // P1-2 R5: DeepSeek multi-runtime provider derives ["dsh", "pi"] (never fake "claude").
+  let ds_prof = base_codec::json_obj([("id", base_codec::json_str("ds")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("deepseek")), ("key", base_codec::json_str("sk-ds"))]))])
+  let ds_rts = resolved_profile_runtimes(ds_prof)
+  debug_assert(ds_rts.contains("dsh") && ds_rts.contains("pi") && !ds_rts.contains("claude"), "deepseek runtimes must be dsh/pi, not claude")
+  let gv_prof = base_codec::json_obj([("id", base_codec::json_str("gv")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])
+  let gv_rts = resolved_profile_runtimes(gv_prof)
+  debug_assert(gv_rts.length() == 1 && gv_rts[0] == "agy", "google-vertex runtimes must be [agy]")
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_err(), "env without runtime rejected")
   // P1-3: keyed profile validation rejects missing key, wrong runtime/kind combo, bad protocol/endpoint.
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api"))]))])).is_err(), "missing key rejected")
@@ -116,12 +122,12 @@ test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real mac
   // P1-3 R4: unique_id_in_profiles avoids existing directories on disk under homes/.
   let _ = station_sys::mkdir_p(dir + "/homes/taken-on-disk")
   debug_assert(unique_id_in_profiles(dir, [], "taken-on-disk") == "taken-on-disk-2", "must skip existing disk dir")
-  // P1-4 R4: append_profile_manager_fields persists enabled & withheld fields onto machine profile.
+  // P1-4 & P2 R5: append_profile_manager_fields persists withheld (and omits enabled) on machine profile.
   let mfields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("machine-claude"))]
   let mbody = match base_codec::json_parse("{\"runtime\":\"claude\",\"enabled\":false,\"withheld\":[\"w2\"]}") { Ok(v) => v; Err(e) => panic(e) }
   append_profile_manager_fields(mfields, mbody)
   let mobj = base_codec::json_obj(mfields)
-  debug_assert(prop(mobj, "enabled") is Bool(false), "enabled=false persisted on machine profile")
+  debug_assert(base_codec::json_get(mobj, "enabled").is_none(), "enabled omitted on machine profile")
   debug_assert(prop(mobj, "withheld") is Arr(_), "withheld persisted on machine profile")
   db.close()
 }

@@ -355,7 +355,14 @@ fn ProfileDoor::crud_route(
     ("POST", 3) if parts[1] == "profiles" && parts[2] == "machine" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       match base_codec::json_parse(ask.body) {
-        Ok(Obj(fs)) => match validate_profile_manager_fields(base_codec::json_obj(fs), ask.viewer) { Some(r) => return Some(Some(r)); None => () }
+        Ok(Obj(fs)) => {
+          let bj = base_codec::json_obj(fs)
+          match validate_profile_manager_fields(bj, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
+          // P2 R5: Machine profile creation enforces the exact same `enabled` rule as PUT /profiles/:id.
+          if base_codec::json_get(bj, "enabled").is_some() {
+            return Some(Some(said_json(400, "a machine login cannot be paused here")))
+          }
+        }
         _ => ()
       }
       let (rt, m) = match admin_post_machine_profile_validate(w, self.data, ask.body, machine_logins) {
