@@ -380,7 +380,7 @@ pub fn StationEvents::apply_marks_to_db(
 /// Apply a batch of parsed real Station SSE events in a SINGLE `sql::Burst` transaction,
 /// matching `client/core-ts/src/station/sync.ts:1848-2164`.
 /// Advances `self.last_event_id` ONLY after the SQLite transaction commits successfully.
-pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire::Event]) -> sql::SqlResult[Int] {
+pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire::Event], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
   if events.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
@@ -441,7 +441,15 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
     }
     valid_events.push(ev)
   }
-  let told = coalesce_sse_burst(valid_events)
+  let told = if already_coalesced {
+    let direct : Array[Option[wire::Event]] = []
+    for i in 0..<valid_events.length() {
+      direct.push(Some(valid_events[i]))
+    }
+    direct
+  } else {
+    coalesce_sse_burst(valid_events)
+  }
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut applied = 0
@@ -740,6 +748,7 @@ fn StationEvents::process_sse_chunk_with_cap(
   evs : Array[wire::Event],
   stream_cap : Option[WorkspaceCapability],
   expected_link_uid : Int = 0,
+  already_coalesced : Bool = false,
 ) -> Result[Bool, String] {
   let is_stale = fn() -> Bool {
     if !self.is_admitted_for_current_auth() {
@@ -774,7 +783,7 @@ fn StationEvents::process_sse_chunk_with_cap(
       segment.clear()
       return Ok(())
     }
-    match self.apply_sse_batch(segment) {
+    match self.apply_sse_batch(segment, already_coalesced=already_coalesced) {
       sql::SqlResult::Ok(_) => {
         segment.clear()
         Ok(())
@@ -1004,7 +1013,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           }
           let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
           if !burst_draining[0] && evs.length() <= limit && self.woke.is_page_waiting.is_none() {
-            match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=expected_uid) {
+            match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
               Ok(true) => ()
               Ok(false) | Err(_) => abort_stream()
             }
@@ -1195,7 +1204,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
 /// machine's readings where they are wanted (`host=1`), the terminals of the logins shown (each `login=`), the live
 /// events of the sessions shown alone (`spare=1` and each `open=`), from the last event heard (`since=`).
 pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = []) -> String {
-  let query : Array[String] = []
+  let query : Array[String] = ["overviewPatch=1"]
   if host {
     query.push("host=1")
   }

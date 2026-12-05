@@ -623,7 +623,7 @@ fn StationEvents::drain_sse_burst_k(
       while processed < limit && pending_head[0] < pending_evs.length() {
         let one = [pending_evs[pending_head[0]]]
         pending_head[0] += 1
-        match self.process_sse_chunk_with_cap(one, stream_cap, expected_link_uid=expected_uid) {
+        match self.process_sse_chunk_with_cap(one, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
           Ok(true) => {
             processed += 1
             burst_told[0] += 1
@@ -651,7 +651,7 @@ fn StationEvents::drain_sse_burst_k(
         slice.push(pending_evs[i])
       }
       pending_head[0] = start + take
-      match self.process_sse_chunk_with_cap(slice, stream_cap, expected_link_uid=expected_uid) {
+      match self.process_sse_chunk_with_cap(slice, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
         Ok(true) => {
           processed = take
           burst_told[0] += take

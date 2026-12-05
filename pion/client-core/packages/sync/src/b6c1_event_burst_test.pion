@@ -463,3 +463,54 @@ test "b6c1 event-burst [8]: cross-slice coalesced overview-patch never advances 
   ev.stop()
   let _ = rt.run_ready()
 }
+
+test "b6c1 event-burst r5-review: keep the order of prepared events from two network reads without double-coalesce" {
+  let rt = effect::Runtime::new()
+  let (db, _) = b6c1_eb_make_db(rt, "r5-two-reads")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let send : Array[Option[(Bytes) -> Unit]] = [None]
+  let opened_paths : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(p, _h, on_chunk, _k) -> Unit {
+      opened_paths.push(p)
+      send[0] = Some(on_chunk)
+    },
+  }
+  let ev = StationEvents::new("ws", "ws/s", db, ob, tr)
+  let observed : Array[String] = []
+  ev.set_on_memory_event(fn(n : String, p : base_codec::Json) -> Unit {
+    if n == "screens" {
+      match base_codec::json_get(p, "screens") {
+        Some(base_codec::Json::Arr(items)) if items.length() > 0 => observed.push("screens:" + j_str(items[0], "id"))
+        _ => panic("unexpected list")
+      }
+    } else if n == "progress" {
+      observed.push("progress:between")
+    }
+  })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  b6c1_eb_must(opened_paths.length() == 1 && opened_paths[0].contains("overviewPatch=1"), "StationEvents.start() requests overviewPatch=1, got " + opened_paths.join(","))
+  let write = match send[0] {
+    Some(cb) => cb
+    None => panic("no stream")
+  }
+  let chunk = StringBuilder::new()
+  for i in 1..<17 {
+    chunk.write_string("id: t." + i.to_string() + "\nevent: workload\ndata: {}\n\n")
+  }
+  chunk.write_string("id: t.17\nevent: screens\ndata: {\"screens\":[{\"id\":\"A\"}]}\n\n")
+  chunk.write_string("id: t.18\nevent: progress\ndata: {\"v\":\"between\"}\n\n")
+  write(chunk.to_string().to_bytes())
+  let _ = rt.run_ready()
+  write("id: t.19\nevent: screens\ndata: {\"screens\":[{\"id\":\"B\"}]}\n\n".to_bytes())
+  rt.advance(1)
+  let _ = rt.run_ready()
+  let cursor = ev.last_event_id
+  ev.stop()
+  b6c1_eb_must(cursor == Some("t.19"), "incomplete test drain")
+  let summary = StringBuilder::new()
+  for o in observed { summary.write_string(" " + o) }
+  b6c1_eb_must(observed.length() == 3 && observed[0] == "screens:A" && observed[1] == "progress:between" && observed[2] == "screens:B", "received " + summary.to_string())
+}
