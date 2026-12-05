@@ -720,13 +720,13 @@ fn run_rig_cloud_sync_watcher(
   devices : host_devices::DevicesService,
   plane : host_mesh::PlaneInbox,
   stop : host_runtime::CancelToken,
-  started_as_rig : Bool = false,
+  yield_on_became_rig : Bool = false,
 ) -> Unit {
   let cloud_path = data + "/mesh/cloud.json"
   let grants_path = data + "/rig/grants.json"
   let mut last_cloud = read_optional_snapshot(w, cloud_path)
   let mut last_grants = read_optional_snapshot(w, grants_path)
-  if !started_as_rig {
+  if yield_on_became_rig {
     match last_cloud {
       Some(raw) if is_rig_raw_cloud_json(raw) && !has_rig_due_in_raw_cloud_json(raw) => {
         io_eprintln(w, "station became rig-only: triggering handover to rig process")
@@ -783,7 +783,7 @@ fn run_rig_cloud_sync_watcher(
         need_sync = true
       }
       if need_sync {
-        if !started_as_rig {
+        if yield_on_became_rig {
           match cur_cloud {
             Some(raw) if is_rig_raw_cloud_json(raw) && !has_rig_due_in_raw_cloud_json(raw) => {
               io_eprintln(w, "station became rig-only: triggering handover to rig process")
