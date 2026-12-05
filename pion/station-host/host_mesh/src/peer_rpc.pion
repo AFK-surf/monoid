@@ -139,6 +139,10 @@ pub struct PeerRequest {
   cancelled : AtomicInt
 }
 
+pub fn PeerRequest::with_request(self : PeerRequest, request : String) -> PeerRequest {
+  PeerRequest::{..self,request}
+}
+
 pub fn PeerRequest::method(self : PeerRequest) -> String {
   station_common::json_str_field(decoded(self.request), "method").unwrap_or("")
 }

@@ -194,6 +194,7 @@ pub fn apply_connect_config_patch(
       next_connects.push(item)
       continue
     }
+    if base_codec::json_get(item,"hubTransfer").is_some() { return Err("Finish or cancel this connector's Hub move first") }
     found = true
     let fs = match item { Obj(pairs) => pairs; _ => [] }
     match base_codec::json_get(patch, "enabled") {
@@ -624,6 +625,7 @@ pub fn delete_connect_config_fields(
   let next_connects : Array[base_codec::Json] = []
   for item in connects {
     if j_str(item, "id") == connect_id {
+      if base_codec::json_get(item,"hubTransfer").is_some() { return Err("Finish or cancel this connector's Hub move first") }
       found = true
     } else {
       next_connects.push(item)

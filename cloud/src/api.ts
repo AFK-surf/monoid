@@ -464,6 +464,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         account: sub,
         readOnly: ctx.readOnly === true,
         workspaces: ctx.workspaces,
+        admin_workspaces: ctx.adminWorkspaces,
         pk_sha256: pkSha256,
       }, ctx.keyId);
       return { hub_url: ctx.hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces, read_only: ctx.readOnly === true };

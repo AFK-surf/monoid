@@ -1,6 +1,6 @@
 import {
   decodeHubStream, EMPTY_HUB_BODY, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET, hubStreamAddress,
-  HUB_STREAM_CHUNK_MAX, HUB_STREAM_TARGETS_MAX, HUB_STREAM_WINDOW,
+  HUB_CONNECTOR_STREAM_START, HUB_STREAM_CHUNK_MAX, HUB_STREAM_TARGETS_MAX, HUB_STREAM_WINDOW,
   type HubResetCode, type HubStreamFrame,
 } from "../../../shared/hub-stream-frame.ts";
 import { hubAdminPath, hubIrohOnlyPath } from "../../../shared/hub-stream-routes.ts";
@@ -128,9 +128,10 @@ export class HubStreamBridge {
   }
 
   #frame(bytes: Uint8Array): void {
+    const address = hubStreamAddress(bytes);
+    if (address !== null && address.id >= HUB_CONNECTOR_STREAM_START) return;
     const frame = decodeHubStream(bytes);
     if (frame === null) {
-      const address = hubStreamAddress(bytes);
       if (address && address.id !== 0) {
         const stream = this.#streams.get(address.id);
         if (stream) this.#reset(stream, HUB_RESET.PROTOCOL_ERROR, "invalid stream frame");

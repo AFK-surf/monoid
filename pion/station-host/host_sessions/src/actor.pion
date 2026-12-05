@@ -548,6 +548,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
                 GetOverview(ws) => admin_get_overview_full(w,db,data,ws,connects,owner,profile_logins=Some(profile_logins),machine_logins=machine_logins)
                 PutConnect(cid, body) => {
+                  let path = "/connects/" + cid
+                  if connects_door.hub_enable_route(w,"PUT",path,body) {
+                    connects_door.route_local(w,db,owner,remoting.events.local_viewer(),"PUT",path,"",body,"",done)
+                    continue
+                  }
                   let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins)
                   let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
                   directory_soon(moves)

@@ -29,6 +29,7 @@ import { copilotDoor } from "../share/copilot-door.ts";
 import { CopilotDriver } from "../agents/copilot.ts";
 import { KiroDriver } from "../agents/kiro.ts";
 import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { candidates as modelsRun } from "./model-choice.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
@@ -188,8 +189,8 @@ export type AgentsParts = {
   nameBooks: Map<string, NameBook>;
   /// The station of workspace `ws` a connect of `kind` with this part (its tokens) runs on already, by its name (null:
   /// none): a connect runs on one station (connects/workspace.ts says how it is asked).
-  heldBy(ws: string | null, kind: string, own: unknown): Promise<string | null>;
-  connectHeld(f: (ws: string | null, kind: string, own: unknown) => Promise<string | null>): void;
+  heldBy(ws: string | null, kind: string, own: unknown, hubOnly?: boolean): Promise<string | null>;
+  connectHeld(f: (ws: string | null, kind: string, own: unknown, hubOnly?: boolean) => Promise<string | null>): void;
   /// How a kind of connect (config.json's `kind`) shows, is edited and is connected again, as its part says
   /// (connects/part.ts); and those said.
   connectKind(kind: string, view: ConnectKind): void;
@@ -302,7 +303,12 @@ export const AgentsLive = (control: Control) =>
       const settings = () => {
         const made = read();
         const more = moreConnects.flatMap((m) => m());
-        return more.length === 0 ? made : { ...made, connects: [...made.connects, ...more] };
+        if (more.length === 0) return made;
+        const remoteIds = new Set(more.map((c) => c.id));
+        const rawConnects = config.raw().connects;
+        const moving = new Set(Array.isArray(rawConnects) ? rawConnects.filter((c) => c?.hubTransfer != null).map((c) => c.id) : []);
+        const retained = made.connects.filter((c) => !moving.has(c.id) || !remoteIds.has(c.id));
+        return { ...made, connects: [...retained, ...more] };
       };
       // The folders macOS protects (Documents, Desktop, Downloads, disks) through still.fail Helper: the drive's and
       // the directories people and agents name (ops/places.ts), never touched on the station's thread.
@@ -339,7 +345,7 @@ export const AgentsLive = (control: Control) =>
       // What a connect's platform says goes to the hub, unless a part routes it elsewhere first (connects/remote.ts).
       let receive = (connect: string, event: ChatEvent) => hub.receive(connect, event);
       const nameBooks = new Map<string, NameBook>();
-      let connectHeld = async (_ws: string | null, _kind: string, _own: unknown): Promise<string | null> => null;
+      let connectHeld: AgentsParts["heldBy"] = async () => null;
       const connectKinds = new Map<string, ConnectKind>();
       const along: Along[] = [];
       const cold = new ColdRooms(() => hub, { packed });
@@ -890,13 +896,22 @@ export const AgentsLive = (control: Control) =>
       meshSide.busy?.add(busy);
       yield* Effect.addFinalizer(() => Effect.sync(() => void meshSide.busy?.delete(busy)));
       // (through the hub where the station is connected to one: mesh/hub-sync.ts)
-      const useHub = (hub: HubNow | null) => {
-        memorySync.useHub(hub?.mirror ?? null, hub?.carries);
+      const useHub = (link: HubNow | null) => {
+        memorySync.useHub(link?.mirror ?? null, link?.carries);
+        remote.setConnectorDescription(link === null ? null : (workspace) => {
+          if (!link.client.carriesConnectors(workspace)) return {};
+          const profiles = hub.profilesIn(workspace);
+          return {
+            connectors: true,
+            models: modelsRun(profiles, null),
+            namedModels: modelsRun(profiles.map((p) => ({ ...p, models: p.named })), null).filter((c) => c.model !== null),
+          };
+        });
         // (station_list: 1 RTT live fan-out for fresh load from all online hub stations; sleeping stations are reported
         // without waking them, while offline/non-hub stations fall through to per-station ask / iroh fallback)
-        remote.setDescribedAll(hub === null ? null : async (ws) => {
-          if (!hub.client.connected() || !hub.carries(ws)) return null;
-          const answers = await hub.client.fanoutAsk(ws, { method: "describe", workspace: ws }, { timeoutMs: 2_000 });
+        remote.setDescribedAll(link === null ? null : async (ws) => {
+          if (!link.client.connected() || !link.carries(ws)) return null;
+          const answers = await link.client.fanoutAsk(ws, { method: "describe", workspace: ws }, { timeoutMs: 2_000 });
           const out = new Map<string, { ok: any } | { error: Error }>();
           for (const [id, ans] of Object.entries(answers)) {
             if ("ok" in ans && ans.ok != null) out.set(id, { ok: ans.ok });
@@ -1019,12 +1034,16 @@ export const AgentsLive = (control: Control) =>
       // What the overview shows changes: told on the event streams.
       let rowsSaid = rowsMadeWith(config.raw());
       const unlistenOverview = [
-        accounts.onChange(() => events.overviewSoon("accounts")),
+        accounts.onChange(() => {
+          events.overviewSoon("accounts");
+          meshSide.hub?.current?.describeChanged?.();
+        }),
         updates.changes(() => events.overviewSoon("updates")),
         // macOS's grants to still.fail Helper (the station's page shows them as they change).
         grants?.onChange(() => events.overviewChanged("grants")) ?? (() => {}),
         config.listen((raw) => {
           hub.profilesChanged();
+          meshSide.hub?.current?.describeChanged?.();
           void managedMcp.syncConfig();
           events.overviewSoon("config");
           // Every chat row told again only where what the chat list is made with changed (read/views.ts `configOf`):
@@ -1439,7 +1458,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own) => connectHeld(ws, kind, own), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       fenceOf = () => self.connectsFence;
       directoryOf = (ws) => self.workspaceConnects?.directoryView(ws) ?? [];
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.

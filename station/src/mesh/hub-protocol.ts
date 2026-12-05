@@ -16,6 +16,7 @@ export const HUB_PROTOCOL = 1;
 /// station's (64 hex).
 export const HUB_PEER = "hub";
 export const HUB_PATH = "/v1/hub/ws";
+export const HUB_CONNECTORS = "connectors";
 
 /// One `state.put` / `state.event` / `state.sync.ok` item at most (MEMORY.md and a skill, 512 KiB, carried whole).
 export const STATE_MAX_BYTES = 768 * 1024;
@@ -109,14 +110,25 @@ export type ClientStationInfo = { station: string; status: string; mode?: string
 export type ClientStationsOk = { type: "client.stations.ok"; id: string; workspace: string; stations: ClientStationInfo[] };
 export type ClientLife = { type: "client.life"; workspace: string; station: string; status: string; mode?: string; epoch?: number; at?: number };
 
+export type ConnectorCommand =
+  | { type: "connect.list"; workspace: string }
+  | { type: "connect.call"; workspace: string; connectId: string; method: string; params: Json; timeoutMs?: number }
+  | { type: "connect.route"; workspace: string; connectId: string; channel: string; threadTs: string }
+    & ({ read: true } | { station: string; expectedRev: number });
+export type ConnectorReply =
+  | { type: "connect.call.ok"; id: string; result: Json }
+  | { type: "connect.list.ok"; id: string; connects: unknown[] }
+  | { type: "connect.route.ok"; id: string; revision: number; found?: boolean; station?: string | null };
+export type ConnectorStatus = { type: "connect.status.event"; workspace: string; connectId: string; state: string };
+
 export type ToHub =
   | Hello | Ping | Pong | StatePut | StateSync | Tell | InboxAck | Ask | Reply | FanoutAsk
   | SleepReq | WakePending | WakeFail
-  | ClientStations;
+  | ClientStations | (ConnectorCommand & { id: string });
 export type FromHub =
   | Challenge | Welcome | Ping | Pong | Kicked | StatePutOk | StatePutErr | StateEvent | StateSyncOk
   | TellOk | TellErr | InboxMsg | AskIn | AskOk | AskErr | FanoutAskOk | SleepOk | SleepRejected | WakeTask
-  | ClientStationsOk | ClientLife
+  | ClientStationsOk | ClientLife | ConnectorReply | ConnectorStatus
   | FrameErr;
 
 // ── checks ──
@@ -185,6 +197,10 @@ export function isFromHub(f: any): f is FromHub {
     case "wake.task": return str(f.taskId) && str(f.workspace) && str(f.station) && nat(f.attempt);
     case "client.stations.ok": return str(f.id) && str(f.workspace) && Array.isArray(f.stations);
     case "client.life": return str(f.workspace) && str(f.station) && str(f.status);
+    case "connect.call.ok": return str(f.id) && "result" in f;
+    case "connect.list.ok": return str(f.id) && Array.isArray(f.connects);
+    case "connect.route.ok": return str(f.id) && nat(f.revision);
+    case "connect.status.event": return str(f.workspace) && str(f.connectId) && str(f.state);
     case "error": return typeof f.code === "string";
   }
   return false;
@@ -222,6 +238,10 @@ export function isToHub(f: any): f is ToHub {
     case "wake.pending": return str(f.taskId) && nat(f.delayMs);
     case "wake.fail": return str(f.taskId) && typeof f.error === "string";
     case "client.stations": return str(f.id) && str(f.workspace);
+    case "connect.list": return str(f.id) && str(f.workspace);
+    case "connect.call": return str(f.id) && str(f.workspace) && str(f.connectId) && str(f.method) && "params" in f;
+    case "connect.route": return str(f.id) && str(f.workspace) && str(f.connectId) && typeof f.channel === "string" && typeof f.threadTs === "string"
+      && (f.read === true || (str(f.station) && nat(f.expectedRev)));
   }
   return false;
 }

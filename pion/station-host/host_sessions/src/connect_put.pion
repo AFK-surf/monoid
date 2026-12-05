@@ -471,6 +471,7 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
   }
   let existing = connects[existing_idx]
   if !asker.sees(existing) { return Err(refusal(404,"unknown connect " + id)) }
+  if base_codec::json_get(existing,"hubTransfer").is_some() { return Err(refusal(409,"Finish or cancel this connector's Hub move first")) }
   let old_bind = prop(existing,"bind")
   let (bind,runtime) = match base_codec::json_get(input,"bind") {
     Some(b) => bind_of(whole,asker.words,b,old_bind,None)?
@@ -554,14 +555,26 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
   Ok(())
 }
 
-fn update_connect(w : World, data : String, asker : Asker, id : String, input : base_codec::Json) -> Result[Unit,Refusal] {
-  let why : Array[Refusal] = []
-  match host_upkeep::update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
-    match put_connect_entry(cfg,asker,id,input) { Ok(_) => Ok(true); Err(r) => { why.push(r); Err(r.words) } }
-  }) {
+fn check_connect_edit(cfg : Array[(String,base_codec::Json)], id : String, expected : String) -> Result[Unit,Refusal] {
+  let entry = hub_move_entry(connects_of(base_codec::json_obj(cfg)),id).unwrap_or(base_codec::json_null())
+  if base_codec::json_stringify(entry) != expected { return Err(refusal(409,"The Station connector changed. Retry the edit")) }
+  Ok(())
+}
+
+fn patch_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : String, input : base_codec::Json, local : Bool) -> Result[Unit,Refusal] {
+  if !local { return put_connect_entry(cfg,asker,id,input) }
+  match host_connects::apply_connect_config_patch(cfg,id,input) {
     Ok(_) => Ok(())
-    Err(e) => Err(if why.length() > 0 { why[0] } else { refusal(400,e) })
+    Err(why) => Err(refusal(409,why))
   }
+}
+
+fn update_connect(w : World, data : String, asker : Asker, id : String, input : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+  edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+    if expected != "" { check_connect_edit(cfg,id,expected)? }
+    patch_connect(cfg,asker,id,input,local)?
+    Ok(true)
+  })
 }
 
 // DELETE /connects/:id (connects.ts): remove connect `id` owned by viewer's workspace.
@@ -573,6 +586,7 @@ fn delete_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, i
   for c in connects {
     if field(c,"id") == id {
       if !asker.sees(c) { return Err(refusal(404,"unknown connect " + id)) }
+      if base_codec::json_get(c,"hubTransfer").is_some() { return Err(refusal(409,"Finish or cancel this connector's Hub move first")) }
       found = true
     } else {
       kept.push(c)

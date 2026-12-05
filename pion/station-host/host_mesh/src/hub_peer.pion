@@ -268,7 +268,7 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
     self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays"], after == 0L))
-    self.hub_state_put(ws, "describe", self.client.key.id, self.described(ws))
+    self.hub_state_put(ws, "describe", self.client.key.id, self.hub_described(ws))
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
     self.hub_notify_dir(ws)
@@ -334,8 +334,9 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
     }
     "fanout.ask.ok" | "sleep.ok" | "sleep.rejected" => { let _ = self.hub_answered(frame, kind, now, secs) }
     "state.put.ok" | "state.put.err" => self.hub_state_put_answered(frame, kind)
+    "connect.call.ok" | "connect.list.ok" | "connect.route.ok" => { let _ = self.hub_connector_answered(frame, kind, secs) }
     "ask.ok" | "ask.err" | "tell.ok" | "tell.err" | "error" => {
-      if !self.hub_answered(frame, kind, now, secs) { self.hub_peer_result(frame, kind, now, secs) }
+      if !self.hub_connector_answered(frame, kind, secs) && !self.hub_answered(frame, kind, now, secs) { self.hub_peer_result(frame, kind, now, secs) }
     }
     // (a waker's task, said to the station it wakes: nothing for the station itself, hub-client.ts)
     "wake.task" => ()
@@ -431,14 +432,25 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     }
   }
   let work = HubPeerWork::{ id, ws, from, seq, msg_id, deadline: now + HANDLE_MS }
-  let request = base_codec::json_get(frame, "request").unwrap_or(base_codec::json_null())
+  let packet = base_codec::json_get(frame, "request").unwrap_or(base_codec::json_null())
+  let event = inbox && from == station_mesh::HUB_PEER && hub_text(packet, "type") == "connect.event"
+  let request = if event {
+    base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("connect", base_codec::json_get(packet, "connect").unwrap_or(base_codec::json_null())),
+      ("described", base_codec::json_get(packet, "described").unwrap_or(base_codec::json_null())),
+      ("event", base_codec::json_get(packet, "event").unwrap_or(base_codec::json_null())),
+    ])
+  } else { packet }
   let method = hub_text(request, "method")
-  if !self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_iroh_only(from, request, false) {
+  let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
+    (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
+  if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_iroh_only(from, request, false)) {
     self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
     return
   }
   if method == "describe" {
-    self.hub_peer_reply(work, Ok(PeerAnswer::of(self.described(ws), None)), secs)
+    self.hub_peer_reply(work, Ok(PeerAnswer::of(self.hub_described(ws), None)), secs)
     return
   }
   match self.handle_peer_lock_rpc(ws, request, now, secs) {
@@ -483,12 +495,18 @@ fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswe
 
 fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerAnswer, String], secs : Int64) -> Unit {
   if work.seq > 0L {
+    if work.from == station_mesh::HUB_PEER && result.is_err() {
+      self.hub_disconnect(clock_monotonic_us() / 1000L, secs, "Hub connector event was not stored")
+      return
+    }
     let n = self.hub.machine.inbox.handled(work.seq, work.msg_id)
     self.hub_ack(n)
     return
   }
   if !self.hub.machine.welcomed { return }
-  let r = if self.hub_locked(work.ws, secs) || eligible(self.client.store, work.ws, work.from, secs).is_none() {
+  let admitted = if work.from == station_mesh::HUB_PEER { self.hub_connectors_in(work.ws, secs) }
+    else { eligible(self.client.store, work.ws, work.from, secs).is_some() }
+  let r = if self.hub_locked(work.ws, secs) || !admitted {
     Err(("peer membership changed", true))
   } else {
     match result {

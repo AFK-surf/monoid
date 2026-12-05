@@ -517,6 +517,13 @@ as `<id>@<origin>`, what its station said of it kept in `<data>/remote-connects.
 `chat_post` there goes back through that station (`connect.call` `post` in Node's arguments, on the wait pool); a file
 with it is refused with the reason, never dropped.
 
+For a workspace with a connector-capable Hub, an owner or admin can prepare, finish, or abort a move to the
+Hub, or import a stopped Hub connector (`POST /connects/:id/hub/{prepare,finish,abort,import}`). Prepare pauses the
+local socket before exporting credentials, routes, and the Feishu checkpoint. The admin client coordinates Hub
+writes. Stations check active connector fingerprints, serve Hub mailbox events, and use `connect.route` CAS after
+the destination takes a moved chat. Hub attachments use high stream IDs. A destination must confirm connector
+support before a Hub connector chat moves there.
+
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
 worker at once and handed on as `slack-press`) is the person's message in the thread, the card changed to say who

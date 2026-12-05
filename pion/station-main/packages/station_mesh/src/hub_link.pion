@@ -18,6 +18,7 @@ pub struct HubLinkMachine {
   pub mut cursor : HubCursor
   pub mut welcomed : Bool
   pub mut streams : Bool
+  pub mut connectors : Bool
   mut challenged : Bool
   mut heard_at : Int64
   mut ping_at : Int64
@@ -25,7 +26,7 @@ pub struct HubLinkMachine {
 }
 
 pub fn HubLinkMachine::new(cursor : HubCursor) -> HubLinkMachine {
-  HubLinkMachine::{ cursor, inbox: HubInbox::new(cursor), welcomed: false, streams: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
+  HubLinkMachine::{ cursor, inbox: HubInbox::new(cursor), welcomed: false, streams: false, connectors: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
 }
 
 pub fn HubLinkMachine::connected(self : HubLinkMachine, now : Int64) -> Unit {
@@ -37,6 +38,7 @@ pub fn HubLinkMachine::lost(self : HubLinkMachine) -> Unit {
   self.challenged = false
   self.welcomed = false
   self.streams = false
+  self.connectors = false
   self.inbox.lost()
 }
 
@@ -54,13 +56,17 @@ pub fn HubLinkMachine::text(self : HubLinkMachine, text : String, now : Int64) -
     }
     "welcome" if self.challenged && !self.welcomed => {
       self.welcomed = true
-      self.streams = match base_codec::json_get(frame, "caps") {
+      match base_codec::json_get(frame, "caps") {
         Some(Arr(caps)) => {
-          let mut found = false
-          for cap in caps { match cap { Str(v) if v == HUB_STREAMS_V1 => found = true; _ => () } }
-          found
+          for cap in caps {
+            match cap {
+              Str(v) if v == HUB_STREAMS_V1 => self.streams = true
+              Str("connectors") => self.connectors = true
+              _ => ()
+            }
+          }
         }
-        _ => false
+        _ => ()
       }
       HubInput::Welcome
     }

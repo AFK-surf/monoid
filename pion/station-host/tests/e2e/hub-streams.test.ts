@@ -70,7 +70,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
         const f = JSON.parse(String(m));
         controls.push(f);
         if (f.type === "hello") {
-          ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "test", station: f.station, epoch: f.epoch, caps: ["streams-v1"] }));
+          ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "test", station: f.station, epoch: f.epoch, caps: ["streams-v1", "connectors"] }));
         } else if (f.type === "ping") ws.send(JSON.stringify({ type: "pong", id: f.id }));
       });
       ws.send(JSON.stringify({ type: "challenge", nonce }));
@@ -88,7 +88,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => f.kind)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
   const ws = await given("Hub socket", () => conn, detail);
-  assert.deepEqual(hello.caps, ["streams-v1"]);
+  assert.deepEqual(hello.caps, ["streams-v1", "connectors"]);
   assert.deepEqual(hello.workspaces, ["w1"]);
   assert.equal(hello.token, "test-hub-token");
   assert.ok(verifyHubPqSignature(hello.publicKey, hubHelloSignMessage(nonces.get(ws)!, station.id, hello.epoch, ["w1"]), hello.signature));
@@ -107,6 +107,25 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   assert.equal(described.result?.protocol, 1, JSON.stringify(described));
   control({ type: "inbox.msg", workspace: "w1", seq: 1, msgId: "test-mailbox", from: peer, request: { method: "describe" } });
   await given("durable mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 1), detail);
+  assert.equal(described.result?.connectors, true);
+  assert.ok(Array.isArray(described.result?.models));
+  assert.ok(Array.isArray(described.result?.namedModels));
+  control({ type: "ask.in", id: "connector-list", workspace: "w1", from: "hub",
+    request: { method: "connect.list", workspace: "w1", fingerprint: "a".repeat(64) } });
+  const duplicate = await given("connector fingerprint answer", () => controls.find((f) => f.type === "reply" && f.id === "connector-list"), detail);
+  assert.deepEqual(duplicate.result, { has: false });
+  const connector = { kind: "slack", workspace: "w1", team: "T-fixture", mode: "multi-session",
+    requireMention: true, bind: { runtime: "claude" }, has: ["post"], mention: ["<@", ">"] };
+  control({ type: "inbox.msg", workspace: "w1", seq: 2, msgId: "connect:support:fixture", from: "hub",
+    request: { type: "connect.event", connect: "support@hub", described: connector,
+      event: { type: "message", message: { channel: "C-fixture", threadTs: "100.2", ts: "100.2", addressed: true, user: "U-fixture", text: "Hub fixture" } } } });
+  await given("connector mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 2), detail);
+  const savedConnects = JSON.parse(readFileSync(join(station.data, "remote-connects.json"), "utf8"));
+  assert.equal(savedConnects["support@hub.w1"]?.connectId, "support");
+  const inbound = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });
+  try {
+    assert.equal(inbound.prepare("SELECT text FROM entries WHERE ts = '100.2' AND author = 'U-fixture'").get()?.text, "Hub fixture");
+  } finally { inbound.close(); }
   open(1, "/admin/api/events?running=1&noping=1&host=1", true);
   const h1 = await head(1);
   assert.ok(h1.kind === "RES" && h1.meta.status === 200 && h1.flags & FLAG_SSE_PRIO);

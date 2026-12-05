@@ -116,6 +116,7 @@ export interface HubJwtClaims {
   account?: string;
   readOnly?: boolean;
   workspaces: string[];
+  admin_workspaces?: string[];
   /** Lowercase 64-hex SHA-256 of the holder's raw 2592-byte ML-DSA-87 public key. */
   pk_sha256: string;
 }
@@ -196,6 +197,7 @@ export function signHubJwtWithSeed(seedB64: string, claims: HubJwtClaims, kid?: 
         ...(claims.account !== undefined ? { account: claims.account } : {}),
         ...(claims.readOnly !== undefined ? { readOnly: claims.readOnly } : {}),
         workspaces: claims.workspaces,
+        ...(claims.admin_workspaces !== undefined ? { admin_workspaces: claims.admin_workspaces } : {}),
         pk_sha256: claims.pk_sha256,
         iat: now,
         exp,
