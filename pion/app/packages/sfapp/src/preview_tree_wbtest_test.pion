@@ -1947,7 +1947,7 @@ test "viewer on the tree, a wide window, the bar across the top: its full-capsul
     }
     // (tools live inside a 2pt-padded full-capsule liquid glass pill positioned clear of rounded window corners)
     let want = sf::window_corner_past(sf::viewer_bar_in) + 2.0
-    { let __mbt_aa_552 = (last - want).abs() < 0.001; let __mbt_aa_553 : String = "\{platform} \{mbt_compat::double_to_string(w)}: its last tool \{mbt_compat::double_to_string(last)} in, want \{mbt_compat::double_to_string(want)}; roots \{mbt_compat::mbt_debug_render(((ui::tree_corner_roots_now()).__mbt_debug_repr()))} and \{mbt_compat::mbt_debug_render(((ui::corner_roots()).__mbt_debug_repr()))}"; if !(__mbt_aa_552) { panic("assertion failed at preview_tree_wbtest.mbt:1987: " + __mbt_aa_553) } }
+    { let __mbt_aa_552 = (last - want).abs() < 0.001; let __mbt_aa_553 : String = "\{platform} \{mbt_compat::double_to_string(w)}: its last tool \{mbt_compat::double_to_string(last)} in, want \{mbt_compat::double_to_string(want)}; roots \{mbt_compat::mbt_debug_render(invar_dbg_corner_roots(ui::tree_corner_roots_now()))} and \{mbt_compat::mbt_debug_render(invar_dbg_corner_roots(ui::corner_roots()))}"; if !(__mbt_aa_552) { panic("assertion failed at preview_tree_wbtest.mbt:1987: " + __mbt_aa_553) } }
   }
 }
 
