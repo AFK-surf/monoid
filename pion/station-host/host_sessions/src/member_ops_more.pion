@@ -101,6 +101,9 @@ fn get_usage(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::Mem
     _ => ()
   }
   let rep = answer_read(w, db, owner.data, owner.names, lang, "usage", fields)
+  if has_usage_chat_dirty(db) {
+    enqueue_usage_maintenance()
+  }
   if wants_sse(ask.headers) {
     answer_sse_once(ask, "usage", rep)
     return None
