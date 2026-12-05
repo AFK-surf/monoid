@@ -10,6 +10,12 @@ struct PairCheckedAdmission {
   mut later : Option[base_codec::Json]
 }
 
+struct PairHelloParts {
+  got : Map[String, String]
+  sign_key : Option[String]
+  carried_key : Option[String]
+}
+
 /// `lock.pair` as this device's key `base`.
 fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   if self.lock_rebound(requested, self.held_effective_lock(requested)) {
@@ -81,6 +87,7 @@ fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : Str
     active: 0,
     credentialed: [],
     hello: if checked { Some(PairCheckedAdmission::{ workspace: requested, later: None }) } else { None },
+    hello_parts: None,
     boxed: None,
     oversized: false,
     on_signed: None,
@@ -174,6 +181,7 @@ fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
     Some(checked) => checked.later = None
     None => ()
   }
+  y.hello_parts = None
   y.boxed = None
   pair_drop(y)
   self.pair.moved_hook = None
@@ -182,6 +190,118 @@ fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
   }
   self.pair_fail(y, pair_ended_text(self.lang, []))
   false
+}
+
+fn ClientCore::pair_sync_approvers(self : ClientCore, y : PairTry) -> Map[String, Array[String]] {
+  let (_, now_approvers) = self.pair_waiting_in(y.base)
+  for ws in y.workspaces {
+    match now_approvers.get(ws) {
+      Some(ids) => y.approvers.set(ws, ids)
+      None => y.approvers.remove(ws)
+    }
+  }
+  now_approvers
+}
+
+/// Single live source of truth for whether `id` may currently receive credentials or `confirm.later` for `wss`.
+fn ClientCore::pair_peer_live_eligible(self : ClientCore, y : PairTry, id : String, wss : Array[String]) -> Bool {
+  if y.personal.is_some() || y.adopt.is_some() {
+    for ws in y.workspaces {
+      match y.approvers.get(ws) {
+        Some(ids) => if ids.contains(id) { return true }
+        None => ()
+      }
+    }
+    return false
+  }
+  if wss.length() == 0 {
+    return false
+  }
+  let now_approvers = self.pair_sync_approvers(y)
+  for ws in wss {
+    if !y.workspaces.contains(ws) {
+      return false
+    }
+    let allowed = match now_approvers.get(ws) {
+      Some(ids) => ids.contains(id)
+      None => false
+    }
+    if !allowed {
+      return false
+    }
+  }
+  true
+}
+
+fn pair_hello_workspaces(hello : base_codec::Json) -> Option[Array[String]] {
+  let out : Array[String] = []
+  for key in ["workspaces", "fallbackWorkspaces"] {
+    match base_codec::json_get(hello, key) {
+      Some(base_codec::Json::Arr(xs)) => {
+        for item in xs {
+          match pair_jstr(item, "ws") {
+            Some(ws) => out.push(ws)
+            None => return None
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  if out.length() > 0 { Some(out) } else { None }
+}
+
+fn ClientCore::pair_hello_live_eligible(self : ClientCore, y : PairTry, id : String, hello : base_codec::Json) -> Bool {
+  if y.personal.is_some() || y.adopt.is_some() {
+    return self.pair_peer_live_eligible(y, id, [])
+  }
+  match pair_hello_workspaces(hello) {
+    Some(wss) => self.pair_peer_live_eligible(y, id, wss)
+    None => false
+  }
+}
+
+fn ClientCore::pair_peer_current(self : ClientCore, y : PairTry, id : String, hello : base_codec::Json) -> Bool {
+  self.pair_admission_current(y) && self.pair_hello_live_eligible(y, id, hello)
+}
+
+fn ClientCore::pair_confirm_peer_current(self : ClientCore, y : PairTry, id : String) -> Bool {
+  self.pair_admission_current(y) && match y.hello {
+    Some(checked) => self.pair_peer_live_eligible(y, id, [checked.workspace])
+    None => true
+  }
+}
+
+/// Rebuilds a narrowed `hello` scoped to `id`'s remaining live-eligible workspaces when a multi-workspace `hello` lost
+/// eligibility for only a subset of its workspaces.
+fn ClientCore::pair_narrow_hello(self : ClientCore, y : PairTry, id : String) -> Option[base_codec::Json] {
+  if y.personal.is_some() || y.adopt.is_some() || y.hello.is_some() || !self.pair_admission_current(y) {
+    return None
+  }
+  let parts = match y.hello_parts {
+    Some(p) => p
+    None => return None
+  }
+  let now_approvers = self.pair_sync_approvers(y)
+  let mut any_eligible = false
+  for ws in y.workspaces {
+    if y.credentialed.contains(ws) {
+      match now_approvers.get(ws) {
+        Some(ids) => if ids.contains(id) { any_eligible = true }
+        None => ()
+      }
+    }
+  }
+  if !any_eligible {
+    return None
+  }
+  match self.pair_hello_of(y, parts.got, parts.sign_key, parts.carried_key, Some(id)) {
+    Some(h) => Some(h)
+    None => {
+      y.oversized = true
+      None
+    }
+  }
 }
 
 /// A newly heard personal lock can change whom the device must ask while workspace pairing is being prepared.
@@ -305,11 +425,12 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
   })
 }
 
-fn ClientCore::pair_admission_log(self : ClientCore, y : PairTry) -> Option[base_codec::Json] {
+fn ClientCore::pair_admission_log(self : ClientCore, y : PairTry, wss : Array[String]) -> Option[base_codec::Json] {
+  let _ = y
   if self.device_kind != "app" || self.personal_standing() != "member" {
     return None
   }
-  for ws in y.workspaces {
+  for ws in wss {
     if self.moved_held(ws).is_some() {
       let log = lock_entries_json(self.personal_pinned())
       if base_codec::json_stringify(log).to_bytes().length() <= PAIR_CARRY_BYTES {
@@ -330,7 +451,7 @@ fn ClientCore::pair_checked_hello(
 ) -> Option[base_codec::Json] {
   let ws = checked.workspace
   let credential = match got.get(ws) { Some(c) => c; None => return None }
-  let log = match self.pair_admission_log(y) { Some(l) => l; None => return None }
+  let log = match self.pair_admission_log(y, [ws]) { Some(l) => l; None => return None }
   let later = base_codec::json_obj([
     ("credentials", base_codec::json_obj([(ws, base_codec::json_str(credential))])),
     ("log", log),
