@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
@@ -122,4 +123,167 @@ test "WorkloadSampler records host beats and flushes real host_15m rows" {
     Err(_) => debug_assert(false, "db open")
   }
   let _ = station_sys::unlink(path)
+}
+
+test "dec_apply_review_outcome_with_policy rejects stale thread, policy, and model writebacks" {
+  let path = "/tmp/stillfail-dec-stale-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  match sql_db::Db::create(path) {
+    Ok(db) => {
+      let _ = station_store::init_schema(db)
+      let _ = db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(10, 'chat', 'CHAT', '10.1', 100)", [])
+      let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(10, 1, 'message', '10.1', 'agent', 'bot', 'done', 100)", [])
+      // Seed an existing verdict and suggestion to ensure stale rejections never overwrite or delete them.
+      let _ = db.run("INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES(10, 1, 90, '{\"option\":\"keep\"}')", [])
+      let _ = db.run("INSERT INTO archive_suggestions(thread, version, at) VALUES(10, 1, 90)", [])
+
+      let outcome = ReviewOutcome::{
+        session: "s-stale",
+        policy_at: 5L,
+        rule_model: "jev-latest",
+        versions: [(10L, 1L)].to_imm(),
+        record_detail_json: "{\"purpose\":\"archive\",\"accepted\":true}",
+        verdict_json: "{\"option\":\"archive\",\"recommended\":false}",
+        accepted: false,
+      }
+      // 1) Policy changed (6 != 5) -> rejected, existing suggestion preserved.
+      debug_assert(!dec_apply_review_outcome_with_policy(db, outcome, 6L, true, "jev-latest", 200L), "stale policy rejected")
+      debug_assert(match db.first("SELECT version FROM archive_suggestions WHERE thread = 10", []) { Ok(Some(_)) => true; _ => false }, "suggestion preserved on stale policy")
+      // 2) Model changed -> rejected.
+      debug_assert(!dec_apply_review_outcome_with_policy(db, outcome, 5L, true, "other-model", 201L), "stale model rejected")
+      // 3) Automatic decisions turned off -> rejected.
+      debug_assert(!dec_apply_review_outcome_with_policy(db, outcome, 5L, false, "jev-latest", 202L), "disabled rule rejected")
+      // 4) New message arrived in thread (n = 2 != 1) -> rejected, existing verdict & suggestion preserved.
+      let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(10, 2, 'message', '10.2', 'person', 'u@e.com', 'wait', 205)", [])
+      debug_assert(!dec_apply_review_outcome_with_policy(db, outcome, 5L, true, "jev-latest", 210L), "stale thread version rejected")
+      match db.first("SELECT verdict FROM archive_verdicts WHERE thread = 10", []) {
+        Ok(Some(r)) => debug_assert(text_column(r, "verdict") == "{\"option\":\"keep\"}", "verdict untouched on stale writeback")
+        _ => debug_assert(false, "verdict missing")
+      }
+      debug_assert(match db.first("SELECT version FROM archive_suggestions WHERE thread = 10", []) { Ok(Some(_)) => true; _ => false }, "suggestion still preserved")
+      // 5) Exact match (n = 2, policy = 5, enabled = true, model = jev-latest) -> applied!
+      let fresh = ReviewOutcome::{ ..outcome, versions: [(10L, 2L)].to_imm(), accepted: false }
+      debug_assert(dec_apply_review_outcome_with_policy(db, fresh, 5L, true, "jev-latest", 220L), "fresh writeback accepted")
+      debug_assert(match db.first("SELECT version FROM archive_suggestions WHERE thread = 10", []) { Ok(None) => true; _ => false }, "fresh non-archive clears suggestion")
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(path)
+}
+
+test "dec_build_thread_evidence includes open pendingCard, attachments, and byte-budget truncation" {
+  let path = "/tmp/stillfail-dec-ev-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  match sql_db::Db::create(path) {
+    Ok(db) => {
+      let _ = station_store::init_schema(db)
+      let _ = db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(20, 'chat', 'CHAT', '20.1', 100)", [])
+      let _ = db.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, at) VALUES(20, 1, 'message', '20.1', 'person', 'u@e.com', 'check this', '[{\"name\":\"shot.png\"}]', 100)",
+        [],
+      )
+      let _ = db.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(20, 2, 'message', '20.2', 'agent', 'bot', 'Ship now?', '{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}', 110)",
+        [],
+      )
+      let (last_id, conv) = dec_build_thread_evidence(db, 20L)
+      debug_assert(last_id == 2L, "last_id == 2")
+      debug_assert(field(prop(conv, "pendingCard"), "ts") == "20.2", "open pendingCard ts")
+      debug_assert(field(prop(conv, "pendingCard"), "text") == "Ship now?", "open pendingCard text")
+      debug_assert(prop(conv, "olderMessagesLeftOut") is Bool(false), "not truncated")
+      match prop(conv, "messages") {
+        Arr(ms) if ms.length() == 2 => {
+          debug_assert(prop(ms[0], "hasAttachments") is Bool(true), "first msg hasAttachments")
+          debug_assert(prop(ms[1], "hasAttachments") is Bool(false), "second msg no attachments")
+        }
+        _ => debug_assert(false, "expected 2 messages")
+      }
+      // Person replies -> conversational card closes.
+      let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(20, 3, 'message', '20.3', 'person', 'u@e.com', 'Yes', 120)", [])
+      let (_, conv2) = dec_build_thread_evidence(db, 20L)
+      debug_assert(prop(conv2, "pendingCard") is Null, "conversational card closed by person reply")
+      // System card stays open even after person reply, until closed_cards records it.
+      let _ = db.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(20, 4, 'message', '20.4', 'agent', 'bot', 'Sign in', '{\"type\":\"login\",\"login\":\"l1\"}', 130)",
+        [],
+      )
+      let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(20, 5, 'message', '20.5', 'person', 'u@e.com', 'one sec', 140)", [])
+      let (_, conv3) = dec_build_thread_evidence(db, 20L)
+      debug_assert(field(prop(conv3, "pendingCard"), "ts") == "20.4", "system card stays pending across person message")
+      let _ = db.run("INSERT INTO closed_cards(thread, n, viewer, at) VALUES(20, 4, 'u@e.com', 150)", [])
+      let (_, conv4) = dec_build_thread_evidence(db, 20L)
+      debug_assert(prop(conv4, "pendingCard") is Null, "system card cleared when closed")
+      // Byte budget > 80_000 marks olderMessagesLeftOut = true.
+      let mut big = "x"
+      for _ in 0..<14 { big = big + big } // 16384 bytes
+      for k in 6..<13 {
+        let _ = db.run(
+          "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(20, ?1, 'message', ?2, 'agent', 'bot', ?3, 200)",
+          [sql_db::int64_to_json(k.to_int64()), base_codec::json_str("20." + k.to_string()), base_codec::json_str(big)],
+        )
+      }
+      let (_, conv5) = dec_build_thread_evidence(db, 20L)
+      debug_assert(prop(conv5, "olderMessagesLeftOut") is Bool(true), "byte budget sets olderMessagesLeftOut")
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(path)
+}
+
+test "dec_query_recent_and_summary filters workspace inside SQL before LIMIT 30" {
+  let path = "/tmp/stillfail-dec-ws-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  match sql_db::Db::create(path) {
+    Ok(db) => {
+      let _ = station_store::init_schema(db)
+      let insert_sess = fn(key : String, ws : String) -> Unit {
+        let _ = db.run(
+          "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 's', 'claude', 'p1', '/tmp', ?2, 100, 100, ?3)",
+          [base_codec::json_str(key), base_codec::json_str("tok-" + key), base_codec::json_str(ws)],
+        )
+      }
+      insert_sess("home-1", "ws-home")
+      insert_sess("home-2", "")
+      insert_sess("other-1", "ws-other")
+      // 2 older checks in home workspace, then 35 newer checks in ws-other.
+      let ok_res = "{\"accepted\":true,\"result\":{\"selected\":\"done\"},\"option\":{\"name\":\"Done\"}}"
+      let _ = db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('home-1', 1000, ?1)", [base_codec::json_str(ok_res)])
+      let _ = db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('home-2', 1001, ?1)", [base_codec::json_str(ok_res)])
+      for i in 0..<35 {
+        let _ = db.run("INSERT INTO decision_checks(session, created_at, result) VALUES('other-1', ?1, ?2)", [sql_db::int64_to_json(2000L + i.to_int64()), base_codec::json_str(ok_res)])
+      }
+      let home_scope = Some(OverviewScope::{ ws: "ws-home", home: true })
+      let (recent, by_opt, checked, failed) = dec_query_recent_and_summary(db, home_scope, 500L)
+      debug_assert(recent.length() == 2, "ws-home not crowded out by 35 ws-other rows")
+      debug_assert(checked == 2, "ws-home summary counts both home sessions")
+      debug_assert(failed == 0, "no failed checks")
+      debug_assert(by_opt.get("done").unwrap_or([]).length() == 2, "done bucket has 2")
+      let other_scope = Some(OverviewScope::{ ws: "ws-other", home: false })
+      let (other_recent, _, other_checked, _) = dec_query_recent_and_summary(db, other_scope, 500L)
+      debug_assert(other_recent.length() == 30, "ws-other recent capped at 30")
+      debug_assert(other_checked == 1, "ws-other summary deduplicates to 1 session")
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(path)
+}
+
+test "WaitPool::submit returns false when pool is full or stopped" {
+  let pool = WaitPool::new(1, 1)
+  let mk = fn() -> Job {
+    let r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+    let mb = match r { Ok(m) => m; Err(e) => panic(e) }
+    Job::Profile(ProfileJob::{
+      work: ProfileWork::AskHost("p1", true),
+      data: "/tmp",
+      stop: host_runtime::CancelToken::new(),
+      box: mb,
+      share: None,
+      ask: 0L,
+    })
+  }
+  debug_assert(pool.submit(mk()), "first submit accepted into capacity 1")
+  debug_assert(!pool.submit(mk()), "second submit rejected when pool is full")
+  pool.stop()
+  debug_assert(!pool.submit(mk()), "submit rejected when pool is stopped")
 }

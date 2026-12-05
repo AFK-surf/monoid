@@ -214,8 +214,8 @@ fn usage_workload(w : World, db : sql_db::Db, owner : TurnOwner, ops : MemberOps
     return said(400, "invalid workload window")
   }
   if (to - from + step - 1L) / step > 160L { return said(400, "too many workload buckets") }
-  match ops.workload { Some(wl) => wl.flush_now(w, owner.data, db); None => () }
   let server_now = clock_now_ms(w)
+  match ops.workload { Some(wl) => wl.flush_buffered(db, server_now); None => () }
   let upper = if to < server_now { to } else { server_now }
   let asked = as_of_o.unwrap_or(upper)
   let as_of = if asked < from { from } else if asked > upper { upper } else { asked }
@@ -336,10 +336,14 @@ fn put_elevation(w : World, owner : TurnOwner, pool : WaitPool, elev : host_upke
     _ => return said(400, "on is true or false")
   }
   match elev.begin_change(clock_now_ms(w), on) {
+    Err("error") => said(500, words.tr("station.elevation.error", []))
     Err(key) => said(409, words.tr("station.elevation." + key, []))
     Ok((apply_path, elevate_uac)) => {
+      if !pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ElevationFinish(elev, on, apply_path, elevate_uac, owner.box) })) {
+        elev.rollback_asking()
+        return said(503, "the station is busy; try again shortly")
+      }
       changed()
-      let _ = pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ElevationFinish(elev, on, apply_path, elevate_uac, owner.box) }))
       reply(200, base_codec::json_stringify(elev.view(true)))
     }
   }
@@ -358,8 +362,8 @@ enum OpsWork {
   SetMode(host_mesh::PlaneInbox, String, station_cloud::RigSelf, Int64)
   // POST /automatic-decisions/refresh: probe enabled profiles and report back to actor.
   RefreshDecisions(ImmArray[String], host_runtime::Mailbox[Request])
-  // POST /automatic-decisions/review: review undecided sessions in background and report back to actor.
-  ReviewDecisions(ImmArray[ReviewTask], host_runtime::Mailbox[Request])
+  // POST /automatic-decisions/review: gather undecided sessions and review them off-thread, reporting back to actor.
+  ReviewDecisionsGather(String, ImmArray[(String, DecisionConfig)], host_runtime::Mailbox[Request])
   // PUT /elevation: run UAC prompt and follow run/elevation.json off-thread.
   ElevationFinish(host_upkeep::ElevationDoor, Bool, String, Bool, host_runtime::Mailbox[Request])
 }
@@ -392,9 +396,20 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
       if box.send(Request::Decisions(DecisionsDone::Refreshed(self.ask, results))) { wake() }
       return
     }
-    ReviewDecisions(tasks, box) => {
-      let outcomes = run_review_tasks(w, self.stop, tasks)
-      if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+    ReviewDecisionsGather(model, cands, box) => {
+      let tasks : Array[ReviewTask] = match sql_db::Db::attach(self.data + "/stillfail.db") {
+        Ok(rdb) => {
+          let ts = dec_gather_undecided(w, rdb, self.data, model, cands)
+          rdb.close()
+          ts
+        }
+        Err(_) => []
+      }
+      if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, tasks.length()))) { wake() }
+      if tasks.length() > 0 && !host_runtime::cancelled(self.stop) {
+        let outcomes = run_review_tasks(w, self.stop, tasks.to_imm())
+        if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+      }
       return
     }
     ElevationFinish(elev, on, apply_path, elevate_uac, box) => {

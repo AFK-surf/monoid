@@ -77,4 +77,33 @@ test "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and tas
   let restart = elevation_restart_script("C:\\d\\run", "C:\\d", "C:\\app", "still.fail station", true)
   debug_assert(restart.contains("stillfail-launcher-"), "drains via launcher pipe")
   debug_assert(restart.contains("Unregister-ScheduledTask -TaskName 'still.fail station elevation'"), "cleans up task")
+  debug_assert(apply.contains("function WriteAtom"), "atomic helper in apply")
+  debug_assert(apply.contains("Move-Item -LiteralPath $tmp -Destination $path -Force"), "atomic replace in apply")
+  debug_assert(restart.contains("function WriteAtom"), "atomic helper in restart")
+}
+
+test "ElevationDoor rolls back on disk write failure and on worker enqueue failure" {
+  let data = elev_test_dir("fail")
+  let app = elev_test_dir("appfail")
+  let _ = station_sys::mkdir_p(app + "/mesh/target/release")
+  let _ = station_sys::write_file_atomic(app + "/mesh/target/release/stillfail-station-w.exe", "stub-exe".to_bytes())
+  // Block writing elevation.json by placing a directory at its path.
+  let _ = station_sys::mkdir_p(data + "/run/elevation.json")
+  let door = ElevationDoor::new(data, app)
+  door.apply_probe(1000L, false, true)
+  debug_assert(door.begin_change(2000L, true) is Err("error"), "write failure must return Err(error)")
+  debug_assert(base_codec::json_get(door.view(true), "step") is None, "must not publish asking on write failure")
+  debug_assert(!elev_exists(data + "/run/elevation-apply.ps1"), "partial apply script cleaned")
+  debug_assert(!elev_exists(data + "/run/elevation-restart.ps1"), "partial restart script cleaned")
+
+  // Valid dir: begin_change then rollback_asking (simulating pool.submit failure).
+  let data2 = elev_test_dir("rollback")
+  let door2 = ElevationDoor::new(data2, app)
+  door2.apply_probe(1000L, false, true)
+  debug_assert(door2.begin_change(2000L, true) is Ok(_), "begin_change ok")
+  debug_assert(base_codec::json_get(door2.view(true), "step") is Some(Str("asking")), "asking published")
+  door2.rollback_asking()
+  debug_assert(base_codec::json_get(door2.view(true), "step") is None, "rollback clears asking")
+  debug_assert(!elev_exists(data2 + "/run/elevation.json"), "rollback removes elevation.json")
+  debug_assert(door2.begin_change(3000L, true) is Ok(_), "subsequent begin_change allowed after rollback")
 }

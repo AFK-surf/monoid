@@ -28,6 +28,7 @@ pub struct ElevationSnap {
   admin : Bool
   on : Bool
   kept : Option[ElevationKept]
+  prev_kept : Option[ElevationKept]
   changing : Bool
   made : Int64
 }
@@ -105,7 +106,7 @@ fn elev_join(a : String, b : String) -> String {
 pub fn ElevationDoor::new(data : String, app : String) -> ElevationDoor {
   let kept = elevation_kept_in(elev_read_opt(elev_join(elev_join(data, "run"), "elevation.json")))
   let on = elevation_on_in(elev_read_opt(elev_join(data, "windows.json")))
-  let snap = ElevationSnap::{ elevated: false, admin: false, on: on, kept: kept, changing: false, made: 0L }
+  let snap = ElevationSnap::{ elevated: false, admin: false, on: on, kept: kept, prev_kept: None, changing: false, made: 0L }
   ElevationDoor::{ data: data, app: app, state: Mutex::new([snap]) }
 }
 
@@ -225,16 +226,21 @@ fn ps_notes(run_dir : String, data : String, on : Bool) -> String {
   let bstr = if on { "true" } else { "false" }
   "$state = " + ps_quote(elev_join(run_dir, "elevation.json")) + "\r\n" +
   "$windowsJson = " + ps_quote(elev_join(data, "windows.json")) + "\r\n" +
+  "function WriteAtom([string]$path, [string]$content) {\r\n" +
+  "  $tmp = $path + '.tmp.' + $PID\r\n" +
+  "  [IO.File]::WriteAllText($tmp, $content, [Text.UTF8Encoding]::new($false))\r\n" +
+  "  Move-Item -LiteralPath $tmp -Destination $path -Force\r\n" +
+  "}\r\n" +
   "function Note([hashtable]$s) {\r\n" +
   "  $s.want = $" + bstr + "\r\n" +
   "  $s.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()\r\n" +
-  "  [IO.File]::WriteAllText($state, ($s | ConvertTo-Json -Compress))\r\n" +
+  "  WriteAtom $state ($s | ConvertTo-Json -Compress)\r\n" +
   "}\r\n" +
   "function Keep([bool]$admin) {\r\n" +
   "  $kept = [ordered]@{}\r\n" +
   "  try { (Get-Content -Raw -LiteralPath $windowsJson | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $kept[$_.Name] = $_.Value } } catch {}\r\n" +
   "  if ($admin) { $kept.admin = $true } else { $kept.Remove('admin') }\r\n" +
-  "  if ($kept.Count -gt 0) { $kept | ConvertTo-Json | Set-Content -LiteralPath $windowsJson -Encoding UTF8 }\r\n" +
+  "  if ($kept.Count -gt 0) { WriteAtom $windowsJson ($kept | ConvertTo-Json) }\r\n" +
   "  else { Remove-Item -LiteralPath $windowsJson -ErrorAction SilentlyContinue }\r\n" +
   "}\r\n" +
   "function Level([string]$task, [string]$level) {\r\n" +
@@ -323,14 +329,41 @@ pub fn ElevationDoor::begin_change(self : ElevationDoor, now : Int64, on : Bool)
   }
   let restart_path = elev_join(run_dir, "elevation-restart.ps1")
   let apply_path = elev_join(run_dir, "elevation-apply.ps1")
-  let _ = elev_write_str(restart_path, elevation_restart_script(run_dir, self.data, self.app, task, on))
-  let _ = elev_write_str(apply_path, elevation_apply_script(run_dir, self.data, task, on, deadline, on != elevated, runner))
+  let state_path = elev_join(run_dir, "elevation.json")
   let asking = ElevationKept::{ want: on, at: now, step: "asking", failed: "", message: "" }
-  let _ = elev_write_str(elev_join(run_dir, "elevation.json"), elev_kept_json(asking))
+  let w_restart = elev_write_str(restart_path, elevation_restart_script(run_dir, self.data, self.app, task, on))
+  let w_apply = w_restart && elev_write_str(apply_path, elevation_apply_script(run_dir, self.data, task, on, deadline, on != elevated, runner))
+  let w_state = w_apply && elev_write_str(state_path, elev_kept_json(asking))
+  if !w_state {
+    let _ = station_sys::unlink(restart_path)
+    let _ = station_sys::unlink(apply_path)
+    let _ = station_sys::unlink(state_path)
+    let c2 = self.state.lock()
+    c2[0] = ElevationSnap::{ ..c2[0], changing: false }
+    self.state.unlock()
+    return Err("error")
+  }
   let c3 = self.state.lock()
-  c3[0] = ElevationSnap::{ ..c3[0], kept: Some(asking), made: c3[0].made + 1L, changing: false }
+  let prev = c3[0].kept
+  c3[0] = ElevationSnap::{ ..c3[0], kept: Some(asking), prev_kept: prev, made: c3[0].made + 1L, changing: false }
   self.state.unlock()
   Ok((apply_path, !elevated))
+}
+
+/// Rolls back a staged `step: "asking"` state (e.g. when worker enqueue fails or the station stops before UAC runs).
+pub fn ElevationDoor::rollback_asking(self : ElevationDoor) -> Unit {
+  let state_path = elev_join(elev_join(self.data, "run"), "elevation.json")
+  let cell = self.state.lock()
+  let st = cell[0]
+  let is_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
+  if !is_asking { self.state.unlock(); return }
+  let restore = st.prev_kept
+  cell[0] = ElevationSnap::{ ..st, kept: restore, prev_kept: None, made: st.made + 1L, changing: false }
+  self.state.unlock()
+  match restore {
+    Some(prev) => { let _ = elev_write_str(state_path, elev_kept_json(prev)) }
+    None => { let _ = station_sys::unlink(state_path) }
+  }
 }
 
 /// Runs the UAC PowerShell ask and follows `run/elevation.json` on a background worker thread.

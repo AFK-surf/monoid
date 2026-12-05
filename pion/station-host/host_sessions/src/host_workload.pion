@@ -191,7 +191,28 @@ pub fn WorkloadSampler::record_beat(
   }
 }
 
-/// Flushes any buffered in-memory CPU and memory tail into `host_15m` before a live workload read or shutdown.
+/// Flushes already-buffered CPU/memory segments (plus any held memory tail up to `now_ms`) into `host_15m`
+/// without synchronously probing the host OS on the sessions actor thread.
+pub fn WorkloadSampler::flush_buffered(self : WorkloadSampler, db : sql_db::Db, now_ms : Int64) -> Unit {
+  let st_arr = self.st.lock()
+  let mut s = st_arr[0]
+  let mem_arr = self.mems.lock()
+  if s.has_held_mem && s.has_prev_mem && now_ms > s.prev_mem_at {
+    let mdt = now_ms - s.prev_mem_at
+    if now_ms - s.held_sampled_at > 1200000L {
+      s = WorkloadState::{ ..s, has_held_mem: false }
+    } else if mdt > 0L && mdt <= station_store::HOST_MAX_GAP_MS {
+      mem_arr.push(PendingMem::{ start_ms: s.prev_mem_at, end_ms: now_ms, used_kib: s.held_used_kib, total_kib: s.held_total_kib })
+      s = WorkloadState::{ ..s, prev_mem_at: now_ms }
+    }
+  }
+  st_arr[0] = s
+  self.mems.unlock()
+  self.st.unlock()
+  let _ = self.drain_to_db(db, now_ms)
+}
+
+/// Samples a final host load beat and flushes buffered segments into `host_15m` (called on `run_host_load` shutdown).
 pub fn WorkloadSampler::flush_now(self : WorkloadSampler, w : World, data : String, db : sql_db::Db) -> Unit {
   let test_host = env_get(w, "STILLFAIL_TEST_HOST") == Some("1")
   let at = clock_now_ms(w)

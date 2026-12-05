@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_runtime"
+import "sql_db"
 import "station_common"
 import "station_drivers"
 import "station_sys"
@@ -557,4 +558,111 @@ fn resolved_decision_model(w : World, data : String, profile : base_codec::Json,
   let ok = string_items(prop(cap, "models")).contains(chosen) || field(cap, "model") == chosen
   if !ok { return None }
   Some(decision_transport(conn, chosen))
+}
+
+// ---- Archive review evidence assembly (station/src/sessions/review.ts:90-112 & store/card-kinds.ts) ----
+
+let DEC_ARCHIVE_REVIEW_MESSAGES : Int = 400
+let DEC_ARCHIVE_REVIEW_BYTES : Int = 80000
+
+let DEC_SYSTEM_CARD_SQL : String =
+"(CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(" +
+"json_extract(e.card, '$.type') = 'login'" +
+" OR json_type(e.card, '$.vault') = 'object'" +
+" OR json_type(e.card, '$.adb') = 'object'" +
+" OR json_type(e.card, '$.rig') = 'object'" +
+" OR json_type(e.card, '$.signin') = 'object'" +
+" OR json_type(e.card, '$.password') = 'object', 0) END)"
+
+/// Pending card for `tid`, matching Node `store.pendingCard(thread)` / `card-kinds.ts`:
+/// 1) latest open system card (closed only by `closed_cards`);
+/// 2) else latest conversational card not in `closed_cards` and not answered by a person message reaching an agent.
+fn dec_pending_card(db : sql_db::Db, tid : Int64) -> Option[(String, String)] {
+  let tid_j = sql_db::int64_to_json(tid)
+  let sys_sql =
+  "SELECT e.ts, e.text FROM entries e WHERE e.thread = ?1 AND e.kind = 'message' AND " +
+  DEC_SYSTEM_CARD_SQL +
+  " = 1 AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n)" +
+  " ORDER BY e.n DESC LIMIT 1"
+  match db.first(sys_sql, [tid_j]) {
+    Ok(Some(r)) => return Some((text_column(r, "ts"), text_column(r, "text")))
+    _ => ()
+  }
+  let conv_sql =
+  "SELECT e.n, e.ts, e.text FROM entries e WHERE e.thread = ?1 AND e.kind = 'message'" +
+  " AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND " +
+  DEC_SYSTEM_CARD_SQL + " = 0 ORDER BY e.n DESC LIMIT 1"
+  let row = match db.first(conv_sql, [tid_j]) { Ok(Some(r)) => r; _ => return None }
+  let card_n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return None }
+  let n_j = sql_db::int64_to_json(card_n)
+  match db.first("SELECT 1 AS x FROM closed_cards WHERE thread = ?1 AND n = ?2 LIMIT 1", [tid_j, n_j]) {
+    Ok(Some(_)) => return None
+    _ => ()
+  }
+  let ans_sql =
+  "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2" +
+  " AND ((SELECT surface FROM threads WHERE id = ?1) = 'chat' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1"
+  match db.first(ans_sql, [tid_j, n_j]) {
+    Ok(Some(_)) => return None
+    _ => ()
+  }
+  Some((text_column(row, "ts"), text_column(row, "text")))
+}
+
+fn dec_has_attachments(raw : String) -> Bool {
+  if raw == "" || raw == "[]" { return false }
+  match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs.length() > 0; _ => false }
+}
+
+/// Builds one thread's archive-review conversation object with real `hasAttachments`, `olderMessagesLeftOut`,
+/// `80_000`-byte newest-first budget, and `pendingCard`.
+fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> (Int64, base_codec::Json) {
+  let tid_j = sql_db::int64_to_json(tid)
+  let last_id = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [tid_j]) {
+    Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(v, _) => v.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let kept_rev : Array[base_codec::Json] = []
+  let mut omitted = false
+  let mut older = 0
+  match db.all(
+    "SELECT author_kind, author, text, ts, attachments FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n DESC LIMIT " +
+    (DEC_ARCHIVE_REVIEW_MESSAGES + 1).to_string(),
+    [tid_j],
+  ) {
+    Ok(ms) => {
+      omitted = ms.length() > DEC_ARCHIVE_REVIEW_MESSAGES
+      let count = if omitted { DEC_ARCHIVE_REVIEW_MESSAGES } else { ms.length() }
+      let mut size = 0
+      for i in 0..<count {
+        let m = ms[i]
+        let view = base_codec::json_obj([
+          ("authorKind", base_codec::json_str(text_column(m, "author_kind"))),
+          ("author", base_codec::json_str(text_column(m, "author"))),
+          ("text", base_codec::json_str(text_column(m, "text"))),
+          ("ts", base_codec::json_str(text_column(m, "ts"))),
+          ("hasAttachments", base_codec::json_bool(dec_has_attachments(text_column(m, "attachments")))),
+        ])
+        size += base_codec::json_stringify(view).to_bytes().length()
+        if size > DEC_ARCHIVE_REVIEW_BYTES && kept_rev.length() > 0 { break }
+        kept_rev.push(view)
+      }
+      older = count - kept_rev.length()
+    }
+    Err(_) => ()
+  }
+  let msgs : Array[base_codec::Json] = []
+  let mut j = kept_rev.length() - 1
+  while j >= 0 { msgs.push(kept_rev[j]); j -= 1 }
+  let pending_json = match dec_pending_card(db, tid) {
+    Some((ts, text)) => base_codec::json_obj([("ts", base_codec::json_str(ts)), ("text", base_codec::json_str(text))])
+    None => base_codec::json_null()
+  }
+  let conv = base_codec::json_obj([
+    ("thread", base_codec::json_int64(tid)),
+    ("messages", base_codec::json_arr(msgs)),
+    ("olderMessagesLeftOut", base_codec::json_bool(older > 0 || omitted)),
+    ("pendingCard", pending_json),
+  ])
+  (last_id, conv)
 }

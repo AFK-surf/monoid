@@ -57,6 +57,7 @@ pub struct ReviewOutcome {
 /// Completed off-thread decision work returned to the sessions actor (`Request::Decisions`).
 pub enum DecisionsDone {
   Refreshed(host_mesh::MemberAsk, ImmArray[(String, String)])
+  ReviewQueued(host_mesh::MemberAsk, Int)
   Reviewed(ImmArray[ReviewOutcome])
 }
 
@@ -250,35 +251,31 @@ fn dec_session_title(db : sql_db::Db, session : String) -> String {
   }
 }
 
-fn dec_session_visible(db : sql_db::Db, sight : Option[OverviewScope], session : String) -> Bool {
-  match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => scope_sees(sight, text_column(r, "ws"))
-    _ => false
+fn dec_scope_sql(sight : Option[OverviewScope], param_start : Int) -> (String, Array[base_codec::Json]) {
+  match sight {
+    None => ("1 = 1", [])
+    Some(sc) => {
+      let p1 = "?" + param_start.to_string()
+      if sc.home {
+        ("(s.ws IS NULL OR s.ws = '' OR s.ws = " + p1 + ")", [base_codec::json_str(sc.ws)])
+      } else {
+        ("s.ws = " + p1, [base_codec::json_str(sc.ws)])
+      }
+    }
   }
 }
 
-fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
-  let manages = match viewer { Some(v) => v.manages(); None => true }
-  if !manages {
-    return base_codec::json_obj([
-      ("canEdit", base_codec::json_bool(false)),
-      ("settings", base_codec::json_obj([])),
-      ("models", base_codec::json_arr([])),
-      ("recent", base_codec::json_arr([])),
-    ])
-  }
-  let sight = scope_of(viewer)
-  let ws = match viewer { Some(v) if !v.home => Some(v.workspace); _ => None }
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
-  let comp = prop(prop(cfg, "automaticDecisions"), "completion")
-  let enabled = prop(comp, "enabled") is Bool(true)
-  let model = str_or_null(field(comp, "model"))
+fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], since : Int64) -> (Array[base_codec::Json], Map[String, Array[base_codec::Json]], Int, Int) {
+  let (ws_where, ws_params) = dec_scope_sql(sight, 1)
   let recent : Array[base_codec::Json] = []
-  match db.all("SELECT id, session, created_at, result FROM decision_checks ORDER BY id DESC LIMIT 30", []) {
+  match db.all(
+    "SELECT d.id, d.session, d.created_at, d.result FROM decision_checks d JOIN sessions s ON s.key = d.session WHERE " +
+    ws_where + " ORDER BY d.id DESC LIMIT 30",
+    ws_params,
+  ) {
     Ok(rows) => {
       for row in rows {
         let sess = text_column(row, "session")
-        if !dec_session_visible(db, sight, sess) { continue }
         let d = match base_codec::json_parse(text_column(row, "result")) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
         let opt_name = field(prop(d, "option"), "name")
         let label = if opt_name != "" { opt_name } else if field(d, "error") != "" { field(d, "error") } else { field(prop(d, "result"), "selected") }
@@ -298,18 +295,23 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
     }
     Err(_) => ()
   }
-  let (_, pol, change_opt) = dec_read_policy_row(w, db, data, ws)
-  let since = clock_now_ms(w) - DEC_POLICY_DAYS.to_int64() * 86400000L
   let latest_sess : Map[String, (Int64, base_codec::Json)] = Map::new()
   let latest_order : Array[String] = []
-  match db.all("SELECT session, created_at, result FROM decision_checks WHERE created_at >= ?1 ORDER BY id ASC LIMIT 2000", [sql_db::int64_to_json(since)]) {
+  let (sum_where, sum_ws_params) = dec_scope_sql(sight, 2)
+  let sum_params : Array[base_codec::Json] = [sql_db::int64_to_json(since)]
+  for p in sum_ws_params { sum_params.push(p) }
+  match db.all(
+    "SELECT d.session, d.created_at, d.result FROM decision_checks d JOIN sessions s ON s.key = d.session WHERE d.created_at >= ?1 AND " +
+    sum_where + " ORDER BY d.id DESC",
+    sum_params,
+  ) {
     Ok(rows) => {
       for row in rows {
         let sess = text_column(row, "session")
-        if sess == "" || !dec_session_visible(db, sight, sess) { continue }
+        if sess == "" || latest_sess.contains(sess) { continue }
         let at = match sql_db::row_val(row, "created_at") { Num(v, _) => v.to_int64(); _ => 0L }
         let d = match base_codec::json_parse(text_column(row, "result")) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-        if !latest_sess.contains(sess) { latest_order.push(sess) }
+        latest_order.push(sess)
         latest_sess.set(sess, (at, d))
       }
     }
@@ -317,10 +319,7 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
   }
   let by_opt : Map[String, Array[base_codec::Json]] = Map::new()
   let mut failed = 0
-  let mut idx = latest_order.length() - 1
-  while idx >= 0 {
-    let sess = latest_order[idx]
-    idx -= 1
+  for sess in latest_order {
     match latest_sess.get(sess) {
       Some((at, d)) => {
         let picked = field(prop(d, "result"), "selected")
@@ -340,6 +339,28 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
       None => ()
     }
   }
+  (recent, by_opt, latest_order.length(), failed)
+}
+
+fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
+  let manages = match viewer { Some(v) => v.manages(); None => true }
+  if !manages {
+    return base_codec::json_obj([
+      ("canEdit", base_codec::json_bool(false)),
+      ("settings", base_codec::json_obj([])),
+      ("models", base_codec::json_arr([])),
+      ("recent", base_codec::json_arr([])),
+    ])
+  }
+  let sight = scope_of(viewer)
+  let ws = match viewer { Some(v) if !v.home => Some(v.workspace); _ => None }
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let comp = prop(prop(cfg, "automaticDecisions"), "completion")
+  let enabled = prop(comp, "enabled") is Bool(true)
+  let model = str_or_null(field(comp, "model"))
+  let (_, pol, change_opt) = dec_read_policy_row(w, db, data, ws)
+  let since = clock_now_ms(w) - DEC_POLICY_DAYS.to_int64() * 86400000L
+  let (recent, by_opt, checked_count, failed) = dec_query_recent_and_summary(db, sight, since)
   let pol_opts : Array[base_codec::Json] = []
   for o in pol.options {
     let all = by_opt.get(o.id).unwrap_or([])
@@ -376,7 +397,7 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
       ("text", base_codec::json_str(pol.policy)),
       ("options", base_codec::json_arr(pol_opts)),
       ("days", base_codec::json_int(DEC_POLICY_DAYS)),
-      ("checked", base_codec::json_int(latest_order.length())),
+      ("checked", base_codec::json_int(checked_count)),
       ("failed", base_codec::json_int(failed)),
       ("edited", base_codec::json_bool(change_opt.is_some())),
       ("change", change_json),
@@ -386,7 +407,12 @@ fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : 
 
 // ---- Undecided chats collection & background review ----
 
-fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : String, candidates : Array[(String, DecisionConfig)]) -> Array[ReviewTask] {
+fn dec_policy_ws(w : World, data : String, ws_raw : String) -> Option[String] {
+  if ws_raw == "" { return None }
+  match home_workspace(w, data) { Some(h) if h == ws_raw => None; _ => Some(ws_raw) }
+}
+
+fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : String, candidates : ImmArray[(String, DecisionConfig)]) -> Array[ReviewTask] {
   let tasks : Array[ReviewTask] = []
   let rows = match db.all("SELECT key, ws FROM sessions WHERE archived_at IS NULL AND running = 0 ORDER BY last_active_at DESC LIMIT 200", []) {
     Ok(rs) => rs
@@ -394,8 +420,7 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
   }
   for r in rows {
     let key = text_column(r, "key")
-    let ws_raw = text_column(r, "ws")
-    let ws = if ws_raw == "" { None } else { Some(ws_raw) }
+    let ws = dec_policy_ws(w, data, text_column(r, "ws"))
     // Last turn must have ended all_done with no undelivered messages.
     let turn = match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
       Ok(Some(t)) => t
@@ -418,35 +443,9 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
     for tr in threads {
       let tid = match sql_db::row_val(tr, "thread") { Num(v, _) => v.to_int64(); _ => 0L }
       if tid <= 0L { continue }
-      let last_id = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [sql_db::int64_to_json(tid)]) {
-        Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(v, _) => v.to_int64(); _ => 0L }
-        _ => 0L
-      }
+      let (last_id, conv) = dec_build_thread_evidence(db, tid)
       versions.push((tid, last_id))
-      let msgs : Array[base_codec::Json] = []
-      match db.all("SELECT author_kind, author, text, ts FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT 50", [sql_db::int64_to_json(tid)]) {
-        Ok(ms) => {
-          let mut j = ms.length() - 1
-          while j >= 0 {
-            let m = ms[j]
-            j -= 1
-            msgs.push(base_codec::json_obj([
-              ("authorKind", base_codec::json_str(text_column(m, "author_kind"))),
-              ("author", base_codec::json_str(text_column(m, "author"))),
-              ("text", base_codec::json_str(text_column(m, "text"))),
-              ("ts", base_codec::json_str(text_column(m, "ts"))),
-              ("hasAttachments", base_codec::json_bool(false)),
-            ]))
-          }
-        }
-        Err(_) => ()
-      }
-      convs.push(base_codec::json_obj([
-        ("thread", base_codec::json_int64(tid)),
-        ("messages", base_codec::json_arr(msgs)),
-        ("olderMessagesLeftOut", base_codec::json_bool(false)),
-        ("pendingCard", base_codec::json_null()),
-      ]))
+      convs.push(conv)
     }
     if versions.length() == 0 { continue }
     // Skip if already decided cleanly under this policy and exact thread versions.
@@ -468,7 +467,7 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
       ("conversations", base_codec::json_arr(convs)),
       ("attachmentContentsAvailable", base_codec::json_bool(false)),
     ])
-    tasks.push(ReviewTask::{ session: key, policy_at: policy_at, policy: pol, rule_model: rule_model, candidates: candidates.to_imm(), versions: versions.to_imm(), state_json: base_codec::json_stringify(state) })
+    tasks.push(ReviewTask::{ session: key, policy_at: policy_at, policy: pol, rule_model: rule_model, candidates: candidates, versions: versions.to_imm(), state_json: base_codec::json_stringify(state) })
   }
   tasks
 }
@@ -569,7 +568,64 @@ fn run_refresh_decisions(w : World, stop : host_runtime::CancelToken, data : Str
   out.to_imm()
 }
 
-fn apply_decisions_done(w : World, db : sql_db::Db, _data : String, done : DecisionsDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json) -> Bool {
+fn dec_with_accepted(detail_json : String, accepted : Bool) -> String {
+  match base_codec::json_parse(detail_json) {
+    Ok(Obj(fs)) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for kv in fs { if kv.0 != "accepted" { next.push(kv) } }
+      next.push(("accepted", base_codec::json_bool(accepted)))
+      base_codec::json_stringify(base_codec::json_obj(next))
+    }
+    _ => detail_json
+  }
+}
+
+fn dec_apply_review_outcome_with_policy(db : sql_db::Db, o : ReviewOutcome, cur_policy_at : Int64, now_enabled : Bool, now_model : String, now : Int64) -> Bool {
+  let mut versions_ok = o.versions.length() > 0
+  for v in o.versions {
+    let cur = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [sql_db::int64_to_json(v.0)]) {
+      Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(x, _) => x.to_int64(); _ => -1L }
+      _ => -1L
+    }
+    if cur != v.1 { versions_ok = false; break }
+  }
+  let unchanged = versions_ok && now_enabled && now_model == o.rule_model && cur_policy_at == o.policy_at
+  let detail_out = dec_with_accepted(o.record_detail_json, o.accepted && unchanged)
+  let _ = db.run(
+    "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, ?2, ?3)",
+    [base_codec::json_str(o.session), sql_db::int64_to_json(now), base_codec::json_str(detail_out)],
+  )
+  if !unchanged { return false }
+  for v in o.versions {
+    let _ = db.run(
+      "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at, verdict=excluded.verdict",
+      [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now), base_codec::json_str(o.verdict_json)],
+    )
+    if o.accepted {
+      let _ = db.run(
+        "INSERT INTO archive_suggestions(thread, version, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at",
+        [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now)],
+      )
+    } else {
+      let _ = db.run("DELETE FROM archive_suggestions WHERE thread = ?1", [sql_db::int64_to_json(v.0)])
+    }
+  }
+  true
+}
+
+/// Applies one review outcome while enforcing Node `review.ts:132-161` staleness guards:
+/// if thread entries advanced, the archive policy changed, or the rule/model changed since dispatch,
+/// records the check with `accepted: false` and leaves `archive_verdicts` & `archive_suggestions` untouched.
+fn apply_review_outcome(w : World, db : sql_db::Db, data : String, o : ReviewOutcome, now_enabled : Bool, now_model : String, now : Int64) -> Bool {
+  let ws_raw = match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(o.session)]) {
+    Ok(Some(r)) => text_column(r, "ws")
+    _ => ""
+  }
+  let (cur_policy_at, _, _) = dec_read_policy_row(w, db, data, dec_policy_ws(w, data, ws_raw))
+  dec_apply_review_outcome_with_policy(db, o, cur_policy_at, now_enabled, now_model, now)
+}
+
+fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : DecisionsDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json) -> Bool {
   match done {
     Refreshed(ask, results) => {
       for item in results {
@@ -582,30 +638,25 @@ fn apply_decisions_done(w : World, db : sql_db::Db, _data : String, done : Decis
       ask.answer(200, "application/json", base_codec::json_stringify(overview_for(Some(ask.viewer))))
       true
     }
+    ReviewQueued(ask, queued) => {
+      ask.answer(200, "application/json", base_codec::json_stringify(base_codec::json_obj([
+        ("queued", base_codec::json_int(queued)),
+        ("overview", overview_for(Some(ask.viewer))),
+      ])))
+      false
+    }
     Reviewed(outcomes) => {
       if outcomes.length() == 0 { return false }
+      let cfg = base_codec::json_obj(read_config_obj(w, data))
+      let comp = prop(prop(cfg, "automaticDecisions"), "completion")
+      let now_enabled = prop(comp, "enabled") is Bool(true)
+      let now_model = field(comp, "model")
       let now = clock_now_ms(w)
+      let mut any = false
       for o in outcomes {
-        let _ = db.run(
-          "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, ?2, ?3)",
-          [base_codec::json_str(o.session), sql_db::int64_to_json(now), base_codec::json_str(o.record_detail_json)],
-        )
-        for v in o.versions {
-          let _ = db.run(
-            "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at, verdict=excluded.verdict",
-            [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now), base_codec::json_str(o.verdict_json)],
-          )
-          if o.accepted {
-            let _ = db.run(
-              "INSERT INTO archive_suggestions(thread, version, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at",
-              [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now)],
-            )
-          } else {
-            let _ = db.run("DELETE FROM archive_suggestions WHERE thread = ?1", [sql_db::int64_to_json(v.0)])
-          }
-        }
+        if apply_review_outcome(w, db, data, o, now_enabled, now_model, now) { any = true }
       }
-      true
+      any
     }
   }
 }
@@ -681,12 +732,7 @@ fn decisions_route(
     let model = field(comp, "model")
     let cands = dec_candidates(w, db, owner.data, model)
     if cands.length() == 0 { return Some(Some(said(409, words.tr("station.decisions.modelUnavailable", [])))) }
-    let tasks = dec_gather_undecided(w, db, owner.data, model, cands)
-    let queued = tasks.length()
-    if queued > 0 {
-      let _ = pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ReviewDecisions(tasks.to_imm(), owner.box) }))
-    }
-    return Some(Some(reply(200, base_codec::json_stringify(base_codec::json_obj([("queued", base_codec::json_int(queued)), ("overview", overview())])))))
+    return submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ReviewDecisionsGather(model, cands.to_imm(), owner.box) })
   }
   if ask.method == "POST" && (path == "/automatic-decisions/refresh" || loose_path(path, ["automatic-decisions", "refresh"])) {
     if !ask.viewer.manages() { return Some(Some(said(403, words.tr("station.decisions.managersOnlyRefresh", [])))) }

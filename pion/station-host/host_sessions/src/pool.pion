@@ -398,7 +398,10 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRename(j) => j.ask.answer(Err("station stopping"))
     ProjectManage(j) => answer(j.id, Err("station stopping"), j.done)
     LoginCallback(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    OpsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    OpsAsked(j) => match j.work {
+      ElevationFinish(elev, _, _, _, _) => elev.rollback_asking()
+      _ => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    }
   }
 }
 
@@ -445,3 +448,21 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   }
   match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
 }
+
+// What waits on the sessions actor as it stops, answered so: refused.
+fn refuse_stopping(req : Request) -> Unit {
+  match req {
+    Lease(_,_,_,ch) => { let _ = ch.send(false) }
+    Hold(_,ch) => { let _ = ch.send(false) }
+    LeasePath(_,ch) => { let _ = ch.send(false) }
+    Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    // (a local events stream waiting to be opened: told none, so its thread ends and the door's scope with it)
+    LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
+    DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
+    MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
+    _ => ()
+  }
+}
+
+fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }
