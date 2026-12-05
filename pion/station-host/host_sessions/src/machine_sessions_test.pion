@@ -219,6 +219,49 @@ test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 Ki
   agy_cleanup_staging(staged3)
 }
 
+test "P1-1: interrupted/unregistered agy import recovers partial and full publish while preserving unrelated collision files" {
+  let dir = scratch("agy-crash-recovery")
+  let agy_root = dir + "/machine/.gemini/antigravity-cli"
+  let id = "44444444-5555-6666-7777-888888888888"
+  let log_body = "{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>recover me</USER_REQUEST>\",\"created_at\":\"2026-12-05T06:00:00.000Z\"}\n"
+  let source = seed_agy_source(agy_root, id, log_body)
+  let stop = host_runtime::CancelToken::new()
+
+  // Case (1): DB published via staging hard link, transcript NOT published, session unregistered -> retry recovers & succeeds
+  let home1 = dir + "/homes/case1"
+  let st1 = match agy_import_files_unlocked(id, source, home1, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic(c) }
+  // Simulate crash after publishing db_final only (remove transcript_final while keeping both nonce staging dirs)
+  debug_assert(station_sys::unlink(st1.transcript_final), "remove transcript_final to simulate partial publish")
+  debug_assert(station_sys::lstat_raw(st1.db_final).is_some() && station_sys::lstat_raw(st1.transcript_final).is_none(), "partial state")
+  let st1_retry = match agy_import_files_unlocked(id, source, home1, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic("case 1 retry failed: " + c) }
+  debug_assert(station_sys::lstat_raw(st1_retry.db_final).is_some() && station_sys::lstat_raw(st1_retry.transcript_final).is_some(), "case 1 recovered both files")
+  debug_assert(station_sys::lstat_raw(st1.db_stage).is_none(), "case 1 old staging cleaned")
+  agy_cleanup_staging(st1_retry)
+
+  // Case (2): Both DB and transcript published via staging hard links, session unregistered -> retry recovers & succeeds
+  let home2 = dir + "/homes/case2"
+  let st2 = match agy_import_files_unlocked(id, source, home2, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic(c) }
+  debug_assert(station_sys::lstat_raw(st2.db_final).is_some() && station_sys::lstat_raw(st2.transcript_final).is_some(), "both published")
+  let st2_retry = match agy_import_files_unlocked(id, source, home2, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic("case 2 retry failed: " + c) }
+  debug_assert(station_sys::lstat_raw(st2_retry.db_final).is_some() && station_sys::lstat_raw(st2_retry.transcript_final).is_some(), "case 2 recovered both files")
+  debug_assert(station_sys::lstat_raw(st2.db_stage).is_none() && station_sys::lstat_raw(st2.log_stage).is_none(), "case 2 old stagings cleaned")
+  agy_cleanup_staging(st2_retry)
+
+  // Case (3): Unrelated collision file at target (no matching staging inode) -> MUST return already_in_profile and leave file untouched
+  let home3 = dir + "/homes/case3"
+  let conv3 = station_drivers::agy_gemini_dir(home3, "/") + "/antigravity-cli/conversations"
+  let foreign_db = conv3 + "/" + id + ".db"
+  machine_put(foreign_db, "FOREIGN-DATA-KEEP-ME")
+  // Even if a stale staging dir exists with a different inode, foreign_db MUST NOT be deleted
+  machine_put(conv3 + "/.machine-import-" + id + "-deadbeef/native.db", "OTHER-INODE")
+  match agy_import_files_unlocked(id, source, home3, stop, registered=false) {
+    Err("already_in_profile") => ()
+    Ok(_) => panic("case 3 must refuse unrelated collision")
+    Err(c) => panic("case 3 unexpected err: " + c)
+  }
+  debug_assert(machine_read(foreign_db) == "FOREIGN-DATA-KEEP-ME", "case 3 foreign collision file preserved untouched")
+}
+
 test "P1-1: agy ownership stays held across deferred rollback until AgyReleased wakes concurrent waiter" {
   let door = MachineDoor::new()
   let found = MachineFound::{ runtime: "agy", id: "33333333-4444-5555-6666-777777777777", cwd: "", title: None, model: None, path: "/tmp/x.db" }

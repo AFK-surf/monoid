@@ -30,9 +30,6 @@ enum MachineStep {
   // the ask's ticket at the actor, runtime, id
   Sought(Int64, String, String)
   Copied(Int64, MachineGoOn)
-  // Offload agy staging cleanup (discard=false) or full rollback (discard=true) onto the wait pool;
-  // when Some(ticket) is carried, sends AgyReleased back to the actor once cleanup completes.
-  CleanupAgy(Option[Int64], AgyStaged, Bool)
 }
 
 // A session of the machine's found to go on with (read/machine.ts `MachineSession`, its `path` too).
@@ -69,19 +66,37 @@ struct MemberMachine {
   stop : host_runtime::CancelToken
 }
 
+val struct AgyCleanupTask {
+  release_ticket : Option[Int64]
+  staged : AgyStaged
+  discard : Bool
+}
+
 // The asks going on with a machine session (each with its language and roots), kept by the sessions actor while the
-// pool works for them, plus exclusive per-id in-flight ownership for `agy` imports through commit/rollback.
+// pool works for them, plus exclusive per-id in-flight ownership for `agy` imports through commit/rollback and a
+// dedicated serial cleanup worker that never blocks the sessions actor.
 struct MachineDoor {
   asks : Map[Int64, (host_mesh::MemberAsk, String, String)]
   // agy id -> (owner ticket, queued waiting (ticket, found))
   agy_inflight : Map[String, (Int64, Array[(Int64, MachineFound)])]
   // ticket -> agy id owned by this ticket (for release on NotGoneOn / commit / error)
   agy_owner : Map[Int64, String]
+  cleanup_ch : Channel[AgyCleanupTask]
+  cleanup_stop : Channel[Int]
+  mut cleanup_started : Bool
   mut next : Int64
 }
 
 fn MachineDoor::new() -> MachineDoor {
-  MachineDoor::{ asks: Map::new(), agy_inflight: Map::new(), agy_owner: Map::new(), next: 0L }
+  MachineDoor::{
+    asks: Map::new(),
+    agy_inflight: Map::new(),
+    agy_owner: Map::new(),
+    cleanup_ch: Channel::new(64),
+    cleanup_stop: Channel::new(1),
+    cleanup_started: false,
+    next: 0L,
+  }
 }
 
 // Where the machine's runtimes keep their sessions (read/machine.ts `roots`): Claude Code's projects/, Codex's
@@ -143,14 +158,6 @@ fn MachineDoor::route(self : MachineDoor, w : World, owner : TurnOwner, pool : W
 }
 
 fn MemberMachine::run(self : MemberMachine, w : World) -> Unit {
-  match self.step {
-    CleanupAgy(release_ticket, staged, discard) => {
-      agy_cleanup_locked(w, self.data, staged, discard, self.stop)
-      match release_ticket { Some(t) => self.hand_on(t, AgyReleased); None => () }
-      return
-    }
-    _ => ()
-  }
   if host_runtime::cancelled(self.stop) { self.answer(said(503, "station is stopping")); return }
   if !host_native::acquire_shell(self.data + "/shell") { self.answer(said(503, "this station's shell is not available")); return }
   match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) {
@@ -170,7 +177,6 @@ fn MemberMachine::answer(self : MemberMachine, r : host_http::Reply) -> Unit {
     Shown(ask, _, _, _) => ask.answer(r.status, "application/json", r.body)
     Sought(t, _, _) => self.hand_on(t, NotGoneOn(r.status, r.body))
     Copied(t, _) => self.hand_on(t, NotGoneOn(r.status, r.body))
-    CleanupAgy(_, _, _) => ()
   }
 }
 
@@ -261,7 +267,7 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
     Sought(t, runtime, id) => self.hand_on(t, self.sought(w, db, runtime, id))
     Copied(t, BroughtHere(found, profile, profile_home, model, _, _)) => {
       let prepared : Result[(String, Option[AgyStaged]), (Int, String)] = if found.runtime == "agy" {
-        match agy_import_prepare(w, self.data, found.id, found.path, profile_home, self.lang, self.stop) {
+        match agy_import_prepare(w, db, self.data, found.id, found.path, profile_home, self.lang, self.stop) {
           Ok((copy, staged)) => Ok((copy, Some(staged)))
           Err(e) => Err(e)
         }
@@ -287,7 +293,6 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
       }
     }
     Copied(t, other) => self.hand_on(t, other)
-    CleanupAgy(_, _, _) => ()
   }
 }
 
@@ -539,13 +544,51 @@ fn MachineDoor::agy_take_waiters(self : MachineDoor, ticket : Int64) -> Array[(I
   waiters
 }
 
-// Schedule locked agy cleanup/discard on the wait pool. Returns true if ownership release is deferred until AgyReleased.
-fn MachineDoor::schedule_agy_cleanup(self : MachineDoor, w : World, owner : TurnOwner, pool : WaitPool, ticket : Int64, staged : AgyStaged, discard : Bool, hold_owner : Bool) -> Bool {
+// Dedicated serial background cleanup worker: acquires `.machine-import.lock` off the sessions actor, retries on
+// transient lock/mkdir failures, and sends `AgyReleased` ONLY after locked cleanup actually succeeds.
+fn run_agy_cleanup_worker(w : World, data : String, box : host_runtime::Mailbox[Request], stop : host_runtime::CancelToken, ch : Channel[AgyCleanupTask], stop_ch : Channel[Int]) -> Unit {
+  while true {
+    match ch.recv() {
+      None => break
+      Some(task) => {
+        while true {
+          if agy_cleanup_locked(w, data, task.staged, task.discard, stop) {
+            match task.release_ticket { Some(t) => machine_hand_on(box, stop, t, AgyReleased); None => () }
+            break
+          }
+          if host_runtime::cancelled(stop) {
+            if task.discard { let _ = agy_import_discard(task.staged) } else { agy_cleanup_staging(task.staged) }
+            break
+          }
+          // timer: brief cancellable retry backoff when acquiring the agy import lock transiently fails
+          match stop_ch.recv_timeout(200L) {
+            Ok(None) => {
+              if task.discard { let _ = agy_import_discard(task.staged) } else { agy_cleanup_staging(task.staged) }
+              break
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+  }
+}
+
+// Enqueue locked agy cleanup/discard onto the dedicated background worker (never blocks the sessions actor even when
+// WaitPool is full). Returns true if ownership release is deferred until `AgyReleased` arrives.
+fn MachineDoor::schedule_agy_cleanup(self : MachineDoor, w : World, s : Scope, owner : TurnOwner, ticket : Int64, staged : AgyStaged, discard : Bool, hold_owner : Bool) -> Bool {
+  if !self.cleanup_started {
+    self.cleanup_started = true
+    let data = owner.data
+    let box = owner.box
+    let stop = owner.stop
+    let ch = self.cleanup_ch
+    let stop_ch = self.cleanup_stop
+    spawn(s, fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, ch, stop_ch) })
+  }
   let release_ticket : Option[Int64] = if hold_owner && self.agy_owner.contains(ticket) { Some(ticket) } else { None }
-  let job = MachineAsked(MemberMachine::{ data: owner.data, lang: "en", roots: "{}", step: CleanupAgy(release_ticket, staged, discard), box: owner.box, stop: owner.stop })
-  if pool.submit(job) { return release_ticket.is_some() }
-  agy_cleanup_locked(w, owner.data, staged, discard, owner.stop)
-  false
+  let sent = self.cleanup_ch.send(AgyCleanupTask::{ release_ticket: release_ticket, staged: staged, discard: discard })
+  sent && release_ticket.is_some()
 }
 
 // Release exclusive agy ownership held by `ticket` and resume any queued concurrent requests for the same agy id.
@@ -570,7 +613,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
   let (ask, lang, roots) = match self.asks.get(ticket) {
     Some(a) => a
     None => {
-      let deferred = match staged_opt { Some(st) => self.schedule_agy_cleanup(w, owner, pool, ticket, st, true, true); None => false }
+      let deferred = match staged_opt { Some(st) => self.schedule_agy_cleanup(w, s, owner, ticket, st, true, true); None => false }
       if !deferred { self.release_agy_owner(w, s, db, owner, pool, events, ticket) }
       return
     }
@@ -581,7 +624,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
     if !defer_release { self.release_agy_owner(w, s, db, owner, pool, events, ticket) }
   }
   let finish_discard = fn(r : host_http::Reply) -> Unit {
-    let deferred = match staged_opt { Some(st) => self.schedule_agy_cleanup(w, owner, pool, ticket, st, true, true); None => false }
+    let deferred = match staged_opt { Some(st) => self.schedule_agy_cleanup(w, s, owner, ticket, st, true, true); None => false }
     finish(r, deferred)
   }
   let found = match going {
@@ -679,7 +722,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
     BroughtHere(_, profile, _, model, last, staged) => match continued(w, db, owner, viewer, lang, found, profile, model, last) {
       Err(e) => finish_discard(said(500, e.message))
       Ok((key, thread, n)) => {
-        match staged { Some(st) => { let _ = self.schedule_agy_cleanup(w, owner, pool, ticket, st, false, false) }; None => () }
+        match staged { Some(st) => { let _ = self.schedule_agy_cleanup(w, s, owner, ticket, st, false, false) }; None => () }
         told_session(owner, key)
         events.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))]), base_codec::json_obj([("type", base_codec::json_str("read")), ("viewer", base_codec::json_str(viewer.email)), ("thread", sql_db::int64_to_json(thread)), ("n", sql_db::int64_to_json(n))])])
         finish(session_made(w, db, owner.data, ask, key, thread), false)
@@ -695,6 +738,8 @@ fn MachineDoor::stop(self : MachineDoor) -> Unit {
   self.asks.clear()
   self.agy_inflight.clear()
   self.agy_owner.clear()
+  self.cleanup_stop.close()
+  self.cleanup_ch.close()
 }
 
 // Its chat made (lifecycle.ts `imported`): a session of the runtime's own conversation in its own folder, on the

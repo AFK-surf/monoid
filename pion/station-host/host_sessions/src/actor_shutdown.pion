@@ -3,10 +3,6 @@ import "host_passwords"
 
 // Small lifecycle helpers factored out of `actor.pion` to keep the actor file within the 800-line budget.
 
-fn reply(status : Int, body : String) -> host_http::Reply {
-  host_http::Reply::{status:status,body:body}
-}
-
 fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
   match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
 }
@@ -39,5 +35,3 @@ fn refuse_stopping(req : Request) -> Unit {
     _ => ()
   }
 }
-
-fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }

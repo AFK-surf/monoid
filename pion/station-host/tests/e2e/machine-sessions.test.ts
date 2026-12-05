@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -284,9 +284,12 @@ test("machine-sessions enforces read-only and workspace boundaries, copies Codex
     assert.ok(existsSync(pubDb), "agy native db published");
     assert.ok(existsSync(pubLog), "agy history jsonl published");
     assert.ok(readFileSync(pubLog, "utf8").includes("import me from agy"));
+    const convDir = join(a.data, "homes", "ag", "agy", ".gemini", "antigravity-cli", "conversations");
+    const histDir = join(a.data, "homes", "ag", "agy", "sessions");
+    const stagePrefix = `.machine-import-${agyId}`;
     await given("agy staging dirs cleaned on worker", () =>
-      !existsSync(join(a.data, "homes", "ag", "agy", ".gemini", "antigravity-cli", "conversations", `.machine-import-${agyId}`)) &&
-      !existsSync(join(a.data, "homes", "ag", "agy", "sessions", `.machine-import-${agyId}`)),
+      !readdirSync(convDir).some((n) => n === stagePrefix || n.startsWith(stagePrefix + "-")) &&
+      !readdirSync(histDir).some((n) => n === stagePrefix || n.startsWith(stagePrefix + "-")),
       station.err,
     );
     const agyAgain = await askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId });

@@ -14,17 +14,23 @@ fn test_machine_sessions_concurrency(w : World, base : String) -> Result[Unit, S
     return Err("failed to fill 1-slot mailbox")
   }
   let stop = host_runtime::CancelToken::new()
-  let sent_done = AtomicInt::new(0)
+  let entered : Channel[Int] = Channel::new(1)
+  let done_ch : Channel[Int] = Channel::new(1)
   let mut err_msg : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
+      let _ = entered.send(1)
       host_sessions::machine_hand_on(mbox, stop, 7L, host_sessions::MachineGoOn::NotGoneOn(404, "{}"))
-      sent_done.store(1)
+      let _ = done_ch.send(1)
     })
-    // Give the sender thread time to hit the full mailbox and block
-    sleep_ms(w, 40)
-    if sent_done.load() != 0 {
-      err_msg = Some("hand_on returned while 1-slot mailbox was still full")
+    // Deterministic barrier: wait until sender thread has started and is entering hand_on
+    match entered.recv() {
+      Some(_) => ()
+      None => err_msg = Some("sender thread did not start")
+    }
+    match done_ch.try_recv() {
+      Ok(Some(_)) => err_msg = Some("hand_on returned while 1-slot mailbox was still full")
+      _ => ()
     }
     match mbox.receive() {
       Some(host_sessions::Request::Notified("filler")) => ()
@@ -38,10 +44,13 @@ fn test_machine_sessions_concurrency(w : World, base : String) -> Result[Unit, S
       }
       _ => err_msg = Some("expected GoingOn 7 after draining full mailbox")
     }
+    match done_ch.recv() {
+      Some(_) => ()
+      None => err_msg = Some("hand_on sender thread did not complete")
+    }
   })
   mbox.release(w)
   match err_msg { Some(e) => return Err(e); None => () }
-  if sent_done.load() != 1 { return Err("hand_on sender thread did not complete") }
 
   // (2) 4 concurrent OS threads calling copy_transcript on the same Codex session
   let dir = base + "/machine-copy-concurrent"

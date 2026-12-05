@@ -2,6 +2,7 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "js_json"
+import "readops_local"
 import "sql_db"
 import "station_drivers"
 import "station_sys"
@@ -11,7 +12,7 @@ import "station_sys"
 // publishing both exclusively via hard links so an existing conversation is never overwritten and a failed commit rolls
 // back cleanly without leaving stray files.
 
-pub struct AgyStaged {
+pub val struct AgyStaged {
   conversations : String
   history : String
   db_stage : String
@@ -111,15 +112,55 @@ fn agy_cleanup_staging(staged : AgyStaged) -> Unit {
   let _ = host_upkeep::remove_tree_under_root(staged.history, staged.log_stage)
 }
 
-// Run staging cleanup or full discard on a worker thread under `.machine-import.lock`.
-// Never falls back to unlocked cleanup if acquiring the file lock fails.
-fn agy_cleanup_locked(w : World, data : String, staged : AgyStaged, discard : Bool, stop : host_runtime::CancelToken) -> Unit {
+// Run staging cleanup or full discard on the dedicated cleanup worker under `.machine-import.lock`.
+// Returns true ONLY when mkdir_p and with_file_lock both succeeded; never falls back to unlocked cleanup.
+fn agy_cleanup_locked(w : World, data : String, staged : AgyStaged, discard : Bool, stop : host_runtime::CancelToken) -> Bool {
   let lock_dir = data + "/transcripts/agy"
-  if !station_sys::mkdir_p(lock_dir) { return }
-  let _ = host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
+  if !station_sys::mkdir_p(lock_dir) { return false }
+  match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
     if discard { let _ = agy_import_discard(staged) } else { agy_cleanup_staging(staged) }
     Ok(())
-  })
+  }) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+fn agy_is_stage_dir(name : String, id : String) -> Bool {
+  let prefix = ".machine-import-" + id
+  name == prefix || name.starts_with(prefix + "-")
+}
+
+fn agy_same_file_inode(a : String, b : String) -> Bool {
+  match (station_sys::lstat_raw(a), station_sys::lstat_raw(b)) {
+    (Some(ra), Some(rb)) => match (agy_file_dev_ino(ra), agy_file_dev_ino(rb)) {
+      (Some((d1, i1)), Some((d2, i2))) => d1 == d2 && i1 == i2
+      _ => false
+    }
+    _ => false
+  }
+}
+
+// Recover any incomplete/unregistered previous import of `id` under the global import lock (aligns with Node
+// agy-machine.ts:69,83): only unlinks `db_final` / `transcript_final` when their (dev, ino) matches a staging file in
+// `.machine-import-<id>*`, leaving unrelated collision files completely untouched.
+fn agy_recover_unregistered_staging(id : String, conversations : String, history : String, db_final : String, transcript_final : String) -> Unit {
+  for name in station_sys::read_dir(conversations).unwrap_or([]) {
+    if !agy_is_stage_dir(name, id) { continue }
+    let dir = conversations + "/" + name
+    if agy_same_file_inode(db_final, dir + "/native.db") {
+      let _ = station_sys::unlink(db_final)
+    }
+    let _ = host_upkeep::remove_tree_under_root(conversations, dir)
+  }
+  for name in station_sys::read_dir(history).unwrap_or([]) {
+    if !agy_is_stage_dir(name, id) { continue }
+    let dir = history + "/" + name
+    if agy_same_file_inode(transcript_final, dir + "/history.jsonl") {
+      let _ = station_sys::unlink(transcript_final)
+    }
+    let _ = host_upkeep::remove_tree_under_root(history, dir)
+  }
 }
 
 fn agy_extract_user_request(content : String) -> String {
@@ -272,7 +313,7 @@ fn agy_error_reply(w : World, data : String, lang : String, code : String) -> (I
   (400, said(400, words.tr(key, [])).body)
 }
 
-fn agy_import_files_unlocked(id : String, source : String, profile_home : String, stop : host_runtime::CancelToken) -> Result[(String, AgyStaged), String] {
+fn agy_import_files_unlocked(id : String, source : String, profile_home : String, stop : host_runtime::CancelToken, registered : Bool = false) -> Result[(String, AgyStaged), String] {
   if host_runtime::cancelled(stop) { return Err("cancelled") }
   if !agy_uuid_valid(id) || agy_basename(source) != id + ".db" { return Err("unreadable") }
   let conversations = station_drivers::agy_gemini_dir(profile_home, "/") + "/antigravity-cli/conversations"
@@ -287,6 +328,9 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
   }
   let db_final = conversations + "/" + id + ".db"
   let transcript_final = history + "/" + id + ".jsonl"
+  if !registered {
+    agy_recover_unregistered_staging(id, conversations, history, db_final, transcript_final)
+  }
   if station_sys::lstat_raw(db_final).is_some() || station_sys::lstat_raw(transcript_final).is_some() {
     return Err("already_in_profile")
   }
@@ -344,13 +388,18 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
 // Stage, snapshot and publish an Antigravity CLI conversation into `profile_home`.
 // On Ok, the caller must either call `agy_cleanup_locked(..., false)` after committing the session row in SQLite,
 // or `agy_cleanup_locked(..., true)` / `agy_import_discard` if the commit fails or is abandoned.
-fn agy_import_prepare(w : World, data : String, id : String, source : String, profile_home : String, lang : String, stop : host_runtime::CancelToken) -> Result[(String, AgyStaged), (Int, String)] {
+fn agy_import_prepare(w : World, db : sql_db::Db, data : String, id : String, source : String, profile_home : String, lang : String, stop : host_runtime::CancelToken) -> Result[(String, AgyStaged), (Int, String)] {
   if host_runtime::cancelled(stop) { return Err((503, said(503, "station is stopping").body)) }
   if !agy_uuid_valid(id) || agy_basename(source) != id + ".db" { return Err(agy_error_reply(w, data, lang, "unreadable")) }
   let lock_dir = data + "/transcripts/agy"
   if !station_sys::mkdir_p(lock_dir) { return Err(agy_error_reply(w, data, lang, "unreadable")) }
   match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[(String, AgyStaged), String] {
-    agy_import_files_unlocked(id, source, profile_home, stop)
+    let registered = match readops_local::session_of_runtime(db, "agy", id) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(_) => return Err("unreadable")
+    }
+    agy_import_files_unlocked(id, source, profile_home, stop, registered=registered)
   }) {
     Ok(res) => Ok(res)
     Err(code) => Err(agy_error_reply(w, data, lang, code))
