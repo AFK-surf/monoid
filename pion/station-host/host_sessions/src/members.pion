@@ -56,10 +56,13 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 
 // None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
 // `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
+  if path.starts_with("/preview/") {
+    match member_preview_route(w, s, owner.data, previews, ask, path, query) { Some(r) => return r; None => () }
+  }
   if path.starts_with("/browser/sign-ins/") { return Some(site_signin_member(w,db,owner,pool,connects,ask,path)) }
   if path.starts_with("/vault/") {
     let browser = match connects { Some(h) => Some(h.browser_vault()); None => None }
@@ -177,7 +180,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),lang=ask_lang(ask)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }

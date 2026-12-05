@@ -269,13 +269,19 @@
         {
           "file": "pion/station-host/host_sessions/src/usage_parity_workload_test.pion",
           "test": "usage-workload: host_15m enforces independent monotonic watermarks, >60s gap discard, held mem advance, and 35-day retention"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: host-info (GET /host live metrics & STILLFAIL_TEST_HOST=1 fictional sample)"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Isolated recording fictional host sample mode and macOS/Windows platform-specific host-info probe mocking"
+      "bugs_fixed": [
+        "Fixed member_host_json in host_sessions/src/profiles_pace.pion to read footprint for stationRssBytes/emberRssBytes, include nested disk/memory objects, and support STILLFAIL_TEST_HOST=1 fictional sample"
       ],
-      "notes": "First-sample CPU tick capture, second-sample cpuBusy share, and host_15m workload persistence covered in host_sessions."
+      "missing_assertions": [
+        "Live GET /host cpuBusy tick-delta sampling (currently null outside STILLFAIL_TEST_HOST=1) and macOS/Windows platform-specific host-info probe mocking"
+      ],
+      "notes": "Verified live GET /host metrics (positive stationRssBytes==emberRssBytes, disk, memory) and STILLFAIL_TEST_HOST=1 fictional host sample on real stillfail-station-pion binary; live GET /host cpuBusy remains null."
     },
     {
       "ts_file": "station/test/inbound-existing-lookup.test.ts",

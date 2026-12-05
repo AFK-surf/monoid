@@ -64,6 +64,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let counter = UsageCounter::new()
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16)
+    let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
@@ -372,11 +373,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = remoting.batches.remove(token)
                   match ops.resources { Some(r) => r.unfollow(token); None => () }
                   ops.sse_gone(token)
+                  previews.gone(token)
                   // (a folder a device followed, let go with its stream: drive_watches.pion)
                   match connects { Some(c) => match c.watches { Some(x) => x.gone(token); None => () }; None => () }
                   continue
                 }
-                Some(Ready(token)) => { remoting.batch_next(w, owner.names, token); continue }
+                Some(Ready(token)) => {
+                  previews.ready(token)
+                  remoting.batch_next(w, owner.names, token)
+                  continue
+                }
                 // (what the plane keeps changed for a workspace's devices: its ways, mesh/ways.ts `tellWays`)
                 Some(Told(name, data, ws, key)) => {
                   let said = match base_codec::json_parse(data) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
@@ -404,7 +410,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask,profiles.pending_overviews)) { continue }
               if answered_now(ask,machine.route(w,owner,waits,ask)) { continue }
-              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates) { Some(x) => x; None => continue }
+              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
               drain_archived(w,db,owner,remoting,passwords,connects)
               ask.answer(r.status,"application/json",r.body)
@@ -823,6 +829,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       profile_logins.close()
       remoting.close()
       match runs { Some(r) => r.stop(); None => () }
+      previews.stop()
       waits.stop()
       machine.stop()
       grants.stop()

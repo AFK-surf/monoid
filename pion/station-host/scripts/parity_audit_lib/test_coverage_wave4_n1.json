@@ -183,7 +183,7 @@
     },
     {
       "ts_file": "station/test/disabled-runtimes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -192,13 +192,15 @@
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
           "test": "parity(disabled-runtimes): disabled_runtimes_view canonicalizes and filters unknown runtimes"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: disabled-runtimes (canonical overview order, localized en/zh rejection, re-enable switching)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "AccountPool runOn/repick/change localized en/zh rejection wording and re-enable switching (partial E2E coverage in pion/station-host/tests/e2e/ops-members.test.ts:128)"
-      ],
-      "notes": "Profile filtering, overview disabledRuntimes canonical ordering, and POST /sessions refusal (ops-members.test.ts:128) covered; runOn/repick/change zh/en localized assertions remain partial."
+      "missing_assertions": [],
+      "notes": "Verified canonical disabledRuntimes ordering in GET /overview, PUT /runtimes disable/re-enable, and session settings switch rejection/recovery on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/door.test.ts",
