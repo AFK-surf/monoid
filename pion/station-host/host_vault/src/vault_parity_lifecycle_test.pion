@@ -130,6 +130,20 @@ test "parity(vault-restore-startup): restore_plain keyset batching removes expir
   let ids : Array[String] = []
   for r in left { ids.push(row_text(r, "id")) }
   debug_assert(ids == ["g_enc", "g_keep"], "only non-plain and live grants remain")
+  // Enclosing transaction compatibility: restore_plain_batch runs via savepoint inside db.tx_err and rolls back with outer tx
+  lc_seed_plain_grant(db, "w1", "g_exp_outer", "s_live", "a@x", "i1", "hour", 10L, 10L, 0L)
+  let rolled : Result[Unit, String] = db.tx_err(fn(_tx : sql_db::Db) -> Result[Unit, String] {
+    let mut cur = 0L
+    while true {
+      let nx = match restore_plain_batch(db, 1000L, cur) { Ok(n) => n; Err(e) => return Err(e.message) }
+      if nx == cur { break }
+      cur = nx
+    }
+    debug_assert(db.first("SELECT 1 FROM vault_grants WHERE ws='w1' AND id='g_exp_outer'", []).unwrap_or(None).is_none(), "deleted inside outer tx")
+    Err("rollback outer")
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  debug_assert(rolled == Err("rollback outer"), "outer tx rolled back cleanly without nested-tx error")
+  debug_assert(db.first("SELECT 1 FROM vault_grants WHERE ws='w1' AND id='g_exp_outer'", []).unwrap_or(None).is_some(), "expired row restored on outer rollback")
   db.close()
 }
 

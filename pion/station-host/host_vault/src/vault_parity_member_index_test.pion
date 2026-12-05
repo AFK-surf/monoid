@@ -160,6 +160,14 @@ test "parity(vault-member-duplicate): duplicate members audit v2, escaped key, f
   for id in ["aa", "b", "c"] { mi_put_raw(db, "w", id, 1, "{\"ws\":\"w\",\"id\":\"" + id + "\",\"members\":[\"alice\"]}") }
   let dups2 = match db.all("SELECT vault FROM vault_member_duplicates_v2 WHERE ws='w'", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   debug_assert(dups2.length() == 0, "duplicate markers cleared on clean rewrite")
+  // Failed duplicate audit rolls back marker and cursor together
+  mi_put_raw(db, "w_dfail", "vd", 0, "{\"ws\":\"w_dfail\",\"id\":\"vd\",\"members\":[\"bob\"],\"members\":[\"alice\"]}")
+  let _ = db.exec("CREATE TRIGGER fail_dup_audit BEFORE INSERT ON vault_member_duplicates_v2 BEGIN SELECT RAISE(ABORT,'audit failure'); END")
+  debug_assert(store.backfill_vault_members("w_dfail").is_err(), "duplicate audit trigger aborts")
+  debug_assert(db.first("SELECT 1 FROM vault_member_audit_v2 WHERE ws='w_dfail'", []).unwrap_or(None).is_none(), "duplicate audit cursor rolled back")
+  let _ = db.exec("DROP TRIGGER fail_dup_audit")
+  debug_assert(store.backfill_vault_members("w_dfail") == Ok(true), "duplicate audit retry succeeds")
+  debug_assert(db.first("SELECT 1 FROM vault_member_duplicates_v2 WHERE ws='w_dfail' AND vault='vd'", []).unwrap_or(None).is_some(), "duplicate marker recorded after retry")
   // Rowid replacement clears stale duplicate marker (recursive OFF & ON)
   for rec in ["OFF", "ON"] {
     let _ = db.exec("PRAGMA recursive_triggers=" + rec)
