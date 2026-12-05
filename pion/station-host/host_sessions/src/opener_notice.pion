@@ -125,8 +125,19 @@ fn Remoting::opener_not_told(self : Remoting, turn : String, child : String, err
   let _ = turn_notice(self.w,self.db,child,turn,text,bind_retry=false)
 }
 
+fn chat_named(surface : String, title : String, link : Option[String]) -> String {
+  let url = match link {
+    Some(s) if s != "" => s
+    _ => return title
+  }
+  if surface.starts_with("slack:") {
+    return "<" + url + "|" + title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "/") + ">"
+  }
+  "[" + title.replace("[", "").replace("]", "") + "](" + url + ")"
+}
+
 fn opening_chat_name(title : String, link : String) -> String {
-  if link == "" { title } else { "["+title.replace("[","").replace("]","")+"]("+link+")" }
+  chat_named("chat", title, optional(link))
 }
 
 fn opening_named(lang : host_upkeep::Words, title : String, link : String) -> String {

@@ -1,0 +1,310 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn parity_cloud(ws : String, station : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(station)),
+  ])
+}
+
+fn parity_jobs(dir : String) -> station_jobs::JobManager {
+  station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+}
+
+fn parity_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
+}
+
+test "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, and null-link title" {
+  let link = "https://app.still.fail/o/ws/st/fs%3Aoc_g%3Aom_a"
+  for surface in ["slack:cl:T1", "slack:cl"] {
+    let got = chat_named(surface, "构建 <a> & b|c", Some(link))
+    debug_assert(got == "<" + link + "|构建 &lt;a&gt; &amp; b/c>", surface + ": " + got)
+  }
+  for surface in ["chat", "feishu:fs", "comma:cm", "group:gp"] {
+    let got = chat_named(surface, "[安卓] 构建 <a> & b|c", Some(link))
+    debug_assert(got == "[安卓 构建 <a> & b|c](" + link + ")", surface + ": " + got)
+  }
+  for surface in ["chat", "slack:cl:T1", "feishu:fs", "comma:cm", "group:gp"] {
+    debug_assert(chat_named(surface, "安卓构建", None) == "安卓构建", surface + " none")
+    debug_assert(chat_named(surface, "安卓构建", Some("")) == "安卓构建", surface + " empty")
+  }
+}
+
+test "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter" {
+  let dir = "/tmp/sf-parity-create-opener-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  let cloud = parity_cloud("ws1", "st1")
+  let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
+  let pick_prof = fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    Ok(station_drivers::Profile::default("cc", station_drivers::runtime_kind_from_str(rt), dir))
+  }
+  let mk = fn(wd : String) -> Bool { station_sys::mkdir_p(wd) }
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('parent','ember','parent','claude','cc',?1,'tok',100,100,'starter@example.com','ws1')",
+      [base_codec::json_str(dir)],
+    ).is_ok(),
+    "parent session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,started_at,person) VALUES('t1','parent','input',1000,'starter@example.com'),('t2','parent','input',2000,'asker@example.com'),('t3','parent','background',3000,NULL),('t4','parent','job',4000,'system:auto'),('t5','parent','input',5000,'')",
+      [],
+    ).is_ok(),
+    "turns",
+  )
+  debug_assert(latest_turn_person(db, "parent") is Ok(Some("asker@example.com")), "latest_turn_person skips background/system:auto/empty")
+
+  let args = match base_codec::json_parse("{\"for\":\"me\",\"key\":\"android\",\"text\":\"build android\"}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  match create_chat_in_db(db, dir, "parent", args, 6000L, parity_words(), cloud, no_preset, pick_prof, mk) {
+    Ok(msg) => debug_assert(msg.starts_with("Opened "), msg)
+    Err(e) => panic("create_chat: " + e.message)
+  }
+  match db.first("SELECT s.created_by AS sby, t.created_by AS tby FROM opened_chats o JOIN sessions s ON s.key=o.child JOIN threads t ON t.home=o.child WHERE o.parent='parent' AND o.key='android'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "sby") == "asker@example.com", "session created_by=" + text_column(r, "sby"))
+      debug_assert(text_column(r, "tby") == "asker@example.com", "thread created_by=" + text_column(r, "tby"))
+    }
+    _ => panic("opened child missing")
+  }
+
+  // When no turn has a person (all NULL / system:auto), fallback to parent's created_by (starter).
+  debug_assert(db.run("UPDATE turns SET person=NULL WHERE session_key='parent'", []).is_ok(), "clear persons")
+  debug_assert(latest_turn_person(db, "parent") is Ok(None), "no turn person")
+  let args2 = match base_codec::json_parse("{\"for\":\"me\",\"key\":\"ios\",\"text\":\"build ios\"}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  debug_assert(create_chat_in_db(db, dir, "parent", args2, 7000L, parity_words(), cloud, no_preset, pick_prof, mk).is_ok(), "create_chat fallback")
+  match db.first("SELECT s.created_by AS sby, t.created_by AS tby FROM opened_chats o JOIN sessions s ON s.key=o.child JOIN threads t ON t.home=o.child WHERE o.parent='parent' AND o.key='ios'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "sby") == "starter@example.com", "fallback session created_by=" + text_column(r, "sby"))
+      debug_assert(text_column(r, "tby") == "starter@example.com", "fallback thread created_by=" + text_column(r, "tby"))
+    }
+    _ => panic("fallback child missing")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal" {
+  let dir = "/tmp/sf-parity-archive-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  let cloud = parity_cloud("ws1", "st1")
+  let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
+  let pick_prof = fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    Ok(station_drivers::Profile::default("cc", station_drivers::runtime_kind_from_str(rt), dir))
+  }
+  let mk = fn(wd : String) -> Bool { station_sys::mkdir_p(wd) }
+  let owner = tar_owner(dir)
+  let jobs = parity_jobs(dir)
+  let cloud = parity_cloud("w1", "st1")
+
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('caller','ember','caller','claude','cc','.','t0',1,1,'w1'),('other','ember','other','claude','cc','.','t1',1,1,'w1'),('page','ember','page','claude','cc','.','t2',1,1,'w1'),('hist','ember','hist','claude','cc','.','t3',1,1,'w1'),('foreign','ember','foreign','claude','cc','.','t4',1,1,'w2')",
+      [],
+    ).is_ok(),
+    "sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1.1',1,'caller'),(2,'chat','CHAT','2.1',1,'other'),(3,'chat','CHAT','3.1',1,NULL),(4,'slack:T1','C1','9.1',1,NULL),(5,'chat','CHAT','5.1',1,'page'),(6,'chat','CHAT','6.1',1,'hist'),(7,'chat','CHAT','7.1',1,'foreign')",
+      [],
+    ).is_ok(),
+    "threads",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'caller','ember',1),(2,'other','ember',1),(3,'other','ember',1),(5,'page','ember',1),(6,'hist','ember',1),(7,'foreign','ember',1)",
+      [],
+    ).is_ok(),
+    "thread_sessions",
+  )
+  // Auto-archive `other` first, then chat_archive upgrades it to manual.
+  debug_assert(db.run("UPDATE sessions SET archived_at=500, archived_by='auto' WHERE key='other'", []).is_ok(), "auto archive")
+  let other_link = "https://still.fail/o/w1/st1/other"
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", other_link, 1000L) {
+    Ok(msg) => debug_assert(msg.starts_with("Archived "), msg)
+    Err(e) => panic("archive other: " + e.message)
+  }
+  let archived_at_1 = match db.first("SELECT archived_at, archived_by FROM sessions WHERE key='other'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "archived_by") == "manual", "upgraded to manual")
+      station_store::json_i64(sql_db::row_val(r, "archived_at")).unwrap_or(0L)
+    }
+    _ => panic("other row")
+  }
+  debug_assert(db.first("SELECT 1 FROM threads WHERE id=2 AND hidden_by='manual'", []) is Ok(Some(_)), "thread hidden manual")
+
+  // Repeat by CHAT/<ts> returns Already archived and preserves archived_at.
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "CHAT/2.1", 2000L) {
+    Ok(msg) => debug_assert(msg.starts_with("Already archived"), msg)
+    Err(e) => panic("repeat archive: " + e.message)
+  }
+  let archived_at_2 = match db.first("SELECT archived_at FROM sessions WHERE key='other'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "archived_at")).unwrap_or(0L)
+    _ => panic("other row 2")
+  }
+  debug_assert(archived_at_1 == archived_at_2, "archived_at unchanged")
+
+  // Own chat and empty chat refused.
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "caller", 2000L) {
+    Err(e) => debug_assert(e.message.contains("not your own"), e.message)
+    Ok(_) => panic("archived own chat")
+  }
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "", 2000L) {
+    Err(e) => debug_assert(e.message.contains("chat is required"), e.message)
+    Ok(_) => panic("archived empty chat")
+  }
+
+  // Extra chat (home IS NULL) hides thread without archiving session; Slack thread refused.
+  debug_assert(db.run("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key='other'", []).is_ok(), "unarchive other")
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "CHAT/3.1", 3000L) {
+    Ok(msg) => debug_assert(msg.starts_with("Archived "), msg)
+    Err(e) => panic("archive extra: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM threads WHERE id=3 AND hidden_by='manual'", []) is Ok(Some(_)), "extra hidden")
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='other' AND archived_at IS NULL", []) is Ok(Some(_)), "other still active")
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "CHAT/3.1", 4000L) {
+    Ok(msg) => debug_assert(msg.starts_with("Already archived"), msg)
+    Err(e) => panic("repeat extra: " + e.message)
+  }
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "C1/9.1", 4000L) {
+    Err(e) => debug_assert(e.message.contains("only still.fail chats"), e.message)
+    Ok(_) => panic("archived slack thread")
+  }
+
+  // ?history= link archives the page's chat, never the history session; own ?history= refused.
+  let hist_link = "https://still.fail/o/w1/st1/page?history=hist&entry=1"
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", hist_link, 5000L) {
+    Ok(msg) => debug_assert(msg.starts_with("Archived "), msg)
+    Err(e) => panic("archive ?history=: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='page' AND archived_by='manual'", []) is Ok(Some(_)), "page archived")
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='hist' AND archived_at IS NULL", []) is Ok(Some(_)), "hist untouched")
+  let own_hist = "https://still.fail/o/w1/st1/caller?history=hist"
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", own_hist, 5000L) {
+    Err(e) => debug_assert(e.message.contains("not your own"), e.message)
+    Ok(_) => panic("archived own ?history=")
+  }
+
+  // Writable cross-workspace shared chat cannot be archived locally.
+  debug_assert(
+    db.run("INSERT INTO chat_shares(session,shared,write,by,at) VALUES('foreign','[{\"workspace\":\"w1\",\"name\":\"W1\"}]',1,'ada@example.com',1)", []).is_ok(),
+    "share foreign",
+  )
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "https://still.fail/o/w2/st1/foreign", 6000L) {
+    Err(e) => debug_assert(e.message.contains("another workspace"), e.message)
+    Ok(_) => panic("archived cross-workspace shared chat")
+  }
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='foreign' AND archived_at IS NULL", []) is Ok(Some(_)), "foreign untouched")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(chat-configure): ?history= targets page chat, Slack refused for lead, idempotent adopt/release, chat_list filters" {
+  let db = configure_store()
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws,model,archived_at,archived_by) VALUES('hist','ember','hist','claude','p-claude','.','t4',1,1,'ada@example.com','ws1','sonnet',NULL,NULL),('c1','ember','c1','claude','p-claude','.','t5',1,1,'ada@example.com','ws1','sonnet',NULL,NULL),('c2','ember','c2','claude','p-claude','.','t6',1,1,'ada@example.com','ws1','sonnet',999,'manual'),('c3','ember','c3','claude','p-claude','.','t7',1,1,'bob@example.com','ws1','sonnet',NULL,NULL),('slack:C1:9.1','slack:T1','thread','claude','p-claude','.','t8',1,1,'ada@example.com','ws1','opus',NULL,NULL)",
+      [],
+    ).is_ok(),
+    "extra sessions",
+  )
+  debug_assert(db.run("UPDATE sessions SET created_by='ada@example.com' WHERE key='me'", []).is_ok(), "me created_by")
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(4,'chat','CHAT','4',1,'hist'),(5,'slack:T1','C1','9.1',1,NULL)",
+      [],
+    ).is_ok(),
+    "extra threads",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(4,'hist','ember',1),(5,'slack:C1:9.1','slack:T1',1)",
+      [],
+    ).is_ok(),
+    "extra memberships",
+  )
+  let picked : Array[String] = []
+
+  // ?history= link configures the page's chat (`kid`), not `hist`.
+  match here(db, "me", "{\"chat\":\"https://still.fail/o/ws1/st1/kid?history=hist&entry=1\",\"model\":\"opus-new\"}", picked) {
+    Ok((target, _)) => debug_assert(target == "kid", "target=" + target)
+    Err(e) => panic("?history= configure: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='kid' AND model='opus-new'", []) is Ok(Some(_)), "kid updated")
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='hist' AND model='sonnet'", []) is Ok(Some(_)), "hist untouched")
+
+  // Slack thread refused for `for: "me"`.
+  match here(db, "me", "{\"chat\":\"C1/9.1\",\"for\":\"me\"}", picked) {
+    Err(e) => debug_assert(e.message.contains("only still.fail chats"), e.message)
+    Ok(_) => panic("led slack thread")
+  }
+  match here(db, "me", "{\"chat\":\"slack:C1:9.1\",\"for\":\"me\"}", picked) {
+    Err(e) => debug_assert(e.message.contains("only still.fail chats"), e.message)
+    Ok(_) => panic("led slack session")
+  }
+
+  // Idempotent adopt and idempotent release return updated=false on repeat.
+  match here(db, "me", "{\"chat\":\"kid\",\"for\":\"me\"}", picked) {
+    Ok((_, out)) => debug_assert(prop(out, "updated") is Bool(true), "first adopt updated=true")
+    Err(e) => panic(e.message)
+  }
+  match here(db, "me", "{\"chat\":\"kid\",\"for\":\"me\"}", picked) {
+    Ok((_, out)) => debug_assert(prop(out, "updated") is Bool(false), "repeat adopt updated=false")
+    Err(e) => panic(e.message)
+  }
+  match here(db, "me", "{\"chat\":\"kid\",\"for\":\"person\"}", picked) {
+    Ok((_, out)) => debug_assert(prop(out, "updated") is Bool(true), "first release updated=true")
+    Err(e) => panic(e.message)
+  }
+  match here(db, "me", "{\"chat\":\"kid\",\"for\":\"person\"}", picked) {
+    Ok((_, out)) => debug_assert(prop(out, "updated") is Bool(false), "repeat release updated=false")
+    Err(e) => panic(e.message)
+  }
+
+  // chat_list filters by model, created_by: "me", and archived: false / true.
+  let active_args = match base_codec::json_parse("{\"model\":\"sonnet\",\"created_by\":\"me\",\"archived\":false}") { Ok(v) => v; Err(e) => panic(e) }
+  match chat_query(db, "me", "chat_list", active_args) {
+    Ok(text) => {
+      debug_assert(text.contains("c1"), "active has c1: " + text)
+      debug_assert(!text.contains("c2"), "active excludes archived c2: " + text)
+      debug_assert(!text.contains("c3"), "active excludes bob c3: " + text)
+    }
+    Err(e) => panic("chat_list active: " + e.message)
+  }
+  let arch_args = match base_codec::json_parse("{\"model\":\"sonnet\",\"created_by\":\"me\",\"archived\":true}") { Ok(v) => v; Err(e) => panic(e) }
+  match chat_query(db, "me", "chat_list", arch_args) {
+    Ok(text) => {
+      debug_assert(text.contains("c2"), "archived has c2: " + text)
+      debug_assert(!text.contains("c1"), "archived excludes active c1: " + text)
+    }
+    Err(e) => panic("chat_list archived: " + e.message)
+  }
+  db.close()
+}
