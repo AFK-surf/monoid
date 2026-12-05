@@ -706,7 +706,7 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
   writeFileSync(join(data, "agent", "skills", "demo", "more.md"), "more words\n");
   const fake = fresh("ssh");
   fakeSsh(fake);
-  const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1", PATH: `${fake}:${noNode().PATH}` });
+  const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1", STILLFAIL_TEST_LOAD_SAMPLE_MS: "200", PATH: `${fake}:${noNode().PATH}` });
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("mcp", (m) => m.serving === "mcp")).port as number;
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
@@ -736,10 +736,13 @@ test("a sandbox's task through the program's own bridge, skill_read and skill.re
     assert.equal((await parts(door, "POST", "/ask/workspaceWatch.limit", ["s1", ""])).body, 3 * 1024 ** 3);
 
     // ── describe: how busy, the CPUs over the last while and the GPUs (as station_list says this one) ──
-    const described = await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" });
-    assert.equal(described.status, 200, JSON.stringify(described.body));
-    assert.equal(described.body.sessions, true);
-    assert.ok("gpus" in described.body.load, JSON.stringify(described.body.load));
+    const described = await within("the host's first load sample", 10_000, async () => {
+      const r = await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.sessions, true);
+      return r.body.load?.unavailable === "first sample pending" ? null : r.body;
+    });
+    assert.ok(described.load && typeof described.load === "object" && "gpus" in described.load, JSON.stringify(described.load));
     const busy = await within("the CPUs' busy share", 10_000, async () => (await parts(door, "POST", "/ask/remote.describe", { workspace: "w1" })).body.load.cpuBusy ?? null);
     assert.ok(busy.share >= 0 && busy.share <= 1, JSON.stringify(busy));
 

@@ -53,7 +53,13 @@ fn profile_serves_ws(p : base_codec::Json, ws : Option[String], home : Option[St
 // ones refused: sessions/pool.ts `serves`, profile_models.pion `profile_serves_model`).
 fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], connects : Array[base_codec::Json], home : Option[String]) -> Array[base_codec::Json] {
   let runtime = field(p,"runtime")
-  let runtimes = match prop(p,"runtimes") { Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs)); _ => if runtime != "" { [runtime] } else { [] } }
+  let runtimes = match prop(p,"runtimes") {
+    Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs))
+    _ => {
+      let derived = resolved_profile_runtimes(p)
+      if derived.length() > 0 { derived } else if runtime != "" { [runtime] } else { [] }
+    }
+  }
   let named = field(p,"model")
   // (the profile as config.ts normalizes it: the models it runs and its own default without the disabled ones, so one
   // whose every model is disabled serves no connect bound to none)
@@ -82,7 +88,21 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   let runtime = field(p,"runtime")
   let access = prop(p,"access")
   let kind = field(access,"kind")
-  let runtimes = match prop(p,"runtimes") { Arr(rs) if rs.length() > 0 => base_codec::json_arr(rs); _ => if runtime != "" { base_codec::json_arr([base_codec::json_str(runtime)]) } else { base_codec::json_arr([]) } }
+  let runtimes = match prop(p,"runtimes") {
+    Arr(rs) if rs.length() > 0 => base_codec::json_arr(rs)
+    _ => {
+      let derived = resolved_profile_runtimes(p)
+      if derived.length() > 0 {
+        let arr : Array[base_codec::Json] = []
+        for s in derived { arr.push(base_codec::json_str(s)) }
+        base_codec::json_arr(arr)
+      } else if runtime != "" {
+        base_codec::json_arr([base_codec::json_str(runtime)])
+      } else {
+        base_codec::json_arr([])
+      }
+    }
+  }
   let dir = home_of_profile(data,p)
   let named = match prop(p,"models") { Arr(ms) => ms; _ => [] }
   let models = if named.length() > 0 { named } else { match prop(check,"models") { Arr(ms) => ms; _ => [] } }

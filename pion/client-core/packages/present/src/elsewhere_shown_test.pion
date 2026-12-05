@@ -18,7 +18,7 @@ fn esh_json(s : String) -> base_codec::Json {
 }
 
 fn esh_said(i : Int, out : Bool, at : Double, to : String, text : String, user : Option[String], who : Option[String], refused : Bool) -> Said {
-  Said::{ i, k: 0, out, call: None, user, who, at, to, text, failed: refused, refused }
+  Said::{ i, k: 0, out, call: None, user, who, at, to, text, failed: refused, refused, agent_identity: None }
 }
 
 fn esh_cx(messages : Array[base_codec::Json], more : Bool, newer : Bool, sessions : Array[base_codec::Json]) -> ElsewhereContext {
@@ -121,4 +121,24 @@ test "chat_drawn: said elsewhere under the message it followed, the viewer's clo
   esh_must(base_codec::json_stringify(hw_at(close, "joinsUntil")) == "303000", "until five minutes past the last sending one")
   let failed = chat_drawn(esh_json("{\"agents\":[],\"messages\":[{\"seq\":1,\"createdAt\":1000,\"mine\":true}],\"outbox\":[{\"id\":\"o\",\"createdAt\":2000,\"state\":\"failed\"}],\"elsewhere\":[]}"))
   esh_must(base_codec::json_get(failed, "joinsUntil").is_none() && !hw_flag(hw_arr(failed, "messages")[0], "followed"), "one not sent stands apart")
+}
+
+test "sent_elsewhere: preserves per-message agent_identity across model and runtime switches" {
+  let session = esh_json("{\"key\":\"k\",\"agentText\":\"Gemini 4 Neon\",\"maker\":{\"id\":\"gemini\",\"name\":\"Google\"},\"workspace\":\"/ws/k\",\"runtime\":\"agy\"}")
+  let threads = [esh_json("{\"channel\":\"oc_demo1\",\"threadTs\":\"om_root1\",\"surface\":\"feishu:f1\",\"channelName\":\"Demo\"}")]
+  let opus = esh_json("{\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"runtime\":\"claude\"}")
+  let gemini = esh_json("{\"model\":\"gemini-4-neon\",\"effort\":null,\"runtime\":\"agy\"}")
+  let said = [
+    Said::{ i: 1, k: 0, out: true, call: Some("c1"), user: None, who: None, at: 1000.0, to: "oc_demo1/om_root1", text: "before", failed: false, refused: false, agent_identity: Some(opus) },
+    Said::{ i: 2, k: 0, out: true, call: Some("c2"), user: None, who: None, at: 2000.0, to: "oc_demo1/om_root1", text: "after", failed: false, refused: false, agent_identity: Some(gemini) },
+    Said::{ i: 3, k: 0, out: true, call: Some("c3"), user: None, who: None, at: 3000.0, to: "oc_demo1/om_root1", text: "legacy", failed: false, refused: false, agent_identity: None },
+  ]
+  let all = sent_elsewhere([ElsewhereAgent::{ key: "k", session, threads, said }], esh_cx([], false, false, []))
+  esh_must(all.length() == 3, "three items")
+  let b0 = hw_at(all[0], "by")
+  let b1 = hw_at(all[1], "by")
+  let b2 = hw_at(all[2], "by")
+  esh_must(hw_s(b0, "name") == "Opus 5.5 · high" && hw_s(hw_at(b0, "maker"), "id") == "anthropic" && hw_s(b0, "runtime") == "claude" && hw_s(b0, "agent") == "k", "pre-switch keeps Opus: " + base_codec::json_stringify(b0))
+  esh_must(hw_s(b1, "name") == "Gemini 4 Neon" && hw_s(hw_at(b1, "maker"), "id") == "gemini" && hw_s(b1, "runtime") == "agy", "post-switch shows Gemini: " + base_codec::json_stringify(b1))
+  esh_must(hw_s(b2, "name") == "Gemini 4 Neon" && hw_s(hw_at(b2, "maker"), "id") == "gemini" && hw_s(b2, "runtime") == "agy", "legacy falls back to session: " + base_codec::json_stringify(b2))
 }

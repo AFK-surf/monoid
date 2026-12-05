@@ -104,15 +104,24 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
         }
         v.width(.Is(Some(w)), loc="src/controls/marks_node.mbt:114:9-114:29@ui").height(.Is(Some(w * d.h / d.w)), loc="src/controls/marks_node.mbt:114:9-114:61@ui") |> ignore
         if tinted {
-          // (in one ink, the page's: its shapes in that ink as it is now)
+          // (in one ink, the page's: its shapes in that ink as it is now; single binding keeps
+          // binding count unchanged while tracking both tint and pixel_scale for DPR changes)
+          let last_scale : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
           v
-          .shapes(.Is(paint::vector_shapes(d, w, v.pixel_scale(), tint=0x000000FFL)), loc="src/controls/marks_node.mbt:117:11-118:85@ui")
-          .tint(.By(fn() {
-            match tint {
+          .sets_together(fn() {
+            let ink = match tint {
               Some(f) => f().unwrap_or(0L)
               Option::None => 0L
             }
-          }), loc="src/controls/marks_node.mbt:117:11-124:14@ui")
+            (ink, v.pixel_scale())
+          }, fn(st) {
+            let (ink, scale) = st
+            if scale != last_scale.v {
+              last_scale.v = scale
+              v.shapes(.Is(paint::vector_shapes(d, w, scale, tint=0x000000FFL)), loc="src/controls/marks_node.mbt:117:11-118:85@ui") |> ignore
+            }
+            v.tint(.Is(ink), loc="src/controls/marks_node.mbt:117:11-124:14@ui") |> ignore
+          })
           |> ignore
         } else {
           // (in its own colours: a picture, its colours its owner's, as an old view's own_colours are)

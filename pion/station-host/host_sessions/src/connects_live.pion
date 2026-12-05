@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_store"
@@ -485,7 +486,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    let post_res : Result[String, String] = if job.is_group {
+    let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array())
+    let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
       group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
     } else if job.is_comma {
       let card_opt = match job.card_raw {
@@ -620,6 +622,7 @@ fn try_post_connect_async(
   id : base_codec::Json,
   args : base_codec::Json,
   done : host_http::Pending,
+  plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -702,6 +705,7 @@ fn try_post_connect_async(
   let edit_ts_opt = optional(field(args, "edit").trim())
   let job = ConnectPostJob::{
     stop: stop,
+    plane: plane,
     data: owner.data,
     box: owner.box,
     comma_bridge: owner.comma_bridge.clone(),

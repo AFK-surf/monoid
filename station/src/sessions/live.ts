@@ -115,6 +115,8 @@ export class LiveHub {
   }
   /// Where each watched transcript's length goes as it changes (the store: its session's summary says it).
   lengths: ((key: string, n: number) => void) | null = null;
+  /// Running process identity (`actor.messageIdentity()`) for stamping live outbound platform posting tool calls.
+  identityOf: ((key: string) => { model: string | null; effort: string | null; runtime: string } | null) | null = null;
   /// Where a transcript's past is read (agents.ts: the readers); none (tests): here.
   history: History | null = null;
   /// Where what a watched transcript gains is read (agents.ts: the readers); none: the program's reader of its own.
@@ -373,8 +375,10 @@ export class LiveHub {
         let briefOf = (m: Json) => m;
         if (message?.type === "timeline") {
           message.usage = this.#usageOf(key);
-          const whole = (message.entries as Json[]).map(wholeOf);
-          const briefs = briefed ? whole : (message.entries as Json[]).map(briefOfRead);
+          const rawEntries = message.entries as Json[];
+          const identity = !briefed && rawEntries.length > 0 ? (this.identityOf?.(key) ?? null) : null;
+          const whole = rawEntries.map((e) => stampPostingIdentity(wholeOf(e), identity));
+          const briefs = briefed ? whole : rawEntries.map((e) => stampPostingIdentity(briefOfRead(e), identity));
           message.entries = whole;
           briefOf = (m: Json) => ({ ...m, entries: briefs });
         }
@@ -493,6 +497,45 @@ const BRIEF = "~brief";
 const wholeOf = ({ [BRIEF]: _, ...e }: Json): TimelineEntry => e;
 /// An entry as read, in brief.
 const briefOfRead = (e: Json): TimelineEntry => e[BRIEF] ?? wholeOf(e);
+
+const OWN_CHANNELS = new Set(["CHAT", "EMBER", "STILLFAIL"]);
+
+function stripPostingToolPrefix(tool: string): string {
+  for (const prefix of ["mcp__stillfail__", "stillfail__", "stillfail.", "mcp__ember__", "ember__", "ember."]) {
+    if (tool.startsWith(prefix)) return tool.slice(prefix.length);
+  }
+  return tool;
+}
+
+function isExternalPostingCall(e: Json): boolean {
+  if (e === null || typeof e !== "object" || e.kind !== "tool_call" || e.subagent === true) return false;
+  if (e.agentIdentity !== undefined && e.agentIdentity !== null) return false;
+  if (typeof e.tool !== "string" || typeof e.text !== "string") return false;
+  const tool = stripPostingToolPrefix(e.tool);
+  if (tool !== "chat_post" && tool !== "slack_api") return false;
+  let args: Json;
+  try {
+    args = JSON.parse(e.text);
+  } catch {
+    return false;
+  }
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (tool === "chat_post") {
+    if (typeof args.to !== "string" || args.to === "" || typeof args.text !== "string" || args.text.trim() === "") return false;
+    const slash = args.to.indexOf("/");
+    const ch = slash >= 0 ? args.to.slice(0, slash) : args.to;
+    return ch !== "" && !OWN_CHANNELS.has(ch);
+  }
+  if (args.method !== "chat.postMessage" && args.method !== "chat.scheduleMessage") return false;
+  const p = args.params;
+  if (p === null || typeof p !== "object" || Array.isArray(p)) return false;
+  return typeof p.channel === "string" && p.channel !== "" && !OWN_CHANNELS.has(p.channel) && typeof p.text === "string" && p.text.trim() !== "";
+}
+
+function stampPostingIdentity(e: TimelineEntry, identity: { model: string | null; effort: string | null; runtime: string } | null): TimelineEntry {
+  if (identity === null || !isExternalPostingCall(e)) return e;
+  return { ...e, agentIdentity: identity };
+}
 
 /// The reader program's reader of the live view's own, where no readers are given (a test's): what a transcript
 /// gained read there as the readers read it (`tailRead`), off the main thread. Started as it is asked, on a directory of

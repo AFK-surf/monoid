@@ -17,6 +17,8 @@ struct RuntimeSub {
   topic : protocol::Topic
   keyed : Bool
   mut last_val : Option[base_codec::Json]
+  mut source : Option[base_codec::Json]
+  mut walks : protocol::DiffWork
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
@@ -195,6 +197,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   kept_purge_where(sess, fn(_ : protocol::Topic) -> Bool { true })
   for i in 0..<sess.runtime_subs.length() {
     sess.runtime_subs[i].last_val = None
+    sess.runtime_subs[i].source = None
+    sess.runtime_subs[i].walks = protocol::DiffWork::new()
     sess.runtime_subs[i].asked = None
   }
 }
@@ -330,10 +334,11 @@ fn new_runtime_session(
   origin : String,
   device_conn_seq : Int64,
   startup_sync_pending : Bool,
+  checked_db : Bool = false,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new()
-  pool.adopt(core.db_account_sub, db)
+  pool.adopt(core.db_account_sub, db, checked=checked_db)
   RuntimeSession::{
     dir: dir,
     owner_lock_handle: owner_lock,

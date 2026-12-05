@@ -394,7 +394,7 @@ test("the history's reads: the same threads, sessions and details whichever core
 
 const SLACK_NAMES = ["slack_said", "slack_who", "slack_said_user"];
 const slackMade = (sql) => Object.fromEntries(sql.all("SELECT name, sql FROM sqlite_master WHERE name IN (?, ?, ?)", SLACK_NAMES).map(([n, q]) => [n, String(q)]));
-const saidRows = (sql) => sql.all("SELECT station, session, i, k, out, call, user, who, at, dest, text, failed, refused FROM slack_said ORDER BY station, session, i, k").map((r) => r.map(num));
+const saidRows = (sql) => sql.all("SELECT station, session, i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said ORDER BY station, session, i, k").map((r) => r.map(num));
 const whoRows = (sql) => sql.all("SELECT station, user, first, who, at FROM slack_who ORDER BY station, user").map((r) => r.map(num));
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
 // (`pnpm install` there): without them the suites made of it are skipped, the DDL's checked all the same.
@@ -447,6 +447,24 @@ test("a slack_said from before `refused`: both cores add it the same way and fil
   assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
   assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "refused added and filled again alike");
   assert.equal(saidRows(olds[1])[0][12], 1, "the tool's refusal said");
+  for (const d of olds) d.close();
+});
+
+test("a slack_said from before `agent_identity`: both cores add it the same way and fill it again", { skip: noSlackStore }, async () => {
+  const oldDdl = "CREATE TABLE slack_said (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k))";
+  const olds = [nodeSql(path.join(dir, "slack-old-id-ts.db")), nodeSql(path.join(dir, "slack-old-id-pion.db"))];
+  const ident = { model: "claude-opus-5-5", effort: "high", runtime: "claude" };
+  for (const o of olds) {
+    migrate(o);
+    o.exec(oldDdl);
+    o.run("INSERT INTO transcript (station, session, i, json) VALUES ('ws/st', 's1', 1, ?)", [JSON.stringify({ kind: "tool_call", tool: "chat_post", callId: "c1", agentIdentity: ident, text: JSON.stringify({ to: "oc_demo1/om_1", text: "hi" }) })]);
+  }
+  const tsStore = tsSlack(olds[0]);
+  await pion.open(olds[1]);
+  assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
+  assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "agent_identity added and filled again alike");
+  assert.deepEqual(await pion.call(olds[1], "l5slack.said", { station: "ws/st", session: "s1" }), tsStore.slackSaid("ws/st", "s1").map(saidJson));
+  assert.deepEqual(tsStore.slackSaid("ws/st", "s1")[0]?.agentIdentity, ident);
   for (const d of olds) d.close();
 });
 

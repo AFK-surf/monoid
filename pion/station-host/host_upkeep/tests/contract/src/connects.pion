@@ -11,6 +11,10 @@ fn connects_of(w : World, data : String) -> String {
   match fs_read(w,data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => base_codec::json_stringify(jget(j,"connects")); Err(e) => e }; Err(e) => e }
 }
 
+fn threads_of_file(w : World, data : String) -> base_codec::Json {
+  match fs_read(w,data + "/feishu-threads.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }; Err(_) => base_codec::json_null() }
+}
+
 fn moving_left(w : World, data : String) -> Int { fs_list_dir(w,data + "/replica/connects-moving").length() }
 
 pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[Unit,String] {
@@ -134,6 +138,87 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
       match host_upkeep::connect_holds(w,b,"B","w1","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
     },tell,["A","B"])
     debug_assert(retried.is_ok() && !connects_of(w,a).contains("f3") && moving_left(w,a) == 0,"settled as the move it was: " + connects_of(w,a))
+    return Ok(())
+  }
+  if case == "connect-feishu-threads" {
+    // (where its Feishu chats' words go: a flat chat's conversation, a topic's root, a chat's reconnect position; and
+    // another connect's, which stays)
+    let part = "{\"chats\":{\"oc_flat\":\"om_root\"},\"topics\":{\"omt_t\":\"om_troot\"},\"seen\":{\"oc_flat\":1700000000123}}"
+    fs_write(w,a + "/feishu-threads.json","{\"f1\":" + part + ",\"o1\":{\"chats\":{\"oc_o\":\"om_o\"}}}")?
+    host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])?
+    let there = threads_of_file(w,b)
+    debug_assert(base_codec::json_stringify(jget(there,"f1@A")) == part,"all of it there, as the workspace knows it there: " + base_codec::json_stringify(there))
+    let here = threads_of_file(w,a)
+    debug_assert(base_codec::json_get(here,"f1") is None && base_codec::json_stringify(jget(here,"o1")) == "{\"chats\":{\"oc_o\":\"om_o\"}}","gone here, another's kept: " + base_codec::json_stringify(here))
+    let entry = connects_of(w,b)
+    debug_assert(entry.contains("\"epoch\":1") && entry.contains("\"movedIn\":\"") && entry.contains("\"movedInFeishuThreads\":true"),"its first term, the hand-over it came by, its part's receipt: " + entry)
+    // (and back: the next term, its part with it)
+    let take_a = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+      let r = if jstr(req,"method") == "connect.holds" { host_upkeep::connect_holds(w,a,"A","w1","w1",req) } else { host_upkeep::connect_take(w,a,"A","w1","B","w1",req) }
+      match r { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+    }
+    host_upkeep::connect_move(w,b,"B","w1","f1@A","A",Map::new(),Some(host_upkeep::connect_fingerprint(w,b,"f1@A")),take_a,tell,["A","B"])?
+    debug_assert(connects_of(w,a).contains("\"epoch\":2") && !connects_of(w,a).contains(entry),"moved again: term 2, another hand-over: " + connects_of(w,a))
+    debug_assert(base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part && base_codec::json_get(threads_of_file(w,b),"f1@A") is None,"its part back here, gone there")
+    // (the taker's file unreadable: refused there, never written over; here it stays, its part too)
+    fs_write(w,b + "/feishu-threads.json","{corrupt")?
+    let refused = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])
+    debug_assert(refused.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && !connects_of(w,b).contains("f1") && moving_left(w,a) == 0,"refused there, still here: " + connects_of(w,b))
+    debug_assert(fs_read(w,b + "/feishu-threads.json")? == "{corrupt" && base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part,"neither file lost")
+    // (this station's own file unreadable: not asked at all, nothing written over)
+    fs_write(w,a + "/feishu-threads.json","[1]")?
+    fs_write(w,b + "/feishu-threads.json","{}")?
+    let unread = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])
+    debug_assert(unread.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 0 && fs_read(w,a + "/feishu-threads.json")? == "[1]","not moved, its file kept")
+    // (a part taken keeps only well-formed entries, the later position of the two)
+    fs_write(w,b + "/feishu-threads.json","{\"c\":{\"seen\":{\"oc_1\":500,\"oc_2\":900}}}")?
+    let given = match base_codec::json_parse("{\"chats\":{\"oc_1\":\"om_1\",\"oc_bad\":3,\"\":\"om_x\"},\"topics\":{\"tp\":\"om_t\",\"tp2\":\"\"},\"seen\":{\"oc_1\":400,\"oc_2\":1000,\"oc_3\":-1,\"oc_5\":\"7\"}}") { Ok(j) => j; Err(e) => return Err(e) }
+    host_upkeep::feishu_threads_import(b,"c",given)?
+    let got = match host_upkeep::feishu_threads_snapshot(b,"c")? { Some(j) => base_codec::json_stringify(j); None => "" }
+    debug_assert(got == "{\"chats\":{\"oc_1\":\"om_1\"},\"topics\":{\"tp\":\"om_t\"},\"seen\":{\"oc_1\":500,\"oc_2\":1000}}","well-formed, later kept: " + got)
+    host_upkeep::feishu_threads_drop(b,"c")?
+    debug_assert(host_upkeep::feishu_threads_snapshot(b,"c")? is None && fs_read(w,b + "/feishu-threads.json")?.trim() == "{}","let go")
+    // (bound to a login the taker does not have: refused before anything of it is written there)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f1\",\"kind\":\"feishu\",\"bind\":{\"profile\":\"p-1\"},\"feishu\":{\"appId\":\"cli_a\"}}]}")?
+    fs_write(w,a + "/feishu-threads.json","{\"f1\":" + part + "}")?
+    fs_write(w,b + "/config.json","{\"language\":\"en\"}")?
+    let _ = fs_remove(w,b + "/feishu-threads.json")
+    let mapped : Map[String,String] = Map::new()
+    mapped.set("p-1","p-2")
+    let unbound = host_upkeep::connect_move(w,a,"A","w1","f1","B",mapped,Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])
+    debug_assert(unbound.is_err() && !fs_exists(w,b + "/feishu-threads.json") && connects_of(w,a).contains("\"id\":\"f1\""),"refused for its login, nothing written there")
+    debug_assert(base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part,"its part kept here")
+    // (to a station from before, which takes the connect and says nothing of its part: the one copy stays here)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
+    let older = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+      let kept : Array[(String,base_codec::Json)] = []
+      match req { Obj(f) => { for kv in f { let (k,_) = kv; if k != "feishuThreads" { kept.push(kv) } } }; _ => () }
+      match take(base_codec::json_obj(kept)) { Ok(_) => Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])); Err(e) => Err(e) }
+    }
+    host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),older,tell,["A","B"])?
+    debug_assert(connects_of(w,b).contains("\"id\":\"f1@A\"") && connects_of(w,a) == "[]","moved there")
+    debug_assert(base_codec::json_stringify(jget(threads_of_file(w,a),"f1")) == part,"its part kept here, the one copy: " + base_codec::json_stringify(threads_of_file(w,a)))
+    // (taken there, its answer lost, settled by asking: a station proving the hand-over and saying it takes a Feishu part
+    // lets it go here; one proving it from before, which knew no part, keeps it here)
+    for knows in [true,false] {
+      fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
+      fs_write(w,a + "/feishu-threads.json","{\"f1\":" + part + "}")?
+      fs_write(w,b + "/config.json","{\"language\":\"en\"}")?
+      let _ = fs_remove(w,b + "/feishu-threads.json")
+      // (one of before takes it knowing no part, then runs this version: it proves the hand-over, no part said)
+      let _ = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+        let given : Array[(String,base_codec::Json)] = []
+        match req { Obj(f) => { for kv in f { let (k,_) = kv; if knows || k != "feishuThreads" { given.push(kv) } } }; _ => () }
+        let _ = take(base_codec::json_obj(given))
+        Err(host_upkeep::PeerFail::Unreached("lost"))
+      },tell,["A","B"])
+      let went = host_upkeep::settle_connect_moves(w,a,"A","",fn(_ : String, _ : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+        match host_upkeep::connect_holds(w,b,"B","w1","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+      },tell,fn(_ : String) -> Array[String] { ["A","B"] })
+      debug_assert(went && connects_of(w,a) == "[]" && moving_left(w,a) == 0,"settled: " + connects_of(w,a))
+      let left = base_codec::json_stringify(jget(threads_of_file(w,a),"f1"))
+      debug_assert(if knows { left == "null" } else { left == part },"proven by one that takes its part: let go; by one of before: kept here: " + left)
+    }
     return Ok(())
   }
   Err("unknown case " + case)

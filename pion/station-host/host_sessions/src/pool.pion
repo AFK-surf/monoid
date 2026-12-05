@@ -140,6 +140,12 @@ enum Job {
   ProjectManage(ProjectManageJob)
   LoginCallback(LoginCallbackJob)
   OpsAsked(OpsJob)
+  OpsSweep(OpsSweepJob)
+  MemberSearch(MemberSearchJob)
+  MemberPace(MemberPaceJob)
+  MemberHost(MemberHostJob)
+  ProfileCreate(ProfileCreateJob)
+  MemberMachineProfile(MemberMachineProfileJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -224,6 +230,8 @@ struct ConnectApiJob {
 
 struct ConnectPostJob {
   stop : host_runtime::CancelToken
+  // The mesh, for a post in a thread of a connect another station runs (remote_connects.pion).
+  plane : Option[host_mesh::PlaneInbox]
   data : String
   box : host_runtime::Mailbox[Request]
   comma_bridge : host_connects::CommaBridge
@@ -336,6 +344,12 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ProjectManage(job)) => job.run(w)
           Some(LoginCallback(job)) => job.run(w)
           Some(OpsAsked(job)) => job.run(w)
+          Some(OpsSweep(job)) => job.run(w)
+          Some(MemberSearch(job)) => job.run(w)
+          Some(MemberPace(job)) => job.run(w)
+          Some(MemberHost(job)) => job.run(w)
+          Some(ProfileCreate(job)) => job.run(w)
+          Some(MemberMachineProfile(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -398,7 +412,16 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRename(j) => j.ask.answer(Err("station stopping"))
     ProjectManage(j) => answer(j.id, Err("station stopping"), j.done)
     LoginCallback(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    OpsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    OpsAsked(j) => match j.work {
+      ElevationFinish(elev, _, _, _, _) => elev.rollback_asking()
+      _ => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    }
+    OpsSweep(j) => { let _ = j.sweep.finish() }
+    MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberHost(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    ProfileCreate(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberMachineProfile(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 

@@ -181,7 +181,7 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
       cd "$PION_SRC"
       unset PION_TARGET PION_SRC PION_REGISTRY || true
       PION_QBE="$QBE" PION_RT_LIB="$RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_rel" "$SEED_BIN" build --release \
-        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli/main.pion
+        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli
     )
   else
     S1_BIN="$TMP_DIR/pionc_s1$EXE"
@@ -192,13 +192,13 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
       unset PION_TARGET PION_SRC PION_REGISTRY || true
       if [ -n "$STAGE1_TARGET" ]; then
         PION_TARGET="$STAGE1_TARGET" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$SEED_BIN" build \
-          -o "$S1_BIN" compiler/src/core compiler/src/cli/main.pion
+          -o "$S1_BIN" compiler/src/core compiler/src/cli
       else
         PION_CACHE_DIR="$TMP_DIR/cas_s1" "$SEED_BIN" build \
-          -o "$S1_BIN" compiler/src/core compiler/src/cli/main.pion
+          -o "$S1_BIN" compiler/src/core compiler/src/cli
       fi
       PION_CACHE_DIR="$TMP_DIR/cas_rel" "$S1_BIN" build --release \
-        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli/main.pion
+        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli
     )
   fi
 

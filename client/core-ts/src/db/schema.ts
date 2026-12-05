@@ -1026,17 +1026,21 @@ export function ensureMdKept(sql: Sql): void {
 /// open, as `said`; answers whether it was made now (to be filled from the transcripts held).
 export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
-  if (had && sql.all("PRAGMA table_info(slack_said)").some((c) => c[1] === "refused")) return false;
+  const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) return false;
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,
     user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
-    refused INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)
+    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)
   )`);
   // `refused`: the tool itself refused the call (its result an error, not Slack's answer), so nothing left the station.
-  // Added after the table was: then it is filled again, so that what was kept as failed says which it was.
-  const added = had && !sql.all("PRAGMA table_info(slack_said)").some((c) => c[1] === "refused");
-  if (added) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
-  return !had || added;
+  // `agent_identity`: the model/effort/runtime of the running agent process when it sent an external post.
+  // Added after the table was: then it is filled again from the transcripts held.
+  const addedRefused = cols !== null && !cols.has("refused");
+  if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
+  const addedIdentity = cols !== null && !cols.has("agent_identity");
+  if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+  return !had || addedRefused || addedIdentity;
 }
 
 /// The Slack people a station's agents heard from (`slack_said`'s rows heard with a name), one row a person by their

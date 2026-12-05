@@ -235,10 +235,16 @@ runner, SIGKILL `KILL_AFTER_MS` later where the same is still there).
 
 Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
 /usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts
-`cursorInteger`); `PUT /auto-chats` and `PUT /runtimes` kept in config.json through
+`cursorInteger`, with `host_workload.pion` sampling whole-machine CPU/memory beats in `run_host_load` and flushing into
+`host_15m` before workload reads and on shutdown); `PUT /auto-chats` and `PUT /runtimes` kept in config.json through
 `update_config`, the share actor told at once (`ShareHandle::config_changed`) and a turned-off runtime refused where a
 profile is picked (`select_profile`, sessions/accounts.ts `runOn`); `POST /mode` writes `rig_pending` through the plane,
-the one writer of cloud.json (`PlaneInbox::persist_rig_pending`). `GET /link-preview` (`link_preview.pion`,
+the one writer of cloud.json (`PlaneInbox::persist_rig_pending`); `PUT /automatic-decisions`, `/automatic-decisions/policy`,
+`POST /automatic-decisions/review`, and `/automatic-decisions/refresh` (`decisions_engine.pion`, `decisions_member.pion`:
+`jev` and `chat_logprobs` discovery/review off-thread on the wait pool, persisted in `config.json`, `archive_policy`,
+`decision_checks`, `archive_verdicts`, and `archive_suggestions`, reflected in `overview.automaticDecisions`); and on
+Windows `PUT /elevation` (`host_upkeep/src/elevation.pion`, `overview.elevation`: UAC prompt, `elevation-apply.ps1` /
+`elevation-restart.ps1`, `<data>/run/elevation.json`, `windows.json`). `GET /link-preview` (`link_preview.pion`,
 `link_page.pion`, `link_fetch.pion`) runs on the wait pool: a name resolved once (host_native `lookup_all`), every
 address checked public, the connection made to those addresses over the host's own shell sockets (never a proxy, never
 the shell's `fetch`, whose entry race would dial the name again), each redirect checked again, `identity` asked and any
@@ -292,8 +298,8 @@ station_ops' process-wide cells, which other threads cannot read.
 A whole station's move (`all`, `move_station.pion`) first stops the workspace's connects taking what their platforms
 say (each worker ended, what it took in the store: the sessions actor says so), then takes its plan: a chat of a
 platform's thread among its chats (archived ones too), or a thread its connects' move would route elsewhere, refuses the
-whole move before anything goes, since this host hands no connect's
-messages on between stations (that and remote connects are a track of their own). Else it hands every chat (their
+whole move before anything goes, since this host hands none of its own connects'
+messages on to another station's chat (it takes another station's: below). Else it hands every chat (their
 logins lent first), then moves the hosts of the logins of one plan (`whole_accounts`, the move page's and the retire
 preview's too: those its chats run on, its connects are bound to, its service accounts; the share actor's
 `share_take.pion`: `share.take` with every sign-in file of the login, refused whole for one it does not know; each move
@@ -302,7 +308,13 @@ kept in `<data>/move/hosts-moving.json` till all of it is done and asked again t
 each bound to its login as the station it goes to names it (`<data>/move/accounts-mapped.json`, kept till the move is
 done; a copy of a login that station hosts, as it says by `move.accounts`) (host_upkeep `connects_move.pion`: `connect.take` with `drained`, sent only for one as it was stopped, the only
 kind this host takes; `connect.holds` by workspace and secret, `verified` only for the hand-over it took (`transferId`,
-kept with the connect as `movedIn`), a bare word of a station from before never taken as holding it; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
+kept with the connect as `movedIn`), a bare word of a station from before never taken as holding it; the entry one
+`epoch` on each move; a Feishu connect's part of `<data>/feishu-threads.json` (`feishu_threads_slice.pion`, the file's one
+lock) sent as `feishuThreads`, written there before its entry (its login checked first) and let go here only once the
+taker says `feishuThreadsTaken`, or its `connect.holds` proves the hand-over and says `feishuThreads` (only where the
+entry kept `movedInFeishuThreads` with the hand-over it came by: one a host of before took says not, and the one copy
+stays here), an unreadable file on
+either side refusing the move, never written over; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
 connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
@@ -429,6 +441,12 @@ message), so replies there reach the agent. Not here yet: the agent's first post
 (`hub.openings`), and a Slack bot's own `channels:join` (the shell gives no headers, so no open channel is offered;
 one asked to join by id is joined). Not here yet: an effort checked against what the profiles
 report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the shell gives no headers: a second is waited).
+
+A chat here of a thread of a connect another station runs (connects/remote.ts, workspace.ts `taken`) takes that
+connect's events as that station hands them (`connect.event`, host_sessions `remote_connects.pion`: the connect known here
+as `<id>@<origin>`, what its station said of it kept in `<data>/remote-connects.json` in Node's shape), and its
+`chat_post` there goes back through that station (`connect.call` `post` in Node's arguments, on the wait pool); a file
+with it is refused with the reason, never dropped.
 
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the

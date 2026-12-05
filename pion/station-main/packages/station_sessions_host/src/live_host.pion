@@ -126,6 +126,7 @@ pub struct LiveHostPorts {
   pub on_count : (String) -> Unit
   pub on_log : (String, String, base_codec::Json) -> Unit
   pub usage_of : (String) -> Option[base_codec::Json]
+  pub identity_of : (String) -> Option[base_codec::Json]
 }
 
 pub struct LiveSub {
@@ -388,6 +389,117 @@ fn entry_brief(e : base_codec::Json) -> base_codec::Json {
   }
 }
 
+fn live_strip_posting_tool(tool : String) -> String {
+  if tool.starts_with("mcp__stillfail__") {
+    tool.slice(16, tool.length())
+  } else if tool.starts_with("stillfail__") {
+    tool.slice(11, tool.length())
+  } else if tool.starts_with("stillfail.") {
+    tool.slice(10, tool.length())
+  } else if tool.starts_with("mcp__ember__") {
+    tool.slice(12, tool.length())
+  } else if tool.starts_with("ember__") {
+    tool.slice(7, tool.length())
+  } else if tool.starts_with("ember.") {
+    tool.slice(6, tool.length())
+  } else {
+    tool
+  }
+}
+
+fn live_is_own_channel(ch : String) -> Bool {
+  ch == "CHAT" || ch == "EMBER" || ch == "STILLFAIL"
+}
+
+fn live_is_external_posting_call(e : base_codec::Json) -> Bool {
+  match station_common::json_str_field(e, "kind") {
+    Some("tool_call") => ()
+    _ => return false
+  }
+  match base_codec::json_get(e, "subagent") {
+    Some(base_codec::Json::Bool(true)) => return false
+    _ => ()
+  }
+  match base_codec::json_get(e, "agentIdentity") {
+    Some(base_codec::Json::Obj(_)) => return false
+    _ => ()
+  }
+  let tool = match station_common::json_str_field(e, "tool") {
+    Some(t) => live_strip_posting_tool(t)
+    None => return false
+  }
+  if tool != "chat_post" && tool != "slack_api" {
+    return false
+  }
+  let raw = match station_common::json_str_field(e, "text") {
+    Some(s) => s
+    None => return false
+  }
+  let args = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(kvs)) => base_codec::Json::Obj(kvs)
+    _ => return false
+  }
+  if tool == "chat_post" {
+    let to = match station_common::json_str_field(args, "to") {
+      Some(s) if s != "" => s
+      _ => return false
+    }
+    let text = match station_common::json_str_field(args, "text") {
+      Some(s) => s.trim()
+      None => return false
+    }
+    if text == "" {
+      return false
+    }
+    let slash = to.index_of("/")
+    let ch = if slash >= 0 { to.slice(0, slash) } else { to }
+    return ch != "" && !live_is_own_channel(ch)
+  }
+  let method = match station_common::json_str_field(args, "method") {
+    Some(m) => m
+    None => return false
+  }
+  if method != "chat.postMessage" && method != "chat.scheduleMessage" {
+    return false
+  }
+  let params = match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Obj(kvs)) => base_codec::Json::Obj(kvs)
+    _ => return false
+  }
+  let ch = match station_common::json_str_field(params, "channel") {
+    Some(s) if s != "" => s
+    _ => return false
+  }
+  if live_is_own_channel(ch) {
+    return false
+  }
+  match station_common::json_str_field(params, "text") {
+    Some(s) => s.trim() != ""
+    None => false
+  }
+}
+
+fn stamp_posting_identity(e : base_codec::Json, identity_opt : Option[base_codec::Json]) -> base_codec::Json {
+  let ident = match identity_opt {
+    Some(base_codec::Json::Obj(kvs)) => base_codec::Json::Obj(kvs)
+    _ => return e
+  }
+  if !live_is_external_posting_call(e) {
+    return e
+  }
+  match e {
+    base_codec::Json::Obj(kvs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<kvs.length() {
+        out.push(kvs[i])
+      }
+      out.push(("agentIdentity", ident))
+      base_codec::Json::Obj(out)
+    }
+    _ => e
+  }
+}
+
 fn with_timeline_entries(
   msg : base_codec::Json,
   entries : Array[base_codec::Json],
@@ -493,12 +605,13 @@ pub fn LiveHost::handle_tell(self : LiveHost, f : String, args : Array[base_code
         Some(base_codec::Json::Arr(e)) => e
         _ => []
       }
+      let identity_opt = if !briefed && raw_entries.length() > 0 { (self.ports.identity_of)(key) } else { None }
       let whole_entries : Array[base_codec::Json] = []
       let brief_entries : Array[base_codec::Json] = []
       for i in 0..<raw_entries.length() {
-        let w = entry_whole(raw_entries[i])
+        let w = stamp_posting_identity(entry_whole(raw_entries[i]), identity_opt)
         whole_entries.push(w)
-        brief_entries.push(if briefed { w } else { entry_brief(raw_entries[i]) })
+        brief_entries.push(if briefed { w } else { stamp_posting_identity(entry_brief(raw_entries[i]), identity_opt) })
       }
       whole_msg = with_timeline_entries(raw_msg, whole_entries, usage_opt)
       brief_msg = with_timeline_entries(raw_msg, brief_entries, usage_opt)
