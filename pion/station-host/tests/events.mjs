@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, watch } from "node:fs/promises";
+import { mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -58,13 +58,14 @@ async function event(port, last) {
   }
 }
 try {
+  await writeFile(join(root, "config.json"), JSON.stringify({ disabledRuntimes: ["pi", "dsh", "invalid", "pi"] }));
   const first = await start();
   const mcpPort = JSON.parse(await readFile(join(root, "run/mcp.json"))).port;
   const ovRes = await fetch(`http://127.0.0.1:${mcpPort}/admin-api/overview`, { signal: AbortSignal.timeout(5000) });
   assert.equal(ovRes.status, 200);
   const ov = await ovRes.json();
   assert.deepEqual(ov.features, ["terminal", "projects", "stationMove"]);
-  assert.ok(Array.isArray(ov.disabledRuntimes));
+  assert.deepEqual(ov.disabledRuntimes, ["dsh", "pi"]);
   const live = await event(first, null);
   assert.equal(live.name, "health");
   assert.equal(live.data.pid, child.pid);

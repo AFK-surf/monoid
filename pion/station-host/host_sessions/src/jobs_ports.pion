@@ -336,29 +336,58 @@ fn flush_left_behind_jobs(pending : Array[PendingLeftBehind]) -> Unit {
   }
 }
 
+fn make_end_left_behind_port(
+  db : sql_db::Db,
+  pending : Array[PendingLeftBehind],
+  now_fn : () -> Int64,
+  group_outlives_leader : Bool,
+  grace_ms : Int64,
+  unfollow : (String) -> Unit,
+  proc_start_ms : (Int) -> Option[Int64],
+  group_alive : (Int) -> Bool,
+  signal_group : (Int, Int) -> Unit,
+) -> (Int, String, Array[station_sessions_host::RunningJob], (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
+  fn(
+    pgid : Int,
+    id : String,
+    running : Array[station_sessions_host::RunningJob],
+    reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+  ) -> Unit {
+    let _ = start_end_left_behind_job(
+      db,
+      pending,
+      pgid,
+      id,
+      running,
+      now_fn(),
+      group_outlives_leader,
+      grace_ms,
+      unfollow,
+      proc_start_ms,
+      group_alive,
+      signal_group,
+      fn() { reply(Ok(base_codec::json_null())) },
+    )
+  }
+}
+
 fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts {
   station_sessions_host::JobsHostPorts::{
     store_call:fn(op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.jobs_store(op,args,reply) },
     append:fn(path : String, text : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(if (self.fs.append_file)(path,text) { Ok(base_codec::json_null()) } else { Err(rpc_err("job log append failed")) })
     },
-    end_left_behind:fn(pgid : Int, id : String, running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let _ = start_end_left_behind_job(
-        self.db,
-        self.left_behind,
-        pgid,
-        id,
-        running,
-        remote_now(),
-        !(station_ops::detect_os() is station_ops::PlatformOs::Windows),
-        5000L,
-        fn(jid : String) { let _ = self.jobs.unfollow(jid) },
-        station_sys::proc_start_time_ms,
-        fn(g : Int) -> Bool { alive(g, true) },
-        fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
-        fn() { reply(Ok(base_codec::json_null())) },
-      )
-    },
+    end_left_behind:make_end_left_behind_port(
+      self.db,
+      self.left_behind,
+      remote_now,
+      !(station_ops::detect_os() is station_ops::PlatformOs::Windows),
+      5000L,
+      fn(jid : String) { let _ = self.jobs.unfollow(jid) },
+      station_sys::proc_start_time_ms,
+      fn(g : Int) -> Bool { alive(g, true) },
+      fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+    ),
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))
     },
