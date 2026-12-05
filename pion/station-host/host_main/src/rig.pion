@@ -309,11 +309,16 @@ fn serve_rig(
         Ok(devices) => {
           devices.set_station_id(station_id)
           dev_handle = Some(devices)
+          let opened : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(8)
+          let job_notices = match opened {
+            Ok(box) => box
+            Err(e) => { io_eprintln(w, e); failed.store(1); devices.stop(); return }
+          }
           let rig_bridge_ch = spawn_rig_host_bridge(w, owners, data, ver, plane, devices)
           let rig_rpc_devices = devices.clone()
           let mcp_port = shown_port(tcp_local_port(w, mcp), control.shown_mcp)
           spawn(owners, fn() -> Unit {
-            match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop) {
+            match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop, job_notices) {
               Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }
               Ok(_) => ()
             }
@@ -339,6 +344,7 @@ fn serve_rig(
                   let report = fn() -> String { station_status(w, db, data, ver) }
                   let routes = host_http::Routes::new()
                   if i == 1 { register_loopback(w, routes, data) }
+                  if i == 0 { host_sessions::register_rig_job_notice(routes, job_notices) }
                   if i == 1 || (i == 0 && local_admin) {
                     register_devices_routes(w, routes, data, move door_devices, plane=Some(plane))
                   }

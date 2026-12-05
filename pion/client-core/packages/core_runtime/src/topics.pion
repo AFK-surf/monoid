@@ -33,6 +33,7 @@ fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,
   changed_keys : Option[Array[(String, String)]] = None,
+  touched_threads : Option[Map[String, Bool]] = None,
 ) -> Unit {
   let deltas = sess.core.refresh_topic_with_topics(topic_name)
   for i in 0..<deltas.length() {
@@ -44,6 +45,25 @@ fn emit_topic_refresh(
     let sub = sess.runtime_subs[i]
     if sub.topic.name != topic_name {
       continue
+    }
+    if topic_name == "chat" {
+      match touched_threads {
+        Some(tmap) => {
+          // Match against the subscription's resolved destination `(station, thread)` so moved
+          // chats receive live replies on their destination; fail-open when target is unknown
+          // (e.g. pending/waiting or session-only subscription before thread resolution).
+          match sess.core.chat_sub_resolved_target(sub.id) {
+            Some((res_st, Some(res_th))) => {
+              let tk = thread_touch_key(res_st, res_th)
+              if tmap.get(tk).is_none() {
+                continue
+              }
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
     }
     match evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys) {
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an

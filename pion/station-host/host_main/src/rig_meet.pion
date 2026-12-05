@@ -4,66 +4,154 @@ import "base_codec"
 import "host_devices"
 import "host_mesh"
 
-fn announce_rig_hello_ws(
-  devices : host_devices::DevicesService,
-  plane : host_mesh::PlaneInbox,
-  self_id : String,
-  ws : String,
-  peers_val : Option[base_codec::Json],
-) -> Unit {
-  let desc_raw = match devices.handle_rig_peer_rpc(ws, self_id, "{\"method\":\"rig.describe\"}", true) {
-    Ok(r) => r
-    Err(_) => return
+struct RigTell {
+  workspace : String
+  peer : String
+  ended : Option[base_codec::Json]
+  mut delay : Int64
+  mut due : Int64
+  mut answer : Option[host_mesh::ReplyQueue]
+  mut dirty : Bool
+}
+
+fn rig_peer_targets(w : World, data : String) -> Option[(String,Map[String,Array[String]])] {
+  let raw = match fs_read(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => return None }
+  let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return None }
+  let self_id = match base_codec::json_get(root, "station") { Some(base_codec::Json::Str(s)) => s; _ => return None }
+  let targets : Map[String,Array[String]] = Map::new()
+  let memberships = match base_codec::json_get(root, "joined") {
+    Some(base_codec::Json::Arr(items)) => items
+    _ => []
   }
-  let hello_fields : Array[(String, base_codec::Json)] = [
-    ("method", base_codec::json_str("rig.hello")),
-    ("workspace", base_codec::json_str(ws)),
-  ]
-  match base_codec::json_parse(desc_raw) {
-    Ok(base_codec::Json::Obj(fs)) => {
-      for kv in fs {
-        if kv.0 != "method" && kv.0 != "workspace" { hello_fields.push(kv) }
-      }
+  memberships.push(root)
+  for membership in memberships {
+    let ws = match base_codec::json_get(membership,"workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if ws == "" || !(base_codec::json_get(membership,"rig") is Some(base_codec::Json::Obj(_))) { continue }
+    let ids : Array[String] = []
+    match base_codec::json_get(membership,"peers") {
+      Some(base_codec::Json::Arr(peers)) => for_each_rig_peer(peers,self_id,ids)
+      _ => ()
     }
-    _ => ()
+    targets.set(ws,ids)
   }
-  let hello_j = base_codec::json_obj(hello_fields)
-  match peers_val {
-    Some(base_codec::Json::Arr(ps)) => {
-      for p in ps {
-        let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-        if pid != "" && pid != self_id {
-          let _ = plane.ask(Some(ws), pid, hello_j, None)
-        }
-      }
+  Some((self_id,targets))
+}
+
+fn for_each_rig_peer(peers : Array[base_codec::Json], self_id : String, ids : Array[String]) -> Unit {
+  for peer in peers {
+    match base_codec::json_get(peer,"id") {
+      Some(base_codec::Json::Str(id)) if id != "" && id != self_id => ids.push(id)
+      _ => ()
     }
-    _ => ()
   }
 }
 
-fn announce_rig_hello_from_cloud(
-  w : World,
-  data : String,
-  devices : host_devices::DevicesService,
-  plane : host_mesh::PlaneInbox,
-) -> Unit {
-  let raw = match fs_read(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => return }
-  let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return }
-  let self_id = match base_codec::json_get(root, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-  let home_ws = match base_codec::json_get(root, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-  if home_ws != "" && base_codec::json_get(root, "rig") is Some(base_codec::Json::Obj(_)) {
-    announce_rig_hello_ws(devices, plane, self_id, home_ws, base_codec::json_get(root, "peers"))
+fn rig_snapshot(devices : host_devices::DevicesService, ws : String, self_id : String, method : String) -> Option[Array[(String,base_codec::Json)]] {
+  let raw = match devices.handle_rig_peer_rpc(ws,self_id,"{\"method\":\"rig.describe\"}",true) {
+    Ok(value) => value
+    Err(_) => return None
   }
-  match base_codec::json_get(root, "joined") {
-    Some(base_codec::Json::Arr(js)) => {
-      for item in js {
-        let jws = match base_codec::json_get(item, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-        if jws != "" && base_codec::json_get(item, "rig") is Some(base_codec::Json::Obj(_)) {
-          announce_rig_hello_ws(devices, plane, self_id, jws, base_codec::json_get(item, "peers"))
+  let fields = match base_codec::json_parse(raw) { Ok(base_codec::Json::Obj(fs)) => fs; _ => return None }
+  if base_codec::json_obj_get(fields,"boot").is_none() { return None }
+  base_codec::json_obj_set(fields,"method",base_codec::json_str(method))
+  base_codec::json_obj_set(fields,"workspace",base_codec::json_str(ws))
+  Some(fields)
+}
+
+fn announce_rig_from_cloud(w : World, data : String, devices : host_devices::DevicesService, plane : host_mesh::PlaneInbox) -> Unit {
+  let (self_id,targets) = match rig_peer_targets(w,data) { Some(pair) => pair; None => return }
+  for ws in targets.keys() {
+    match rig_snapshot(devices,ws,self_id,"rig.hello") {
+      Some(fields) => {
+        let request = base_codec::json_obj(fields)
+        for peer in targets[ws] {
+          let queue = host_mesh::ReplyQueue::new(1)
+          let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn RigTell::retry(self : RigTell, now : Int64) -> Unit {
+  self.answer = None
+  self.due = now + self.delay
+  self.delay = if self.delay >= 30000L { 60000L } else { self.delay * 2L }
+}
+
+fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesService, plane : host_mesh::PlaneInbox, events : host_devices::DeviceEventsQueue) -> Unit {
+  let pending : Map[String,RigTell] = Map::new()
+  let buffered : Map[String,host_devices::DeviceEvent] = Map::new()
+  while true {
+    // timer: only check the mesh's answers and send again while a rig notice is outstanding.
+    if events.wait(retry_ms=if pending.length() == 0 && buffered.length() == 0 { -1L } else { 1000L }).is_none() { break }
+    for event in events.drain() { buffered.set(event.key,event) }
+    let now = clock_monotonic_us()/1000L
+    let (self_id,targets) = match rig_peer_targets(w,data) {
+      Some(pair) => pair
+      None => continue
+    }
+    for event_key in buffered.keys() {
+      let event = buffered[event_key]
+      let ws = event.workspace
+      let peers = targets.get(ws).unwrap_or([])
+      if event.name == "rig.ended" {
+        let ended = match base_codec::json_parse(event.data_json) { Ok(j) => j; Err(_) => continue }
+        match base_codec::json_get(ended,"station") {
+          Some(base_codec::Json::Str(peer)) if peers.contains(peer) => {
+            pending.set(event.key,RigTell::{workspace:ws,peer:peer,ended:Some(ended),delay:1000L,due:now,answer:None,dirty:false})
+          }
+          _ => ()
+        }
+      } else if event.name == "rig.changed" || event.name == "rig.grant" || event.name == "rig.revoke" ||
+      event.name == "rig.release" || event.name == "rig.settings" || event.name == "rig.device" {
+        for peer in peers {
+          let key = ws+"\u{0}"+peer
+          match pending.get(key) {
+            Some(tell) => { if tell.answer.is_some() { tell.dirty = true } }
+            None => pending.set(key,RigTell::{workspace:ws,peer:peer,ended:None,delay:1000L,due:now,answer:None,dirty:false})
+          }
         }
       }
     }
-    _ => ()
+    buffered.clear()
+    for key in pending.keys() {
+      let tell = pending[key]
+      if !targets.get(tell.workspace).unwrap_or([]).contains(tell.peer) {
+        let _ = pending.remove(key)
+        continue
+      }
+      match tell.answer {
+        Some(answer) => match answer.try_recv() {
+          Ok(Some(r)) if r.result.is_ok() => {
+            if tell.dirty {
+              tell.answer = None
+              tell.due = now
+              tell.delay = 1000L
+            } else { let _ = pending.remove(key) }
+          }
+          Ok(_) => tell.retry(now)
+          Err(_) => ()
+        }
+        None if now >= tell.due => {
+          match rig_snapshot(devices,tell.workspace,self_id,"rig.changed") {
+            Some(fields) => {
+              match tell.ended { Some(j) => base_codec::json_obj_set(fields,"ended",j); None => () }
+              let queue = host_mesh::ReplyQueue::new(1)
+              if plane.ask_to(Some(tell.workspace),tell.peer,base_codec::json_obj(fields),None,host_mesh::Reply::{queue:queue,token:0L,wake:0L}) {
+                tell.answer = Some(queue)
+                tell.dirty = false
+              } else {
+                tell.retry(now)
+              }
+            }
+            None => tell.retry(now)
+          }
+        }
+        None => ()
+      }
+    }
   }
 }
 

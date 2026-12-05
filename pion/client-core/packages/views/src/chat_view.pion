@@ -1241,6 +1241,7 @@ pub fn project_chat_by_params(
   chat_meta : Option[base_codec::Json] = None,
   notices : Option[NoticeContext] = None,
   reads : ChatReads = ChatReads::none(),
+  md_store_for : Option[(String) -> store::MdStore] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -1327,7 +1328,10 @@ pub fn project_chat_by_params(
 
   match eff_thread {
     Some(th) => {
-      let md = store::MdStore::new(db, eff_station)
+      let md = match md_store_for {
+        Some(f) => f(eff_station)
+        None => store::MdStore::new(db, eff_station)
+      }
       let res = match project_chat(
         db,
         md,

@@ -352,7 +352,7 @@ fn ClientCore::page_chat_view(self : ClientCore, id : Int64, st : String, th : I
 }
 
 fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> base_codec::Json {
-  let md = store::MdStore::new(self.db, st)
+  let md = self.md_store_for(st)
   let now = self.choose_now()
   fn(text : String) -> base_codec::Json { views::md_of(md, text, th, now) }
 }

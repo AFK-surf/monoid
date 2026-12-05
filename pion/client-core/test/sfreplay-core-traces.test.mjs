@@ -397,10 +397,14 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
 
   const core = new CoreRuntimeDriver(dataDir, mock.origin);
   try {
+    core.send({ id: 10, subscribe: { topic: "chats", scope: "" }, keyed: true });
+    core.send({ id: 11, subscribe: { topic: "chat", station: "st-local", thread: 1 }, keyed: true });
     core.send({ id: 1, call: "station.connect", params: { station: "st-local" } });
     await core.waitFor((m) => m.id === 1 && m.ok?.connecting === true, "station.connect");
-    await core.waitFor((m) => m.event === "connection" && m.state === "connected", "SSE connected");
-    await core.waitFor((m) => m.event === "chats.changed", "initial chats snapshot");
+    await core.waitFor(
+      (m) => m.id === 10 && JSON.stringify(m).includes(traceRow.id),
+      "initial chats snapshot",
+    );
 
     // Push station overview + initial seq 1 & seq 2 from trace via SSE
     mock.pushSse("overview", { id: "st-local", name: "willow", online: true }, "ev-ov");
@@ -415,16 +419,20 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
       },
       "ev-1-2",
     );
-    await core.waitFor((m) => m.event === "entry" && m.n === 2, "initial entries 1..2");
+    await core.waitFor((m) => m.id === 11 && JSON.stringify(m).includes('"seq":2'), "initial entries 1..2");
 
-    // Subscribe to `chats` and `chat` (keyed: true)
-    core.send({ id: 10, subscribe: { topic: "chats", scope: "" }, keyed: true });
-    const chatsInit = await core.waitFor((m) => m.id === 10 && m.value !== undefined, "chats value");
-    let pionChats = chatsInit.value;
-
-    core.send({ id: 11, subscribe: { topic: "chat", station: "st-local", thread: 1 }, keyed: true });
-    const chatInit = await core.waitFor((m) => m.id === 11 && m.value !== undefined, "chat value");
-    let pionChat = chatInit.value;
+    // Reconstruct current `chats` and `chat` state from initial value + deltas
+    let pionChats = core.messages.find((m) => m.id === 10 && m.value !== undefined)?.value;
+    let pionChat = core.messages.find((m) => m.id === 11 && m.value !== undefined)?.value;
+    for (const msg of core.messages) {
+      if (msg.id === 11 && msg.delta && pionChat) {
+        pionChat = collectionsTs.applyKeyed(structuredClone(pionChat), msg.delta);
+      }
+      if (msg.id === 10 && msg.delta && pionChats) {
+        pionChats = collectionsTs.applyKeyed(structuredClone(pionChats), msg.delta);
+      }
+    }
+    const afterInitIdx = core.messages.length;
 
     // Replay the exact `chat.send` from `agent-reply.trace`
     core.send({
@@ -440,15 +448,14 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
     });
     await core.waitFor((m) => m.id === 12 && m.ok?.queued === true, "chat.send queued");
 
-    // Wait for agent reply seq 4 SSE event AND live keyed delta on sub 11 (`chat`)
-    await core.waitFor((m) => m.event === "entry" && m.n === 4, "agent reply seq 4");
+    // Wait for agent reply seq 4 live keyed delta on sub 11 (`chat`)
     await core.waitFor(
       (m) => m.id === 11 && Array.isArray(m.delta) && JSON.stringify(m.delta).includes('"seq":4'),
       "chat keyed delta seq 4",
     );
 
-    // Apply all keyed deltas received on sub 11 (`chat`) and re-subscribe fresh to verify exact state
-    for (const msg of core.messages) {
+    // Apply all keyed deltas received on sub 11 (`chat`) after init and re-subscribe fresh to verify exact state
+    for (const msg of core.messages.slice(afterInitIdx)) {
       if (msg.id === 11 && msg.delta) {
         pionChat = collectionsTs.applyKeyed(structuredClone(pionChat), msg.delta);
       }
@@ -556,10 +563,11 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
 
   const core = new CoreRuntimeDriver(dataDir, mock.origin);
   try {
+    core.send({ id: 19, subscribe: { topic: "chats", scope: "" }, keyed: true });
+    core.send({ id: 20, subscribe: { topic: "chat", station: "st-local", thread: 1 }, keyed: true });
     core.send({ id: 1, call: "station.connect", params: { station: "st-local" } });
     await core.waitFor((m) => m.id === 1 && m.ok?.connecting === true, "station.connect");
-    await core.waitFor((m) => m.event === "connection" && m.state === "connected", "SSE connected");
-    await core.waitFor((m) => m.event === "chats.changed", "initial chats snapshot");
+    await core.waitFor((m) => m.id === 19 && JSON.stringify(m).includes(traceRow.id), "initial chats snapshot");
 
     // Push station overview + seq 1..4 (including the interactive options card at seq 4)
     mock.pushSse("overview", { id: "st-local", name: "willow", online: true }, "ev-ov");
@@ -571,11 +579,11 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
       },
       "ev-1-4",
     );
-    await core.waitFor((m) => m.event === "entry" && m.n === 4, "card entry seq 4");
+    await core.waitFor((m) => m.id === 20 && JSON.stringify(m).includes('"seq":4'), "card entry seq 4");
 
     // Verify projected interactive card before answering
-    core.send({ id: 20, subscribe: { topic: "chat", station: "st-local", thread: 1 }, keyed: true });
-    const chatBefore = await core.waitFor((m) => m.id === 20 && m.value !== undefined, "chat before answer");
+    core.send({ id: 200, subscribe: { topic: "chat", station: "st-local", thread: 1 }, keyed: true });
+    const chatBefore = await core.waitFor((m) => m.id === 200 && m.value !== undefined, "chat before answer");
     const pionCardMsg = chatBefore.value.messages.find((m) => m.seq === 4);
     assert.ok(pionCardMsg?.card, "seq 4 must project interactive card");
     assert.deepEqual(
@@ -596,7 +604,7 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
       },
     });
     await core.waitFor((m) => m.id === 21 && m.ok?.option === traceAnswerCall.params.option, "decision.answer ok");
-    await core.waitFor((m) => m.event === "entry" && m.n === 6, "follow-up entry seq 6");
+    await core.waitFor((m) => m.id === 20 && JSON.stringify(m).includes('"seq":6'), "follow-up entry seq 6");
 
     // Verify station received `quotes: [{ ts: card.ts }]` and exact option text
     assert.ok(capturedAnswerPost, "decision.answer must POST to /threads/1/messages");
@@ -673,9 +681,11 @@ test("Gate #1 Trace 3: draft-restart.trace SQLite draft persistence across resta
   // Phase 1: ingest chat + entries and persist the trace's exact draft, then stop cleanly.
   const core1 = new CoreRuntimeDriver(dataDir, mock.origin);
   try {
+    core1.send({ id: 10, subscribe: { topic: "chats", scope: "" }, keyed: true });
+    core1.send({ id: 11, subscribe: { topic: "chat", station: "st-local", thread: 1 }, keyed: true });
     core1.send({ id: 1, call: "station.connect", params: { station: "st-local" } });
     await core1.waitFor((m) => m.id === 1 && m.ok?.connecting === true, "phase1 station.connect");
-    await core1.waitFor((m) => m.event === "connection" && m.state === "connected", "phase1 SSE connected");
+    await core1.waitFor((m) => m.id === 10 && JSON.stringify(m).includes(traceRow.id), "phase1 SSE connected");
 
     mock.pushSse("overview", { id: "st-local", name: "willow", online: true }, "ev-ov");
     mock.pushSse(
@@ -689,7 +699,7 @@ test("Gate #1 Trace 3: draft-restart.trace SQLite draft persistence across resta
       },
       "ev-1-2",
     );
-    await core1.waitFor((m) => m.event === "entry" && m.n === 2, "phase1 entries 1..2");
+    await core1.waitFor((m) => m.id === 11 && JSON.stringify(m).includes('"seq":2'), "phase1 entries 1..2");
 
     core1.send({
       id: 2,

@@ -66,11 +66,16 @@ fn StationEvents::apply_sse_thread(
       if self.viewer_email.length() > 0 {
         match thread_after(before_view, entries, self.viewer_email) {
           Some(next_view) => {
-            match put_thread_in_burst(b, self.station, next_view, Some(listed)) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                updated_via_after = true
-                self.dirty_threads.remove(id)
+            if protocol::json_equal(before_view, next_view) {
+              updated_via_after = true
+              self.dirty_threads.remove(id)
+            } else {
+              match put_thread_in_burst(b, self.station, next_view, Some(listed)) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => {
+                  updated_via_after = true
+                  self.dirty_threads.remove(id)
+                }
               }
             }
           }

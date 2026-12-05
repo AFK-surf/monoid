@@ -224,6 +224,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       None => None
     }
   }
+  self.note_chat_sub_target(id, final_st, eff_th)
   let chat_confirm_key = match eff_th {
     Some(th) => "chat:" + final_st + "/" + th.to_string()
     None => "chats:" + final_st
@@ -255,6 +256,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
     notices=Some(self.notice_context(final_st)),
     reads=with_elsewhere(self.chat_reads(final_st, host), self.elsewhere_reads(final_st, chat_ident(topic), host.lang)),
+    md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
