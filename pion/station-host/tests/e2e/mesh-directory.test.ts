@@ -139,7 +139,10 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
     assert.equal(issued.issuer, a.id);
     assert.equal(typeof issued.token, "string");
     const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
-    const relayEp = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    const relaySeed = randomBytes(32);
+    const relayKey = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), relaySeed]), format: "der", type: "pkcs8" });
+    const relaySign = (msg: Buffer) => sign(null, msg, relayKey);
+    const relayEp = await addon.bind({ secretKey: relaySeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
     const dialEnroll = async (payload: object) => {
       const conn = await relayEp.connect({ id: a.id, ips: [`127.0.0.1:${pa}`] }, ENROLLMENT_ALPN);
       try {
@@ -151,6 +154,25 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
       } finally {
         conn.close(0, "done");
       }
+    };
+    const makeRelayAnnouncement = (revision: number, generation: number) => {
+      const scopeBytes = Buffer.from(scope, "hex");
+      const policyBytes = Buffer.alloc(32, 0);
+      const endpointBytes = Buffer.from(relayEp.id(), "hex");
+      const neighborBytes = Buffer.alloc(32, 0x55);
+      const genBuf = Buffer.alloc(8);
+      genBuf.writeBigUInt64BE(BigInt(generation));
+      const bindingSig = relaySign(Buffer.concat([Buffer.from("mesh-neighbor-binding/v2\0"), scopeBytes, policyBytes, endpointBytes, neighborBytes, genBuf, Buffer.from([1])]));
+      const descriptor = {
+        binding: {
+          scope: [...scopeBytes], policy: [...policyBytes], endpoint: [...endpointBytes], neighbor: [...neighborBytes],
+          generation, transit: true, signature: [...bindingSig],
+        },
+        address: { id: neighborBytes.toString("hex"), addrs: [{ Ip: "127.0.0.1:4433" }] },
+      };
+      const body = JSON.stringify({ scope, node: relayEp.id(), revision, descriptor });
+      const signature = relaySign(Buffer.concat([Buffer.from("mesh-announcement/v1\0"), Buffer.from(body)])).toString("hex");
+      return { body, signature };
     };
     try {
       const first = await dialEnroll({ op: "enroll", scope, token: issued.token });
@@ -166,6 +188,44 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
       assert.ok(resumed.ok, "resume succeeds: " + JSON.stringify(resumed));
       // Station B receives the newly enrolled relay record through mesh directory sync.
       await given("B syncs enrolled relay", () => rows(b.data, `SELECT body, signature FROM mesh_relay_records WHERE node='${relayEp.id()}'`)[0], detail, 30_000);
+
+      // P1-1: Real `op: "watch"` subscription receives initial atomic snapshot (`begin`/`record`/`end`) and closes on revocation.
+      const watchConn = await relayEp.connect({ id: a.id, ips: [`127.0.0.1:${pa}`] }, ENROLLMENT_ALPN);
+      try {
+        const watchStream = await watchConn.openBi();
+        const watchReader = new LineReader(watchStream);
+        await writeLine(watchStream, { op: "watch", scope, announcement: makeRelayAnnouncement(1, 1) });
+        const begin = await watchReader.line();
+        assert.equal(begin.begin, 1, "watch initial begin frame: " + JSON.stringify(begin));
+        assert.equal(begin.scope, scope);
+        assert.equal(begin.generation, 1);
+        assert.ok(Array.isArray(begin.nodes) && begin.nodes.includes(a.id) && begin.nodes.includes(b.id) && begin.nodes.includes(relayEp.id()), "nodes include stations and relay: " + JSON.stringify(begin.nodes));
+        assert.equal(begin.generations?.[relayEp.id()], 1);
+        assert.ok(typeof begin.count === "number" && begin.count >= 3, "snapshot includes stations and relay announcements: " + JSON.stringify(begin));
+        const seenNodes = new Set<string>();
+        for (let i = 0; i < begin.count; i++) {
+          const recFrame = await watchReader.line();
+          assert.ok(recFrame.record && typeof recFrame.record.body === "string" && typeof recFrame.record.signature === "string");
+          seenNodes.add(JSON.parse(recFrame.record.body).node);
+        }
+        const end = await watchReader.line();
+        assert.equal(end.end, 1, "watch initial end frame: " + JSON.stringify(end));
+        assert.ok(seenNodes.has(a.id) && seenNodes.has(relayEp.id()), "snapshot records include station A and relay: " + JSON.stringify([...seenNodes]));
+
+        // Revoking the relay through station B immediately terminates the active watch subscription on A.
+        const closedPromise = watchConn.closed();
+        const revWatch = await tool(sb.door, "relay-token", "relays", { action: "revoke", node: relayEp.id() });
+        assert.equal(revWatch.error, false, revWatch.text + "\n" + detail());
+        await Promise.race([
+          closedPromise,
+          new Promise((_, reject) => setTimeout(() => reject(new Error("watch connection did not close after revocation")), 10_000)),
+        ]);
+      } finally {
+        watchConn.close(0, "watch test done");
+      }
+      // Subsequent `op: "watch"` after revocation MUST be rejected with relay_not_registered.
+      const rejectedWatch = await dialEnroll({ op: "watch", scope, announcement: makeRelayAnnouncement(2, 1) });
+      assert.equal(rejectedWatch.code, "relay_not_registered", "revoked relay watch must be rejected: " + JSON.stringify(rejectedWatch));
     } finally {
       await relayEp.close();
     }

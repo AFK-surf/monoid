@@ -132,6 +132,8 @@ pub enum PlaneMessage {
   WaysRelays(String,String,String,String,Reply)
   // Enrollment answer from `MeshDir` back to `Plane` (mesh_enroll.pion).
   EnrollReply(Int64,Bool,String)
+  EnrollWatchPush(Int64,String)
+  EnrollWatchClose(Int64,Int,String)
 }
 
 pub struct PlaneInbox {
@@ -701,6 +703,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(MeshWatch(reply))) => p.mesh_watch = Some(reply)
       Ok(Some(WaysRelays(ws,action,url,by,reply))) => reply.tell(match p.ways_relays(ws,action,url,by,now,secs,clock_now_ms(w)) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
       Ok(Some(EnrollReply(eid,ok,line))) => p.enroll_reply(eid,ok,line,clock_monotonic_us()/1000L)
+      Ok(Some(EnrollWatchPush(eid,payload))) => p.enroll_watch_push(eid,payload,clock_monotonic_us()/1000L)
+      Ok(Some(EnrollWatchClose(eid,code,reason))) => p.enroll_watch_close(eid,code,reason)
       Ok(Some(SwitchOrigin(origin, reply))) => {
         let res = store.switch_to_monoid_origin(origin)
         match res {

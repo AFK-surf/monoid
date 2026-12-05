@@ -125,23 +125,67 @@ fn Plane::hub_answered(self : Plane, frame : base_codec::Json, kind : String, no
   }
 }
 
+fn Plane::hub_dir_rollback_put(self : Plane, put_id : String) -> Unit {
+  let h = self.hub
+  match h.dir_put_rollback.get(put_id) {
+    Some((map_key, prev, written)) => {
+      let _ = h.dir_put_rollback.remove(put_id)
+      match h.dir_state.get(map_key) {
+        Some(cur) if base_codec::json_stringify(cur) == base_codec::json_stringify(written) => {
+          match prev { Some(old) => h.dir_state.set(map_key, old); None => { let _ = h.dir_state.remove(map_key) } }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+}
+
 // A put's answer (hub-sync.ts `put`): its seq kept for the key, what this station's next sync compares with; a refusal
-// said, the key forgotten so the hub's own value is taken as it comes (a lost compare-and-set's value at once).
+// said, the key forgotten (and any optimistic `dir_state` rolled back) so the next sync retries.
 fn Plane::hub_state_put_answered(self : Plane, frame : base_codec::Json, kind : String) -> Unit {
   let h = self.hub
   let id = hub_text(frame, "id")
   let key = match h.puts.get(id) { Some(k) => k; None => return }
   let _ = h.puts.remove(id)
+  let ex_id = h.dir_put_to_ex.get(id)
+  let _ = h.dir_put_to_ex.remove(id)
   if kind == "state.put.ok" {
+    let _ = h.dir_put_rollback.remove(id)
     let seq = hub_number(frame, "seq")
     match h.state.get(key) { Some(was) if was >= seq => (); _ => h.state.set(key, seq) }
+    match ex_id {
+      Some(eid) => match h.dir_exchanges.get(eid) {
+        Some(ex) => {
+          ex.pending -= 1
+          if ex.pending <= 0 {
+            let _ = h.dir_exchanges.remove(eid)
+            ex.answer.tell(Ok(PeerAnswer::of(self.hub_dir_reply_json(ex.ws, ex.kind, ex.field, ex.want), None)))
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
     return
   }
   let code = hub_text(frame, "code")
-  self.said.push("the hub refused a state put (" + key.split("\n").join("/") + "): " + station_common::json_str_field(frame, "error").unwrap_or(code))
+  let err_msg = station_common::json_str_field(frame, "error").unwrap_or(if code != "" { code } else { "hub state.put rejected" })
+  self.said.push("the hub refused a state put (" + key.split("\n").join("/") + "): " + err_msg)
   match base_codec::json_get(frame, "currentSeq") {
     Some(Num(n, _)) if code == "cas_mismatch" => h.state.set(key, n.to_int64())
     _ => { let _ = h.state.remove(key) }
+  }
+  self.hub_dir_rollback_put(id)
+  match ex_id {
+    Some(eid) => match h.dir_exchanges.get(eid) {
+      Some(ex) => {
+        let _ = h.dir_exchanges.remove(eid)
+        ex.answer.tell(Err(err_msg))
+      }
+      None => ()
+    }
+    None => ()
   }
 }
 
@@ -152,6 +196,19 @@ fn Plane::hub_answers_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     if now >= f.deadline {
       let _ = h.fanouts.remove(id)
       f.reply.tell(Err("the hub did not answer fanout.ask in time"))
+    }
+  }
+  for eid in h.dir_exchanges.keys() {
+    let ex = h.dir_exchanges[eid]
+    if now >= ex.deadline {
+      let _ = h.dir_exchanges.remove(eid)
+      for pid in h.dir_put_to_ex.keys() {
+        if h.dir_put_to_ex[pid] == eid {
+          let _ = h.dir_put_to_ex.remove(pid)
+          self.hub_dir_rollback_put(pid)
+        }
+      }
+      ex.answer.tell_unreached("the hub did not answer state.put in time")
     }
   }
   match h.sleep {
@@ -229,8 +286,15 @@ fn Plane::hub_next_epoch(self : Plane, now : Int64, secs : Int64) -> Unit {
 // The connection lost: a request of this file's under way fails, and a station asking to sleep is a later session.
 fn Plane::hub_answers_lost(self : Plane, why : String) -> Unit {
   let h = self.hub
-  // (a put not answered is not known kept: the next connection's sync says)
+  // (a put not answered is not known kept: roll back optimistic dir_state and let the next sync say)
   h.puts.clear()
+  for pid in h.dir_put_rollback.keys() { self.hub_dir_rollback_put(pid) }
+  h.dir_put_to_ex.clear()
+  for eid in h.dir_exchanges.keys() {
+    let ex = h.dir_exchanges[eid]
+    let _ = h.dir_exchanges.remove(eid)
+    ex.answer.tell_unreached("the hub connection closed (" + why + ")")
+  }
   for id in h.fanouts.keys() {
     let f = h.fanouts[id]
     let _ = h.fanouts.remove(id)

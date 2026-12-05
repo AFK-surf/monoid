@@ -63,42 +63,19 @@ fn hub_dir_version(signed : base_codec::Json, field : String) -> Option[(String,
   }
 }
 
-fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request : base_codec::Json, answer : Reply, secs : Int64) -> Bool {
+struct HubDirExchangeWait {
+  ws : String
+  kind : String
+  field : String
+  want : Array[String]
+  answer : Reply
+  deadline : Int64
+  mut pending : Int
+}
+
+fn Plane::hub_dir_reply_json(self : Plane, ws : String, kind : String, field : String, want : Array[String]) -> base_codec::Json {
   let h = self.hub
-  let (kind, field) = if method == "meshScopes.exchange" { ("scope", "revision") } else { ("relays", "generation") }
-  if !self.hub_carries(ws, secs) || !h.machine.welcomed || !h.announced.contains(ws) {
-    answer.tell_unreached("the Hub is not connected")
-    return true
-  }
   let prefix = ws + "\n" + kind + "\n"
-  match base_codec::json_get(request, "give") {
-    Some(Arr(xs)) => {
-      let limit = if xs.length() > 16 { 16 } else { xs.length() }
-      for i in 0..<limit {
-        let signed = xs[i]
-        match hub_dir_version(signed, field) {
-          Some((node, v)) => {
-            let map_key = prefix + node
-            let kept_v = match h.dir_state.get(map_key) {
-              Some(old) => match hub_dir_version(old, field) { Some((_, ov)) => ov; None => 0L }
-              None => 0L
-            }
-            if kept_v < v {
-              if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, signed) }
-              self.hub_state_put(ws, kind, node, signed)
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  let want : Array[String] = []
-  match base_codec::json_get(request, "want") {
-    Some(Arr(xs)) => { for x in xs { match x { Str(s) => want.push(s); _ => () } } }
-    _ => ()
-  }
   let versions : Array[(String, base_codec::Json)] = []
   let records : Array[base_codec::Json] = []
   for map_key in h.dir_state.keys() {
@@ -113,7 +90,61 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
       None => ()
     }
   }
-  answer.tell(Ok(PeerAnswer::of(base_codec::json_obj([("versions", base_codec::json_obj(versions)), ("records", base_codec::json_arr(records))]), None)))
+  base_codec::json_obj([("versions", base_codec::json_obj(versions)), ("records", base_codec::json_arr(records))])
+}
+
+fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request : base_codec::Json, answer : Reply, now : Int64, secs : Int64) -> Bool {
+  let h = self.hub
+  let (kind, field) = if method == "meshScopes.exchange" { ("scope", "revision") } else { ("relays", "generation") }
+  if !self.hub_carries(ws, secs) || !h.machine.welcomed || !h.announced.contains(ws) {
+    answer.tell_unreached("the Hub is not connected")
+    return true
+  }
+  let prefix = ws + "\n" + kind + "\n"
+  let sent_puts : Array[String] = []
+  match base_codec::json_get(request, "give") {
+    Some(Arr(xs)) => {
+      let limit = if xs.length() > 16 { 16 } else { xs.length() }
+      for i in 0..<limit {
+        let signed = xs[i]
+        match hub_dir_version(signed, field) {
+          Some((node, v)) => {
+            let map_key = prefix + node
+            let kept_v = match h.dir_state.get(map_key) {
+              Some(old) => match hub_dir_version(old, field) { Some((_, ov)) => ov; None => 0L }
+              None => 0L
+            }
+            if kept_v < v {
+              let prev = h.dir_state.get(map_key)
+              if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, signed) }
+              match self.hub_state_put_id(ws, kind, node, signed) {
+                Some(put_id) => {
+                  h.dir_put_rollback.set(put_id, (map_key, prev, signed))
+                  sent_puts.push(put_id)
+                }
+                None => match prev { Some(old) => h.dir_state.set(map_key, old); None => { let _ = h.dir_state.remove(map_key) } }
+              }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let want : Array[String] = []
+  match base_codec::json_get(request, "want") {
+    Some(Arr(xs)) => { for x in xs { match x { Str(s) => want.push(s); _ => () } } }
+    _ => ()
+  }
+  if sent_puts.length() == 0 {
+    answer.tell(Ok(PeerAnswer::of(self.hub_dir_reply_json(ws, kind, field, want), None)))
+    return true
+  }
+  self.serial -= 1L
+  let ex_id = self.serial
+  h.dir_exchanges.set(ex_id, HubDirExchangeWait::{ ws, kind, field, want, answer, deadline: now + HUB_REQUEST_MS, pending: sent_puts.length() })
+  for pid in sent_puts { h.dir_put_to_ex.set(pid, ex_id) }
   true
 }
 
@@ -124,7 +155,7 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let ws = if ws == "" { self.client.store.home().unwrap_or("") } else { ws }
   let method = hub_text(request, "method")
   if peer == station_mesh::HUB_PEER && (method == "meshScopes.exchange" || method == "meshRelays.exchange") {
-    return self.hub_dir_exchange(ws, method, request, answer, secs)
+    return self.hub_dir_exchange(ws, method, request, answer, now, secs)
   }
   let cfg = match h.settings { Some(s) => s; None => return false }
   if !h.workspaces.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, peer, secs).is_none() { return false }
@@ -233,13 +264,18 @@ fn Plane::hub_notify_dir(self : Plane, ws : String) -> Unit {
   match dir { Some(ch) => { let _ = ch.send(MeshDirMsg::HubChanged(ws)) }; None => () }
 }
 
-fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Unit {
-  if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return }
+fn Plane::hub_state_put_id(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Option[String] {
+  if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return None }
   self.serial -= 1L
   let id = "s" + self.serial.to_string()
   // (what the hub answers it, by its id: hub_fanout.pion `hub_state_put_answered`)
   if self.hub.puts.length() < 4096 { self.hub.puts.set(id, ws + "\n" + kind + "\n" + key) }
   self.hub_send_text(station_mesh::hub_state_put(id, ws, kind, key, value, None))
+  Some(id)
+}
+
+fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Unit {
+  let _ = self.hub_state_put_id(ws, kind, key, value)
 }
 
 fn Plane::hub_publish_ways(self : Plane, ws : String) -> Unit {

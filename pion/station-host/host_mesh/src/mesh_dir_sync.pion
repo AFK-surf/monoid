@@ -112,12 +112,13 @@ fn MeshDir::scopes_said(self : MeshDir, result : Result[PeerAnswer, String]) -> 
   }
 }
 
-// What changed in `sid`: every peer's exchange looked at again.
+// What changed in `sid`: every peer's exchange looked at again, and active relay watchers notified.
 fn MeshDir::changed(self : MeshDir, sid : String) -> Unit {
   for key in self.jobs.keys() {
     let j = self.jobs[key]
     if j.sid == sid && !j.running && j.wait == 0L { j.due = 0L }
   }
+  self.watchers_notify(sid)
 }
 
 /// scope-sync.ts `#takeRegistrations`: relay records of `sid` checked whole against this station and its roster's

@@ -18,6 +18,10 @@ pub enum MeshDirMsg {
   HubChanged(String)
   // Incoming `stillfail/mesh-enrollment/1` request: enroll_id, authenticated remote node, JSON line.
   Enroll(Int64, String, String)
+  // Active `op: "watch"` relay subscription events from `Plane`.
+  WatchUpdate(Int64, String)
+  WatchFlushed(Int64)
+  WatchClosed(Int64)
   // The `relays` tool: action (`list`, `revoke`, `enroll`), workspace, node, name, by; answered as JSON text.
   Tool(String, String, String, String, String, Channel[Result[String, String]])
 }
@@ -64,6 +68,7 @@ struct MeshDir {
   known : Array[String]
   jobs : Map[String, DirJob]
   asks : Map[Int64, DirAsked]
+  watchers : Map[Int64, RelayWatcher]
   mut next : Int64
   mut active : Int
   mut configuring : Bool
@@ -94,7 +99,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, "mesh directory: " + e.message); return } }
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
-      asks: Map::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
+      asks: Map::new(), watchers: Map::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
       last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
     }
     dir.run(w, h)
@@ -144,6 +149,9 @@ fn MeshDir::run(self : MeshDir, w : World, h : MeshDirHandle) -> Unit {
       Ok(Some(Changed)) => self.ask_rosters()
       Ok(Some(HubChanged(ws))) => self.hub_changed(ws)
       Ok(Some(Enroll(eid, remote, line))) => self.enroll(eid, remote, line)
+      Ok(Some(WatchUpdate(eid, line))) => self.watch_update(eid, line)
+      Ok(Some(WatchFlushed(eid))) => self.watch_flushed(eid)
+      Ok(Some(WatchClosed(eid))) => self.watch_closed(eid)
       Ok(Some(Tool(action, ws, node, name, by, reply))) => self.tool(action, ws, node, name, by, reply)
     }
     let now = clock_monotonic_us() / 1000L
@@ -152,6 +160,7 @@ fn MeshDir::run(self : MeshDir, w : World, h : MeshDirHandle) -> Unit {
     for line in self.said { io_eprintln(w, "mesh directory: " + line) }
     self.said.clear()
   }
+  self.watchers_close_all()
   for token in self.asks.keys() {
     match self.asks[token] { Revoke(_, _, _, _, reply) => { let _ = reply.send(Err("station stopping")) }; _ => () }
   }
@@ -295,5 +304,6 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   for sid in next.keys() { self.scopes.set(sid, next[sid]); self.by_ws.set(next[sid].workspace, sid) }
   self.jobs_for_rosters()
   self.reconcile()
+  self.watchers_notify("")
   Ok(())
 }

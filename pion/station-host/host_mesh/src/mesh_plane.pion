@@ -43,6 +43,18 @@ pub fn PlaneInbox::enroll_reply_to(self : PlaneInbox, eid : Int64, ok : Bool, li
   self.input.send(move message)
 }
 
+// Push a newline-delimited directory snapshot transaction to an active `op: "watch"` relay stream.
+pub fn PlaneInbox::enroll_watch_push_to(self : PlaneInbox, eid : Int64, payload : String) -> Bool {
+  let message = PlaneMessage::EnrollWatchPush(eid, payload)
+  self.input.send(move message)
+}
+
+// Immediately close an active `op: "watch"` relay connection (e.g. on revocation or invalid update).
+pub fn PlaneInbox::enroll_watch_close_to(self : PlaneInbox, eid : Int64, code : Int, reason : String) -> Bool {
+  let message = PlaneMessage::EnrollWatchClose(eid, code, reason)
+  self.input.send(move message)
+}
+
 fn strs_json(xs : Array[String]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for x in xs { out.push(base_codec::json_str(x)) }

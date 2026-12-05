@@ -251,7 +251,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               // (who changed the relays: the chat's name, as its messages are headed, messages.ts `sender`)
               let fields = match coerced { Obj(f) => f; _ => [] }
               base_codec::json_obj_set(fields,"by",base_codec::json_str(sender_name(db,session)))
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }

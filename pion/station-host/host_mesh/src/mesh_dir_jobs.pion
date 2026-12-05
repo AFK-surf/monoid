@@ -17,7 +17,7 @@ struct DirJob {
   sid : String
   workspace : String
   peer : String
-  mut done : String
+  mut done : Option[String]
   mut running : Bool
   mut wait : Int64
   mut due : Int64
@@ -31,6 +31,9 @@ struct DirJob {
   mut asked : Array[String]
   // Which run of it an answer is of: one of a job let go and made again is not this run's.
   mut run : Int
+  // Generation bumped on `hub_changed` so updates arriving mid-exchange are never clobbered by old `j.word`.
+  mut hub_gen : Int
+  mut run_hub_gen : Int
 }
 
 fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
@@ -43,8 +46,8 @@ fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
       wanted.push(key)
       if !self.jobs.contains(key) {
         self.jobs.set(key, DirJob::{
-          key, sid, workspace: s.workspace, peer, done: "", running: false, wait: 0L, due: 0L, word: "",
-          phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0,
+          key, sid, workspace: s.workspace, peer, done: None, running: false, wait: 0L, due: 0L, word: "",
+          phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0, hub_gen: 0, run_hub_gen: 0,
         })
       }
     } else {
@@ -54,8 +57,8 @@ fn MeshDir::jobs_for_rosters(self : MeshDir) -> Unit {
         wanted.push(key)
         if !self.jobs.contains(key) {
           self.jobs.set(key, DirJob::{
-            key, sid, workspace: s.workspace, peer, done: "", running: false, wait: 0L, due: 0L, word: "",
-            phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0,
+            key, sid, workspace: s.workspace, peer, done: None, running: false, wait: 0L, due: 0L, word: "",
+            phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 0, hub_gen: 0, run_hub_gen: 0,
           })
         }
       }
@@ -69,7 +72,8 @@ fn MeshDir::hub_changed(self : MeshDir, ws : String) -> Unit {
   let sid = match self.by_ws.get(ws) { Some(s) => s; None => return }
   let key = sid + ":" + station_mesh::HUB_PEER
   let j = match self.jobs.get(key) { Some(j) => j; None => return }
-  j.done = ""
+  j.hub_gen += 1
+  j.done = None
   if !j.running {
     j.wait = 0L
     j.due = 0L
@@ -84,10 +88,11 @@ fn MeshDir::pump(self : MeshDir, now : Int64) -> Unit {
     let j = self.jobs[key]
     if j.running || j.due > now { continue }
     let word = self.word(j.sid)
-    if j.done == word { continue }
+    if j.done == Some(word) { continue }
     j.running = true
     j.run = self.next.to_int() + 1
     j.word = word
+    j.run_hub_gen = j.hub_gen
     j.phase = 0
     self.active += 1
     self.exchange_send(j, base_codec::json_obj([]), 0)
@@ -209,9 +214,14 @@ fn MeshDir::exchange_next(self : MeshDir, j : DirJob, now : Int64) -> Unit {
     return
   }
   j.running = false
-  j.done = j.word
   j.wait = 0L
   self.active -= 1
+  if j.hub_gen != j.run_hub_gen {
+    j.done = None
+    j.due = 0L
+  } else {
+    j.done = Some(j.word)
+  }
   let _ = now
 }
 
@@ -221,7 +231,7 @@ fn MeshDir::exchange_failed(self : MeshDir, j : DirJob, why : String, peer_faile
   self.active -= 1
   let lower = station_common::ascii_lower(why)
   if peer_failed && (lower.contains("unknown") && lower.contains("method") || lower.contains("no such method") || lower.contains("unsupported peer method") || lower.contains("session and task key")) {
-    j.done = j.word
+    j.done = Some(j.word)
     j.wait = 0L
     return
   }
