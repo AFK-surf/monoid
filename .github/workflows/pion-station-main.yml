@@ -341,9 +341,9 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 15
+            pass: 16
             files: >-
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
               station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves
@@ -657,6 +657,7 @@ jobs:
           engines --test-skip-pattern='Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/retired.tap" 2>&1 & p_ret=$!
           engines --test-name-pattern='a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/turns.tap" 2>&1 & p_turn=$!
           engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
+          engines pion/station-host/tests/e2e/cross-engine-move-items.test.ts > "$RUNNER_TEMP/items.tap" 2>&1 & p_items=$!
           engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
           engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
           engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
@@ -673,6 +674,7 @@ jobs:
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
           wait "$p_turn" || { cat "$RUNNER_TEMP/turns.tap"; rc=1; }
           wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
+          wait "$p_items" || { cat "$RUNNER_TEMP/items.tap"; rc=1; }
           wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
           wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
           wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
@@ -686,6 +688,7 @@ jobs:
           grep -Fx '# pass 2' "$RUNNER_TEMP/retired.tap"
           grep -Fx '# pass 3' "$RUNNER_TEMP/turns.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/items.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
           grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"

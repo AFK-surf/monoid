@@ -286,7 +286,7 @@ pub fn lent_recover(w : World, data : String, db : sql_db::Db) -> Result[Unit,St
 let MOVED_SETTINGS : Array[String] = ["sandboxes","agentEnv","askToName","maxNudges","warmMinutes","maxWarmClaude","afreshAbove","afreshWhenCold","autoArchiveDays","autoArchiveKeep","autoArchiveReviewed","archivedWorkspaceDays","slackArchiveDays","automaticDecisions","acceptAutoChats","disabledRuntimes"]
 
 // `move.setting.values` (move/settings.ts `answer`): this station's own of the settings asked (null: none), so that a
-// plan toward it never puts one over another of its own. Settings are not moved here: asked to put one, refused.
+// plan toward it never puts one over another of its own (`move_settings.pion` takes one put here).
 pub fn move_setting_values(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
   if !MOVED_SETTINGS.contains(jstr(request,"key")) { return Err("not a setting that moves") }
   let cfg = read_json(w,data + "/config.json")?

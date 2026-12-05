@@ -45,6 +45,8 @@ pub struct CopiesHandle {
   answers : host_mesh::ReplyQueue
   roster_latch : host_mesh::RosterLatch
   roster_dirty : AtomicInt
+  // One chat of a copy kept here, read for a handoff (`copies_chat.pion`).
+  chats : ChatReads
 }
 
 // How a place for this station's copies stands (copies.ts `Keeping`).
@@ -114,10 +116,11 @@ struct Copies {
 
 pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, exports : Channel[ExportAsk]) -> CopiesHandle {
   let s3 = S3Backup::start(w,s,data,exports)
-  let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0)}
+  let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new()}
   let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(w,data,kept,r,h) }; None => break } } })
+  spawn(s,fn() -> Unit { h.chats.serve(w,data) })
   spawn(s,fn() -> Unit {
     while true {
       match h.answers.recv() {
@@ -145,6 +148,7 @@ pub fn CopiesHandle::stop(self : CopiesHandle) -> Unit {
   self.s3.close()
   self.peers.close()
   self.answers.close()
+  self.chats.close()
   self.wake.close()
 }
 

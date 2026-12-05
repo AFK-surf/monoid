@@ -30,6 +30,11 @@ test("the copies kept of other stations: heads only over what is here, files by 
   await run(root, "copies", root);
 });
 
+test("a move's repositories, settings and sizes as the station taking them answers: what it lacks taken, its own kept, back as it was", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "move-items", root);
+});
+
 test("delivery journal, pressure gate and cancellable retry", async (t) => {
   const root = await sandbox(t);
   await run(root, root);

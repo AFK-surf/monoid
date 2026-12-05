@@ -753,7 +753,7 @@ pub fn with_connects_with_sink(
     if ready.recv() == Some(true) {
       let _ = hub_ready.recv()
       started.store(1)
-      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::new() })
+      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)) })
     }
     host_runtime::cancel(stop)
     hub_cmds.close()

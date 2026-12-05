@@ -97,6 +97,9 @@ pub fn main(w : World) -> Int {
   if args.length() == 4 && args[1] == "reap" {
     match host_upkeep::reap_colab(w,host_runtime::CancelToken::new(),args[2],base_codec::json_arr([]),"node",args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && args[1] == "move-items" {
+    match move_items(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 3 && args[1] == "actors" {
     match actors(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }

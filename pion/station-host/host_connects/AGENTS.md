@@ -21,6 +21,10 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   permissions, reserves unique canonical target paths across the whole batch
   before any mutation, refuses implicit `replace`, and never releases source on
   premature EOF.
+- The drive's routes and the transfers into it (`drive_http*.pion`, `drive_transfer_*.pion`, `drive_peer.pion`) check
+  every path as the member asking reads it (`resolve_drive_target`: a pinned root, links not leading out, the station's
+  data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
+  which a handover between the engines takes up as it is.
 - Farview launches use `proc::SpawnOptions.env_set` + `host_runtime::with_child`
   with `FV_STATE_DIR` / `FV_PROFILE_DIR` / `FV_TAB_ID` env vars, waiting for
   `host.json` before reporting ready; `sign_in` requires an injected
