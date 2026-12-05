@@ -1282,6 +1282,8 @@ test("a new directory owner signs the same account in again after a refused seco
   await next.exited;
   const restarted = start();
   assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
+  // (its own start reads /v1/me too: one answered after this call's makes this one's stale, so wait it out first)
+  await settle(restarted, cloud);
   const result = await restarted.call(3, "cloud.sync");
   assert.equal(result.ok?.email, account.email, JSON.stringify(result));
   assert.equal(saved().session, later.session);
