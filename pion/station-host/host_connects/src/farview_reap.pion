@@ -4,6 +4,7 @@ import "host_runtime"
 import "station_sys"
 
 extern "C" fn hc_farview_host_state(pid : Int, cwd : Ptr, exe : Ptr) -> Int
+extern "C" fn hc_farview_window_id(pid : Int, id : Ptr, cap : Int) -> Int
 extern "C" fn hc_end_inherited_farview(pid : Int, cwd : Ptr, exe : Ptr) -> Int
 
 struct InheritedFarview {
@@ -100,7 +101,9 @@ fn BrowserManager::adopt_farview_tabs(self : BrowserManager, w : World, children
       if record.closed == Some(true) { host.end()?; continue }
       if !valid_host_file(record) { continue }
       let id = farview_tab_id(session,number.to_int())
-      let tab = FarviewTabProc::{id,number:number.to_int(),profile_id:id,tab_dir:host.directory,url:BLANK_PAGE,
+      let profile_id = inherited_farview_window_id(host.pid).unwrap_or(id)
+      if host.state() != 1 { continue }
+      let tab = FarviewTabProc::{id,number:number.to_int(),profile_id,tab_dir:host.directory,url:BLANK_PAGE,
         agent_port:record.agent,frame_port:record.frame,token:host_runtime::CancelToken::new(),exited:AtomicInt::new(0),done:Channel::new(1),inherited:Some(host)}
       tabs.push(tab)
       self.tabs.set(session,tabs)
@@ -108,6 +111,14 @@ fn BrowserManager::adopt_farview_tabs(self : BrowserManager, w : World, children
     }
   }
   Ok(())
+}
+
+fn inherited_farview_window_id(pid : Int) -> Option[String] {
+  let id = ptr_alloc(256L)
+  let length = hc_farview_window_id(pid,id,256)
+  let result = if length > 0 { Some(bytes_from_ptr(id,length).to_string()) } else { None }
+  ptr_free(id)
+  result
 }
 
 fn BrowserManager::resume_farview(self : BrowserManager, w : World, children : Scope) -> Unit {

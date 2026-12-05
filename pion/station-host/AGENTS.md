@@ -565,7 +565,7 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shards, apart from `station-host`'s build and
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (three shards, apart from `station-host`'s build and
 CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the

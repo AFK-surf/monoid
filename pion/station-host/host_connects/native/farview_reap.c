@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -72,6 +73,32 @@ int32_t hc_farview_host_state(int32_t pid, const char *cwd, const char *exe) {
     return HOST_VERIFIED;
 }
 
+extern int host_proc_said(int pid, int what, char *buf, int cap);
+
+// Read only the Farview window ID after the caller has verified the host.
+int32_t hc_farview_window_id(int32_t pid, char *id, int32_t cap) {
+    const int env_cap = 1024 * 1024;
+    char *env = malloc(env_cap);
+    if (env == NULL) return 0;
+    int size = host_proc_said(pid, 0, env, env_cap);
+    int length = 0;
+    static const char key[] = "FV_TAB_ID=";
+    for (int at = 0; at < size;) {
+        const char *entry = env + at;
+        const char *end = memchr(entry, '\0', size - at);
+        if (end == NULL) break;
+        int value_length = (int)(end - entry) - (int)(sizeof key - 1);
+        if (value_length > 0 && value_length <= cap && memcmp(entry, key, sizeof key - 1) == 0) {
+            memcpy(id, entry + sizeof key - 1, value_length);
+            length = value_length;
+            break;
+        }
+        at = (int)(end - env) + 1;
+    }
+    free(env);
+    return length;
+}
+
 int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) {
     int state = hc_farview_host_state(pid, cwd, exe);
     if (state != HOST_VERIFIED) return state;
@@ -117,6 +144,13 @@ int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) 
     return result;
 }
 #else
+int32_t hc_farview_window_id(int32_t pid, char *id, int32_t cap) {
+    (void)pid;
+    (void)id;
+    (void)cap;
+    return 0;
+}
+
 int32_t hc_farview_host_state(int32_t pid, const char *cwd, const char *exe) {
     (void)pid;
     (void)cwd;

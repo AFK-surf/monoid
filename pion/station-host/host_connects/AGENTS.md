@@ -34,8 +34,10 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   gets `FV_STATE_DIR`, `FV_PROFILE_DIR`, `FV_TAB_ID` and a loopback bind; `host.json` must match the child before the
   tool reports its agent port. The browser actor listens on each live tab's frame port for page-open and close events.
   Its popup gets the same profile and the opener's window identity. The browser actor adopts live tabs by their
-  original IDs at handover after checking each process’s executable identity and directory. Archive and tab replacement
-  use the same check before stopping a detached host. Keep the record if its process cannot be identified or stopped.
+  original screen IDs at handover after checking each process’s executable identity and directory. The live host’s
+  `FV_TAB_ID` identifies its window within the profile. A page-opened window may have a different ID from its screen.
+  Archive and tab replacement use the same check before stopping a detached host. Keep the record if its process
+  cannot be identified or stopped.
 - Shared screen lists and events carry a browser's site. Only a view that opened the tab gets its address, up to 2048
   UTF-16 units. Chrome installs a chat tab’s virtual passkey authenticator before its first script. A breakpoint in an
   isolated world lets the station restore it before scripts run in a new top-level document. The chat’s tabs share its keys.

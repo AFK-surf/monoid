@@ -27,7 +27,24 @@ const popupEvents = new EventEmitter();
 const server = createServer((req, res) => {
   if (req.url === "/popup") {
     res.writeHead(200, { "content-type": "text/html" }).end(
-      '<!doctype html><title>Popup</title><script>if (window.opener) window.opener.postMessage("popup-ready", location.origin);</script>');
+      `<!doctype html><title>Popup</title><button onclick="window.open('/nested-popup')">Open nested popup</button><script>
+        addEventListener('message', e => {
+          if (e.origin === location.origin && e.data === 'nested-ready') fetch('/nested-message');
+        });
+        if (window.opener) window.opener.postMessage("popup-ready", location.origin);
+      </script>`);
+    return;
+  }
+  if (req.url === "/nested-popup") {
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Nested popup</title><script>
+      if (window.opener) window.opener.postMessage("nested-ready", location.origin);
+      else fetch('/nested-no-opener');
+    </script>`);
+    return;
+  }
+  if (req.url === "/nested-message" || req.url === "/nested-no-opener") {
+    res.writeHead(204).end();
+    popupEvents.emit("nested-message", req.url);
     return;
   }
   if (req.url === "/popup-message") {
@@ -240,6 +257,13 @@ try {
   const primaryRecord = join(inheritedFolder, "tabs", "0", "host.json");
   leftByNode.add(primary.pid);
   leftByNode.add(JSON.parse(await readFile(join(inheritedFolder, "tabs", tab, "host.json"), "utf8")).pid);
+  const nodePopupMessage = once(popupEvents, "message", { signal: AbortSignal.timeout(12000) });
+  await Promise.all([nodePopupMessage, runFile(agent, ["127.0.0.1", String(oldTab.agent), "click:button"], { timeout: 15000 })]);
+  const nodePopup = former.tabs(oldChat.key).find(item => item.id !== oldTab.id && item.url === fixture + "/popup");
+  assert.ok(nodePopup, JSON.stringify(former.tabs(oldChat.key)));
+  const popupRecord = join(inheritedFolder, "tabs", nodePopup.id.split("_").at(-1), "host.json");
+  const nodePopupHost = JSON.parse(await readFile(popupRecord, "utf8"));
+  leftByNode.add(nodePopupHost.pid);
   former.close();
   for (const pid of leftByNode) process.kill(pid, 0);
   origin = await start();
@@ -253,6 +277,15 @@ try {
   const { stdout: inheritedPage } = await runFile(agent, ["127.0.0.1", String(inheritedSecondary.agent), "look"], { timeout: 20000 });
   assert.match(inheritedPage, /Farview actually loaded this page/);
   assert.equal(JSON.parse(await readFile(primaryRecord, "utf8")).pid, primary.pid);
+  const adoptedPopup = await call(origin, oldChat.token, { engine: "farview", action: "endpoint", tab: nodePopup.id });
+  assert.equal(adoptedPopup.isError ?? false, false, adoptedPopup.content[0].text);
+  assert.ok(adoptedPopup.content[0].text.includes(`127.0.0.1 ${nodePopupHost.agent}`));
+  assert.equal(JSON.parse(await readFile(popupRecord, "utf8")).pid, nodePopupHost.pid);
+  const nestedMessage = once(popupEvents, "nested-message", { signal: AbortSignal.timeout(12000) });
+  const [nested] = await Promise.all([
+    nestedMessage, runFile(agent, ["127.0.0.1", String(nodePopupHost.agent), "click:button"], { timeout: 15000 }),
+  ]);
+  assert.deepEqual(nested, ["/nested-message"], "the nested popup must post to the Node-created opener after handover");
   const closed = await call(origin, oldChat.token, { action: "close", tab: oldTab.id });
   assert.equal(closed.isError ?? false, false, closed.content[0].text);
   await assert.rejects(access(join(inheritedFolder, "tabs", tab)), { code: "ENOENT" });

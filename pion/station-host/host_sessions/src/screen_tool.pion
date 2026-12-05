@@ -45,6 +45,28 @@ fn screen_link(pages : Option[base_codec::Json], id : String) -> Option[String] 
   }
 }
 
+fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data : String, id : String) -> base_codec::Json {
+  if id != "" && !ids.contains(id) { return text_result("no screen "+id+" on this station (it has: "+ids.join(", ")+")",true) }
+  let pages = comma_pages_of(data, None, host_shim::wall_ms().to_double() / 1000.0)
+  let shown : Array[base_codec::Json] = []
+  for screen in screens {
+    let key = field(screen,"id")
+    if id != "" && key != id { continue }
+    let link = match screen_link(pages,key) {
+      Some(link) => base_codec::json_str(link)
+      None => base_codec::json_null()
+    }
+    shown.push(screen_tool_view(screen,link))
+  }
+  let listing = base_codec::json_stringify(base_codec::json_arr(shown))
+  let how = if pages.is_some() {
+    "To have a person act on a screen, post its link on a line of its own in the conversation (chat_post kind=need_human, saying what to do there) and end your turn. It opens the screen in their still.fail app."
+  } else {
+    "This station's control plane has no pages, so there is no link to give: a person opens its screens from the still.fail app."
+  }
+  return text_result(listing+"\n\n"+how,false)
+}
+
 fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connects : host_connects::ConnectsHandle, data : String, args : base_codec::Json) -> base_codec::Json {
   let action = field(args,"action").trim()
   let id = field(args,"id").trim()
@@ -67,27 +89,7 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
   }
   let ids : Array[String] = []
   for screen in screens { ids.push(field(screen,"id")) }
-  if action == "" || action == "list" {
-    if id != "" && !ids.contains(id) { return text_result("no screen "+id+" on this station (it has: "+ids.join(", ")+")",true) }
-    let pages = comma_pages_of(data, None, host_shim::wall_ms().to_double() / 1000.0)
-    let shown : Array[base_codec::Json] = []
-    for screen in screens {
-      let key = field(screen,"id")
-      if id != "" && key != id { continue }
-      let link = match screen_link(pages,key) {
-        Some(link) => base_codec::json_str(link)
-        None => base_codec::json_null()
-      }
-      shown.push(screen_tool_view(screen,link))
-    }
-    let listing = base_codec::json_stringify(base_codec::json_arr(shown))
-    let how = if pages.is_some() {
-      "To have a person act on a screen, post its link on a line of its own in the conversation (chat_post kind=need_human, saying what to do there) and end your turn. It opens the screen in their still.fail app."
-    } else {
-      "This station's control plane has no pages, so there is no link to give: a person opens its screens from the still.fail app."
-    }
-    return text_result(listing+"\n\n"+how,false)
-  }
+  if action == "" || action == "list" { return screen_tool_list(screens,ids,data,id) }
   if id == "" { return text_result(action+" needs id, the screen",true) }
   if !ids.contains(id) { return text_result("This screen is no longer on this station",true) }
   if !["take_control","disconnect","watch_only","disconnect_all"].contains(action) {
