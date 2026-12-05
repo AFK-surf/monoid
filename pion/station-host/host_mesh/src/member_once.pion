@@ -197,9 +197,10 @@ fn Plane::member_once(self : Plane, door : Door, sid : Int64, viewer : Viewer, m
   self.serial -= 1L
   let (slot, kept, waits) = self.members.take_door_write(viewer, method, headers, api, self.serial)
   if slot == "" { return "" }
-  match kept { Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body); return "\u{0}" }; None => () }
+  let want_zstd = accepts_zstd_json(decoded(headers)) && !api.starts_with("/preview/")
+  match kept { Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body, zstd=want_zstd); return "\u{0}" }; None => () }
   if waits {
-    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer) })
+    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd })
     return "\u{0}"
   }
   self.members.once.by_stream.set(stream_key(door.conn, sid), slot)

@@ -434,3 +434,39 @@ test "a stream's frames from the front: whole across reads, an end, and a bad le
   huge.frames(be32(2000000))
   debug_assert(huge.over && huge.failed != "", "a frame past the most fails the stream")
 }
+
+test "RosterLatch coalesces 256 unconsumed roster notifications into 1 while ReplyQueue delivers 256 RPC replies losslessly" {
+  let latch = RosterLatch::new()
+  for _ in 0..<256 {
+    latch.notify()
+  }
+  let mut woke = 0
+  while latch.wait_timeout(0L) {
+    woke = woke + 1
+  }
+  debug_assert(woke == 1, "256 unconsumed roster notifications must coalesce into 1 wakeup, got " + woke.to_string())
+  latch.close()
+  debug_assert(!latch.wait(), "closed RosterLatch::wait must return false")
+
+  let rq = ReplyQueue::new(128)
+  for i in 1..<257 {
+    let ok = rq.send(PeerReply::{
+      token: i.to_int64(),
+      result: Ok(PeerAnswer::of(base_codec::json_obj([("n", base_codec::json_int(i))]), None)),
+      unreached: false,
+    })
+    debug_assert(ok, "ReplyQueue::send must not drop terminal RPC reply")
+  }
+  let mut got = 0
+  while true {
+    match rq.try_recv() {
+      Ok(Some(r)) => {
+        got = got + 1
+        debug_assert(r.token == got.to_int64(), "RPC replies must arrive in order without loss")
+      }
+      _ => break
+    }
+  }
+  debug_assert(got == 256, "ReplyQueue must deliver all 256 RPC replies losslessly")
+  rq.close()
+}

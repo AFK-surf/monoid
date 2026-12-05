@@ -591,6 +591,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
                 Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
+                Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said(code,err) }
                 Evict(key) => {
                   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                   match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
@@ -611,7 +612,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Ok(args) => match configure(w,db,key,None,args,owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
                   _ => reply(400,"invalid settings")
                 }
-                Message(id,body) => message(w,db,data,id,body,"local")
+                Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events))
                 SignInAction(sid,act,viewer_email,raw) => handle_signin_action_in_db(db,clock_now_ms(w),sid,act,viewer_email,raw)
                 PostLogin(body) => {
                   let rep = profile_logins.start_login(body)

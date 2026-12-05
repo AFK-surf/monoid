@@ -50,6 +50,8 @@ pub struct ShareHandle {
   input : Channel[ShareMsg]
   peers : host_mesh::PeerQueue
   answers : host_mesh::ReplyQueue
+  roster_latch : host_mesh::RosterLatch
+  roster_pending : AtomicInt
   seen : Mutex[Map[String,String]]
 }
 
@@ -131,18 +133,25 @@ fn said_lang(w : World, data : String, zh : String, en : String) -> String {
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
-  let h = ShareHandle::{input:Channel::new(256),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),seen:Mutex::new(Map::new())}
+  let h = ShareHandle::{input:Channel::new(256),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new())}
   let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:h.seen,statuses:None}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
+  spawn(s,fn() -> Unit {
+    while h.roster_latch.wait() {
+      if h.roster_pending.fetch_add(1) == 0 {
+        if !h.input.send(ShareMsg::Changed) { break }
+      }
+    }
+  })
   spawn(s,fn() -> Unit { (move sharing).run(w,h) })
   let _ = plane.serve(["share."],base_codec::json_obj([("shares",base_codec::json_int(1))]),h.peers,0L)
-  // (token 0: the plane saying the workspaces' stations may have changed)
-  let _ = plane.watch_rosters(host_mesh::Reply::{queue:h.answers,token:0L,wake:0L})
+  let _ = plane.watch_rosters_latch(h.roster_latch)
   h
 }
 
 pub fn ShareHandle::stop(self : ShareHandle) -> Unit {
+  self.roster_latch.close()
   self.peers.close()
   self.answers.close()
   self.input.close()
@@ -177,7 +186,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply))) => self.move_host(w,profile,to,ws,reply)
-      Ok(Some(Changed)) => self.pass(w)
+      Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
       Ok(Some(Status(profile,reply))) => self.status_asked(w,profile,reply)
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)

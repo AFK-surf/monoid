@@ -61,7 +61,15 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
 }
 
 fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
-  let entries = match prop(cfg,"profiles") { Arr(a) => a; _ => return Err("missing station profiles") }
+  let entries = match prop(cfg,"profiles") {
+    Arr(a) => a
+    _ => {
+      if id == "default" {
+        return Ok(station_drivers::Profile::default("default",station_drivers::runtime_kind_from_str(runtime),data + "/profiles/default"))
+      }
+      return Err("missing station profiles")
+    }
+  }
   for j in entries {
     if field(j,"id") != id { continue }
     if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }

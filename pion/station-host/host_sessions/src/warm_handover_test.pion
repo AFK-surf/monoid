@@ -129,3 +129,104 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declared to final while retryable cut-off binds notice" {
+  let dir = "/tmp/sf-cut-off-card-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'web','CHAT','1',1000)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-card','chat','CHAT/1','claude','cc','m','/tmp','tok-c',1,1000,1000,NULL),('s-plain','chat','CHAT/1','claude','cc','m','/tmp','tok-p',1,1000,1000,NULL)", []).is_ok(), "sessions")
+  // Seed message n=1 as a closed decision card
+  let (m1_n, _) = match station_store::insert_message_in_tx(db, station_store::NewMessage::{thread:10L,ts:None,author_kind:"agent",author:"a",agent_identity:None,text:Some("choose one"),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:1000L}) {
+    Ok(p) => p
+    Err(e) => panic("msg1: " + e.message)
+  }
+  let m1_ts = station_store::format_message_ts(1000L, m1_n)
+  debug_assert(m1_n == 1L, "m1_n == 1")
+  debug_assert(db.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(10,1,'user@example.com',1500)", []).is_ok(), "closed_card")
+  // Turn 1: need_human pointing at closed card n=1
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,declared,about_thread,about_n,about_ts) VALUES('t-card','s-card',10,'message',1000,'need_human',10,1,?1)", [base_codec::json_str(m1_ts)]).is_ok(), "turn card")
+  // Turn 2: ordinary interrupted turn with no card
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-plain','s-plain',10,'message',1000)", []).is_ok(), "turn plain")
+
+  debug_assert(end_cut_off_in_db(db, "s-card", "t-card", 2000L).is_ok(), "end_cut_off card")
+  match db.first("SELECT outcome, detail, declared, about_n, about_ts FROM turns WHERE id='t-card'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "outcome") == "aborted", "card outcome aborted")
+      debug_assert(text_column(r, "detail") == "other: cut off by restart", "card detail")
+      debug_assert(text_column(r, "declared") == "final", "closed card promoted to final")
+      debug_assert(match sql_db::row_val(r, "about_n") { Num(d, _) => d.to_int64() == 1L; _ => false }, "card about_n preserved at 1")
+      debug_assert(text_column(r, "about_ts") == m1_ts, "card about_ts preserved")
+    }
+    _ => panic("missing t-card")
+  }
+  match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=10", []) {
+    Ok(Some(r)) => debug_assert(match sql_db::row_val(r, "c") { Num(d, _) => d.to_int64() == 1L; _ => false }, "no extra notice inserted for card turn")
+    _ => panic("count messages")
+  }
+
+  debug_assert(end_cut_off_in_db(db, "s-plain", "t-plain", 2500L).is_ok(), "end_cut_off plain")
+  match db.first("SELECT outcome, detail, declared, about_n FROM turns WHERE id='t-plain'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "outcome") == "aborted", "plain outcome aborted")
+      debug_assert(text_column(r, "detail") == "other: cut off by restart", "plain detail")
+      debug_assert(sql_db::row_val(r, "declared") is Null, "plain declared stays null")
+      debug_assert(match sql_db::row_val(r, "about_n") { Num(d, _) => d.to_int64() == 2L; _ => false }, "plain turn binds new cut-off notice n=2")
+    }
+    _ => panic("missing t-plain")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting window, and excludes pending deliveries" {
+  let dir = "/tmp/sf-member-status-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir + "/run")
+  let _ = station_sys::write_file_atomic(dir + "/run/presence.json", "{\"online\":true,\"at\":1000}".to_bytes())
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let now = host_shim::wall_ms()
+  let recent = now - 60000L
+  let stale = now - 8L * 24L * 60L * 60L * 1000L
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(20,'web','CHAT','20',?1)", [sql_db::int64_to_json(now)]).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-wait-ok','chat','CHAT/20','claude','cc','m','/tmp','t1',0,?1,?1,'ws1'),('s-wait-old','chat','CHAT/20','claude','cc','m','/tmp','t2',0,?1,?1,'ws1'),('s-wait-pend','chat','CHAT/20','claude','cc','m','/tmp','t3',0,?1,?1,'ws1')", [sql_db::int64_to_json(now)]).is_ok(), "sessions")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,declared,need) VALUES('t-ok','s-wait-ok',20,'message',?1,?1,'need_human','approve'),('t-old','s-wait-old',20,'message',?2,?2,'need_human','old'),('t-pend','s-wait-pend',20,'message',?1,?1,'need_human','pending')", [sql_db::int64_to_json(recent), sql_db::int64_to_json(stale)]).is_ok(), "turns")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(20,1,'s-wait-pend',NULL)", []).is_ok(), "pending delivery")
+
+  let viewer = host_mesh::Viewer::{ sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  debug_assert(presence_online_at(dir), "P2-4: presence.json online:true -> reached:true")
+  let tasks : Array[base_codec::Json] = []
+  let waiting = member_waiting_tasks(db, viewer, now, Map::new(), tasks)
+  debug_assert(waiting == 1, "P2-5: only recent session without pending delivery counted as waiting")
+  let tasks_json = base_codec::json_stringify(base_codec::json_arr(tasks))
+  debug_assert(tasks_json.contains("s-wait-ok") && !tasks_json.contains("s-wait-old") && !tasks_json.contains("s-wait-pend"), "P2-5: tasks includes only s-wait-ok")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "R4 P1: attachment-only person_thread_entry_json matches stored GET entries attachments" {
+  let dir = "/tmp/sf-att-entry-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(30,'web','CHAT','30',1000)", []).is_ok(), "thread")
+  let att_raw = "[{\"name\":\"shot.png\",\"path\":\"/tmp/uploads/shot.png\",\"type\":\"image/png\",\"size\":123}]"
+  let (n, _) = match station_store::insert_message_in_tx(db, station_store::NewMessage::{thread:30L,ts:None,author_kind:"person",author:"u1@example.com",agent_identity:None,text:Some(""),attachments:Some(att_raw),quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:2000L}) {
+    Ok(p) => p
+    Err(e) => panic("insert: " + e.message)
+  }
+  let ts = station_store::format_message_ts(2000L, n)
+  let live_entry = person_thread_entry_json(30L, n, ts, "u1@example.com", "", Some(att_raw), 2000L)
+  let stored_att = match db.first("SELECT attachments FROM entries WHERE thread=30 AND n=?1", [sql_db::int64_to_json(n)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r, "attachments")) { Ok(v) => v; Err(e) => panic(e) }
+    _ => panic("missing stored entry")
+  }
+  debug_assert(base_codec::json_stringify(prop(live_entry, "attachments")) == base_codec::json_stringify(stored_att), "live thread event attachments must match stored entry attachments")
+  debug_assert(base_codec::json_stringify(prop(live_entry, "attachments")).contains("shot.png"), "attachment filename preserved")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
