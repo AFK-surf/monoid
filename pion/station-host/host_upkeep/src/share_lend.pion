@@ -86,6 +86,7 @@ fn Sharing::lend(self : Sharing, w : World, req : host_mesh::PeerRequest, p : ba
       self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"codex",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
     }
     "agy" => self.lend_agy(w,req,p)
+    "copilot" => req.answer(Err("Update the borrowing station to request a Copilot API credential"))
     other => req.answer(Err("a " + other + " login is not lent by this station"))
   }
 }

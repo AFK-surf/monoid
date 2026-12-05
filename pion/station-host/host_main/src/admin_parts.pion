@@ -398,9 +398,7 @@ fn register_admin_parts(
   }))
 
   routes.add("POST", "/parts/ask/accounts.state", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([]))
-    })
+    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { accounts_state_reply(data) })
   }))
 
   routes.add("POST", "/parts/ask/accounts.claudeToken", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
@@ -564,18 +562,13 @@ fn register_admin_parts(
   }))
 
   routes.add("POST", "/parts/ask/share.state", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([
-        ("sharing", base_codec::json_obj([])),
-        ("xshare", base_codec::json_obj([])),
-      ]))
-    })
+    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { share_state_reply(w, data, share) })
   }))
 
-  routes.add("POST", "/parts/peer/share.status", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(false)), ("reason", base_codec::json_str("not shared"))]))
-    })
+  routes.add("POST", "/parts/peer/share.status", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let from_peer = req.params.get("from").unwrap_or("")
+    let from_ws = req.params.get("workspace").unwrap_or("")
+    host_http::Handler::Text(fn(raw : String) -> host_http::Reply { share_status_peer_reply(share, from_peer, from_ws, raw) })
   }))
 
   routes.add("POST", "/parts/ask/xshare.reaches", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {

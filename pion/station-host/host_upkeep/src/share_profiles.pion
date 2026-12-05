@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "station_common"
+import "station_ops"
 
 // What profile sharing reads and writes on disk (station/src/share/index.ts, station/mb/src/share_sync): a profile as
 // another station gets it, why one cannot be shared, the station's `config.json` profiles and `<data>/share/state.json`
@@ -16,6 +17,7 @@ let STATIONS_UNKNOWN : String = "this station does not know its workspaces' stat
 let NOT_SHARED : String = "this station does not share that"
 let HOST_DISABLED : String = "this profile is disabled on its host"
 let AUTO_UNKNOWN : String = "this station has not heard yet whether the asking one is on the workspace's whitelist"
+let NOT_SIGNED_IN : String = "this profile is not signed in on its host"
 
 fn jget(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
 
@@ -105,6 +107,7 @@ pub fn share_refusal(p : base_codec::Json) -> Option[String] {
   if subscription(p) && runtime == "grok" { return Some("a SuperGrok subscription cannot be shared with other stations yet") }
   if subscription(p) && runtime == "cursor" { return Some("a Cursor account cannot be shared with other stations yet") }
   if subscription(p) && runtime == "devin" { return Some("a Devin account cannot be shared with other stations yet") }
+  if subscription(p) && runtime == "kiro" { return Some("a Kiro account cannot be shared with other stations yet") }
   if jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { return Some("a Kimi Code sign-in cannot be shared with other stations yet") }
   None
 }
@@ -243,8 +246,7 @@ fn sorted_section(m : Map[String,Array[(String,base_codec::Json)]]) -> base_code
   base_codec::json_obj(out)
 }
 
-fn ShareState::save(self : ShareState, w : World, data : String) -> Result[Unit,String] {
-  if !fs_mkdir_p(w,data + "/share") { return Err("cannot create share directory") }
+fn ShareState::to_json(self : ShareState) -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = [("hosted",sorted_section(self.hosted)),("borrowed",sorted_section(self.borrowed))]
   for kv in self.rest { out.push(kv) }
   if self.auto_peers.length() > 0 {
@@ -261,7 +263,20 @@ fn ShareState::save(self : ShareState, w : World, data : String) -> Result[Unit,
     for k in keys { marks.push((k,base_codec::json_bool(true))) }
     out.push(("unclean",base_codec::json_obj(marks)))
   }
-  write_private(data + "/share/state.json",base_codec::json_stringify(base_codec::json_obj(out)) + "\n")
+  base_codec::json_obj(out)
+}
+
+fn ShareState::save(self : ShareState, w : World, data : String) -> Result[Unit,String] {
+  if !fs_mkdir_p(w,data + "/share") { return Err("cannot create share directory") }
+  write_private(data + "/share/state.json",base_codec::json_stringify(self.to_json()) + "\n")
+}
+
+pub fn share_state_json(w : World, data : String) -> base_codec::Json {
+  load_state(w,data).to_json()
+}
+
+pub fn words_for(lang : String) -> Words {
+  Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::stillfail_product() }
 }
 
 // ── what a shared profile is ──
@@ -310,6 +325,46 @@ fn email_of(w : World, data : String, p : base_codec::Json) -> Option[String] {
         }
       }
       None
+    }
+    "agy" => {
+      match read_json(w,home + "/agy/account.json") {
+        Ok(j) => match jstr(j,"email") { "" => (); e => return Some(e) }
+        Err(_) => ()
+      }
+      match read_json(w,agy_token_file(home)) {
+        Ok(j) => match jstr(j,"id_token_email") { "" => None; e => Some(e) }
+        Err(_) => None
+      }
+    }
+    "cursor" => {
+      match read_json(w,home + "/cursor/auth.json") {
+        Ok(j) => match jstr(j,"email") { "" => None; e => Some(e) }
+        Err(_) => None
+      }
+    }
+    "devin" => {
+      match read_json(w,home + "/devin/account.json") {
+        Ok(j) => match jstr(j,"email") { "" => None; e => Some(e) }
+        Err(_) => None
+      }
+    }
+    "kiro" => {
+      match read_json(w,home + "/kiro/account.json") {
+        Ok(j) => match jstr(j,"email") { "" => None; e => Some(e) }
+        Err(_) => None
+      }
+    }
+    "grok" => {
+      match read_json(w,home + "/grok/auth.json") {
+        Ok(j) => {
+          for kv in obj_fields(j) {
+            let e = jstr(kv.1,"email")
+            if e != "" { return Some(e) }
+          }
+          None
+        }
+        Err(_) => None
+      }
     }
     _ => None
   }

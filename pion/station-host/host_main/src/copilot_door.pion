@@ -1,0 +1,243 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_common"
+
+// Session-bound local Copilot API proxy door (station/src/share/copilot-door.ts):
+// Mounted at `/copilot-api/:key/:profile/<rest>` on the local Agents door (`Door::Agents`).
+// Verifies the session-bound HMAC-SHA256 bearer token (`copilot_door_token`), borrows a short-lived
+// Copilot API lease from the share actor, strips hop-by-hop headers, forwards GET/POST to the
+// regional `githubcopilot.com` origin, retries once on upstream 401 with `rejected`, and rejects
+// upstream 3xx redirects with 502.
+
+extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
+
+let COPILOT_REPLAY_MAX : Int = 1048576
+
+struct CopilotDoorRoute {
+  key : String
+  profile : String
+  rest : String
+}
+
+/// Parses `/copilot-api/<key>/<profile>/<rest>` enforcing origin-relative `<rest>` (never `//`).
+fn parse_copilot_door_path(raw_path : String) -> Option[CopilotDoorRoute] {
+  let clean = match raw_path.index_of("#") {
+    i if i >= 0 => raw_path.slice(0, i)
+    _ => raw_path
+  }
+  if !clean.starts_with("/copilot-api/") { return None }
+  let tail = clean.slice(13, clean.length())
+  let s1 = tail.index_of("/")
+  if s1 <= 0 { return None }
+  let raw_key = tail.slice(0, s1)
+  if raw_key.contains("?") { return None }
+  let after1 = tail.slice(s1 + 1, tail.length())
+  let s2 = after1.index_of("/")
+  if s2 <= 0 { return None }
+  let raw_prof = after1.slice(0, s2)
+  if raw_prof.contains("?") { return None }
+  let rest = after1.slice(s2, after1.length())
+  if rest.starts_with("//") { return None }
+  let key = http::url_decode(raw_key)
+  let profile = http::url_decode(raw_prof)
+  if key == "" || profile == "" { return None }
+  Some(CopilotDoorRoute::{ key: key, profile: profile, rest: rest })
+}
+
+/// Extracts a 64-hex Bearer token from an Authorization header value.
+fn extract_copilot_bearer(auth : String) -> Option[String] {
+  let trimmed = auth.trim()
+  if trimmed.length() != 71 { return None }
+  if station_common::ascii_lower(trimmed.slice(0, 7)) != "bearer " { return None }
+  let hex = station_common::ascii_lower(trimmed.slice(7, 71))
+  let b = hex.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return None }
+  }
+  Some(hex)
+}
+
+fn copilot_session_secret(data : String, key : String, profile : String) -> Option[String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  let row = db.first("SELECT token, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)])
+  db.close()
+  match row {
+    Ok(Some(r)) => {
+      let tok = match r.get("token") { Some(Str(s)) => s; _ => "" }
+      let prof = match r.get("profile") { Some(Str(s)) => s; _ => "" }
+      if tok != "" && (prof == "" || prof == profile) { Some(tok) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn copilot_hop_header(lower : String) -> Bool {
+  lower == "host" || lower == "cookie" || lower == "connection" || lower == "transfer-encoding" || lower == "proxy-authorization" || lower == "upgrade" || lower == "forwarded" || lower == "authorization" || lower == "content-length"
+}
+
+fn execute_copilot_proxy(
+  w : World,
+  data : String,
+  stop : host_runtime::CancelToken,
+  share : host_upkeep::ShareHandle,
+  method : String,
+  key : String,
+  profile : String,
+  rest : String,
+  headers : Array[(String, String)],
+  body : String,
+) -> host_http::Reply {
+  let ask_lease = fn(rejected : String) -> Result[host_upkeep::CopilotLease, String] {
+    let ch : Channel[Result[host_upkeep::CopilotLease, String]] = Channel::new(1)
+    if !share.send(host_upkeep::ShareMsg::CopilotLease(profile, rejected, ch)) {
+      return Err("station stopping")
+    }
+    ch.recv().unwrap_or(Err("station stopping"))
+  }
+  let forward = fn(lease : host_upkeep::CopilotLease) -> Result[(Int, String), String] {
+    if host_runtime::cancelled(stop) { return Err("station stopping") }
+    let sb = StringBuilder()
+    sb.write_string("authorization: Bearer " + lease.token + "\n")
+    for kv in headers {
+      let lower = station_common::ascii_lower(kv.0)
+      if copilot_hop_header(lower) { continue }
+      if kv.1.contains("\r") || kv.1.contains("\n") { continue }
+      sb.write_string(kv.0 + ": " + kv.1 + "\n")
+    }
+    let wake = host_runtime::subscribe(stop)
+    if wake < 0 { return Err("cannot watch Copilot upstream") }
+    let out = ptr_alloc(8L)
+    let body_bytes = if method == "GET" { Bytes::new(0) } else { body.to_bytes() }
+    let url = lease.api + rest
+    let raw = hn_http_bytes(method.as_cstr(), url.as_cstr(), sb.to_string().as_cstr(), bytes_data_ptr(body_bytes), body_bytes.length(), wake, 60000, 16777216, out, ptr_offset(out, 4L))
+    host_runtime::unsubscribe(w, stop, wake)
+    if ptr_is_null(raw) {
+      ptr_free(out)
+      return Err("Copilot API unavailable")
+    }
+    let status = ptr_read_i32(out, 0L)
+    let resp = bytes_from_ptr(raw, ptr_read_i32(out, 4L)).to_string()
+    ptr_free(out)
+    ptr_free(raw)
+    Ok((status, resp))
+  }
+  let lease1 = match ask_lease("") {
+    Ok(l) => l
+    Err(_) => return host_http::Reply::{ status: 503, body: "Copilot sharing unavailable. Check the host station and its sign-in." }
+  }
+  if copilot_session_secret(data, key, profile).is_none() {
+    return host_http::Reply::{ status: 503, body: "Copilot sharing unavailable. Check the host station and its sign-in." }
+  }
+  let first = match forward(lease1) {
+    Ok(r) => r
+    Err(_) => return host_http::Reply::{ status: 502, body: "Copilot API unavailable" }
+  }
+  let (st1, body1) = first
+  if st1 == 401 {
+    if method == "GET" || body.to_bytes().length() <= COPILOT_REPLAY_MAX {
+      let lease2 = match ask_lease(lease1.token) {
+        Ok(l) => l
+        Err(_) => return host_http::Reply::{ status: 503, body: "Copilot sharing unavailable. Check the host station and its sign-in." }
+      }
+      match forward(lease2) {
+        Ok((st2, body2)) => {
+          if st2 >= 300 && st2 < 400 { return host_http::Reply::{ status: 502, body: "" } }
+          return host_http::Reply::{ status: st2, body: body2 }
+        }
+        Err(_) => return host_http::Reply::{ status: 502, body: "Copilot API unavailable" }
+      }
+    } else {
+      let _ = ask_lease(lease1.token)
+    }
+  }
+  if st1 >= 300 && st1 < 400 {
+    return host_http::Reply::{ status: 502, body: "" }
+  }
+  host_http::Reply::{ status: st1, body: body1 }
+}
+
+fn register_copilot_door(routes : host_http::Routes, data : String, share : host_upkeep::ShareHandle, pool : AdminPool) -> Unit {
+  routes.prefix_any("/copilot-api/", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let method = req.head.method
+    if method != "GET" && method != "POST" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 404, body: "" })
+    }
+    let parsed = match parse_copilot_door_path(req.raw_path) {
+      Some(r) => r
+      None => return host_http::Handler::Respond(host_http::Reply::{ status: 404, body: "" })
+    }
+    let mut auth = ""
+    let hdrs : Array[(String, String)] = []
+    for kv in req.head.headers {
+      if station_common::ascii_lower(kv.name) == "authorization" { auth = kv.value }
+      hdrs.push((kv.name, kv.value))
+    }
+    let bearer = match extract_copilot_bearer(auth) {
+      Some(b) => b
+      None => return host_http::Handler::Respond(host_http::Reply::{ status: 403, body: "" })
+    }
+    let secret = match copilot_session_secret(data, parsed.key, parsed.profile) {
+      Some(s) => s
+      None => return host_http::Handler::Respond(host_http::Reply::{ status: 403, body: "" })
+    }
+    let expected = host_upkeep::copilot_door_token(secret, parsed.profile)
+    if !host_upkeep::constant_time_eq_ascii(bearer, expected) {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 403, body: "" })
+    }
+    let hdrs_imm = ImmArray::from_array(hdrs)
+    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::CopilotProxy(method, parsed.key, parsed.profile, parsed.rest, hdrs_imm, body, share, done), done)
+    })
+  }))
+}
+
+fn accounts_state_reply(data : String) -> host_http::Reply {
+  let statuses = read_profile_status_map(data)
+  let out : Array[(String, base_codec::Json)] = []
+  let keys = statuses.keys()
+  keys.sort()
+  for k in keys { out.push((k, statuses[k])) }
+  parts_json_ok(base_codec::json_obj(out))
+}
+
+fn share_state_reply(w : World, data : String, share : Option[host_upkeep::ShareHandle]) -> host_http::Reply {
+  let sharing_json = match share {
+    Some(sh) => {
+      let ch : Channel[String] = Channel::new(1)
+      if sh.send(host_upkeep::ShareMsg::StateJson(ch)) {
+        match ch.recv_timeout(2000L) {
+          Ok(Some(raw)) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => host_upkeep::share_state_json(w, data) }
+          _ => host_upkeep::share_state_json(w, data)
+        }
+      } else { host_upkeep::share_state_json(w, data) }
+    }
+    None => host_upkeep::share_state_json(w, data)
+  }
+  let xshare_json = match parts_read_json(w, data + "/share/xshare.json") { Some(j) => j; None => base_codec::json_obj([]) }
+  parts_json_ok(base_codec::json_obj([("sharing", sharing_json), ("xshare", xshare_json)]))
+}
+
+fn share_status_peer_reply(share : Option[host_upkeep::ShareHandle], from_peer : String, from_ws : String, raw : String) -> host_http::Reply {
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
+  let share_id = station_common::json_str_field(j, "id").unwrap_or("")
+  match share {
+    Some(sh) => {
+      let ch : Channel[Result[String, String]] = Channel::new(1)
+      if !sh.send(host_upkeep::ShareMsg::StatusDirect(from_peer, from_ws, share_id, ch)) { return parts_err(503, "station stopping") }
+      match ch.recv_timeout(5000L) {
+        Ok(Some(Ok(body))) => host_http::Reply::{ status: 200, body: body }
+        Ok(Some(Err(e))) => parts_err(400, e)
+        _ => parts_err(504, "share.status timed out")
+      }
+    }
+    None => parts_err(503, "share actor unavailable")
+  }
+}

@@ -23,3 +23,22 @@ test "machine_logins: darwin prefers keychain and falls back only on exit 44" {
   debug_assert(keychain_decides(None).is_none(), "linux reads file directly without keychain")
   debug_assert(parse_claude_creds_json(valid_file), "file credentials parsed")
 }
+
+test "machine_logins: claude credentials detail, max_20x ultra normalization, and multi-runtime CLI table" {
+  let raw = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-1\",\"expiresAt\":1800000000000,\"subscriptionType\":\"max\",\"rateLimitTier\":\"default_claude_max_20x\"}}"
+  match parse_claude_creds_detail(raw) {
+    Some(c) => {
+      debug_assert(c.token == "sk-ant-1" && c.expires_at == 1800000000000L, "token & expiry")
+      debug_assert(claude_plan_normalize(c.subscription_type, c.rate_limit_tier) == Some("ultra"), "max_20x -> ultra")
+    }
+    None => panic("expected parsed claude creds")
+  }
+  debug_assert(claude_plan_normalize("pro", "") == Some("pro"), "pro kept")
+  debug_assert(claude_plan_normalize("max", "") == Some("max"), "plain max kept")
+  debug_assert(claude_plan_normalize("max_20x", "") == Some("ultra"), "family max_20x -> ultra")
+  debug_assert(claude_plan_normalize("", "").is_none(), "empty plan -> None")
+  debug_assert(parse_claude_creds_detail("{\"claudeAiOauth\":{}}").is_none(), "missing accessToken")
+  debug_assert(CLAUDE_TOKEN_MARGIN_MS == 300000L, "5-minute margin")
+  debug_assert(MACHINE_RUNTIMES.length() == 8, "all 8 machine runtimes scanned")
+  debug_assert(runtime_cli_name("agy").0 == "agy" && runtime_cli_name("kiro").0 == "kiro-cli" && runtime_cli_name("cursor").0 == "cursor-agent", "cli names")
+}

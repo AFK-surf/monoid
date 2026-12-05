@@ -1,0 +1,18 @@
+test "copilot_door: path parsing rejects double-slash and extracts key/profile/rest" {
+  match parse_copilot_door_path("/copilot-api/chat%3Ac-1/sh-abc/v1/chat/completions?stream=1") {
+    Some(r) => debug_assert(r.key == "chat:c-1" && r.profile == "sh-abc" && r.rest == "/v1/chat/completions?stream=1", "parsed")
+    None => panic("expected valid copilot door route")
+  }
+  debug_assert(parse_copilot_door_path("/copilot-api/s1/p1//evil.com/x").is_none(), "double slash rejected")
+  debug_assert(parse_copilot_door_path("/copilot-api/s1/p1").is_none(), "missing rest rejected")
+  debug_assert(parse_copilot_door_path("/other/s1/p1/x").is_none(), "wrong prefix rejected")
+}
+
+test "copilot_door: bearer extraction and hop-by-hop header filtering" {
+  let valid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  debug_assert(extract_copilot_bearer("Bearer " + valid) == Some(valid), "valid bearer")
+  debug_assert(extract_copilot_bearer("Bearer short").is_none(), "short rejected")
+  debug_assert(extract_copilot_bearer("Basic " + valid).is_none(), "wrong scheme rejected")
+  debug_assert(copilot_hop_header("host") && copilot_hop_header("cookie") && copilot_hop_header("proxy-authorization") && copilot_hop_header("forwarded"), "hop headers stripped")
+  debug_assert(!copilot_hop_header("content-type") && !copilot_hop_header("accept"), "safe headers kept")
+}

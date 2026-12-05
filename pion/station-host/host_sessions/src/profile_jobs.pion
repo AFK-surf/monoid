@@ -17,6 +17,10 @@ enum ProfileWork {
   GiveToken(String,String,String)
   // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's).
   Check(String,String,Bool,Int64,String)
+  // Any profile checked across all runtimes/access kinds: id, profile JSON, recheck, ticket, generation.
+  CheckAny(String,String,Bool,Int64,String)
+  // Any profile's quota probed across all runtimes/access kinds: id, profile JSON.
+  QuotaAny(String,String)
   // Profile `id`'s allowance probed: its home, its token and that token's generation.
   Probe(String,String,String,String,Int64)
   // Copy `id`'s check and allowance asked of its host; whether a person asked its check (else its allowance).
@@ -45,6 +49,8 @@ pub enum ProfileDone {
   // Profile `id`'s check (its JSON text); whether its allowance is asked after (a sign-in's); the check's ticket and the
   // login's generation it was asked of.
   Checked(Int64,String,String,Bool,Int64,String)
+  // Profile `id`'s quota probe result (JSON text).
+  QuotaChecked(Int64,String,String)
   // Profile `id`'s probe of its login's generation: what it told (its `rate_limit_info` JSON text, "" none) and how
   // it ended ("told", "silent", "timeout", "failed").
   Probed(Int64,String,String,String,String,Int64)
@@ -84,6 +90,14 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       }
     }
     Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation))
+    CheckAny(id,profile_json,recheck,ticket,generation) => {
+      let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      self.told(Checked(self.ask,id,base_codec::json_stringify(check_profile_full(w,self.stop,self.data,prof,recheck)),false,ticket,generation))
+    }
+    QuotaAny(id,profile_json) => {
+      let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,prof))))
+    }
     Probe(id,home,token,generation,ticket) => {
       let (kind,info) = match claude_probe(w,self.stop,home,token) {
         ProbeTold(i) => ("told",base_codec::json_stringify(i))

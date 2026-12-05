@@ -1,0 +1,184 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_common"
+
+// `share.quotaReset` and `share.put` (remote skill edits) from station/src/share/index.ts.
+
+let MAX_SKILL_BYTES : Int = 2097152
+let MAX_RESET_KEYS : Int = 32
+
+/// Validates a relative file path inside a shared skill (no leading `/`, no `..`, no NUL, no backslash).
+pub fn skill_rel_path_ok(rel : String) -> Bool {
+  if rel == "" || rel.starts_with("/") || rel.contains("\\") || rel.contains("\x00") { return false }
+  for seg in rel.split("/") {
+    if seg == "" || seg == "." || seg == ".." { return false }
+  }
+  true
+}
+
+/// Validates a shared skill edit payload (`files` map of relative path -> UTF-8 string, total <= MAX_SKILL_BYTES).
+pub fn validate_skill_files(files : base_codec::Json) -> Result[Array[(String, String)], String] {
+  let fields = match files { Obj(f) => f; _ => return Err("invalid skill files") }
+  let keys : Array[String] = []
+  let by_key : Map[String, String] = Map::new()
+  let mut total = 0
+  for kv in fields {
+    let (rel, item) = kv
+    if !skill_rel_path_ok(rel) { return Err("invalid skill file path: " + rel) }
+    let content = match item { Str(s) => s; _ => return Err("skill file must be text: " + rel) }
+    total = total + content.to_bytes().length()
+    if total > MAX_SKILL_BYTES { return Err("skill exceeds size limit") }
+    if !by_key.contains(rel) { keys.push(rel) }
+    by_key.set(rel, content)
+  }
+  keys.sort()
+  let out : Array[(String, String)] = []
+  for k in keys { out.push((k, by_key[k])) }
+  Ok(out)
+}
+
+/// Deterministic content hash of a skill's file map.
+pub fn skill_files_hash(files : Array[(String, String)]) -> String {
+  let sb = StringBuilder()
+  for kv in files {
+    sb.write_string(kv.0)
+    sb.write_char('\x00')
+    sb.write_string(kv.1)
+    sb.write_char('\x00')
+  }
+  crypto::sha256_hex(sb.to_string().to_bytes())
+}
+
+/// Handles `share.quotaReset` on the host station: deduplicates by `key`, increments `quotaRevision` and `version`.
+fn Sharing::handle_quota_reset(self : Sharing, w : World, id : String, p : base_codec::Json, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  let key = jstr(request, "key")
+  if key == "" || jstr(p, "runtime") != "codex" || !subscription(p) {
+    return Err("invalid allowance reset")
+  }
+  self.record_quota_reset(w, jstr(p, "id"), key)
+  Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+}
+
+/// Records a quota reset on either a hosted profile (bumping `quotaRevision` + `version`) or a borrowed copy (queueing `resetPending`).
+fn Sharing::record_quota_reset(self : Sharing, w : World, profile_id : String, key : String) -> Unit {
+  if key == "" { return }
+  let p = match profile_by_id(w, self.data, profile_id) { Some(p) => p; None => return }
+  let id = jstr(jget(p, "share"), "id")
+  if id == "" { return }
+  if borrowed_profile(p) {
+    match self.state.borrowed.get(id) {
+      Some(had) => {
+        let cur = json_strings(base_codec::json_obj_get(had, "resetPending").unwrap_or(base_codec::json_null()))
+        if !station_common::str_array_contains(cur, key) {
+          cur.push(key)
+          base_codec::json_obj_set(had, "resetPending", station_common::json_str_arr(cur))
+          let _ = self.state.save(w, self.data)
+          self.pass(w)
+        }
+      }
+      None => ()
+    }
+    return
+  }
+  if !self.state.hosted.contains(id) { let _ = self.sync_hosted(w) }
+  match self.state.hosted.get(id) {
+    Some(hosted) => {
+      let keys = json_strings(base_codec::json_obj_get(hosted, "resetKeys").unwrap_or(base_codec::json_null()))
+      if station_common::str_array_contains(keys, key) { return }
+      keys.push(key)
+      let trimmed : Array[String] = []
+      let start = if keys.length() > MAX_RESET_KEYS { keys.length() - MAX_RESET_KEYS } else { 0 }
+      for i in start..<keys.length() { trimmed.push(keys[i]) }
+      base_codec::json_obj_set(hosted, "resetKeys", station_common::json_str_arr(trimmed))
+      let rev = match base_codec::json_obj_get(hosted, "quotaRevision") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+      base_codec::json_obj_set(hosted, "quotaRevision", base_codec::json_int(rev + 1))
+      let ver = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
+      base_codec::json_obj_set(hosted, "version", base_codec::json_int(ver + 1))
+      let _ = self.state.save(w, self.data)
+      self.pass(w)
+    }
+    None => ()
+  }
+}
+
+/// Flushes any `resetPending` keys on borrowed shares during reconcile.
+fn Sharing::flush_reset_pending(self : Sharing, w : World, id : String, host : String) -> Unit {
+  let had = match self.state.borrowed.get(id) { Some(h) => h; None => return }
+  let keys = json_strings(base_codec::json_obj_get(had, "resetPending").unwrap_or(base_codec::json_null()))
+  if keys.length() == 0 { return }
+  let ws = self.ask_in(w, id)
+  let key = keys[0]
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("share.quotaReset")),
+    ("id", base_codec::json_str(id)),
+    ("key", base_codec::json_str(key)),
+  ])
+  self.outstanding += 1
+  self.ask(host, ws, req, QuotaResetSent(id, key))
+}
+
+fn Sharing::quota_reset_sent(self : Sharing, w : World, id : String, key : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  match result {
+    Ok(_) => match self.state.borrowed.get(id) {
+      Some(had) => {
+        let cur = json_strings(base_codec::json_obj_get(had, "resetPending").unwrap_or(base_codec::json_null()))
+        let next : Array[String] = []
+        for k in cur { if k != key { next.push(k) } }
+        base_codec::json_obj_set(had, "resetPending", station_common::json_str_arr(next))
+        let _ = self.state.save(w, self.data)
+        if next.length() > 0 { self.pending = true }
+      }
+      None => ()
+    }
+    Err(e) => {
+      self.pending = true
+      io_eprintln(w, "share: an allowance reset could not be sent to its host: " + id + ": " + e)
+    }
+  }
+}
+
+/// Handles `share.put` for a hosted shared skill: applies edit on matching `base` version or keeps conflict beside SKILL.md.
+fn Sharing::handle_skill_put(self : Sharing, w : World, peer : String, id : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  let hosted = match self.state.hosted.get(id) {
+    Some(h) if jstr(base_codec::json_obj(h), "kind") == "skill" => h
+    _ => return Err(NOT_SHARED)
+  }
+  let name = jstr(base_codec::json_obj(hosted), "name")
+  if name == "" || !skill_rel_path_ok(name) { return Err("bad skill name") }
+  let allow = base_codec::json_obj_get(hosted, "allow").unwrap_or(base_codec::json_null())
+  if !may_use(allow, peer) { return Err(NOT_FOR_IT) }
+  let files = validate_skill_files(jget(request, "files"))?
+  let version = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
+  let base_ver = match jget(request, "base") { Num(n, _) => n.to_int(); _ => -1 }
+  let conflict = base_ver != version
+  let dir = self.data + "/agent/skills/" + name
+  if !fs_mkdir_p(w, dir) { return Err("cannot create skill directory") }
+  if conflict {
+    for kv in files {
+      if kv.0 == "SKILL.md" {
+        let safe_peer = peer.replace("/", "_").replace("..", "_")
+        let conflict_path = dir + "/SKILL.conflict-" + safe_peer + ".md"
+        if fs_write(w, conflict_path, kv.1).is_err() { return Err("cannot write skill conflict") }
+      }
+    }
+  } else {
+    for kv in files {
+      let full = dir + "/" + kv.0
+      let mut slash = -1
+      for i in 0..<full.length() { if full.code_unit_at(i) == 47 { slash = i } }
+      if slash > 0 { let _ = fs_mkdir_p(w, full.slice(0, slash)) }
+      if fs_write(w, full, kv.1).is_err() { return Err("cannot write skill file " + kv.0) }
+    }
+  }
+  let next = version + 1
+  base_codec::json_obj_set(hosted, "version", base_codec::json_int(next))
+  base_codec::json_obj_set(hosted, "hash", base_codec::json_str(skill_files_hash(files)))
+  if !conflict { base_codec::json_obj_set(told_of(hosted), peer, base_codec::json_int(next)) }
+  self.state.save(w, self.data)?
+  self.pass(w)
+  Ok(base_codec::json_obj([
+    ("version", base_codec::json_int(next)),
+    ("conflict", base_codec::json_bool(conflict)),
+  ]))
+}

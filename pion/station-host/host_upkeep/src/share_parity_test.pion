@@ -1,0 +1,112 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+
+// 1:1 ported unit tests from station/test/share.test.ts covering Kiro refusal,
+// Copilot lease & invalidation, cross-station concurrency slots, quotaReset,
+// remote skill edits (share.put), and Antigravity CLI (agy) lending/renewal.
+
+test "share parity: kiro subscription cannot be shared yet while agy/codex/claude/copilot can" {
+  debug_assert(
+    share_refusal(share_json("{\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"}}")) == Some("a Kiro account cannot be shared with other stations yet"),
+    "kiro refused",
+  )
+  debug_assert(share_refusal(share_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}")).is_none(), "agy allowed")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"}}")).is_none(), "copilot allowed")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")).is_none(), "claude allowed")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")).is_none(), "codex allowed")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"}}")).is_some(), "grok refused")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"devin\",\"access\":{\"kind\":\"subscription\"}}")).is_some(), "devin refused")
+  debug_assert(share_refusal(share_json("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true}}")).is_some(), "kimi login refused")
+}
+
+test "share parity: copilot lease origin validation, caching, rejection and unreached fallback" {
+  debug_assert(copilot_api_origin_ok("https://api.githubcopilot.com"), "standard origin")
+  debug_assert(copilot_api_origin_ok("https://api.individual.githubcopilot.com"), "regional subdomain")
+  debug_assert(copilot_api_origin_ok("https://githubcopilot.com"), "apex origin")
+  debug_assert(!copilot_api_origin_ok("http://api.githubcopilot.com"), "must be https")
+  debug_assert(!copilot_api_origin_ok("https://evilgithubcopilot.com"), "must be subdomain")
+  debug_assert(!copilot_api_origin_ok("https://api.githubcopilot.com/v1"), "no path allowed")
+  let now = 1700000000000L
+  let good = share_json("{\"token\":\"cp-1\",\"expiresAt\":1700000300000,\"api\":\"https://api.individual.githubcopilot.com\"}")
+  match read_copilot_lease(good, now) {
+    Ok(l) => debug_assert(l.token == "cp-1" && l.api == "https://api.individual.githubcopilot.com", "parsed lease")
+    Err(e) => panic(e)
+  }
+  let expired = share_json("{\"token\":\"cp-1\",\"expiresAt\":1700000000000,\"api\":\"https://api.githubcopilot.com\"}")
+  debug_assert(read_copilot_lease(expired, now).is_err(), "expired lease rejected")
+
+  // Host-side CopilotLeases cache: hits within margin, misses on rejected token or changed login
+  let host_cache = CopilotLeases::new()
+  let lease1 = CopilotLease::{ token: "cp-1", expires_at: now + 300000L, api: "https://api.githubcopilot.com" }
+  host_cache.put("p1", "ghu_a", lease1)
+  debug_assert(host_cache.get_cached("p1", "ghu_a", now, "").is_some(), "cache hit")
+  debug_assert(host_cache.get_cached("p1", "ghu_a", now, "cp-1").is_none(), "miss on rejected token")
+  debug_assert(host_cache.get_cached("p1", "ghu_b", now, "").is_none(), "miss on changed github login")
+  debug_assert(host_cache.get_cached("p1", "ghu_a", now + 250000L, "").is_none(), "miss within 60s expiry margin")
+
+  // Borrower-side BorrowedCopilotLeases: cache hit, refused token rejected, unreached keeps unexpired lease
+  let bcache = BorrowedCopilotLeases::new()
+  match bcache.accept("sh-1", good, now) {
+    Ok(l) => debug_assert(l.token == "cp-1", "accepted")
+    Err(e) => panic(e)
+  }
+  debug_assert(bcache.cached("sh-1", now, "").is_some(), "borrower cache hit")
+  match bcache.on_error("sh-1", now + 260000L, true, "offline") {
+    Ok(kept) => debug_assert(kept.token == "cp-1", "unreached reuses unexpired lease")
+    Err(e) => panic(e)
+  }
+  debug_assert(bcache.on_error("sh-1", now + 400000L, true, "offline").is_err(), "expired lease not reused")
+  let _ = bcache.accept("sh-1", good, now)
+  debug_assert(bcache.cached("sh-1", now, "cp-1").is_none(), "rejected clears cache")
+  debug_assert(bcache.accept("sh-1", good, now).is_err(), "host returning refused token rejected")
+  bcache.forget("sh-1")
+  debug_assert(bcache.cached("sh-1", now, "").is_none(), "forget drops entry")
+
+  // HMAC door token & constant-time compare
+  let tok1 = copilot_door_token("secret-a", "prof-1")
+  let tok2 = copilot_door_token("secret-a", "prof-2")
+  debug_assert(tok1.length() == 64 && tok1 != tok2, "distinct 64-hex hmac tokens")
+  debug_assert(constant_time_eq_ascii(tok1, tok1) && !constant_time_eq_ascii(tok1, tok2), "constant time eq")
+}
+
+test "share parity: cross-station concurrency slots claim, cap, force, release, renew and expiry" {
+  let book = SlotBook::new()
+  let now = 1700000000000L
+  let p = share_json("{\"id\":\"sub-1\",\"maxConcurrentSessions\":2,\"newAccountProtection\":true,\"share\":{\"id\":\"sh-0123456789\",\"email\":\"lin@example.com\"}}")
+  debug_assert(resolve_account_key(p) == "account:lin@example.com", "account key from email")
+  debug_assert(resolve_account_cap(p) == Some(2), "cap 2")
+  debug_assert(resolve_account_protection(p, Some(2)), "protection on")
+
+  book.hosted.set("peer-a\x00s1", HostedSlot::{ peer: "peer-a", session: "s1", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + SLOT_LEASE_MS })
+  book.hosted.set("peer-b\x00s2", HostedSlot::{ peer: "peer-b", session: "s2", share_id: "sh-0123456789", profile_id: "sub-1", account_key: "account:lin@example.com", expires_at: now + 1000L })
+  debug_assert(book.hosted_remote_active("account:lin@example.com", "", now) == 2, "2 active total")
+  debug_assert(book.hosted_remote_active("account:lin@example.com", "peer-a", now) == 1, "1 other active for peer-a")
+
+  // Expiry prunes peer-b's slot after 1s
+  let freed = book.prune_expired(now + 1000L)
+  debug_assert(freed.length() == 1 && freed[0] == "account:lin@example.com", "expired slot pruned")
+  debug_assert(book.hosted_remote_active("account:lin@example.com", "", now + 1000L) == 1, "1 active remains")
+
+  // Borrowed snapshot updates detect slot opening
+  debug_assert(!book.apply_borrowed_snapshot("sh-0123456789", base_codec::json_int(2), base_codec::json_int(2)), "initial snapshot")
+  debug_assert(book.apply_borrowed_snapshot("sh-0123456789", base_codec::json_int(1), base_codec::json_int(2)), "active dropped -> opened")
+  debug_assert(book.apply_borrowed_snapshot("sh-0123456789", base_codec::json_int(1), base_codec::json_int(4)), "cap increased -> opened")
+  debug_assert(book.apply_borrowed_snapshot("sh-0123456789", base_codec::json_int(1), base_codec::json_null()), "cap cleared -> opened")
+}
+
+test "share parity: share.put skill path guard, size cap and deterministic hashing" {
+  debug_assert(skill_rel_path_ok("SKILL.md") && skill_rel_path_ok("refs/guide.md"), "valid skill paths")
+  debug_assert(!skill_rel_path_ok("../escape.md") && !skill_rel_path_ok("/abs.md") && !skill_rel_path_ok("a\\b.md") && !skill_rel_path_ok(""), "invalid skill paths rejected")
+  let f1 = share_json("{\"b.md\":\"two\",\"SKILL.md\":\"# Hello\"}")
+  let f2 = share_json("{\"SKILL.md\":\"# Hello\",\"b.md\":\"two\"}")
+  match (validate_skill_files(f1), validate_skill_files(f2)) {
+    (Ok(a), Ok(b)) => {
+      debug_assert(a.length() == 2 && a[0].0 == "SKILL.md" && a[1].0 == "b.md", "sorted by path")
+      debug_assert(skill_files_hash(a) == skill_files_hash(b), "deterministic hash regardless of key order")
+    }
+    _ => panic("expected valid skill files")
+  }
+  debug_assert(validate_skill_files(share_json("{\"../bad\":\"x\"}")).is_err(), "traversal rejected")
+  debug_assert(validate_skill_files(share_json("{\"SKILL.md\":123}")).is_err(), "non-string rejected")
+}
