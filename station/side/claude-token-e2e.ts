@@ -61,24 +61,55 @@ const until = async <T>(what: () => Promise<T | null | undefined | false>, label
 // ── the cloud ──
 
 let cloud: ChildProcess | null = null;
+let cloudStderr = "";
+let cloudExit: string | null = null;
+let cloudClosed: Promise<void> = Promise.resolve();
+const appendCloudStderr = (chunk: unknown) => {
+  cloudStderr += String(chunk);
+  if (cloudStderr.length > 8192) cloudStderr = cloudStderr.slice(-8192);
+};
 async function startCloud() {
   for (let attempt = 0; attempt < 20; attempt++) {
+    cloudStderr = "";
+    cloudExit = null;
     const p = spawn("pnpm", ["exec", "tsx", "test/dev.ts"], { cwd: join(ROOT, "cloud"), env: { ...process.env, PORT: String(PORT), RELAY, PERSIST: join(WORK, "cloud"), AUTH_KEY }, stdio: ["ignore", "pipe", "pipe"] });
+    p.stderr!.on("data", appendCloudStderr);
+    p.once("exit", (code, signal) => {
+      cloudExit = `code=${code ?? "null"} signal=${signal ?? "null"}`;
+    });
+    cloudClosed = new Promise<void>((resolve) => p.once("close", () => resolve()));
     const up = await new Promise<boolean>((resolve) => {
       let out = "";
-      p.stdout!.on("data", (d) => ((out += d), out.includes("READY still.fail cloud") && resolve(true)));
-      p.on("exit", () => resolve(false));
+      let done = false;
+      const onOut = (d: unknown) => {
+        if (done) return;
+        out += String(d);
+        if (out.includes("READY still.fail cloud")) {
+          done = true;
+          p.stdout!.off("data", onOut);
+          p.stdout!.resume();
+          resolve(true);
+        }
+      };
+      p.stdout!.on("data", onOut);
+      p.once("close", () => {
+        if (!done) {
+          done = true;
+          resolve(false);
+        }
+      });
     });
     if (up) return (cloud = p);
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error("the dev cloud did not start");
+  throw new Error(`the dev cloud did not start${cloudStderr ? `:\n${cloudStderr.trim()}` : ""}`);
 }
 async function stopCloud() {
   if (!cloud) return;
   const p = cloud;
   cloud = null;
-  await new Promise((r) => (p.on("exit", r), p.kill()));
+  if (p.exitCode !== null || p.signalCode !== null) return;
+  await new Promise((r) => (p.once("exit", r), p.kill()));
 }
 
 type Account = { sub: string; email: string; access: string; refresh: string; accessExpires: number };
@@ -266,8 +297,10 @@ rl.on("close", () => child.stdin.end());
   const alice = await account("alice");
   const ws = (await api(alice, "GET", "/v1/me")).workspaces.find((w: any) => w.name === "Dev").id as string;
   const enrollArgs = (command: string) => command.split(" ").slice(3);
-  const A = makeStation("token-a", enrollArgs((await api(alice, "POST", `/v1/workspaces/${ws}/enrollments`, { name: "token-a" })).command));
-  const B = makeStation("token-b", enrollArgs((await api(alice, "POST", `/v1/workspaces/${ws}/enrollments`, { name: "token-b" })).command));
+  const enrollA = enrollArgs((await api(alice, "POST", `/v1/workspaces/${ws}/enrollments`, { name: "token-a" })).command);
+  const enrollB = enrollArgs((await api(alice, "POST", `/v1/workspaces/${ws}/enrollments`, { name: "token-b" })).command);
+  const A = makeStation("token-a", enrollA);
+  const B = makeStation("token-b", enrollB);
   run(A);
   run(B);
   for (const s of [A, B]) await until(async () => JSON.parse(readFileSync(join(s.data, "run/presence.json"), "utf8")).online === true, `${s.name} online`);
@@ -419,6 +452,12 @@ try {
   ok = await main();
 } catch (e) {
   console.error("e2e stopped:", e);
+  // If dev.ts just crashed and closed its socket, the outer `pnpm exec` wrapper can take
+  // a few milliseconds longer to flush stderr and emit `close`; wait briefly before cleanup
+  // kills it, while leaving `cloudExit` null if the server is still alive.
+  if (cloud) await Promise.race([cloudClosed, sleep(500)]);
+  if (cloudExit) console.error("dev cloud exited:", cloudExit);
+  if (cloudStderr.trim()) console.error("dev cloud stderr:\n" + cloudStderr.trim());
 } finally {
   anthropic?.close();
   await stopCloud();

@@ -495,7 +495,7 @@ jobs:
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           # (a short WORK: a runner's socket path is at most 108 bytes)
-          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
+          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
           at "checks ended"
           grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
           ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
