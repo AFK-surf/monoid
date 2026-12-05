@@ -1,5 +1,5 @@
 // `JobsHost` (`#jobs` `ProgramShell`, `station/src/jobs/jobs.ts` equivalent):
-// - All 11 `#jobs` `call` methods (`claims`, `exited`, `memorySeen`, `notified`, `queueOf`,
+// - All 12 `#jobs` `call` methods (`claims`, `exited`, `memorySeen`, `noticeChanged`, `notified`, `queueOf`,
 //   `relaunch`, `screenAsked`, `screenHolder`, `shutdown`, `startId`, `stop`).
 // - All 17 `node.*` RPCs with async once-only `reply` callbacks (`append`, `endLeftBehind`,
 //   `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`,
@@ -161,7 +161,7 @@ pub fn JobsHost::close(self : JobsHost) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// All 11 `#jobs` `call` Methods
+// All 12 `#jobs` `call` Methods
 // ---------------------------------------------------------------------------
 
 fn JobsHost::call_jobs(
