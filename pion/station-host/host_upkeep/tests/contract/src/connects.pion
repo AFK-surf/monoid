@@ -3,6 +3,7 @@ import "host_upkeep"
 import "sql_db"
 
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+extern "C" fn clock() -> Int64
 
 // A connect moved between two stations' data directories (host_upkeep `connects_move.pion`), the other station's
 // `connect.take`/`connect.holds` answered by its own production entry, the mesh stood in for by what the case gives.
@@ -404,14 +405,15 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
     }
     Err(e) => return Err(e)
   }
-  // (the paging's cost against one whole read of the directory on the same machine, never a time of the wall: each
+  // (the paging's CPU cost against one whole read of the directory on the same machine, never wall time: each
   // page reads and sorts the directory once, so six pages are about six reads; a page that read it again for each
-  // claim was hundreds of reads)
-  let whole_at = clock_monotonic_us()
+  // claim was hundreds of reads. Process CPU time via POSIX clock() excludes preemption by parallel CI jobs.)
+  let whole_at = clock()
   let (all,rest) = host_upkeep::directory_page(w,big,"w1","",5000)
-  let one = clock_monotonic_us() - whole_at
+  let one_raw = clock() - whole_at
+  let one = if one_raw < 0L { 0L } else { one_raw }
   debug_assert(all.length() == 3000 && rest == "","3,000 in one page")
-  let started = clock_monotonic_us()
+  let started = clock()
   let mut cursor = ""
   let mut seen = 0
   let mut pages = 0
@@ -423,9 +425,9 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
     if next == "" { break }
     cursor = next
   }
-  let took = clock_monotonic_us() - started
+  let took = clock() - started
   debug_assert(seen == 3000 && pages == 6,"3,000 in 6 pages: " + seen.to_string() + " in " + pages.to_string())
-  debug_assert(took < 30L * one + 50000L,"6 pages about 6 whole reads: " + (took / 1000L).to_string() + " ms against " + (one / 1000L).to_string() + " ms")
+  debug_assert(took < 30L * one + 50000L,"6 pages about 6 whole reads (CPU): " + (took / 1000L).to_string() + " ms against " + (one / 1000L).to_string() + " ms")
   // (none of the directory says a secret)
   let file = match fs_read(w,b + "/connects-directory.json") { Ok(t) => t; Err(e) => return Err(e) }
   debug_assert(!file.contains("\"sec\"") && !file.contains("appSecret"),"no secret in the directory")
