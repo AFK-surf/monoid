@@ -93,6 +93,7 @@ fn ClientCore::host_told(self : ClientCore, st : String, data : base_codec::Json
   let had = self.station_host.readings.get(st).is_some()
   let was_unreadable = self.station_host.unreadable.get(st) == Some(true)
   self.station_host.readings.set(st, data)
+  self.keep_observation(st, "host", data)
   // (the system it runs on, kept: what shows it where it has no mark, `station-os.ts`)
   self.keep_os(st, present::cj_string(data, "os"))
   let unreadable = !present::host_fits(data, self.lang, self.host_brand())
@@ -140,7 +141,7 @@ pub fn ClientCore::host_wanted(self : ClientCore, st : String) -> Bool {
       passive = true
     }
   }
-  passive && (self.station_host.readings.get(st).is_none() || self.host_unreadable(st))
+  passive && (self.host_reading(st).is_none() || self.host_unreadable(st))
 }
 
 /// The stream of `st` asks for its machine's readings as the views shown want now (`link.ts` `openEvents`).
@@ -388,7 +389,7 @@ fn ClientCore::way_sample_later(self : ClientCore, st : String, turn : Int64) ->
 /// `Host` shape takes it (none where none came or this core cannot read it), whether one was said that this core
 /// cannot read, and its way in words (`present.way`, none before it was read).
 pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (base_codec::Json, Bool, base_codec::Json) {
-  let (host, unreadable) = match self.station_host.readings.get(st) {
+  let (host, unreadable) = match self.host_reading(st) {
     Some(r) => {
       let shaped = present::host_shaped(r, self.lang, self.host_brand())
       (shaped, present::cj_is_obj(r) && present::cj_none(shaped))
@@ -480,7 +481,7 @@ fn ClientCore::evaluate_host_topic(self : ClientCore, id : Int64, topic : protoc
     Some(ev) => return Some(ev)
     None => ()
   }
-  match self.station_host.readings.get(st) {
+  match self.host_reading(st) {
     Some(r) => Some(protocol::CoreEvent::Value(id, present::host_shaped(r, self.lang, self.host_brand()), None))
     None => Some(protocol::CoreEvent::Waiting(id))
   }
@@ -501,5 +502,11 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
 
 /// A reading on its way through the effect runtime's clock (tests).
 pub fn ClientCore::host_reading(self : ClientCore, st : String) -> Option[base_codec::Json] {
-  self.station_host.readings.get(st)
+  match self.station_host.readings.get(st) {
+    Some(r) => Some(r)
+    None => {
+      let kept = self.kept_observation(st, "host")
+      if present::cj_is_obj(kept) { Some(kept) } else { None }
+    }
+  }
 }

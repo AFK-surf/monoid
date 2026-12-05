@@ -33,7 +33,7 @@ fn ClientCore::wire_station_hooks(
   let _ = self.station_contact(station)
   events.on_contact = fn() -> Unit {
     match contacts.get(station) {
-      Some(contact) => contact.heard(contact_clock(clock, rt))
+      Some(contact) => contact.heard(contact_clock(clock, rt), rt, clock)
       None => ()
     }
   }
@@ -308,6 +308,10 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
     let (j, b) = self.encode_sub_event(t, ev)
     self.emit_wire_out(j, bytes=b)
   }
+  self.search_station_changed(st)
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    (t.name == "search" || t.name == "chatSearch") && self.search_matches_station(t, st)
+  })
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {

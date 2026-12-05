@@ -169,7 +169,7 @@ fn ClientCore::call_cancel(self : ClientCore, id : Int64) -> Unit {
       }
       self.open_call_answer(c, protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: i18n::tr(self.lang, "core-misc.call.cancelled") }))
     }
-    None => ()
+    None => self.font_call_cancel(id, "cancelled", i18n::tr(self.lang, "core-misc.call.cancelled"))
   }
 }
 

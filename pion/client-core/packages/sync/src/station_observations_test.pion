@@ -1,0 +1,65 @@
+import "base_codec"
+import "effect"
+import "present"
+import "store"
+
+test "memory kept: host, link figures, machine logins and transfers show again before any station reply" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  let st = OPS_WS + "/st1"
+  let params = ",\"station\":\"" + st + "\""
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}")
+  let _ = core.read_machine_logins(st)
+  core.read_drive_transfers(st)
+  let _ = rt.run_ready()
+  rdc_answer(station, "GET /machine-logins", 0, 200, "{\"logins\":[{\"id\":\"l0\",\"name\":\"npm\",\"state\":\"done\",\"by\":{\"email\":\"lin@example.com\"},\"startedAt\":1,\"expiresAt\":2,\"endedAt\":3}]}")
+  rdc_answer(station, "GET /drive/transfers", 0, 200, "{\"transfers\":[{\"id\":\"t1\",\"state\":\"done\",\"names\":[\"a\"],\"files\":1,\"createdAt\":1}]}")
+  core.host_told(st, mlc_json("{\"identity\":\"studio\",\"os\":\"macOS\",\"cpus\":12}"))
+  core.set_station_net_reader(st, fn() -> Option[base_codec::Json] { Some(mlc_json("{\"path\":\"relay\",\"relay\":\"relay.test\",\"rttMs\":40,\"rxBytes\":1000,\"txBytes\":500}")) })
+  core.net_sample(st)
+  let _ = rt.run_ready()
+  core.stop()
+
+  let stopped = HeldStation::new()
+  let again = ops_core(rt, db, stopped)
+  dp_must(present::cj_text(again.host_reading(st).unwrap_or(base_codec::json_null()), "identity") == Some("studio"), "host from disk")
+  let link = dp_value(dp_sub(again, 31, "net", params))
+  dp_must(dp_s(present::cj_at(link, "rttMs")) == "40", "last reachability: " + dp_s(link))
+  let logins = dp_value(dp_sub(again, 32, "machineLogins", params))
+  dp_must(present::cj_true(logins, "loaded") && dp_s(logins).contains("\"id\":\"l0\""), "logins from disk: " + dp_s(logins))
+  dp_must(!again.machine_logins_fresh(st), "disk display does not confirm that the station replied")
+  let transfers = dp_value(dp_sub(again, 33, "driveTransfers", ",\"workspace\":\"" + OPS_WS + "\""))
+  dp_must(dp_s(transfers).contains("\"id\":\"t1\""), "transfers from disk: " + dp_s(transfers))
+  let login_screen = dp_value(dp_sub(again, 34, "machineLoginScreen", params + ",\"id\":\"l0\""))
+  dp_must(present::cj_none(login_screen), "the live terminal never comes off disk")
+  let _ = again.auth.bump_workspace(OPS_WS)
+  dp_must(again.machine_logins_held(st).supported.is_none(), "a boundary discards the formerly shown logins")
+  again.stop()
+}
+
+test "memory kept: writes the latest host observation after one minute, then cancels on boundary and clock rollback" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let st = OPS_WS + "/st1"
+  let wall = [300000L]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { wall[0] })
+  core.host_told(st, mlc_json("{\"identity\":\"first\"}"))
+  core.host_told(st, mlc_json("{\"identity\":\"second\"}"))
+  core.host_told(st, mlc_json("{\"identity\":\"third\"}"))
+  dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("first"), "first write immediate, next two coalesced")
+  wall[0] += 60000L
+  rt.advance(60000)
+  dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("third"), "latest saved without a further observation")
+  core.host_told(st, mlc_json("{\"identity\":\"queued\"}"))
+  wall[0] -= 10000L
+  core.host_told(st, mlc_json("{\"identity\":\"clock rolled back\"}"))
+  dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("clock rolled back"), "backward clock writes immediately")
+  core.host_told(st, mlc_json("{\"identity\":\"discarded\"}"))
+  let _ = core.auth.bump_workspace(OPS_WS)
+  wall[0] += 120000L
+  rt.advance(120000)
+  dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("clock rolled back"), "old timers cannot write after the boundary")
+  core.stop()
+}

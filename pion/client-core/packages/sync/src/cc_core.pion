@@ -101,6 +101,7 @@ pub struct ClientCore {
   ways : WaysRun
   // the stations' machines and how each is reached (cc_station_host.pion): the account's
   station_host : StationHostState
+  station_observations : Map[String, StationObservation]
   // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
   chat_page_reads : ChatPagesState
   // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
@@ -420,7 +421,7 @@ pub fn ClientCore::new(
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
-    station_searches: StationSearches::new(),
+    station_searches: StationSearches::new(on_frame_wake),
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
@@ -430,6 +431,7 @@ pub fn ClientCore::new(
     ws_settings_seq: 1,
     ways: WaysRun::new(),
     station_host: StationHostState::new(),
+    station_observations: Map::new(),
     chat_page_reads: ChatPagesState::new(),
     feedback_touched: false,
     station_cards: StationCardsState::new(),

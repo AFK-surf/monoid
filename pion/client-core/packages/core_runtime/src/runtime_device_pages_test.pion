@@ -81,3 +81,171 @@ test "runtime: fonts, filesTabs, drivePlace, shareIn and preset answered, told a
   rdp_must(!gone.contains("\"id\":77,\"value\"") && !gone.contains("\"id\":78,\"value\"") && !gone.contains("321"), "nothing of it once the workspace is gone: " + gone)
   rdp_must(gone.contains("\"id\":79,\"value\":{\"site\":null,\"items\":[],\"stations\":[],\"loading\":true}"), "the sheet knows no chat of it: " + gone)
 }
+
+fn rdp_take_storage(h : Harness, op : String, key : String) -> Option[HeldCall] {
+  for call in h.held {
+    if !call.taken && call.op == op && (match base_codec::json_get(call.args, "key") { Some(base_codec::Json::Str(k)) => k == key; _ => false }) {
+      call.taken = true
+      return Some(call)
+    }
+  }
+  None
+}
+
+test "runtime: fonts.file delegates TTF verification and removes a damaged file after its index commits" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_asks_host(sess.core, h.sh, false)
+  let sha = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let file = "fonts/file/" + sha
+  let ask = fn(id : Int) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"fonts.file\",\"params\":{\"sha256\":\"" + sha + "\"}}")
+  }
+  pion_rt_test_emitted_clear()
+  ask(70)
+  reply_storage(h, "fonts/kept", Some(("{\"" + sha + "\":\"ttf\"}").to_bytes()))
+  let read = match h.take_storage_get(file) { Some(c) => c; None => panic("read not asked") }
+  rdp_must((match base_codec::json_get(read.args, "sha256") { Some(base_codec::Json::Str(s)) => s == sha; _ => false }), "the shell verifies the indexed hash")
+  h.sh.answer(read.id, base_codec::json_obj([("verified", base_codec::json_bool(true))]), bytes=Some("ttf".to_bytes()))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rdp_must(emitted_text().contains("{\"id\":70,\"ok\":{\"zipped\":false,\"verified\":true}}"), "verification result: " + emitted_text())
+  ask(71)
+  let damaged = match h.take_storage_get(file) { Some(c) => c; None => panic("second read not asked") }
+  h.sh.answer(damaged.id, base_codec::json_obj([("damaged", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  let write = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("index repair not asked") }
+  rdp_must(!emitted_text().contains("\"id\":71,\"error\""), "repair waits for index")
+  h.sh.answer(write.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let drop = match rdp_take_storage(h, "storage.delete", file) { Some(c) => c; None => panic("damaged file deletion not asked") }
+  h.sh.answer(drop.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rdp_must(emitted_text().contains("\"id\":71,\"error\":{\"code\":\"not_found\""), "damaged file refused: " + emitted_text())
+}
+
+fn rdp_take_op(h : Harness, op : String) -> HeldCall {
+  for call in h.held {
+    if !call.taken && call.op == op {
+      call.taken = true
+      return call
+    }
+  }
+  panic("missing shell call " + op)
+}
+
+test "runtime: fonts.share reports byte progress before rejecting a short reply" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_asks_host(sess.core, h.sh, false)
+  let file = "1/a1-murasame-adv.small.webp"
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"fonts\"}}")
+  reply_storage(h, "fonts/kept", None)
+  send(h, sess, "{\"id\":91,\"call\":\"fonts.share\",\"params\":{\"file\":\"" + file + "\"}}")
+  reply_storage(h, "share-looks/" + file, None)
+  let open = rdp_take_op(h, "stream.open")
+  h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(123)), ("status", base_codec::json_int(200))]))
+  let _ = h.rt.run_ready()
+  let read = rdp_take_op(h, "stream.read")
+  h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(Bytes::new(1024)))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rdp_must(emitted_text().contains("\"got\":1024") && !emitted_text().contains("\"id\":91,\"error\""), "progress before EOF: " + emitted_text())
+  let end = rdp_take_op(h, "stream.read")
+  h.sh.answer(end.id, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rdp_must(emitted_text().contains("\"id\":91,\"error\":{\"code\":\"fonts\"") &&
+    rdp_take_storage(h, "storage.set", "share-looks/" + file).is_none(), "a short file fails without storage")
+}
+
+fn rdp_send_font(h : Harness, session : RuntimeSession, id : Int, operation : String, hash : String, bytes : Bytes = Bytes::new(0)) -> Unit {
+  let json = ("{\"id\":" + id.to_string() + ",\"call\":\"fonts." + operation + "\",\"params\":{\"sha256\":\"" + hash + "\"}}").to_bytes()
+  g_session[0] = Some(session)
+  pion_core_runtime_send(bytes_data_ptr(json), json.length().to_int64(), bytes_data_ptr(bytes), bytes.length().to_int64())
+  let _ = json.length() + bytes.length()
+  let _ = h.rt.run_ready()
+}
+
+test "runtime: fonts.file and keep share the cold index and a held keep commits before readers resume" {
+  let h = Harness::new()
+  let session = signed_in_session(h)
+  wire_asks_host(session.core, h.sh, false)
+  let hash = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let file = "fonts/file/" + hash
+  pion_rt_test_emitted_clear()
+  rdp_send_font(h, session, 150, "keep", hash, bytes="new-ttf".to_bytes())
+  rdp_send_font(h, session, 151, "file", hash)
+  let index = match h.take_storage_get("fonts/kept") { Some(c) => c; None => panic("no index read") }
+  rdp_must(h.take_storage_get("fonts/kept").is_none(), "one shared index read")
+  h.sh.answer(index.id, base_codec::json_obj([]), bytes=Some(("{\"" + hash + "\":\"gz\"}").to_bytes()))
+  let _ = h.rt.run_ready()
+  let first_write = match rdp_take_storage(h, "storage.set", file) { Some(c) => c; None => panic("no file write") }
+  rdp_must(h.take_storage_get(file).is_none(), "file waits on the data write")
+  h.sh.answer(first_write.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let second_write = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("no index write") }
+  rdp_must(h.take_storage_get(file).is_none(), "file waits on the index write")
+  send(h, session, "{\"id\":150,\"cancel\":true}")
+  rdp_must(emitted_text().contains("\"id\":150,\"error\":{\"code\":\"cancelled\""), "the page cancels before the index commits")
+  rdp_must(h.take_storage_get(file).is_none(), "the cancelled keep still owns its write turn")
+  h.sh.answer(second_write.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let read = match h.take_storage_get(file) { Some(c) => c; None => panic("reader did not resume") }
+  rdp_must(base_codec::json_stringify(read.args).contains("\"sha256\":\"" + hash + "\""), "the reader sees the stored TTF format")
+  h.sh.answer(read.id, base_codec::json_obj([("verified", base_codec::json_bool(true))]), bytes=Some("new-ttf".to_bytes()))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(session)
+  rdp_must(!emitted_text().contains("\"id\":150,\"ok\"") && emitted_text().contains("\"id\":151,\"ok\":{\"zipped\":false,\"verified\":true}"), "the reader sees the committed format: " + emitted_text())
+}
+
+test "runtime: fonts.file retries a stale damaged read after keep changes the indexed file" {
+  let h = Harness::new()
+  let session = signed_in_session(h)
+  wire_asks_host(session.core, h.sh, false)
+  let hash = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let file = "fonts/file/" + hash
+  pion_rt_test_emitted_clear()
+  rdp_send_font(h, session, 152, "file", hash)
+  reply_storage(h, "fonts/kept", Some(("{\"" + hash + "\":\"ttf\"}").to_bytes()))
+  let stale = match h.take_storage_get(file) { Some(c) => c; None => panic("no old read") }
+  rdp_send_font(h, session, 153, "keep", hash, bytes="fresh-ttf".to_bytes())
+  let content = match rdp_take_storage(h, "storage.set", file) { Some(c) => c; None => panic("no replacement write") }
+  h.sh.answer(content.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let format = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("no replacement index") }
+  h.sh.answer(format.id, base_codec::json_obj([]))
+  h.sh.answer(stale.id, base_codec::json_obj([("damaged", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  let fresh = match h.take_storage_get(file) { Some(c) => c; None => panic("no read of the replacement") }
+  rdp_must(rdp_take_storage(h, "storage.delete", file).is_none() && rdp_take_storage(h, "storage.set", "fonts/kept").is_none(), "the old verdict does not alter the replacement")
+  h.sh.answer(fresh.id, base_codec::json_obj([("verified", base_codec::json_bool(true))]), bytes=Some("fresh-ttf".to_bytes()))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(session)
+  rdp_must(emitted_text().contains("\"id\":152,\"ok\":{\"zipped\":false,\"verified\":true}"), "caller received the replacement: " + emitted_text())
+}
+
+test "runtime: fonts.file preserves a damaged file when saving its revised index fails" {
+  let h = Harness::new()
+  let session = signed_in_session(h)
+  wire_asks_host(session.core, h.sh, false)
+  let hash = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let file = "fonts/file/" + hash
+  pion_rt_test_emitted_clear()
+  rdp_send_font(h, session, 154, "file", hash)
+  reply_storage(h, "fonts/kept", Some(("{\"" + hash + "\":\"ttf\"}").to_bytes()))
+  let read = match h.take_storage_get(file) { Some(c) => c; None => panic("no file read") }
+  h.sh.answer(read.id, base_codec::json_obj([("damaged", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  let index = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("no index write") }
+  h.sh.refuse(index.id, "disk full")
+  let _ = h.rt.run_ready()
+  rdp_must(rdp_take_storage(h, "storage.delete", file).is_none(), "the old index still owns the file")
+  rdp_must(emitted_text().contains("\"id\":154,\"error\":{\"code\":\"fonts\""), "index failure notified: " + emitted_text())
+  rdp_send_font(h, session, 155, "file", hash)
+  let again = match h.take_storage_get(file) { Some(c) => c; None => panic("the in-memory index lost the file") }
+  h.sh.answer(again.id, base_codec::json_obj([("verified", base_codec::json_bool(true))]), bytes=Some("restored".to_bytes()))
+  let _ = h.rt.run_ready()
+}
