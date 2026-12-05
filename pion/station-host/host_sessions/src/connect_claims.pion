@@ -66,7 +66,9 @@ fn tell_claims(plane : host_mesh::PlaneInbox, here : String, claims : Array[base
 
 // Connects of this station's yielded to claims of other stations': let go here (config.json, threads, a move kept), the
 // chats here of one held elsewhere now going on through that station; the connects run again as config.json says.
-fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request], here : String, home : String, yields : Array[(String,base_codec::Json)]) -> Unit {
+// The first let-go that fails is the error, the rest still tried: what asked is not taken as settled.
+fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request], here : String, home : String, yields : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
+  let mut failed = ""
   let mut any = false
   for y in yields {
     let (id,winner) = y
@@ -92,10 +94,11 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
         }
       }
       Ok(false) => ()
-      Err(e) => io_eprintln(w,"connects: a connect another station holds now not let go here: " + e)
+      Err(e) => { io_eprintln(w,"connects: a connect another station holds now not let go here: " + e); if failed == "" { failed = e } }
     }
   }
   if any && box.send(Request::ConnectsChanged) { wake() }
+  if failed == "" { Ok(()) } else { Err(failed) }
 }
 
 // config.json's connects changed through a page (an add, an edit, a delete): the directory brought in line with it on
@@ -113,10 +116,10 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
       for id in r.ids { ids.push(base_codec::json_str(id)) }
       self.set("dirLocal",base_codec::json_arr(ids))
       if r.won.length() > 0 { self.dir_changed(); tell_claims(plane,here,r.won) }
-      yield_connects(w,data,box,here,home,r.yields)
+      match yield_connects(w,data,box,here,home,r.yields) { Err(e) => io_eprintln(w,"connects: " + e); Ok(_) => () }
       if r.yields.length() > 0 {
         let after : Array[base_codec::Json] = []
-        for id in r.ids { let mut gone = false; for y in r.yields { if y.0 == id { gone = true } }; if !gone { after.push(base_codec::json_str(id)) } }
+        for id in r.ids { let mut gone = false; for y in r.yields { if y.0 == id && host_upkeep::connect_entry(w,data,id) is None { gone = true } }; if !gone { after.push(base_codec::json_str(id)) } }
         self.set("dirLocal",base_codec::json_arr(after))
       }
     }
@@ -129,17 +132,18 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
 fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, raw : base_codec::Json, pusher : String) -> Result[Unit,String] {
   let (here,home) = here_of(plane)
   let full = full_stations_in(plane,ws)
-  let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) })?
+  let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
+  let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
   if won.length() > 0 { self.dir_changed() }
-  yield_connects(w,data,box,here,home,yields)
+  let yielded = yield_connects(w,data,box,here,home,yields)
   if yields.length() > 0 {
     // (let go: no longer config.json's, so not taken for one a person deleted)
     match self.get("dirLocal") {
-      Arr(xs) => { let kept : Array[base_codec::Json] = []; for x in xs { let mut gone = false; for y in yields { match x { Str(id) if id == y.0 => gone = true; _ => () } }; if !gone { kept.push(x) } }; self.set("dirLocal",base_codec::json_arr(kept)) }
+      Arr(xs) => { let kept : Array[base_codec::Json] = []; for x in xs { let mut gone = false; for y in yields { match x { Str(id) if id == y.0 && host_upkeep::connect_entry(w,data,id) is None => gone = true; _ => () } }; if !gone { kept.push(x) } }; self.set("dirLocal",base_codec::json_arr(kept)) }
       _ => ()
     }
   }
-  Ok(())
+  yielded
 }
 
 // This station's directory of each workspace it shares with `peer` exchanged with it, `ms` at most each: both merged.
@@ -161,7 +165,8 @@ fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, p
       if asked { request.push(("after",base_codec::json_str(theirs))) }
       match ask_within(plane,ws,peer,base_codec::json_obj(request),ms) {
         Some(a) => {
-          match self.merge_claims(w,data,plane,box,ws,prop(a,"claims"),"") { Err(e) => io_eprintln(w,"connects: a station's connect directory not merged: " + e); Ok(_) => () }
+          // (one not merged, or a let-go it called for that failed: not had whole, and asked again)
+          match self.merge_claims(w,data,plane,box,ws,prop(a,"claims"),"") { Err(e) => { io_eprintln(w,"connects: a station's connect directory not merged: " + e); whole = false; break }; Ok(_) => () }
           theirs = match prop(a,"nextCursor") { Str(c) if c != "" => c; _ => PAST_ALL }
         }
         None => { whole = false; break }

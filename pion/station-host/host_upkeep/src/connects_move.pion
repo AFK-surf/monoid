@@ -377,6 +377,17 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
       match handed_off(w,data,here,m,tell,others(m.ws),threads_taken) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
     } else {
       match whole { Some(f) if !f(m.to) => continue; _ => () }
+      // (and the directory here says so too: one it says another holds, or removed, is let go, never run again here;
+      // one it says the station asked holds after all waits for that station's word; a let-go that fails keeps it)
+      let known = known_of(m.id,here)
+      match directory_get(w,data,m.ws,jstr(known,"id"),jstr(known,"origin")) {
+        Some(c) if jstr(c,"holder") != here || jtrue(c,"removed") => {
+          if jstr(c,"holder") == m.to && !jtrue(c,"removed") { continue }
+          match connect_yield(w,data,m.id,c) { Ok(_) => { done_moving(w,data,m.id); went = true }; Err(e) => io_eprintln(w,"connects: a connect another station holds not let go yet: " + e) }
+          continue
+        }
+        _ => ()
+      }
       done_moving(w,data,m.id)
       went = true
     }

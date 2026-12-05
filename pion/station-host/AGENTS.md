@@ -328,7 +328,11 @@ stations take part (the roster's `mode: "tasks"` or `rig` ones neither told nor 
 station pushes only claims it holds (the taker of a move tells it), directories and a takeover's threads go a page at a
 time by cursor (`directory_page`, `threads_owned_answer` of the workspace asked alone), told whole only once every page
 went both ways. Full stations trust each other here as for `connect.take`, `share.*` and `move.*`: no claim is signed
-and the cloud neither issues nor arbitrates one; task-only stations and rigs are what is kept out. Only an
+and the cloud neither issues nor arbitrates one; task-only stations and rigs are what is kept out. Every connect here
+whose claim lost to the directory's is let go at each merge (`directory_yields`), so one cut short is done with the same
+claim next time; a merge or let-go that fails fails the exchange (`exchange_directory` false) and keeps the move, and
+`settle_connect_moves` lets go, never resumes, one the directory says another holds; a station heard from is asked once a
+directory version (`tried:`), never at each request. Only an
 owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
 only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
 down station's connect here under its own id, then routes the threads the stations

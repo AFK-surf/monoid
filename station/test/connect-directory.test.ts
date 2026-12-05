@@ -595,3 +595,49 @@ test("H's move to S answered lost, S's on to T done: S saying it holds it not se
   assert.ok(!holds(h, "cl") && !h.connects.isMoving("cl"), "T's claim had: let go");
   await close();
 });
+
+// ── review R3 ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a let-go cut short is done at the next exchange with the very same claim: until then the move stays under way and the connect stopped, never resumed", async () => {
+  const { h, s, t, close } = workspace();
+  h.rig.raw.connects.push({ id: "fl", kind: "feishu", feishu: { appId: "cli_fl", appSecret: "sec" }, bind: { runtime: "claude" } });
+  await fenced(h, s, t);
+  await quiet();
+  // (H moves `fl` to S, S's answer lost; S moves it on to T while H is down)
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    const a = await handle(ws, from, request);
+    if (request?.method === "connect.take") (h.cut.add(S).add(T), (() => { throw new Error("station unreachable"); })());
+    return a;
+  };
+  await assert.rejects(h.connects.move("fl", S, "ws"));
+  s.bus.handle = handle;
+  h.up = false;
+  await s.connects.move(`fl@${H}`, T, "ws");
+  h.restart();
+  h.cut.clear();
+  // (H's Feishu connect cannot be stopped the first time it is let go)
+  const log: string[] = [];
+  let fails = true;
+  (h.connects as Json).d.feishuThreads = {
+    snapshot: () => null,
+    import: async () => {},
+    drop: async () => {},
+    pause: async (c: string) => {
+      log.push(`pause ${c}`);
+      if (fails) throw new Error("the socket would not close");
+    },
+    resume: async (c: string) => void log.push(`resume ${c}`),
+  };
+  await h.connects.settleMoving();
+  await quiet();
+  assert.ok(holds(h, "fl") && h.connects.isMoving("fl"), "kept, its move under way");
+  assert.ok(!log.includes("resume fl"), "never resumed: " + log.join(","));
+  assert.equal(claimOf(h) !== undefined, true);
+  // (the same claim again, nothing new won: the let-go is done now)
+  fails = false;
+  await h.connects.settleMoving();
+  await quiet();
+  assert.ok(!holds(h, "fl") && !h.connects.isMoving("fl"), "let go: " + log.join(","));
+  await close();
+});

@@ -2,6 +2,8 @@ import "base_codec"
 import "host_upkeep"
 import "sql_db"
 
+extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+
 // A connect moved between two stations' data directories (host_upkeep `connects_move.pion`), the other station's
 // `connect.take`/`connect.holds` answered by its own production entry, the mesh stood in for by what the case gives.
 
@@ -286,10 +288,26 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   }
   let _ = host_upkeep::settle_connect_moves(w,a,"A","",holds_b,tell,fn(_ : String) -> Array[String] { ["A","B","C"] },whole=Some(fn(_ : String) -> Bool { false }))
   debug_assert(connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 1,"not settled on a part of S's directory: kept stopped, never run beside T")
-  // (T's claim, heard as H exchanges directories whole, lets it go first)
-  let (won,yields) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")),"",full)?
-  debug_assert(won.length() == 1 && yields.length() == 1,"T's claim wins on H, and H yields")
-  debug_assert(host_upkeep::connect_yield(w,a,"f1",yields[0].1)?,"let go")
+  // (review R3 · A: H's directory file cannot be written: T's claim not had whole, nothing settled)
+  let t_claims = base_codec::json_arr(host_upkeep::directory_of(w,c,"w1"))
+  // (its data directory read-only, its moves' own directory beside not)
+  let merged = fn() -> Bool { host_upkeep::directory_merge_from(w,a,"A","w1","w1",t_claims,"",full).is_ok() }
+  let _ = chmod(a.as_cstr(),365)
+  let first = merged()
+  let _ = host_upkeep::settle_connect_moves(w,a,"A","",holds_b,tell,fn(_ : String) -> Array[String] { ["A","B","C"] },whole=Some(fn(_ : String) -> Bool { merged() }))
+  let _ = chmod(a.as_cstr(),493)
+  debug_assert(!first,"a directory not written is no merge")
+  debug_assert(connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 1,"kept stopped, its move under way")
+  // (review R3 · B: T's claim merged, H's config.json not written as it lets go: kept; the very same claim again, done)
+  let (won,yields) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",t_claims,"",full)?
+  debug_assert(won.length() == 1 && yields.length() == 1,"T's claim wins on H, and H is to yield")
+  let _ = chmod(a.as_cstr(),365)
+  let cut = host_upkeep::connect_yield(w,a,"f1",yields[0].1)
+  let _ = chmod(a.as_cstr(),493)
+  debug_assert(cut.is_err() && connects_of(w,a).contains("\"id\":\"f1\""),"a let-go not written is no let-go")
+  let (again,still) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",t_claims,"",full)?
+  debug_assert(again.length() == 0 && still.length() == 1,"nothing new won, the let-go owed all the same")
+  let _ = host_upkeep::settle_connect_moves(w,a,"A","",holds_b,tell,fn(_ : String) -> Array[String] { ["A","B","C"] },whole=Some(fn(_ : String) -> Bool { true }))
   debug_assert(connects_of(w,a) == "[]" && moving_left(w,a) == 0,"not run on H again, its move no longer kept: " + connects_of(w,a))
   // (a takeover on S while T holds it: refused while T says it holds it, for another bot unless confirmed)
   let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")),"",full)?

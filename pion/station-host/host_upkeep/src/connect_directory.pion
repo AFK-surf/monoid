@@ -275,7 +275,9 @@ pub fn directory_refresh(w : World, data : String, here : String, home : String,
 // here they take from this station (held elsewhere now, or removed), by their ids here, to be yielded.
 // `pusher`: the station that pushed them as its own (`connect.claim`), each held by it ("": a directory's, each held by
 // this station or a full one of the workspace, `full`); any other dropped, never merged.
-pub fn directory_merge_from(w : World, data : String, here : String, home : String, ws : String, raw : base_codec::Json, pusher : String, full : (String) -> Bool) -> Result[(Array[base_codec::Json],Array[(String,base_codec::Json)]),String] {
+// The connects to yield are every one of `ws` here whose claim lost to the directory's, not only those this merge won,
+// so one cut short before is let go now (`directory_yields`; `settled`: config.json's ids as last brought in line).
+pub fn directory_merge_from(w : World, data : String, here : String, home : String, ws : String, raw : base_codec::Json, pusher : String, full : (String) -> Bool, settled : Option[Array[String]] = None) -> Result[(Array[base_codec::Json],Array[(String,base_codec::Json)]),String] {
   let claims : Array[base_codec::Json] = []
   match raw {
     Arr(xs) => {
@@ -289,17 +291,28 @@ pub fn directory_merge_from(w : World, data : String, here : String, home : Stri
     }
     _ => ()
   }
-  if claims.length() == 0 { return Ok(([],[])) }
-  let won = directory_merge(w,data,claims)?
-  let yields : Array[(String,base_codec::Json)] = []
-  for c in won {
-    let id = local_of(jget(c,"known"),here)
-    match entry_of(w,data,id)? {
-      Some(e) if connect_ws(e,home) == ws && (jstr(c,"holder") != here || jtrue(c,"removed")) => yields.push((id,c))
+  let won = if claims.length() == 0 { [] } else { directory_merge(w,data,claims)? }
+  Ok((won,directory_yields(w,data,here,home,ws,settled)?))
+}
+
+// The connects of `ws` here whose claim lost to the directory's (held elsewhere, or removed): to be let go. One not in
+// `settled` (added since the directory was last brought in line with config.json) is that bringing's, never taken here.
+pub fn directory_yields(w : World, data : String, here : String, home : String, ws : String, settled : Option[Array[String]]) -> Result[Array[(String,base_codec::Json)],String] {
+  let out : Array[(String,base_codec::Json)] = []
+  for e in connect_entries(w,data)? {
+    let id = jstr(e,"id")
+    if id == "" || connect_ws(e,home) != ws { continue }
+    match settled { Some(ids) if !ids.contains(id) => continue; _ => () }
+    let known = known_of(id,here)
+    match directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin")) {
+      Some(c) if jstr(c,"holder") != here || jtrue(c,"removed") => {
+        let term = epoch_of(e,"epoch")
+        if compare_claims(claim_of_entry(e,jstr(known,"id"),jstr(known,"origin"),ws,here,if term > 0L { term } else { 1L }),c) < 0 { out.push((id,c)) }
+      }
       _ => ()
     }
   }
-  Ok((won,yields))
+  Ok(out)
 }
 
 // Connect `id` of this station's yields to `winner` (workspace.ts `#yieldTo`): gone from config.json, its threads and

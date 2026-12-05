@@ -124,6 +124,8 @@ export class WorkspaceConnects {
   readonly #told = new Map<string, number>();
   /// Each station's exchange under way: one asked again meanwhile waits for it (whether it went whole).
   readonly #exchanging = new Map<string, Promise<boolean>>();
+  /// The version of this station's directory each station was last heard and asked at (`heard`).
+  readonly #tried = new Map<string, number>();
   /// The ids of config.json's connects as the directory was last brought in line with it (null: not yet): one not there
   /// then is one added since (`#refresh`).
   #localIds: Set<string> | null = null;
@@ -208,7 +210,13 @@ export class WorkspaceConnects {
     d.bus.heard?.((peer) => {
       if (this.moving.size > 0) void this.settleMoving(peer);
       // (one not told this station's directory as it stands now: the two exchanged, what either missed meanwhile merged)
-      if (this.#told.get(peer) !== this.directory.version && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) void this.#exchange(peer).catch(() => false);
+      // (once a version: one that failed (a let-go here that cannot be done yet) is asked again as the directory
+      // changes or a move is settled, never at each request, which would have the two ask each other on and on)
+      const v = this.directory.version;
+      if (this.#told.get(peer) !== v && this.#tried.get(peer) !== v && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) {
+        this.#tried.set(peer, v);
+        void this.#exchange(peer).catch(() => false);
+      }
     });
     // Claims another station made or took (connects/directory.ts): merged, and one that takes a connect of this
     // station's from it yielded to.
@@ -631,6 +639,19 @@ export class WorkspaceConnects {
             continue;
           }
           if (!this.moving.has(m.id)) continue;
+          // (and the directory here says so too: one it says another holds, or removed, is let go, never run again here;
+          // one it says the station asked holds after all waits for that station's word)
+          const winner = this.directory.get(m.ws, knownOf(m.id, this.d.here()));
+          if (winner !== undefined && (winner.holder !== this.d.here() || winner.removed)) {
+            if (winner.holder === m.to && !winner.removed) continue;
+            try {
+              await this.#inDir(() => this.#yieldTo(m.id, winner));
+              if (this.moving.has(m.id)) await this.doneMoving(m.id);
+            } catch (e) {
+              log.warn("connects", "a connect another station holds not let go yet: its move stays under way", { connect: m.id, error: (e as Error).message });
+            }
+            continue;
+          }
           this.handing.delete(m.id);
           await this.doneMoving(m.id);
           // (it never moved: connected here again)
@@ -1354,24 +1375,44 @@ export class WorkspaceConnects {
     const here = this.d.here();
     const claims = (Array.isArray(raw) ? raw : []).slice(0, PAGE_SIZE * 2).map(claimIn).filter((c): c is ConnectClaim =>
       c !== null && c.workspace === ws && (pusher !== undefined ? c.holder === pusher : c.holder === here || this.#full(ws, c.holder)));
-    if (claims.length === 0) return;
     await this.#inDir(async () => {
       const here = this.d.here();
       for (const c of this.directory.merge(claims)) {
         const id = localOf(c.known, here);
-        const entry = this.entryOf(id);
-        if (entry !== undefined && this.workspaceOf(entry) === ws && (c.holder !== here || c.removed)) await this.#yieldTo(id, c);
-        else if (entry === undefined && !c.removed && c.holder !== here) this.remote.moved(id, c.holder);
+        if (this.entryOf(id) === undefined && !c.removed && c.holder !== here) this.remote.moved(id, c.holder);
       }
+      // (every connect here the directory says another holds, or removed, let go: not only those this merge won, so a
+      // yield cut short before is done now; one that fails throws, and what asked is not taken as settled)
+      for (const [id, winner] of this.#lost(ws)) await this.#yieldTo(id, winner);
     });
+  }
+
+  /// The connects of `ws` here whose claim lost to the directory's (held elsewhere, or removed): to be let go. One added
+  /// since the directory was last brought in line with config.json is that bringing's (`#refresh`), never taken here.
+  #lost(ws: string): [string, ConnectClaim][] {
+    const here = this.d.here();
+    const out: [string, ConnectClaim][] = [];
+    for (const e of this.entries()) {
+      const id = typeof e?.id === "string" ? e.id : "";
+      if (id === "" || this.workspaceOf(e) !== ws || (this.#localIds !== null && !this.#localIds.has(id))) continue;
+      const known = knownOf(id, here);
+      const c = this.directory.get(ws, known);
+      if (c === undefined || (c.holder === here && !c.removed)) continue;
+      const mine = claimOfEntry(e, known, ws, here, isEpoch(e.epoch) ? e.epoch : 1, fingerprint(kindOf(e), e?.[kindOf(e)]));
+      if (compareClaims(mine, c) < 0) out.push([id, c]);
+    }
+    return out;
   }
 
   /// This station's directory of each workspace it shares with `peer` exchanged with it: both merged.
   async #exchange(peer: string): Promise<boolean> {
     const under = this.#exchanging.get(peer);
     if (under !== undefined) return under;
-    const work = this.#exchangeNow(peer);
+    // (kept as under way before any of it runs: what it asks may be heard back at once, and must not start another)
+    const started = Promise.withResolvers<void>();
+    const work = started.promise.then(() => this.#exchangeNow(peer));
     this.#exchanging.set(peer, work);
+    started.resolve();
     try {
       return await work;
     } finally {
