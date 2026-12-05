@@ -106,6 +106,8 @@ pub enum Request {
   ConnectsPause(String,Channel[Bool])
   // Those paused to run again as config.json says.
   ConnectsResume
+  // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
+  ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)

@@ -157,7 +157,8 @@ fn run_registrar(w : World, job : MemberConnects) -> Unit {
       let id = field(r,"id")
       if now < due.get(id).unwrap_or(0L) { continue }
       if field(r,"state") == "waiting" && field(r,"deviceCode") != "" {
-        poll_registration(w,job.regs,r)
+        // (an app made or an end shown at once: register.ts `end`, `changed`)
+        if poll_registration(w,job.regs,r) { job.told(200,base_codec::json_obj([]),"*",false,"") }
         due.set(id,clock_now_ms(w) + (match prop(r,"interval") { Num(n,_) if n > 0.0 => n.to_int64(); _ => 5L }) * 1000L)
       } else if field(r,"state") == "done" && !(prop(r,"app") is Null) && !(prop(r,"context") is Null) && field(r,"connectId") == "" {
         let ctx = prop(r,"context")
@@ -201,12 +202,12 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
   wake()
   match paused.recv_timeout(30000L) {
     Ok(Some(true)) => ()
-    _ => { if job.box.send(Request::ConnectsResume) { wake() }; return Err(refusal(503,"the connect did not stop taking messages in time: nothing moved, try again")) }
+    _ => { if job.box.send(Request::ConnectsResumeOne(id)) { wake() }; return Err(refusal(503,"the connect did not stop taking messages in time: nothing moved, try again")) }
   }
   let lang = host_upkeep::config_lang(w,data)
   let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
   let moved = host_upkeep::connect_move(w,data,here,home,id,to,there,Some(print),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
-  if job.box.send(Request::ConnectsResume) { wake() }
+  if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
   match moved {
     Ok(_) => Ok(route_answer(base_codec::json_null(),"*",true))
     Err(e) => Err(refusal(500,e))

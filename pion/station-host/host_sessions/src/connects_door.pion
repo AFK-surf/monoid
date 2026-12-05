@@ -94,7 +94,7 @@ fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
 
 fn said_error(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
 
-fn ask_lang(headers : String) -> String { match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" } }
+fn header_lang(headers : String) -> String { match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" } }
 
 // The words of whoever asks: their language, else the station's.
 fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
@@ -111,7 +111,7 @@ fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : 
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(path) { return None }
-  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:ask_lang(ask.headers),local:false}
+  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false}
   Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask)))
 }
 
@@ -212,7 +212,9 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
   if target == "" {
     let key = id + ":s-" + host_upkeep::random_hex(4)
     if key.ends_with(":s-") { return Err("no randomness for a session key") }
-    let (rt,prof,model) = resolve_connect_profile(data,runtime,field(bind,"profile"))
+    // (the profile it keeps to: its one, else the first of those it may run on)
+    let named = if field(bind,"profile") != "" { field(bind,"profile") } else { match prop(bind,"profiles") { Arr(ps) if ps.length() > 0 => jtext(ps[0]); _ => "" } }
+    let (rt,prof,model) = resolve_connect_profile(data,runtime,named)
     let wd = data + "/sessions/" + sanitize_path_segment(id) + "/" + sanitize_path_segment(key) + "/workspace"
     if !station_sys::mkdir_p(wd) { return Err("could not create the session's workspace") }
     let token = match station_sys::random_hex(32) { Ok(t) => t; Err(e) => return Err(e) }
@@ -283,6 +285,29 @@ fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, ow
     }
   }
   ""
+}
+
+// These connects (\n-joined ids) stopped taking what their platforms say (`Request::ConnectsPause`), `reply` told once
+// they did, by the token `pausing` keeps it by.
+fn pause_connects(w : World, pausing : Map[String,Channel[Bool]], reload : Channel[host_connects::ConnectsCtl], ids : String, reply : Channel[Bool]) -> Unit {
+  let token = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  pausing.set(token,reply)
+  if !reload.send(host_connects::ConnectsCtl::Pause(ids,token)) { let _ = pausing.remove(token); let _ = reply.send(false) }
+}
+
+// The registrar started on the actor's scope (`run_registrar`).
+fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> Unit {
+  let job = self.registrar_job()
+  spawn(s,fn() -> Unit { run_registrar(w,job) })
+}
+
+// Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
+fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
+  match taken {
+    Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); true }
+    Some(None) => true
+    None => false
+  }
 }
 
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).

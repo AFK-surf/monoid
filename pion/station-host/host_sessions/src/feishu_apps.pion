@@ -195,37 +195,38 @@ fn update_registration(w : World, regs : Registrations, id : String, f : (base_c
   })
 }
 
-// Registration `id` asked of Feishu once (`ask`'s one turn): the app's id and secret kept (written again until they
+// Registration `r` asked of Feishu once (`ask`'s one turn); whether what the overview shows of it changed (an app made,
+// an end, another domain): the app's id and secret kept (written again until they
 // are: the only copy), a refusal or end kept; `every` its interval as it stands then (slowed by Feishu's word).
-fn poll_registration(w : World, regs : Registrations, r : base_codec::Json) -> Unit {
+fn poll_registration(w : World, regs : Registrations, r : base_codec::Json) -> Bool {
   let id = field(r,"id")
   let ended = fn(state : String, error : base_codec::Json) {
     let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(with_key(x,"state",base_codec::json_str(state)),"error",error),"deviceCode",base_codec::json_null()) })
   }
-  match prop(r,"expiresAt") { Num(n,_) if clock_now_ms(w).to_double() >= n => { ended("expired",base_codec::json_null()); return }; _ => () }
-  let d = match feishu_post(w,field(r,"domain"),[("action","poll"),("device_code",field(r,"deviceCode"))]) { Ok(d) => d; Err(e) => { io_eprintln(w,"feishu: registration not asked: " + e); return } }
+  match prop(r,"expiresAt") { Num(n,_) if clock_now_ms(w).to_double() >= n => { ended("expired",base_codec::json_null()); return true }; _ => () }
+  let d = match feishu_post(w,field(r,"domain"),[("action","poll"),("device_code",field(r,"deviceCode"))]) { Ok(d) => d; Err(e) => { io_eprintln(w,"feishu: registration not asked: " + e); return false } }
   if prop(d,"client_id") is Str(_) && prop(d,"client_secret") is Str(_) {
     let app = base_codec::json_obj([("appId",prop(d,"client_id")),("appSecret",prop(d,"client_secret")),("openId",match at_path(d,["user_info","open_id"]) { Str(s) => base_codec::json_str(s); _ => base_codec::json_null() })])
     let mut tries = 0
     while tries < 5 {
       match update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(with_key(with_key(x,"app",app),"appId",prop(app,"appId")),"deviceCode",base_codec::json_null()),"state",base_codec::json_str("done")) }) {
-        Ok(_) => return
+        Ok(_) => return true
         Err(e) => { io_eprintln(w,"feishu: registration not stored; retrying: " + e); tries = tries + 1; sleep_ms(w,1000) }
       }
     }
-    return
+    return false
   }
   if field(prop(d,"user_info"),"tenant_brand") == "lark" && field(r,"domain") != "lark" && !(prop(r,"switched") is Bool(true)) {
     let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(x,"domain",base_codec::json_str("lark")),"switched",base_codec::json_bool(true)) })
-    return
+    return true
   }
   let every = match prop(r,"interval") { Num(n,_) if n > 0.0 => n.to_int(); _ => 5 }
   match field(d,"error") {
-    "" | "authorization_pending" => ()
-    "slow_down" => { let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"interval",base_codec::json_int(every + 5)) }) }
-    "access_denied" => ended("denied",base_codec::json_null())
-    "expired_token" => ended("expired",base_codec::json_null())
-    e => ended("failed",base_codec::json_str((e + " " + field(d,"error_description")).trim()))
+    "" | "authorization_pending" => false
+    "slow_down" => { let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"interval",base_codec::json_int(every + 5)) }); false }
+    "access_denied" => { ended("denied",base_codec::json_null()); true }
+    "expired_token" => { ended("expired",base_codec::json_null()); true }
+    e => { ended("failed",base_codec::json_str((e + " " + field(d,"error_description")).trim())); true }
   }
 }
 

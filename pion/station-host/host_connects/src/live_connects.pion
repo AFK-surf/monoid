@@ -386,6 +386,8 @@ pub enum ConnectsCtl {
   Pause(String,String)
   // Those paused run again as config.json says.
   Resume
+  // This one paused runs again as config.json says, the others staying paused.
+  ResumeOne(String)
   // This connect connected again as config.json says now (its worker ended, then started anew: its tokens read again,
   // routes/connects.ts `reconnect`); one paused stays so.
   Reconnect(String)
@@ -577,6 +579,11 @@ pub fn start_live_connects(
           // (those paused started again where config.json still has them, as new)
           for id in held.keys() { let _ = kept.remove(id) }
           held.clear()
+          let _ = reload(false)
+        }
+        Some(ResumeOne(id)) => if !host_runtime::cancelled(stop) && held.contains(id) {
+          let _ = held.remove(id)
+          let _ = kept.remove(id)
           let _ = reload(false)
         }
         Some(Reconnect(id)) => if !host_runtime::cancelled(stop) && !held.contains(id) {
