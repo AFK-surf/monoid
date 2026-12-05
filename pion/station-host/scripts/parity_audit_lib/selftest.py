@@ -207,7 +207,9 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not log_503, f"log_status(w, 503, ...) is not an HTTP 503 response: {log_503}", failures)
     ml_str = stubs.scan_stubs_of([("x.pion", 'pub let EX : String =\n#|reply(501, "example")\n#|return Err("not implemented")\n')])["findings"]
     _check(not ml_str, f"Pion #| multiline string literal is not a stub: {ml_str}", failures)
-    n += 11
+    raw_ref = stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit, String] {\n  Err(\n    #|not implemented\n  )\n}\n')])["findings"]
+    _check(len(raw_ref) == 1 and raw_ref[0]["kind"] == "not_implemented", f"Err(#|not implemented) is still caught as stub: {raw_ref}", failures)
+    n += 12
 
     # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:
@@ -345,11 +347,11 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_alias])["errors"]),
                "ledger rejects non-canonical .. path alias", failures)
         ml_pion = tmp / "pion" / "t" / "ml_test.pion"
-        ml_pion.write_text('pub let DOC : String =\n#|test "doc only" { () }\n', encoding="utf-8")
+        ml_pion.write_text('pub let DOC : String = #|test "doc only" { () }\n', encoding="utf-8")
         led_ml = tmp / "test_coverage_ml.json"
         led_ml.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/t/ml_test.pion", "test": "doc only"}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_ml], pion_covered_node_tests=set())["errors"]),
-               "ledger rejects test inside Pion #| multiline string literal", failures)
+               "ledger rejects test inside inline Pion #| raw string literal", failures)
         (tmp / "client" / "test").mkdir(parents=True)
         (tmp / "client" / "test" / "c.test.ts").write_text('test("client case", () => {});\n', encoding="utf-8")
         led_cli = tmp / "test_coverage_cli.json"

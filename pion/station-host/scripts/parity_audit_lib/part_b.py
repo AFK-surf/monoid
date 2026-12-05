@@ -382,8 +382,13 @@ def validate_ledgers(
                     errors.append(f"{fname}: {ts_path} cannot cite itself as pion_ref")
                     continue
                 if pion_covered_node_tests is not None:
-                    if not (pf_rel.startswith("pion/") or pf_rel in pion_covered_node_tests):
-                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/ or a direct Pion-running station/test)")
+                    is_pion_root = (
+                        pf_rel.startswith("pion/")
+                        or pf_rel in pion_covered_node_tests
+                        or (pf_rel.startswith("station/side/pion-station-") and pf_rel.endswith(".test.ts"))
+                    )
+                    if not is_pion_root:
+                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/, station/side/pion-station-*.test.ts, or a direct Pion-running station/test)")
                         continue
                 elif pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
                     errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")

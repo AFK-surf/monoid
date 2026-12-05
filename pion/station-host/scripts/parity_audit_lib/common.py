@@ -83,30 +83,32 @@ def ts_prod_files(repo: Path, base: str) -> list[Path]:
 # ---------------------------------------------------------------------------------------------------------------------
 
 _TS_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/|/')
-_PION_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*')
+_PION_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|#\|[^\n]*|//[^\n]*')
 _BLANK_CACHE: dict[tuple[str, bool], str] = {}
 
 
-_PION_STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
-_PION_MULTILINE_STRING = re.compile(r"^[ \t]*#\|[^\n]*", re.M)
+_PION_STR_OR_RAW = re.compile(r'"(?:\\.|[^"\\\n])*"|#\|[^\n]*')
 
 
 def blank_pion_multiline_strings(text: str) -> str:
-    """Replace Pion `#|...` multiline string literal lines with spaces, preserving offsets and newlines."""
+    """Replace Pion `#|...` raw string slices (at any column outside `"..."`) with spaces, preserving offsets and newlines."""
     if "#|" not in text:
         return text
-    return _PION_MULTILINE_STRING.sub(lambda m: " " * len(m.group(0)), text)
+    return _PION_STR_OR_RAW.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else (" " * len(m.group(0))), text)
 
 
 def blank_strings(text: str) -> str:
-    """Replace Pion string literals (double-quoted and `#|...` multiline) with spaces, preserving offsets and newlines."""
-    text = blank_pion_multiline_strings(text)
-    return _PION_STRING.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', text)
+    """Replace Pion string literals (double-quoted and `#|...` raw strings at any column) with spaces, preserving
+    offsets and newlines."""
+    return _PION_STR_OR_RAW.sub(
+        lambda m: ('"' + " " * (len(m.group(0)) - 2) + '"') if m.group(0)[0] == '"' else (" " * len(m.group(0))),
+        text,
+    )
 
 
 def _pion_blank(m: re.Match[str]) -> str:
     t = m.group(0)
-    return t if t[0] == '"' else " " * len(t)
+    return t if t[0] in ('"', "#") else " " * len(t)
 
 
 def blank_comments(text: str, ts: bool) -> str:
