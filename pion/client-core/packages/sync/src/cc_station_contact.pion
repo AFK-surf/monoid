@@ -84,7 +84,12 @@ fn contact_clock(clock : ChooseClock, rt : effect::Runtime) -> Int64 {
   }
 }
 
-pub fn ClientCore::with_station_contact(self : ClientCore, st : String, transport : StationTransport) -> StationTransport {
+pub fn ClientCore::with_station_contact(
+  self : ClientCore,
+  st : String,
+  transport : StationTransport,
+  on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
+) -> StationTransport {
   let contact = self.station_contact(st)
   // The wrapper holds the contact record and clock, so the core can release it on detach.
   let clock = self.choose.wall_now
@@ -92,10 +97,20 @@ pub fn ClientCore::with_station_contact(self : ClientCore, st : String, transpor
   let transport = transport.with_decoded_replies(self.db.shell)
   StationTransport::{
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let began = if on_request_done.is_some() { rt.now() } else { 0L }
       (transport.request_k)(method, path, headers, body, fn(answer : effect::Exit[HttpReply]) -> Unit {
         match answer {
-          effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 400 => {
-            contact.heard(contact_clock(clock, rt))
+          effect::Exit::Succeeded(reply) => {
+            if reply.status >= 200 && reply.status < 400 {
+              contact.heard(contact_clock(clock, rt))
+            }
+            match on_request_done {
+              Some(observe) => {
+                let elapsed = rt.now() - began
+                observe(method, path, reply, if elapsed < 0L { 0L } else { elapsed })
+              }
+              None => ()
+            }
           }
           _ => ()
         }

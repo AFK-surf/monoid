@@ -328,14 +328,6 @@ fn ClientCore::station_stream_opened(
   // runs behind vault reads on a newly opened station)
   let (ws, id) = gi_address_parts(st)
   let open_epoch = self.account_epoch
-  let open_gen = self.auth.workspace_auth_gen(ws)
-  let was_reached = self.stars_reached(st)
-  let read_personal_now = fn(had_person : Bool) -> Unit {
-    let auth_ok = self.auth.workspace_auth_gen(ws) == open_gen
-    if self.account_epoch == open_epoch && (auth_ok || had_person) && (!was_reached || self.stars_reached(st)) && self.adb_owner_at(st).is_some() {
-      self.personal_read_soon(Some(st), join=!had_person)
-    }
-  }
   let open_seq = self.vault.opening_seq
   self.vault.opening_seq += 1L
   let read_personal = fn() -> Unit {
@@ -347,13 +339,10 @@ fn ClientCore::station_stream_opened(
     if had_person {
       self.vault.opening_person.remove(st)
     }
-    if !resumed && was_reached && self.personal_pinned().length() > 0 {
-      // Match `core-ts` `stations.also` Priority.background tail ordering behind initial station sync
-      // (chats/overview/lock/vault/passwords/settings/ways/git-identity) so a station removed right after
-      // joining does not get queried for `/lock/person` before its removal propagates.
-      self.rt.after_with(LOCK_OTHERS_MS, fn() -> Unit { read_personal_now(had_person) }, true, "personal:after-open")
-    } else {
-      read_personal_now(had_person)
+    // The vault read uses workspace authorization. Start personal sync with its current fence
+    // when the vault read ends, even if the workspace entered safe mode in the meantime.
+    if self.account_epoch == open_epoch && self.station_transport_of(st).is_some() && self.adb_owner_at(st).is_some() {
+      self.personal_read_soon(Some(st), join=!had_person)
     }
   }
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {

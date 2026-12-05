@@ -3,8 +3,8 @@ import "views"
 
 /// The workspaces this device waits in (a lock without it, or, an app, one where it does not sign with its key), and
 /// the devices that may approve it in each: its person's own that sign, and the owners' and admins' while the person
-/// has none that signs (their first), as the lock checked here says (`waitingIn`). A chain moved, turned off, or
-/// binding its person's own lock is not one of these (Wave 5B).
+/// has none that signs (their first), as the lock checked here says (`waitingIn`). A web page still uses workspace
+/// approval in an unmoved workspace when its person's app devices use their own lock.
 fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[String], Map[String, Array[String]]) {
   let out : Array[String] = []
   let approvers : Map[String, Array[String]] = Map::new()
@@ -42,7 +42,7 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
       }
       continue
     }
-    if st.disabled || st.persons.contains(sub) {
+    if st.disabled || (self.device_kind == "app" && st.persons.contains(sub)) {
       continue
     }
     match st.devices.get(base) {
