@@ -248,6 +248,8 @@ fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer,
   let id = http::url_decode(parts[2].replace("+", "%2B"))
   let (keys, why) = match parts[1] {
     "sessions" => {
+      // (the batch routes beside the sessions, never a session's key: hub.ts `resume-interrupted`, `dismiss-interrupted`)
+      if parts.length() == 3 && method == "POST" && (id == "resume-interrupted" || id == "dismiss-interrupted") { return None }
       if session_seen(db, viewer, id, here=true) { return None }
       ([id], "no such chat in this workspace")
     }

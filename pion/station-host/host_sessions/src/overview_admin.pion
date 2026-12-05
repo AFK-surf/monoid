@@ -63,7 +63,28 @@ fn counted_options(options : Array[base_codec::Json]) -> Array[base_codec::Json]
   out
 }
 
+// The overview, with the sessions a restart cut off waiting to be taken up again, of the viewer's workspace
+// (overview.ts `interrupted`, hub.ts `interruptedIn`: said only while there are some).
 fn build_overview_json(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  ws : Option[String],
+  connects : Option[host_connects::ConnectsHandle],
+  owner : TurnOwner,
+  profile_logins : Option[ProfileLogins] = None,
+  machine_logins : Option[host_upkeep::MachineLogins] = None,
+  viewer : Option[host_mesh::Viewer] = None,
+) -> base_codec::Json {
+  let made = build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer)
+  let (vws, home) = match viewer { Some(v) => (v.workspace, v.home); None => (home_workspace(w, data).unwrap_or(""), true) }
+  match (made, interrupted_in(db, owner, vws, home)) {
+    (Obj(fields), Some(found)) => { base_codec::json_obj_set(fields, "interrupted", found); base_codec::json_obj(fields) }
+    (other, _) => other
+  }
+}
+
+fn build_overview_fields(
   w : World,
   db : sql_db::Db,
   data : String,

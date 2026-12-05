@@ -1010,3 +1010,21 @@ pub fn JobManager::running_counts(self : JobManager) -> RunningCounts {
     turns: 0,
   }
 }
+
+/// Jobs taken off the record (jobs.ts `clearEnded`): what is kept of them here let go, never one still running.
+pub fn JobManager::forget(self : JobManager, ids : Array[String]) -> Unit {
+  for id in ids {
+    match self.jobs.get(id) {
+      Some(job) => {
+        if self.active_by_job.contains(id) { continue }
+        let _ = self.token_to_job.remove(job.token)
+        let _ = self.jobs.remove(id)
+      }
+      None => ()
+    }
+  }
+  let kept : Array[String] = []
+  for id in self.job_ids { if self.jobs.contains(id) { kept.push(id) } }
+  self.job_ids.truncate(0)
+  for id in kept { self.job_ids.push(id) }
+}
