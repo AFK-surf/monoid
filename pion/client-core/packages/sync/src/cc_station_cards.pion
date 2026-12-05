@@ -40,6 +40,8 @@ pub struct StationCardsState {
   net_readers : Map[String, () -> Option[base_codec::Json]]
   // background P2P warm-up hook (`wire.warmP2p`), invoked when a single station's detail page opens
   p2p_warmers : Map[String, () -> Unit]
+  // stations whose current detail/diag open session already kicked off a P2P warm-up after Hub came online
+  p2p_warm_tried : Map[String, Bool]
   // each's last reading and when (`last`), and its samples (`samples`), while sampled
   net_last : Map[String, (Int64, base_codec::Json)]
   net_samples : Map[String, Array[base_codec::Json]]
@@ -61,6 +63,7 @@ pub fn StationCardsState::new() -> StationCardsState {
     nets: Map::new(),
     net_readers: Map::new(),
     p2p_warmers: Map::new(),
+    p2p_warm_tried: Map::new(),
     net_last: Map::new(),
     net_samples: Map::new(),
     net_shown: Map::new(),
@@ -105,6 +108,7 @@ fn StationCardsState::drop_stations(self : StationCardsState, stations : Array[S
     self.net_last.remove(st)
     self.net_samples.remove(st)
     self.net_shown.remove(st)
+    self.p2p_warm_tried.remove(st)
   }
   let gone = sc_keys_of(self.page_order, stations, "\u{1}")
   for k in gone {
@@ -131,6 +135,7 @@ fn StationCardsState::clear(self : StationCardsState) -> Unit {
   self.net_last.clear()
   self.net_samples.clear()
   self.net_shown.clear()
+  self.p2p_warm_tried.clear()
   self.pages.clear()
   self.page_order.clear()
 }
@@ -360,6 +365,26 @@ fn ClientCore::p2p_warm_wanted(self : ClientCore, st : String) -> Bool {
     }
   }
   false
+}
+
+/// Kick off a single background P2P warm-up once both conditions hold: single-station detail/diag is open AND Hub
+/// has confirmed `st` online. Re-evaluated on subscription changes and on every `way_sample` tick so both arrival
+/// orders (detail-before-Hub and Hub-before-detail) trigger warm-up reliably without repeated retries.
+fn ClientCore::maybe_warm_p2p(self : ClientCore, st : String, is_hub : Bool) -> Unit {
+  if !self.p2p_warm_wanted(st) {
+    self.station_cards.p2p_warm_tried.remove(st)
+    return
+  }
+  if !is_hub || self.station_cards.p2p_warm_tried.get(st) == Some(true) {
+    return
+  }
+  match self.station_cards.p2p_warmers.get(st) {
+    Some(warm) => {
+      self.station_cards.p2p_warm_tried.set(st, true)
+      warm()
+    }
+    None => ()
+  }
 }
 
 /// Whether `st`'s figures are shown (`net`'s readers: `stationNet`, `stationDiag`).

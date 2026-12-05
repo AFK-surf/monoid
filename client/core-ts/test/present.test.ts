@@ -188,6 +188,13 @@ test("a_connection_is_said_in_words_and_only_what_is_off_is_coloured", () => {
   assert.deepEqual([shown.path, shown.via, shown.down], ["正在选择线路", "choosing", "—"]);
   assert.deepEqual(shown.rtt, { text: "1.5 s", level: "red" });
   assert.equal("p2p" in shown, false);
+  assert.equal("hub" in shown, false);
+
+  // Hub primary connection without P2P yet still marks `hub: true` so P2P-only surfaces (remote desktop) do not show Hub RTT.
+  const hubOnlyShown = p.net({ path: "hub", relay: "hub.monoid.build", rttMs: 801, rxBytes: 1000, txBytes: 500, samples: [sample(801, 0, 0)] }, named);
+  assert.equal(hubOnlyShown.hub, true);
+  assert.equal("p2p" in hubOnlyShown, false);
+  assert.equal((conform("StationNet", hubOnlyShown) as J).ok.hub, true);
 
   // Hub primary connection with a live P2P (iroh) link beside it: both paths, RTTs and P2P loss are shaped.
   const hubWithP2p: J = {
@@ -202,6 +209,7 @@ test("a_connection_is_said_in_words_and_only_what_is_off_is_coloured", () => {
   const hubShown = p.net(hubWithP2p, named);
   assert.equal(hubShown.path, "Hub hub.monoid.build");
   assert.equal(hubShown.via, "direct");
+  assert.equal(hubShown.hub, true);
   assert.deepEqual(hubShown.rtt, { text: "801 ms", level: "amber" });
   assert.deepEqual(hubShown.p2p, {
     path: "直连",

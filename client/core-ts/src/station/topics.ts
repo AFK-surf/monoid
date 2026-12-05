@@ -116,6 +116,10 @@ export class StationTopics implements Owner {
   /// its reading (its `way`).
   readonly #sampled = new Set<string>();
   readonly #ways = new Map<string, unknown>();
+  /// Stations whose single-station detail or diagnostics view is currently open, and those for which a P2P warm-up
+  /// has already been kicked off once Hub confirmed the station online during this open session.
+  readonly #p2pWarmWanted = new Set<string>();
+  readonly #p2pWarmTried = new Set<string>();
 
   constructor(core: Inner, sync: StationsSync) {
     this.#core = core;
@@ -236,20 +240,7 @@ export class StationTopics implements Owner {
     // A folder of the drive: kept as it is on the station's disk while shown.
     if (topic.topic === "drive") this.#samplers.set(topicKey(topic), this.#core.runner.fork(this.#sync.driveWatch(station, topic.root as string, topic.path as string)));
     // What still.fail uses of the station's machine: told as the station looks, while shown.
-    // On a station's detail page (the sole caller of `stationResources`), warm P2P on demand when routed via Hub so P2P
-    // latency for remote desktop / terminal is visible without dialing all stations from the stations list.
-    if (topic.topic === "stationResources") {
-      const link = this.#sync.link(station);
-      const warm = link && this.#sync.wire.warmP2p ? Effect.ignore(this.#sync.wire.warmP2p(link.addr)) : Effect.void;
-      this.#samplers.set(
-        topicKey(topic),
-        this.#core.runner.fork(
-          Effect.scoped(
-            Effect.andThen(Effect.forkScoped(warm), this.#sync.resourcesWatch(station)),
-          ),
-        ),
-      );
-    }
+    if (topic.topic === "stationResources") this.#samplers.set(topicKey(topic), this.#core.runner.fork(this.#sync.resourcesWatch(station)));
     this.resume(topic);
     // A job's log: what it is now read once; from then on the station says how it grows, on its stream.
     if (topic.topic === "jobLog") this.#sync.readLog(station, topic.job as string, topic.lines as number);
@@ -1264,6 +1255,32 @@ export class StationTopics implements Owner {
   /// Samples the station's connection for its `net` (every figure) or its `way` (how it is reached), one sampler for
   /// both: `way` goes out only when that changes, so what shows only how a station is reached (the stations' list) is
   /// not put out again with each reading.
+  /// Single-station detail or diagnostics view opened/closed (`views.ts` `#p2pWarmChanged`).
+  p2pWarmWanted(station: string, wanted: boolean): void {
+    if (!wanted) {
+      this.#p2pWarmWanted.delete(station);
+      this.#p2pWarmTried.delete(station);
+      return;
+    }
+    this.#p2pWarmWanted.add(station);
+    this.#tryWarmP2p(station);
+  }
+
+  /// Kick off a single background P2P warm-up once both conditions hold: single-station detail/diag is open AND Hub
+  /// has confirmed this station online. Checked on view open and on every `way`/`net` sample tick so both arrival
+  /// orders (detail-before-Hub and Hub-before-detail) warm reliably without dialing repeatedly on failure.
+  #tryWarmP2p(station: string): void {
+    if (!this.#p2pWarmWanted.has(station) || this.#p2pWarmTried.has(station)) return;
+    const warmP2p = this.#sync.wire.warmP2p;
+    if (!warmP2p) return;
+    const link = this.#sync.link(station);
+    if (!link) return;
+    const path = this.#sync.wire.way ? (this.#sync.wire.way(link.addr)?.path ?? null) : (this.#sync.wire.net?.(link.addr)?.path ?? null);
+    if (path !== "hub") return;
+    this.#p2pWarmTried.add(station);
+    this.#core.runner.fork(Effect.ignore(warmP2p.call(this.#sync.wire, link.addr)));
+  }
+
   #sampleNet(station: string, by: string): void {
     const running = this.#sampling.get(station);
     if (running) {
@@ -1279,6 +1296,7 @@ export class StationTopics implements Owner {
     let samples: unknown[] = [];
     const bySet = new Set([by]);
     const sampleOnce = () => {
+      this.#tryWarmP2p(station);
       const link = this.#sync.link(station);
       if (!bySet.has("net") && this.#sync.wire.way) {
         // Only `way` is shown (e.g. the stations list): read path/relay on the current link alone instead of polling

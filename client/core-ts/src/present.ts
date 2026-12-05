@@ -1615,6 +1615,7 @@ export function net(raw: J, relayName: (host: string) => string | null): J {
     loss,
     measured,
     lan: (arr(r.lan) ?? []).filter((a: J) => typeof a === "string"),
+    ...(r.path === "hub" ? { hub: true } : {}),
     ...(p2p !== null ? { p2p } : {}),
   };
 }

@@ -636,6 +636,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["loss", opt("NetFigure"), { doc: "Packets lost over the last minute, when some were." }],
     ["measured", opt("NetMeasured"), { doc: "The way through each relay as last measured, once it was (natively and in the browser: the mesh). Missing from\na core from before." }],
     ["lan", vec("String"), { default: true, doc: "Where the station said it is on its LAN (`ip:port`): the desktop app sends there to tell\nwhether macOS lets it reach them (Local Network)." }],
+    ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
   StationNetP2p: struct([

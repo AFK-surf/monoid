@@ -304,6 +304,11 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
     Some(f) => f()
     None => None
   }
+  let is_hub = match read {
+    Some((Some("hub"), _)) => true
+    _ => false
+  }
+  self.maybe_warm_p2p(st, is_hub)
   let reached = match read {
     Some((path, relay)) => base_codec::json_obj([("path", present::cj_opt_str(path)), ("relay", present::cj_opt_str(relay))])
     None => base_codec::Json::Null
@@ -347,10 +352,16 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
       }
     }
     if self.p2p_warm_wanted(st) {
-      match self.station_cards.p2p_warmers.get(st) {
-        Some(warm) => warm()
-        None => ()
+      let is_hub = match self.station_host.way_readers.get(st) {
+        Some(f) => match f() {
+          Some((Some("hub"), _)) => true
+          _ => false
+        }
+        None => false
       }
+      self.maybe_warm_p2p(st, is_hub)
+    } else {
+      self.station_cards.p2p_warm_tried.remove(st)
     }
     if self.net_wanted(st) {
       self.station_cards.net_shown.set(st, true)

@@ -664,7 +664,6 @@ export class HubStationWire implements StationWire {
         return {
           ...hub,
           measured: inner.measured ?? hub.measured,
-          today: inner.today ?? hub.today,
           lan: inner.lan ?? hub.lan,
           p2p: inner,
         };

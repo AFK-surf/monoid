@@ -617,13 +617,13 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     yield* Deferred.succeed(releaseWarm, undefined);
     yield* Fiber.join(w1);
     yield* Fiber.join(w2);
-    // Once P2P is up, net() carries p2p alongside Hub and inherits measured/today/lan.
+    // Once P2P is up, net() carries p2p alongside Hub and inherits measured/lan without swapping Hub's own today totals.
     const both = wire.net(ST);
     assert.ok(both);
     assert.equal(both.path, "hub");
     assert.equal(both.p2p?.path, "direct");
     assert.equal(both.p2p?.rttMs, 24);
-    assert.deepEqual(both.today, [1024, 512]);
+    assert.equal(both.today, null);
     assert.deepEqual(both.lan, ["192.168.1.9:9000"]);
     assert.equal(both.measured?.relays[0]?.[1], 24);
     // Once P2P is already up, warmP2p is a no-op and measure goes straight to inner.measure.

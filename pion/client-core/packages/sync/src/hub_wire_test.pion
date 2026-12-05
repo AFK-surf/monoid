@@ -679,13 +679,18 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   p2p_reading = Some(hub_test_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":21.0,\"rxBytes\":100,\"txBytes\":50,\"packets\":null,\"today\":[4096,2048]}"))
   (warm_done[0])(effect::Exit::Succeeded(()))
   h.drain()
-  // Once P2P is up, net() carries p2p and inherits today; warm_p2p becomes a no-op.
-  let with_p2p = match wrapped.net() {
-    Some(j) => base_codec::json_stringify(j)
+  // Once P2P is up, net() carries p2p without swapping Hub's top-level today; warm_p2p becomes a no-op.
+  let with_p2p_json = match wrapped.net() {
+    Some(j) => j
     None => panic("expected hub+p2p net")
   }
-  hub_must(with_p2p.contains("\"path\":\"hub\"") && with_p2p.contains("\"p2p\":{") && with_p2p.contains("\"rttMs\":21") && with_p2p.contains("\"today\":[4096,2048]"),
+  let with_p2p = base_codec::json_stringify(with_p2p_json)
+  hub_must(with_p2p.contains("\"path\":\"hub\"") && with_p2p.contains("\"p2p\":{") && with_p2p.contains("\"rttMs\":21"),
     "hub+p2p net: " + with_p2p)
+  match base_codec::json_get(with_p2p_json, "today") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("Hub net must keep its own today=null instead of swapping to P2P today: " + with_p2p)
+  }
   wrapped.warm_p2p()
   h.drain()
   hub_must(warm_calls == 1, "warm_p2p skips when p2p already present")
@@ -701,5 +706,26 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   hub_must(warm_calls == 2 && measure_calls == 0 && !measured, "measure_k warms P2P before measuring")
   (warm_done[1])(effect::Exit::Succeeded(()))
   hub_must(measure_calls == 1 && measured, "measure_k runs inner measure after warm")
+  // measure_k propagates warm_p2p failure and interruption instead of running inner measure and masking the error.
+  let mut failed_err = ""
+  wrapped.measure_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Failed(effect::EffectError::Custom(e)) => failed_err = e
+      _ => ()
+    }
+  })
+  hub_must(warm_calls == 3 && measure_calls == 1, "measure_k started warm before failing")
+  (warm_done[2])(effect::Exit::Failed(effect::EffectError::Custom("credential_denied")))
+  hub_must(failed_err == "credential_denied" && measure_calls == 1, "measure_k propagates warm failure: " + failed_err)
+  let mut interrupted = false
+  wrapped.measure_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => interrupted = true
+      _ => ()
+    }
+  })
+  hub_must(warm_calls == 4 && measure_calls == 1, "measure_k started warm before interrupt")
+  (warm_done[3])(effect::Exit::Interrupted)
+  hub_must(interrupted && measure_calls == 1, "measure_k propagates warm interrupt")
   h.stop()
 }

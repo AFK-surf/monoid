@@ -89,7 +89,7 @@ fn screen_net(s : ScreenSess) -> Option[mbt_compat::MbtJson] {
     v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) =>
     match settings::field(v, "p2p") {
       p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => p
-      _ => v
+      _ => if settings::flag(v, "hub") { Option::None } else { v }
     }
     _ => Option::None
   }

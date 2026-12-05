@@ -80,16 +80,7 @@ pub fn HubWrappedStation::net(self : HubWrappedStation) -> Option[base_codec::Js
     None => None
   }
   match self.active_hub_link() {
-    Some(link) => {
-      let today = match inner {
-        Some(p2p) => match base_codec::json_get(p2p, "today") {
-          Some(v) => v
-          None => base_codec::json_null()
-        }
-        None => base_codec::json_null()
-      }
-      Some(link.net_fields(today, inner))
-    }
+    Some(link) => Some(link.net_fields(base_codec::json_null(), inner))
     None => inner
   }
 }
@@ -133,7 +124,13 @@ pub fn HubWrappedStation::measure_k(self : HubWrappedStation, k : (effect::Exit[
   if self.active_hub_link().is_some() && !has_p2p {
     match self.mesh_warm_k {
       Some(warm_k) => {
-        warm_k(fn(_ : effect::Exit[Unit]) -> Unit { run_measure() })
+        warm_k(fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => run_measure()
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        })
         return
       }
       None => ()

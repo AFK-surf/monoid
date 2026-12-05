@@ -161,6 +161,9 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
     ("measured", measured),
     ("lan", base_codec::json_arr(lan)),
   ]
+  if path_of == Some("hub") {
+    out.push(("hub", base_codec::json_bool(true)))
+  }
   let p2p_raw = cj_at(raw, "p2p")
   if cj_is_obj(p2p_raw) {
     let p2p_reached = present_way(p2p_raw, relay_name, lang)
