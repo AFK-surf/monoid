@@ -98,8 +98,12 @@ jobs:
         with: { name: "side-sim-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/sim", retention-days: 3, if-no-files-found: ignore }
 
   # The full Pion station's real-machine E2E suite on macOS (split from side-mac so the iOS Simulator run stays well
-  # under its 10-minute budget; uses the prebuilt `station-pion` binary via scripts/native.ts).
+  # under its 10-minute budget; uses the prebuilt `station-pion` binary via scripts/native.ts). Runs after side-mac so
+  # both macos-ci jobs do not thrash the same self-hosted Mac's CPU and disk I/O concurrently (parallel runs pushed
+  # side-mac-pion past its 5-minute cap on 5 of 6 recent main runs, e.g. #47478081080).
   side-mac-pion:
+    needs: [side-mac]
+    if: ${{ always() && !cancelled() }}
     runs-on: [self-hosted, macos-ci]
     timeout-minutes: 5
     steps:
