@@ -99,6 +99,7 @@ struct Harness {
   held : Array[HeldCall]
   ran : Array[String]
   // (databases whose `sql.open` fails, by name)
+  open_error : Map[String, String]
   fail_open : Array[String]
   // (each endpoint bound, by the id its bind was answered with: the id of the key it was bound with)
   endpoints : Map[String, String]
@@ -213,6 +214,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       Some(base_codec::Json::Str(n)) => n
       _ => ""
     }
+    match self.open_error.get(name) { Some(e) => return shell::AskResult::Err(shell::ShellError::{message:e}); None => () }
     if self.fail_open.contains(name) {
       return shell::AskResult::Err(shell::ShellError::{ message: "cannot open " + name })
     }
@@ -402,13 +404,31 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   }
 }
 
-fn Harness::new(hub_key : Bool = false) -> Harness {
+fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
   let rt = effect::Runtime::new()
   let holder : Array[Harness] = []
   let held : Array[HeldCall] = []
+  let marks : Map[String, Bytes] = Map::new()
   let sh = shell::Shell::stood_in(
     rt,
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
+      match base_codec::json_get(args, "key") {
+        Some(base_codec::Json::Str(key)) if (key.starts_with("db-damaged/") || key.starts_with("former-imported/")) && !(hold_damage && op == "storage.set") => {
+          if op == "storage.get" {
+            match marks.get(key) {
+              Some(raw) => holder[0].sh.answer(id, base_codec::json_obj([]), bytes=Some(raw))
+              None => holder[0].sh.answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+            }
+            return
+          }
+          if op == "storage.set" {
+            match b { Some(raw) => marks.set(key, raw); None => () }
+          } else if op == "storage.delete" { marks.remove(key) }
+          holder[0].sh.answer(id, base_codec::json_obj([]))
+          return
+        }
+        _ => ()
+      }
       held.push(HeldCall::{ id: id, op: op, args: args, bytes: b, taken: false })
     },
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
@@ -422,7 +442,7 @@ fn Harness::new(hub_key : Bool = false) -> Harness {
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
   holder.push(h)
   h
 }
@@ -540,9 +560,9 @@ fn workspace_json(ws : String, stations : Array[String]) -> String {
 }
 
 /// A session signed in as `u-a` (`s-a`, refresh `ref-a`) on the stood-in shell, wired as `start_runtime` wires one.
-fn signed_in_session(h : Harness, adb_first : Bool = false) -> RuntimeSession {
+fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "account-u-a") -> RuntimeSession {
   pion_rt_test_emitted_clear()
-  let db = match sql::Sql::open(h.sh, "account-u-a") {
+  let db = match sql::Sql::open(h.sh, db_name) {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }

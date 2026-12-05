@@ -9,6 +9,7 @@ import "station_common"
 import "base_codec"
 import "crypto"
 import "nodepath"
+import "station_sessions"
 
 // ---------------------------------------------------------------------------
 // SDK, credential, session-file, and model helpers
@@ -136,30 +137,21 @@ pub fn dsh_deepseek_effort(effort : Option[String]) -> Option[String] {
   }
 }
 
-/// Heuristic aligned with `station/src/accounts/models.ts` `seesImages`: most modern vision-capable
-/// model families accept image inputs; pure text-only DeepSeek chat/reasoner models do not.
+/// Aligned with `station/src/accounts/models.ts` `seesImages` (`VISION` set + `claude-` family).
+/// Note: catalog-driven `facts(model)?.input?.includes("image")` is evaluated separately when a catalog is present.
 pub fn model_sees_images(model : String) -> Bool {
-  let lower = station_common::ascii_lower(station_common::trim_ascii(model))
-  if lower == "" {
+  let base = station_sessions::base_model_key(model)
+  if base == "" {
     return false
   }
-  if station_common::str_contains(lower, "claude")
-  || station_common::str_contains(lower, "gpt-4")
-  || station_common::str_contains(lower, "gpt-5")
-  || station_common::str_contains(lower, "gpt-6")
-  || station_common::str_contains(lower, "o3")
-  || station_common::str_contains(lower, "o4")
-  || station_common::str_contains(lower, "gemini")
-  || station_common::str_contains(lower, "grok")
-  || station_common::str_contains(lower, "qwen-vl")
-  || station_common::str_contains(lower, "qwen2.5-vl")
-  || station_common::str_contains(lower, "qwen3-vl")
-  || station_common::str_contains(lower, "kimi-k2.5")
-  || station_common::str_contains(lower, "pixtral") {
-    true
-  } else {
-    false
+  if base == "deepseek-v4.1-flash"
+  || base == "glm-5.3-flash"
+  || base == "kimi-k3"
+  || base == "omen-alpha"
+  || base == "qwen3.8-flash" {
+    return true
   }
+  base.starts_with("claude-")
 }
 
 // ---------------------------------------------------------------------------

@@ -472,6 +472,8 @@ fn latest_session_thread_row(db : sqlite_ffi::Db, session_key : String) -> Optio
   }
 }
 
+pub let ADB_PENDING_BY_SESSION_SQL : String = "SELECT body FROM adb_requests WHERE session = ?1 AND owner = ?2 AND status = 'pending' ORDER BY rowid LIMIT 1"
+
 // Mirrors Node `station/src/adb/grants.ts:308`: reuses an existing pending request for `(session, owner)`.
 pub fn DevicesStore::find_pending_phone_request(
   self : DevicesStore,
@@ -479,9 +481,7 @@ pub fn DevicesStore::find_pending_phone_request(
   owner_email : String,
 ) -> Result[Option[grant_proto::PhoneRequestRecord], String] {
   let owner_lc = ascii_lower(owner_email)
-  let stmt = match self.db.prepare(
-    "SELECT body FROM adb_requests WHERE session = ?1 AND owner = ?2 AND status = 'pending' ORDER BY rowid LIMIT 1",
-  ) {
+  let stmt = match self.db.prepare(ADB_PENDING_BY_SESSION_SQL) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }

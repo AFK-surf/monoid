@@ -29,13 +29,34 @@ fn emit_refresh_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit {
   }
 }
 
+fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
+  former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
+    if sess.core.db_account_sub != Some(sub) { return }
+    if table == "entry" { emit_topic_refresh(sess,"chat",touched_threads=Some(owners)) }
+    else {
+      for name in ["live","agentCard","history"] {
+        emit_topic_refresh(sess,name,touched_sessions=Some(owners))
+      }
+    }
+  })
+}
 fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,
   changed_keys : Option[Array[(String, String)]] = None,
   touched_threads : Option[Map[String, Bool]] = None,
+  touched_sessions : Option[Map[String, Bool]] = None,
 ) -> Unit {
-  let deltas = sess.core.refresh_topic_with_topics(topic_name)
+  let include = fn(topic : protocol::Topic) -> Bool {
+    match touched_sessions {
+      None => true
+      Some(owners) => {
+        let params = base_codec::json_obj(topic.params)
+        owners.contains(opt_str_param(params,"station").unwrap_or("") + "\u{01}" + opt_str_param(params,"key").unwrap_or(""))
+      }
+    }
+  }
+  let deltas = sess.core.refresh_topic_with_topics(topic_name, include=include)
   for i in 0..<deltas.length() {
     let (topic, ev) = deltas[i]
     let (dj, db) = sess.core.encode_sub_event(topic, ev)
@@ -43,7 +64,7 @@ fn emit_topic_refresh(
   }
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
-    if sub.topic.name != topic_name {
+    if sub.topic.name != topic_name || !include(sub.topic) {
       continue
     }
     if topic_name == "chat" {

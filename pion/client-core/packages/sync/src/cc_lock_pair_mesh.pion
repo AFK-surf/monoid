@@ -55,11 +55,11 @@ pub fn pair_stream_duplex(rt : effect::Runtime, inbound : mesh::Inbound, close_c
     })
   }
   let pump = PairPump::{ rt, inbound, w, finish, close_conn }
-  let send = fn(m : base_codec::Json) -> Unit {
+  let send_checked = fn(m : base_codec::Json, may : () -> Bool) -> Unit {
     if closed[0] || w.ended {
       return
     }
-    w.queue.push((base_codec::json_stringify(m) + "\n").to_bytes())
+    w.queue.push(PairWrite::{ line: (base_codec::json_stringify(m) + "\n").to_bytes(), may: may })
     pair_pump(pump)
   }
   let listen = fn(on : (Option[base_codec::Json]) -> Unit) -> Unit {
@@ -80,7 +80,8 @@ pub fn pair_stream_duplex(rt : effect::Runtime, inbound : mesh::Inbound, close_c
     w.closing = true
     pair_pump(pump)
   }
-  PairDuplex::new(send, listen, close)
+  let send = fn(m : base_codec::Json) -> Unit { send_checked(m, fn() -> Bool { true }) }
+  PairDuplex::new(send, listen, close, checked_send=Some(send_checked))
 }
 
 /// What a stream's writes go on with, line after line (`pair_stream_duplex`).
@@ -104,8 +105,8 @@ fn pair_pump(p : PairPump) -> Unit {
     }
     return
   }
-  let line = w.queue[0]
-  let rest : Array[Bytes] = []
+  let next = w.queue[0]
+  let rest : Array[PairWrite] = []
   for i in 1..<w.queue.length() {
     rest.push(w.queue[i])
   }
@@ -115,7 +116,18 @@ fn pair_pump(p : PairPump) -> Unit {
   }
   w.writing = true
   let _ = p.rt.fork_quiet_named("pair send", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    p.inbound.out.write_k(line, fn(ex : effect::Exit[Unit]) -> Unit {
+    if w.ended || !(next.may)() {
+      w.writing = false
+      if !w.ended {
+        w.queue.clear()
+        w.ended = true
+        p.inbound.cancel()
+        (p.close_conn)()
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    p.inbound.out.write_k(next.line, fn(ex : effect::Exit[Unit]) -> Unit {
       w.writing = false
       fk(effect::Exit::Succeeded(()))
       match ex {
@@ -133,9 +145,14 @@ fn pair_pump(p : PairPump) -> Unit {
   })
 }
 
+struct PairWrite {
+  line : Bytes
+  may : () -> Bool
+}
+
 /// The lines a stream is to write, one at a time (`writing`), and whether it is to be finished after them.
 struct PairWrites {
-  queue : Array[Bytes]
+  queue : Array[PairWrite]
   mut writing : Bool
   mut closing : Bool
   mut ended : Bool

@@ -333,11 +333,13 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
   }
   let req_gen = sess.session_gen
   let me_seq = sess.core.membership.next_cloud_seq()
-  sync::fetch_me_structured_k(sess.sh, cs.origin(), cs.token(), fn(ex : effect::Exit[Result[sync::CloudMe, sync::CloudHttpError]]) -> Unit {
+  let bearer_gen = sess.bearer_gen
+  let token = cs.token()
+  sync::fetch_me_structured_k(sess.sh, cs.origin(), token, fn(ex : effect::Exit[Result[sync::CloudMe, sync::CloudHttpError]]) -> Unit {
     if sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() {
       match ex {
         effect::Exit::Succeeded(Ok(me)) =>
-        match sess.core.commit_cloud_me(me, req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
+        match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
           Ok(true) => {
             emit_refresh_for(sess, sync::RefreshCause::MeReread)
             let _ = reconcile_station_autodial(sess)
@@ -349,7 +351,9 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
           }
           _ => ()
         }
-        effect::Exit::Succeeded(Err(herr)) => if herr.status == 401 {
+        effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 && herr.code == "not_beta" && cs.bearer_matches(bearer_gen,token) {
+          runtime_not_beta(sess, sess.core.membership.effective_sub(), me_seq)
+        } else if herr.status == 401 {
           let active_sub = sess.core.membership.effective_sub()
           if active_sub.length() > 0 {
             runtime_refresh_account_token(sess, active_sub, fn(_ : Result[String, String]) -> Unit {})

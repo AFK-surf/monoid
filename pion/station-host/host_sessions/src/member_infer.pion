@@ -188,7 +188,9 @@ fn InferProfile::spelled(self : InferProfile, model : String) -> String { self.s
 // accounts.ts `canRun` for the helper's model: signed in, its allowance not spent, the model one it serves.
 fn InferProfile::can_run(self : InferProfile, now : Int64, model : Option[String]) -> Bool {
   if !station_drivers::signs_in(self.health) || station_drivers::quota_unavailable(self.health) { return false }
-  if station_drivers::quota_used_max(self.health.quota,now) >= 100 { return false }
+  let eff_model = match model { Some(m) if m != "" => Some(m); _ => self.p.model }
+  let eff_quota = station_drivers::quota_for_model(self.health.quota, eff_model)
+  if station_drivers::quota_used_max(eff_quota,now) >= 100 { return false }
   match (self.health.check,model) {
     (Some(c),Some(m)) if c.models.length() > 0 && !has_name(c.models,m) && !has_name(c.models,self.spelled(m)) => false
     _ => true

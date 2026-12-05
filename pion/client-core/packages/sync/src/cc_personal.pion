@@ -295,11 +295,12 @@ fn ClientCore::personal_key(self : ClientCore) -> Option[String] {
     Some(p) => if p.claimed { Some(p.key) } else { None }
     None => None
   }
-  let pinned = self.personal_pinned()
+  let view = self.personal_pin_view()
+  let pinned = view.entries
   if pinned.length() == 0 {
     return main
   }
-  match personal_check(pinned, self.membership.effective_sub()) {
+  match view.devices {
     Some(devices) => {
       let has_main = match main { Some(k) => devices.contains(k); None => false }
       let has_claimed = match claimed { Some(k) => devices.contains(k); None => false }
@@ -392,9 +393,7 @@ fn ClientCore::personal_unseal_k(self : ClientCore, host : PersonalHost, reason 
 
 /// Where this device stands on the mounted account's own lock (`standing`): `member`, `outside`, `replaced`, or `none`.
 pub fn ClientCore::personal_standing(self : ClientCore) -> String {
-  let sub = self.membership.effective_sub()
   let st = self.lock_writes.personal
-  let pinned = self.personal_pinned()
   // (this device's key not read yet, or not readable: where it stands is not known, never taken for outside it)
   match self.lock_writes.personal_host {
     Some(h) => match (h.key_id)() {
@@ -403,11 +402,13 @@ pub fn ClientCore::personal_standing(self : ClientCore) -> String {
     }
     None => ()
   }
+  let pin = self.personal_pin_view()
+  let pinned = pin.entries
   if st.seen.length() > 0 && pinned.length() > 0 {
     return "replaced"
   }
   if pinned.length() > 0 {
-    match personal_check(pinned, sub) {
+    match pin.devices {
       Some(devices) => {
         match self.personal_key() {
           Some(k) => if devices.contains(k) { return "member" }
@@ -430,36 +431,7 @@ fn ClientCore::personal_root(self : ClientCore) -> Option[String] {
 /// What the chain pinned last said of each device still on it, by its key (`#lastSaid`): its id and label, and the
 /// signer the last entry naming it says (none: "").
 fn ClientCore::personal_last_said(self : ClientCore) -> Map[String, (String, String, String)] {
-  let sub = self.membership.effective_sub()
-  let entries = self.personal_pinned()
-  let out : Map[String, (String, String, String)] = Map::new()
-  let devices = match personal_check(entries, sub) {
-    Some(d) => d
-    None => return out
-  }
-  for i in 0..<entries.length() {
-    let e = entries[i]
-    let said = match form_str(e, "kind") {
-      Some("genesis") => form::json_field(form::json_field(Some(e), "body"), "device")
-      Some("device") => form::json_field(Some(e), "body")
-      _ => None
-    }
-    let key = match form::json_field(said, "key") {
-      Some(form::Json::Str(k)) => k
-      _ => continue
-    }
-    match devices.get(key) {
-      Some(d) => {
-        let sk = match form::json_field(said, "sign_key") {
-          Some(form::Json::Str(s)) => s
-          _ => ""
-        }
-        out.set(key, (d.id, d.label, sk))
-      }
-      None => ()
-    }
-  }
-  out
+  self.personal_pin_view().last_said
 }
 
 /// This device's signer, where it has one of the form a chain keeps (`#mySignKey`).

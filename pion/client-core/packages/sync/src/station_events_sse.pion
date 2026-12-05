@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "present"
 import "sql"
 import "store"
 import "views"
@@ -627,25 +628,10 @@ fn StationEvents::apply_one_sse_event(
     return sql::SqlResult::Ok(0)
   }
   if ev_name == "overview-patch" {
-    let n = self.apply_overview_patch(b, payload)
-    match n {
-      sql::SqlResult::Ok(1) => pending_events.push(overview_changed(self.station))
-      _ => ()
-    }
-    return n
+    return self.apply_overview_patch(b, payload, pending_events)
   }
   if ev_name == "overview" {
-    let raw = base_codec::json_stringify(payload)
-    match b.run(sql_station_overview_upsert(), params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(raw),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        pending_events.push(overview_changed(self.station))
-        return sql::SqlResult::Ok(1)
-      }
-    }
+    return self.write_overview(b, payload, pending_events)
   }
   sql::SqlResult::Ok(0)
 }
@@ -655,9 +641,41 @@ fn overview_changed(station : String) -> CoreEvent {
   CoreEvent::OverlayApplied(station, "overview", "overview")
 }
 
+fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
+  let before = store::station_part_revisions(b, self.station)
+  let prior = if b.db.verified_tables.contains("profile_row") {
+    match b.all("SELECT key FROM profile_row WHERE address=?",params=[base_codec::json_str(self.station)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
+      _ => ""
+    }
+  } else { "" }
+  match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(self.station), base_codec::json_str(base_codec::json_stringify(value))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(0) => sql::SqlResult::Ok(0)
+    sql::SqlResult::Ok(n) => {
+      if b.db.verified_tables.contains("station_fit") {
+        match keep_overview_fit(b.db, self.station, value) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      let after = store::station_part_revisions(b, self.station)
+      if prior != "" && before.get("profiled") != after.get("profiled") {
+        let parts = prior.split("/")
+        if parts.length() == 4 {
+          let lang = parts[2]
+          match views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
+            fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p,lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        }
+      }
+      let changed = store::station_parts_changed(before, after)
+      changed.push("fit")
+      events.push(CoreEvent::OverviewChanged(self.station, changed))
+      sql::SqlResult::Ok(n)
+    }
+  }
+}
+
 /// `overview-patch` (`client/core-ts/src/station/sync.ts` `#held`, `data.ts` `patchOverview`): its `set` fields put on
 /// the overview held and its `del` ones taken off it; none held, it is read whole once the batch is in.
-fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json) -> sql::SqlResult[Int] {
+fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
   let prev = match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) =>
@@ -712,13 +730,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       kept.push(next[i])
     }
   }
-  match b.run(sql_station_overview_upsert(), params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept))),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
-  }
+  self.write_overview(b, base_codec::json_obj(kept), events)
 }
 
 /// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
@@ -791,17 +803,23 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
             let burst = sql::Burst::new(self.db)
+            let events : Array[CoreEvent] = []
             match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-              b.run(sql_station_overview_upsert(), params=[
-                base_codec::json_str(self.station),
-                base_codec::json_str(base_codec::json_stringify(base_codec::Json::Obj(fs))),
-              ])
+              self.write_overview(b, base_codec::Json::Obj(fs), events)
             }) {
-              sql::SqlResult::Ok(_) => {
+              sql::SqlResult::Ok(n) => {
+                let was_refused = self.overview_refused.is_some()
                 self.overview_refused = None
-                self.outbox.tell(overview_changed(self.station))
-                let cb = self.on_overview_written
-                cb(self.station)
+                let mut origin_changed = false
+                for ev in events {
+                  match ev { CoreEvent::OverviewChanged(_, cols) => { for col in cols { if col == "origin" { origin_changed = true } } }; _ => () }
+                  self.outbox.tell(ev)
+                }
+                if was_refused { self.outbox.tell(overview_changed(self.station)) }
+                if n > 0 || was_refused {
+                  let cb = self.on_overview_written
+                  cb(self.station, origin_changed)
+                }
               }
               sql::SqlResult::Err(_) => ()
             }

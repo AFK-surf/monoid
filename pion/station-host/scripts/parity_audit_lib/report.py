@@ -33,6 +33,15 @@ def format_summary(report: dict[str, Any]) -> str:
     out += ["", "## B. `station/test/*.test.ts`", f"- Tests: **{b['total_tests']}**; Pion: `{_j(b['by_pion_status'])}`",
             f"- By evidence: `{_j(b['by_sub_status'])}`", f"- By type: `{_j(b['by_test_type'])}`",
             f"- Binary resolvers read: `{_j(b['binary_resolvers'])}`"]
+    led = b.get("ledger", {})
+    out.append(f"- Test coverage ledgers: **{len(led.get('files', []))}** files, **{led.get('total_entries', 0)}** mapped entries, validation errors: **{len(led.get('errors', []))}** (static check: file existence, runnable declarations, explicit literal skip/todo; dynamic runtime conditions verified by CI runner)")
+    for err in led.get("errors", []):
+        out.append(f"  - ERROR: `{err}`")
+    bd = b.get("burndown", {})
+    if bd:
+        out += ["", "| bucket | count | pct |", "|---|---:|---:|"]
+        for k, v in bd.items():
+            out.append(f"| `{k}` | {v['count']} | {v['pct']:.2f}% |")
 
     out += ["", "## C. HTTP routes", f"- Node routes: **{c['total_node_routes']}**; covered {c['covered_count']}, stub_501 {c['stub_501_count']}, missing {c['missing_count']}"]
     out.append("")
@@ -84,7 +93,8 @@ def format_summary(report: dict[str, Any]) -> str:
     if unp:
         out.append("- Parameters named only outside the tool's own handler chain (unproven): " + ", ".join(f"`{t['name']}` ({', '.join(t['params_named_only_elsewhere'])})" for t in unp))
 
-    out += ["", "## F. Stubs, 501s and constant answers", f"- Findings: **{f['total_findings']}**; by kind `{_j(f['by_kind'])}`; by root `{_j(f['by_root'])}`"]
+    out += ["", "## F. Stubs, 501s and constant answers",
+            f"- Findings: **{f['total_findings']}**; by tier `{_j(f.get('by_tier', {}))}`; by kind `{_j(f['by_kind'])}`; by root `{_j(f['by_root'])}`"]
     for x in f["findings"]:
-        out.append(f"  - `{x['file']}:{x['line']}` [{x['kind']}] `{x['snippet']}`")
+        out.append(f"  - `{x['file']}:{x['line']}` [{x.get('tier', 'stub')}/{x['kind']}] `{x['snippet']}`")
     return "\n".join(out) + "\n"

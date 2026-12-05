@@ -50,6 +50,9 @@ fn ClientCore::vault_ws_view(self : ClientCore, ws : String) -> Option[base_code
 /// moved one by its state in force); none held, as its view says (`locked`). A lock that could not be read is safe
 /// mode (never taken for one turned off).
 fn ClientCore::vault_safe(self : ClientCore, ws : String) -> Bool {
+  if self.lock_reopened(ws) {
+    return true
+  }
   match self.vault_lock_slot(ws) {
     Err(_) => true
     Ok((None, None)) =>
@@ -73,6 +76,9 @@ fn ClientCore::vault_lock_unread(self : ClientCore, ws : String) -> Bool {
 
 /// The lock `ws`'s vaults go by (`lockOf`), or why there is none.
 fn ClientCore::vault_lock_of(self : ClientCore, ws : String) -> Result[vault::LockView, protocol::CoreError] {
+  if self.lock_reopened(ws) {
+    return Err(vault_err("vault_not_signer", i18n::tr(self.lang, "core-misc.vault.notSigner", [])))
+  }
   if !self.vault_safe(ws) {
     return self.vault_personal_lock(ws)
   }
