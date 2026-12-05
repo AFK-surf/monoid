@@ -56,7 +56,7 @@ test "account switch: through the unauthenticated database, nothing of one accou
   }
   // nothing of Alice's kept or shown under Bob
   account_switch_isolation_must(core.local_outbox.total_outbox_count() == 0 && core.local_outbox.pending_chat_count() == 0, "alice's outbox and pending chats not carried")
-  account_switch_isolation_must(core.chat_page_window(station, Some(7), 30) == (30, None), "alice's moved window not carried")
+  account_switch_isolation_must(core.chat_pages.get(chat_page_key(station, 7)).is_none(), "alice's moved window not carried")
   account_switch_isolation_must(bob_sim.drafts.keys().length() == 0 && bob_sim.outbox_rows.keys().length() == 0 && bob_sim.pending_rows.keys().length() == 0, "nothing of alice written to bob's database: " + bob_sim.drafts.keys().length().to_string() + "/" + bob_sim.outbox_rows.keys().length().to_string() + "/" + bob_sim.pending_rows.keys().length().to_string())
   match core.handle_wire("{\"id\":5,\"call\":\"draft.get\",\"params\":{\"key\":\"" + station + "/7\"}}") {
     Some((txt, _)) => account_switch_isolation_must(!txt.contains("alice"), "alice's draft not read under bob: " + txt)

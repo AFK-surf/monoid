@@ -689,6 +689,7 @@ export interface Connect {
 	startsOnAuto?: boolean;
 	/** Whether this station lets the connect be moved to another station of its workspace. */
 	moves?: boolean;
+	hubTransferPending?: boolean;
 	statusText: string;
 	/** online | busy | error | offline */
 	presence: Presence;

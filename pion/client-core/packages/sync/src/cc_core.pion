@@ -69,6 +69,7 @@ pub struct ClientCore {
   pub auth : AuthGenTracker
   pub membership : MembershipAuthority
   pub doing : DoingTracker
+  hub_connects : HubConnectState
   // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
   pub project_pages : views::ProjectPages
   pub composers : ComposerManager
@@ -228,6 +229,7 @@ pub struct ClientCore {
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
+  cache_usage_requests : Array[(Int64, Int64)]
   pub mut drive_kept : DriveKept
   /// The composer's files going up or waiting to (`composer_upload.pion`).
   composer_uploads : ComposerUploads
@@ -395,6 +397,7 @@ pub fn ClientCore::new(
     auth: auth,
     membership: membership,
     doing: DoingTracker::new(),
+    hub_connects: HubConnectState::new(),
     project_pages: views::ProjectPages::new(),
     composers: ComposerManager::new(db),
     extra_events: Map::new(),
@@ -491,6 +494,7 @@ pub fn ClientCore::new(
     station_links: Map::new(),
     in_view: InViewWaits::new(),
     on_stars_changed: None,
+    cache_usage_requests: [],
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),

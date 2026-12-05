@@ -82,7 +82,7 @@ fn loose_path(path : String, words : Array[String]) -> Bool {
 
 /// The members' routes of this file: Some(Some(answer)), Some(None) where the wait pool answers later, None where the
 /// path is not one of them.
-fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ops : MemberOps, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, changed : () -> Unit) -> Option[Option[host_http::Reply]] {
+fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ops : MemberOps, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild, changed : () -> Unit, pending : PendingOverviews) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at + 1, ask.path.length()) } else { "" }
@@ -104,9 +104,9 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
     return Some(Some(usage_workload(w, db, owner, ops, ask, pairs)))
   }
   if ask.method == "GET" && path == "/usage/workload/" { return Some(Some(usage_workload(w, db, owner, ops, ask, pairs))) }
-  if ask.method == "PUT" && (path == "/archiving" || loose_path(path, ["archiving"])) { return Some(Some(put_archiving(w, owner, ask, overview, changed))) }
-  if ask.method == "PUT" && (path == "/auto-chats" || loose_path(path, ["auto-chats"])) { return Some(Some(put_auto_chats(w, owner, ask, overview, changed))) }
-  if ask.method == "PUT" && (path == "/runtimes" || loose_path(path, ["runtimes"])) { return Some(Some(put_runtimes(w, owner, ask, overview, changed))) }
+  if ask.method == "PUT" && (path == "/archiving" || loose_path(path, ["archiving"])) { return Some(put_archiving(w, db, owner, ask, overview, changed, pending)) }
+  if ask.method == "PUT" && (path == "/auto-chats" || loose_path(path, ["auto-chats"])) { return Some(put_auto_chats(w, db, owner, ask, overview, changed, pending)) }
+  if ask.method == "PUT" && (path == "/runtimes" || loose_path(path, ["runtimes"])) { return Some(put_runtimes(w, db, owner, ask, overview, changed, pending)) }
   if ask.method == "GET" && path == "/link-preview" {
     return later(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: LinkPreview(find_param(pairs, "url").unwrap_or("")) })
   }
@@ -117,7 +117,7 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
       None => return None
     }
   }
-  match decisions_route(w, db, owner, pool, ops.decisions_sweep, ask, path, overview, changed) {
+  match decisions_route(w, db, owner, pool, ops.decisions_sweep, ask, path, overview, changed, pending) {
     Some(r) => return Some(r)
     None => ()
   }
@@ -270,34 +270,37 @@ fn process_end(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, o
 
 // ---- the station's automatic chats and runtimes (accounts/index.ts `putAutoChats`, `putDisabledRuntimes`) ----
 
-// Kept in config.json (`save`: config.json's one writer in this process), then the overview told anew; answered with it.
-fn saved_view(w : World, owner : TurnOwner, change : (Array[(String, base_codec::Json)]) -> Unit, overview : () -> base_codec::Json, changed : () -> Unit) -> host_http::Reply {
+// Kept in config.json (`save`: config.json's one writer in this process), then the overview told anew; answered with it
+// (or parked until background `session_counts` backfill completes; permanent errors return 500).
+fn saved_view(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, change : (Array[(String, base_codec::Json)]) -> Unit, overview : () -> OverviewBuild, changed : () -> Unit, pending : PendingOverviews) -> Option[host_http::Reply] {
+  match pending.admit_write(db, true) { Some(r) => return Some(r); None => () }
   match host_upkeep::update_config(w, owner.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] { change(fields); Ok(true) }) {
     Ok(_) => ()
-    Err(e) => return said(500, e)
+    Err(e) => return Some(said(500, e))
   }
   changed()
-  reply(200, base_codec::json_stringify(overview()))
+  pending.answer_or_park(ask, Direct, overview())
+  None
 }
 
-fn put_auto_chats(w : World, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, changed : () -> Unit) -> host_http::Reply {
+fn put_auto_chats(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild, changed : () -> Unit, pending : PendingOverviews) -> Option[host_http::Reply] {
   let words = member_words(w, owner.data, ask.headers)
-  if !ask.viewer.manages() { return said(403, words.tr("station.autoChats.managersOnly", [])) }
-  let body = match input_of(ask.body) { Some(b) => b; None => return said(400, "invalid JSON") }
-  let enabled = match base_codec::json_get(body, "enabled") { Some(Bool(b)) => b; _ => return said(400, words.tr("station.autoChats.badSettings", [])) }
-  let answer = saved_view(w, owner, fn(fields : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fields, "acceptAutoChats", base_codec::json_bool(enabled)) }, overview, changed)
+  if !ask.viewer.manages() { return Some(said(403, words.tr("station.autoChats.managersOnly", []))) }
+  let body = match input_of(ask.body) { Some(b) => b; None => return Some(said(400, "invalid JSON")) }
+  let enabled = match base_codec::json_get(body, "enabled") { Some(Bool(b)) => b; _ => return Some(said(400, words.tr("station.autoChats.badSettings", []))) }
+  let answer = saved_view(w, db, owner, ask, fn(fields : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fields, "acceptAutoChats", base_codec::json_bool(enabled)) }, overview, changed, pending)
   // (this station's word on itself told to the workspace's other stations at once: index.ts `notifyAutoChats`)
-  match owner.borrow.share { Some(sh) if answer.status == 200 => sh.config_changed(); _ => () }
+  match owner.borrow.share { Some(sh) if answer is None => sh.config_changed(); _ => () }
   answer
 }
 
-fn put_runtimes(w : World, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, changed : () -> Unit) -> host_http::Reply {
+fn put_runtimes(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild, changed : () -> Unit, pending : PendingOverviews) -> Option[host_http::Reply] {
   let words = member_words(w, owner.data, ask.headers)
-  if !ask.viewer.manages() { return said(403, words.tr("station.runtimes.managersOnly", [])) }
-  let body = match input_of(ask.body) { Some(b) => b; None => return said(400, "invalid JSON") }
+  if !ask.viewer.manages() { return Some(said(403, words.tr("station.runtimes.managersOnly", []))) }
+  let body = match input_of(ask.body) { Some(b) => b; None => return Some(said(400, "invalid JSON")) }
   let runtime = match base_codec::json_get(body, "runtime") { Some(Str(r)) => station_drivers::runtime_kind_from_str(r); _ => None }
-  let (kind, enabled) = match (runtime, base_codec::json_get(body, "enabled")) { (Some(k), Some(Bool(e))) => (k, e); _ => return said(400, words.tr("station.runtimes.badSettings", [])) }
-  saved_view(w, owner, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+  let (kind, enabled) = match (runtime, base_codec::json_get(body, "enabled")) { (Some(k), Some(Bool(e))) => (k, e); _ => return Some(said(400, words.tr("station.runtimes.badSettings", []))) }
+  saved_view(w, db, owner, ask, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
     let current = match base_codec::json_obj_get(fields, "disabledRuntimes") { Some(v) => string_items(v); None => [] }
     let next = station_drivers::apply_disabled_runtime_toggle(station_drivers::normalize_disabled_runtime_names(current), station_drivers::runtime_kind_to_str(kind), enabled).unwrap_or([])
     if next.length() == 0 {
@@ -310,7 +313,7 @@ fn put_runtimes(w : World, owner : TurnOwner, ask : host_mesh::MemberAsk, overvi
       for n in next { names.push(base_codec::json_str(n)) }
       base_codec::json_obj_set(fields, "disabledRuntimes", base_codec::json_arr(names))
     }
-  }, overview, changed)
+  }, overview, changed, pending)
 }
 
 /// The overview's `disabledRuntimes` (overview.ts `disabledRuntimesView`): those config.json turns off, known ones alone,

@@ -16,7 +16,7 @@ fn ClientCore::briefs_or_overview_fallback(self : ClientCore, ws_scope : String,
     return raw
   }
   let briefs : Array[views::StationBrief] = []
-  match store::list_stations(self.db, kind="overview") {
+  match store::station_page_documents(self.db, ws_scope, "brief") {
     sql::SqlResult::Ok(ov_rows) => {
       let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
       for i in 0..<ov_rows.length() {
