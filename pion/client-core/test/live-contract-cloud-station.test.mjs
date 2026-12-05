@@ -1326,49 +1326,23 @@ test("runtime SQLite corruption rebuilds the account with its six local tables, 
     assert.equal(db.prepare("SELECT value FROM meta WHERE key='from-old-file'").get(), undefined);
     for (const table of tables.keys()) assert.equal(db.prepare(`SELECT json FROM ${table} WHERE json=?`).get(doc)?.json, doc, table);
   } finally { db.close(); }
-  fs.writeFileSync(marker,JSON.stringify({rescued:{
-    draft:[["st","kept","old"],["st",null,"bad"],[null,"bad","bad"],["st","kept","new"]],
-    outbox:[["st",2,"saved"],["st","3","wrong type"],["st",null,"missing"]]
-  }}));
-  await close(await boot());
-  assert.equal(fs.existsSync(marker),false);
+  // A damage flag left after recovery refers to the current database.
   db = new DatabaseSync(file);
   try {
-    assert.deepEqual(db.prepare("SELECT json FROM draft").all().map(r=>r.json),["new"]);
-    assert.deepEqual(db.prepare("SELECT thread,json FROM outbox").all().map(r=>[r.thread,r.json]),[[2,"saved"]]);
+    db.prepare("UPDATE draft SET json=? WHERE json=?").run("edited after recovery", doc);
+    db.exec("INSERT INTO draft VALUES ('st','new','new draft')");
+    db.exec("DELETE FROM pending");
+    db.exec("INSERT INTO outbox VALUES ('st','bad thread','invalid')");
   } finally { db.close(); }
-  const rescue = path.join(dir, "db-rescue%2Faccount-u-live");
-  const saved = {draft:[["st","kept","stale"],["st","former","saved"]]};
-  db = new DatabaseSync(file);
-  const id = db.prepare("SELECT value FROM meta WHERE key='recovery_id'").get().value;
-  db.prepare("UPDATE draft SET json='after recovery' WHERE chat='kept'").run();
-  db.close();
-  fs.writeFileSync(marker,JSON.stringify({error:"SQLITE_CORRUPT"}));
-  fs.writeFileSync(rescue,JSON.stringify({id,rescued:saved}));
+  fs.writeFileSync(marker, JSON.stringify({error: "database disk image is malformed"}));
   await close(await boot());
-  assert.ok(!fs.existsSync(marker) && !fs.existsSync(rescue));
-  db = new DatabaseSync(file);
-  assert.deepEqual(db.prepare("SELECT json FROM draft").all().map(r=>r.json),["after recovery"]);
-  db.close();
-
-  // A TS rebuild removes the damaged database and its flag. It does not own the Pion snapshot.
-  const { MIGRATIONS, VERSION } = await import("../../../client/core-ts/src/db/schema.ts");
-  fs.writeFileSync(marker,JSON.stringify({error:"SQLITE_CORRUPT"}));
-  fs.writeFileSync(rescue,JSON.stringify({id:"another-batch",rescued:saved}));
-  fs.unlinkSync(file);
+  assert.equal(fs.existsSync(marker), false);
   db = new DatabaseSync(file);
   try {
-    for (const migration of MIGRATIONS) db.exec(migration);
-    db.exec("PRAGMA user_version=" + VERSION);
-    db.exec("INSERT INTO draft VALUES ('st','kept','TS edit'),('st','ts','from TS')");
+    assert.deepEqual(db.prepare("SELECT json FROM draft ORDER BY json").all().map(r => r.json), ["edited after recovery", "new draft"]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM pending").get().n, 0);
+    assert.deepEqual(db.prepare("SELECT json FROM outbox").all().map(r => r.json), [doc]);
   } finally { db.close(); }
-  fs.unlinkSync(marker);
-  await close(await boot());
-  db = new DatabaseSync(file);
-  assert.deepEqual(db.prepare("SELECT json FROM draft ORDER BY chat").all().map(r=>r.json),["saved","TS edit","from TS"]);
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key='recovery_id'").get().value,"another-batch");
-  db.close();
-  assert.equal(fs.existsSync(rescue),false);
   fs.writeFileSync(file, Buffer.alloc(4096, 0x7f));
   await close(await boot());
   db = new DatabaseSync(file);

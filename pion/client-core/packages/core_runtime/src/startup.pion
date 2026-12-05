@@ -49,17 +49,16 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // exponential-backoff retry fiber until `sync_accounts_dir` succeeds.
   // (`<dir>/accounts` there and not read is no account: nothing decided of the accounts until it is read again)
   let (accounts, accounts_unread) = startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
-  let tables = DeviceWrites::new(sh,dir)
+  let tables = DeviceWrites::new(sh)
   // Account-owned DB lifecycle (Invariant 1):
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
   // - When signed out (`accounts` empty), NEVER open or touch `default.db`: open `:memory:`.
   // - When signed in, open `account-<sanitized_sub>.db` and resolve workspace/station strictly from it.
   let is_unauth = accounts.length() == 0
-  let choice = [read_storage_json_state(sh,"device/choice")]
   let db = match if is_unauth {
     open_and_migrate_account_db(sh, ":memory:")
   } else {
-    open_startup_account(sh,dir,accounts[0].sub,choice)
+    open_and_migrate_account_db(sh, encode_account_db_name(accounts[0].sub), dir=dir)
   } {
     Ok(d) => d
     Err(msg) => {
@@ -120,9 +119,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   let account_prefs = seed_core_prefs(db, prefs_map, core)
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
-  // The former device import may have merged records into the choice read before opening the account.
-  if !is_unauth && former_file_exists(dir) { choice[0] = read_storage_json_state(sh,"device/choice") }
-  wire_core_storage(core, sh, prefs_map, tables,choice[0])
+  wire_core_storage(core, sh, prefs_map, tables)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
@@ -392,29 +389,11 @@ fn wire_device_choice(core : sync::ClientCore, read : StorageRead, save : (base_
   core.set_on_device_choice_saved(save)
 }
 
-// No session exists yet to own the choice writer. Retire any deletion debt before
-// publishing the first disk handle. A failed acknowledgment leaves the unopened file retryable.
-fn open_startup_account(sh : shell::Shell, dir : String, sub : String, choice : Array[StorageRead]) -> Result[sql::Sql,String] {
-  match choice[0] {
-    StorageRead::ReadError(_) => return open_and_migrate_account_db(sh,":memory:")
-    StorageRead::Found(doc) if sync::pending_account_purges(doc).contains(sub) => {
-      let pool = AccountDbPool::new(dir=dir)
-      pool.purge(sh,sub)?
-      let remaining = sync::without_account_purge(doc,sub)
-      write_storage_json(sh,"device/choice",remaining)?
-      choice[0] = StorageRead::Found(remaining)
-      if sync_accounts_dir(dir) != 0 { return Err("could not sync account deletion receipt") }
-    }
-    _ => ()
-  }
-  open_and_migrate_account_db(sh,encode_account_db_name(sub),dir=dir)
-}
-
 /// Keep device prefs and the host purge mirror in host storage.
-fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], tables : DeviceWrites, choice : StorageRead) -> Unit {
+fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map[String, base_codec::Json], tables : DeviceWrites) -> Unit {
   // The device's `choice` record (`device/choice`, whole, as the TypeScript core keeps it): read once, written as a
   // model's choice changes it.
-  wire_device_choice(core, choice, fn(doc : base_codec::Json) -> Result[Unit, String] {
+  wire_device_choice(core, read_storage_json_state(sh, "device/choice"), fn(doc : base_codec::Json) -> Result[Unit, String] {
     if tables.closed { return Err("device storage closed") }
     tables.queue(sh,"device/choice",doc)
     let done = shell_native::drain_until(sh,fn() -> Bool { !tables.writing.contains("device/choice") },timeout_ms=2000L)

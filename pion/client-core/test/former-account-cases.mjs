@@ -136,21 +136,19 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile) {
     cloud.cloudDown = true;
     const signingOut = await boot(cloud.origin);
     const guard = path.join(dir,encodeURIComponent("former-imported/" + files[0].slice(0,-3)));
-    fs.unlinkSync(guard);
-    fs.mkdirSync(guard);
+    const damageFlag = path.join(dir,encodeURIComponent("db-damaged/" + files[0].slice(0,-3)));
+    fs.mkdirSync(damageFlag); // The host cannot unlink a directory as a storage key.
     assert.ok(!(await signingOut.call(2,"auth.signOut",{account:sub})).error);
     await close(signingOut);
-    const choice = () => JSON.parse(fs.readFileSync(path.join(dir,encodeURIComponent("device/choice"))));
-    assert.ok(choice().pendingAccountPurges.includes(sub));
-    assert.deepEqual(counts(),[1,1,1,1]);
-    fs.rmdirSync(guard);
+    assert.equal(fs.existsSync(file), false);
+    fs.rmdirSync(damageFlag);
+    assert.equal(JSON.parse(fs.readFileSync(guard)).kind, "signed_out");
     cloud.cloudDown = false;
     const again = await boot(cloud.origin);
     assert.equal((await login(again)).ok?.account?.sub,sub);
     await close(again);
     await close(await boot(""));
     assert.equal(JSON.parse(fs.readFileSync(guard)).kind,"signed_out");
-    assert.ok(!(choice().pendingAccountPurges ?? []).includes(sub));
     assert.ok(fs.existsSync(path.join(dir,"core.db")));
     assert.deepEqual(counts(),[0,0,0,0]);
     const db = new DatabaseSync(file,{readOnly:true});

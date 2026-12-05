@@ -833,29 +833,30 @@ test "temporary account accepts live memberships and dials stations while the de
   rap_must(saved.length() > 0 && saved[0].contains("pendingMe") && saved[0].contains("unrelated"),"pending memberships merged into device choice")
 }
 
-test "account rebuild keeps the rescue record through failed commit and failed checkpoint" {
+test "account rebuild keeps the damage flag through failed commit and failed checkpoint" {
   let key = "db-damaged/account-u-a"
   for failure in ["COMMIT","PRAGMA wal_checkpoint(TRUNCATE)"] {
     let h = Harness::new()
     let row = base_codec::json_arr([base_codec::json_str("st"),base_codec::json_str("c"),base_codec::json_str("local")])
-    let marker = base_codec::json_obj([("rescued",base_codec::json_obj([("draft",base_codec::json_arr([row]))]))])
+    let marker = base_codec::json_obj([("error", base_codec::json_str("SQLITE_CORRUPT"))])
     match write_storage_json(h.sh,key,marker) { Ok(_) => (); Err(e) => panic(e) }
+    h.canned.set("SELECT station, chat, json FROM draft", [row])
     h.extra_sql.push(fn(stmt : String,_p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
       if stmt.starts_with("INSERT OR REPLACE INTO draft") { h.fail_sql.push(failure) }
       None
     })
-    match rebuild_account(h.sh,"account-u-a","",marker) { Err(_) => (); Ok(_) => panic("failed rebuild published") }
+    match rebuild_account(h.sh,"account-u-a","") { Err(_) => (); Ok(_) => panic("failed rebuild published") }
     h.extra_sql.clear()
     rap_must(h.ran.contains(failure),"injected at " + failure)
     if failure == "COMMIT" { rap_must(h.ran.contains("ROLLBACK"),"failed restore commit rolled back") }
-    match read_storage_json_state(h.sh,"db-rescue/account-u-a") {
-      StorageRead::Found(doc) => rap_must(base_codec::json_stringify(base_codec::json_get(doc,"rescued").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(base_codec::json_get(marker,"rescued").unwrap_or(base_codec::json_null())),"rescue retained")
-      _ => panic("rescue lost")
+    match read_storage_json_state(h.sh,key) {
+      StorageRead::Found(doc) => rap_must(opt_str_param(doc,"error") == Some("SQLITE_CORRUPT"),"damage flag retained")
+      _ => panic("damage flag lost")
     }
     h.fail_sql.clear()
     h.canned.set("PRAGMA wal_checkpoint(TRUNCATE)",[base_codec::json_arr([base_codec::json_int(0),base_codec::json_int(0),base_codec::json_int(0)])])
     match open_account_db_slot(h.sh,"account-u-a") { Ok((db,_)) => db.close(); Err(e) => panic(e) }
-    match read_storage_json_state(h.sh,key) { StorageRead::Absent => (); _ => panic("rescue still present after checkpoint") }
+    match read_storage_json_state(h.sh,key) { StorageRead::Absent => (); _ => panic("damage flag still present after checkpoint") }
   }
 }
 
@@ -882,20 +883,13 @@ test "history waits for another host turn after each storage read and drops the 
   rap_must(job.reading.is_none() && (job.next is FormerStep::Done) && !former_history_turn(pool), "late answer after close")
 }
 
-test "a refused rescue write leaves the original database on disk" {
-  let h = Harness::new(hold_damage=true)
-  h.sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
-    if op == "storage.set" && (base_codec::json_get(args, "key") is Some(base_codec::Json::Str("db-rescue/account-u-a"))) {
-      h.sh.refuse(id, "device storage full")
-    }
-    None
-  })
-  match rebuild_account(h.sh, "account-u-a", "", base_codec::json_obj([])) {
-    Err(e) => rap_must(e == "storage.set failed for key: db-rescue/account-u-a", e)
-    Ok(_) => panic("rebuild without rescue")
+test "a failed read of local actions leaves the original account database in place" {
+  let h = Harness::new()
+  h.fail_sql.push("SELECT station, chat, json FROM draft")
+  match rebuild_account(h.sh, "account-u-a", "") {
+    Err(_) => rap_must(h.deleted.length() == 0, "original account database retained")
+    Ok(_) => panic("deleted account after a failed read")
   }
-  h.sh.stop_observing_calls()
-  rap_must(h.deleted.length() == 0, "original database retained")
 }
 
 test "the former import mark follows a successful checkpoint, including a busy retry" {
@@ -920,7 +914,7 @@ test "the former import mark follows a successful checkpoint, including a busy r
     if fails { h.fail_sql.push(pragma) }
     let _ = former_history_turn(pool)
     if !fails {
-      match pool.purge(h.sh,"u-a") { Err(e) => rap_must(e == "former import marker write pending",e); Ok(_) => panic("purge raced the import marker") }
+      match pool.purge(h.sh,"u-a") { Err(e) => panic(e); Ok(_) => rap_must(h.deleted.contains("account-u-a"), "account database deleted") }
     }
     let _ = h.rt.run_ready()
     match read_storage_json_state(h.sh,key) {
@@ -948,4 +942,12 @@ test "a background not_beta answer belongs only to its bearer within a login" {
     h.reply(request,403,denied)
     rap_must(membership() == rotate,"only the current bearer may clear membership")
   }
+}
+
+test "an unread device choice still opens a healthy account on disk" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.set_device_choice_unread()
+  let slot = match open_runtime_account(sess,"u-b") { Ok(s) => s; Err(e) => panic(e) }
+  rap_must(!slot.db.temporary && sess.pool.slot("u-b").is_some(), "opened healthy disk database")
 }

@@ -4,7 +4,6 @@ import "effect"
 import "shell"
 
 struct DeviceWrites {
-  dir : String
   deleting : Map[String,Bool]
   deleted : Array[String]
   mut closed : Bool
@@ -15,8 +14,8 @@ struct DeviceWrites {
   writing : Map[String, Bool]
 }
 
-fn DeviceWrites::new(sh : shell::Shell, dir : String) -> DeviceWrites {
-  let writes = DeviceWrites::{ dir, deleting: Map::new(), deleted: [], closed: false, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), writing: Map::new() }
+fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
+  let writes = DeviceWrites::{ deleting: Map::new(), deleted: [], closed: false, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), writing: Map::new() }
   sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op != "storage.set" && op != "storage.delete" { return None }
     let key = match base_codec::json_get(args, "key") {
@@ -26,7 +25,7 @@ fn DeviceWrites::new(sh : shell::Shell, dir : String) -> DeviceWrites {
     if op == "storage.delete" && !key.starts_with("credential/") { return None }
     match key {
       "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" => ()
-      _ => if !(op == "storage.set" && (key.starts_with("db-damaged/") || key.starts_with("db-rescue/") || key.starts_with("former-imported/"))) && !(op == "storage.delete" && key.starts_with("credential/")) { return None }
+      _ => if !(op == "storage.set" && (key.starts_with("db-damaged/") || key.starts_with("former-imported/"))) && !(op == "storage.delete" && key.starts_with("credential/")) { return None }
     }
     writes.pending.set(id, key)
     writes.latest.set(key, id)
@@ -64,10 +63,7 @@ fn DeviceWrites::start(self : DeviceWrites, sh : shell::Shell, key : String) -> 
     } else {
       match result {
         Err(_) => if !self.closed { self.dirty.set(key, doc) }
-        Ok(_) => if key == "device/choice" && base_codec::json_get(doc,"pendingAccountPurges").is_some() && sync_accounts_dir(self.dir) != 0 {
-          self.failed.set(key,"could not sync pending account deletions")
-          if !self.closed { self.dirty.set(key,doc) }
-        }
+        Ok(_) => ()
       }
     }
   })
