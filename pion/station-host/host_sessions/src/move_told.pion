@@ -152,6 +152,36 @@ fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : 
     let (k,v) = kv
     if k.starts_with("home:") { self.lent_back(w,data,plane,home,k.slice(5,k.length()),[]) }
     else if k == "directory" { self.refresh_directory(w,data,plane,box) }
+    else if k == "roster" {
+      if plane.on_mesh() && self.get("dirLocal") is Arr(_) {
+        let (here,_) = here_of(plane)
+        if here != "" {
+          let v = self.dir_version()
+          let vs = v.to_string()
+          let peers : Array[String] = []
+          for ws in host_upkeep::directory_workspaces(w,data,home) {
+            let r = plane_answer(plane,true,ws)
+            if !said_true(r,"current") { continue }
+            match base_codec::json_get(r,"stations") {
+              Some(Arr(xs)) => {
+                for x in xs {
+                  let rig = match base_codec::json_get(x,"rig") { Some(Null) | None => false; _ => true }
+                  let p = field(x,"id")
+                  if p != "" && p != here && field(x,"mode") != "tasks" && !rig && !self.told_whole(p) && !peers.contains(p) && base_codec::json_stringify(self.get("rtried:" + p)) != vs {
+                    peers.push(p)
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          for p in peers {
+            self.set("rtried:" + p,base_codec::json_int64(v))
+            let _ = self.exchange_directory(w,data,plane,box,p,PROBE_MS)
+          }
+        }
+      }
+    }
     else if k.starts_with("heard:") { let _ = self.exchange_directory(w,data,plane,box,k.slice(6,k.length()),PROBE_MS) }
     else if k.starts_with("unused:") {
       let at = k.index_of("\n")

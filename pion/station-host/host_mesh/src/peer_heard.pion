@@ -1,0 +1,77 @@
+// Coalescing, strictly non-blocking peer-heard wakeup latch (station/src/mesh/bus.ts `heard`, never backpressures `Plane`).
+// Under `peers` mutex: peer_id -> workspace (capped at PEER_HEARD_MAX), plus sentinel `PEER_HEARD_QUEUED` iff a token is
+// currently queued in `wake` (cap 1). `send` runs only inside the lock while the sentinel is absent, so it never blocks.
+let PEER_HEARD_QUEUED : String = "\u{0}queued"
+
+let PEER_HEARD_MAX : Int = 256
+
+pub struct PeerHeardLatch {
+  peers : Mutex[Map[String, String]]
+  wake : Channel[Bool]
+  closed : AtomicInt
+}
+
+pub fn PeerHeardLatch::new() -> PeerHeardLatch {
+  PeerHeardLatch::{
+    peers: Mutex::new(Map::new()),
+    wake: Channel::new(1),
+    closed: AtomicInt::new(0),
+  }
+}
+
+pub fn PeerHeardLatch::close(self : PeerHeardLatch) -> Unit {
+  if self.closed.fetch_add(1) == 0 {
+    self.wake.close()
+  }
+}
+
+pub fn PeerHeardLatch::notify(self : PeerHeardLatch, peer : String, workspace : String) -> Unit {
+  if self.closed.load() != 0 || peer == "" || peer == PEER_HEARD_QUEUED {
+    return
+  }
+  let m = self.peers.lock()
+  if self.closed.load() != 0 {
+    self.peers.unlock()
+    return
+  }
+  let count = m.length() - (if m.contains(PEER_HEARD_QUEUED) { 1 } else { 0 })
+  if m.contains(peer) || count < PEER_HEARD_MAX {
+    m.set(peer, workspace)
+  }
+  if !m.contains(PEER_HEARD_QUEUED) {
+    m.set(PEER_HEARD_QUEUED, "1")
+    let _ = self.wake.send(true)
+  }
+  self.peers.unlock()
+}
+
+/// Waits for at least one heard peer, draining all coalesced `(peer, workspace)` pairs. Returns None once closed.
+pub fn PeerHeardLatch::take(self : PeerHeardLatch) -> Option[Array[(String, String)]] {
+  match self.wake.recv() {
+    None => None
+    Some(_) => {
+      if self.closed.load() != 0 {
+        return None
+      }
+      let m = self.peers.lock()
+      let out : Array[(String, String)] = []
+      for k in m.keys() {
+        if k != PEER_HEARD_QUEUED {
+          out.push((k, m[k]))
+        }
+      }
+      m.clear()
+      self.peers.unlock()
+      Some(out)
+    }
+  }
+}
+
+fn Plane::notify_peer_heard(self : Plane, peer : String, workspace : String, method : String) -> Unit {
+  if peer == "" || method == "connect.directory" {
+    return
+  }
+  for l in self.net.heard_latches {
+    l.notify(peer, workspace)
+  }
+}

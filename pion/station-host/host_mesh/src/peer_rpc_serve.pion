@@ -325,6 +325,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   }
   q.workspace=env.workspace
   q.allow_lock_off=allow_off
+  if !req_bootstrap { self.notify_peer_heard(q.peer,env.workspace,method) }
   if method=="describe" && !env.has_bytes {
     self.reply(q,station_mesh::encode_peer_answer_ok(self.described(env.workspace),false,true),None)
     return

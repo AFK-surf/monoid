@@ -90,6 +90,7 @@ pub enum PlaneMessage {
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
   Watch(Reply)
   WatchRostersLatch(RosterLatch)
+  WatchPeerHeard(PeerHeardLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)
@@ -294,6 +295,12 @@ pub fn PlaneInbox::watch_rosters(self : PlaneInbox, to : Reply) -> Bool {
 // `to` is woken non-blockingly with coalesced roster-change notifications (never backpressures `Plane`).
 pub fn PlaneInbox::watch_rosters_latch(self : PlaneInbox, to : RosterLatch) -> Bool {
   let message=PlaneMessage::WatchRostersLatch(to)
+  self.input.send(move message)
+}
+
+// `to` is woken non-blockingly whenever any admitted workspace peer request arrives (bus.ts `heard`).
+pub fn PlaneInbox::watch_peer_heard(self : PlaneInbox, to : PeerHeardLatch) -> Bool {
+  let message=PlaneMessage::WatchPeerHeard(to)
   self.input.send(move message)
 }
 
@@ -665,6 +672,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
       Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
+      Ok(Some(WatchPeerHeard(l))) => p.net.heard_latches.push(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
@@ -770,6 +778,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       None => ()
     }
   }
+  for l in p.net.heard_latches { l.close() }
   p.rescue_stop_all()
   p.tools.stop_all(w)
   for local in p.forwards.by_local.keys() { p.shut(local) }

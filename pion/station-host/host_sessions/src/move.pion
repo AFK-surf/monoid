@@ -67,6 +67,9 @@ pub struct MoveHandle {
   pending : Mutex[Map[String,String]]
   // This machine's own logins as their CLIs say (read at start, kept, read again behind: never a peer's question's wait).
   logins : host_upkeep::MachineLogins
+  // Coalescing latches for any admitted peer request (`bus.ts` `heard`) and roster updates (`watch_rosters_latch`).
+  heard_latch : host_mesh::PeerHeardLatch
+  roster_latch : host_mesh::RosterLatch
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -164,17 +167,42 @@ pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done 
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.logins.stop()
+  self.heard_latch.close()
+  self.roster_latch.close()
   self.asks.close()
   self.peers.close()
   self.turns.close()
+}
+
+fn MoveHandle::note_peer_heard(self : MoveHandle, peer : String, workspace : String) -> Unit {
+  if peer == "" || !(self.get("dirLocal") is Arr(_)) || self.told_whole(peer) { return }
+  if base_codec::json_stringify(self.get("tried:" + peer)) == self.dir_version().to_string() { return }
+  self.set("tried:" + peer, base_codec::json_int64(self.dir_version()))
+  self.note("heard:" + peer, workspace)
 }
 
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
 let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
+  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),heard_latch:host_mesh::PeerHeardLatch::new(),roster_latch:host_mesh::RosterLatch::new()}
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
+  let _ = plane.watch_peer_heard(h.heard_latch)
+  let _ = plane.watch_rosters_latch(h.roster_latch)
+  spawn(s,fn() -> Unit {
+    while true {
+      let items = match h.heard_latch.take() { Some(xs) => xs; None => break }
+      for kv in items {
+        let (peer,ws) = kv
+        h.note_peer_heard(peer,ws)
+      }
+    }
+  })
+  spawn(s,fn() -> Unit {
+    while h.roster_latch.wait() {
+      h.note("roster","")
+    }
+  })
   spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
   // (which hand-overs' files the mesh writes as they come: only those begun here and still taking them, so a request of
@@ -199,10 +227,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       // (a station heard from that was not told this one's connect directory as it stands: told on the turns' thread)
       // (once a version: one that failed is asked again as the directory changes or a move is settled, never at each
       // request, which would have the two ask each other on and on)
-      if req.peer != "" && (h.get("dirLocal") is Arr(_)) && !h.told_whole(req.peer) && method != "connect.directory" && base_codec::json_stringify(h.get("tried:" + req.peer)) != h.dir_version().to_string() {
-        h.set("tried:" + req.peer,base_codec::json_int64(h.dir_version()))
-        h.note("heard:" + req.peer,req.workspace)
-      }
+      if method != "connect.directory" { h.note_peer_heard(req.peer,req.workspace) }
       let lang = host_upkeep::config_lang(w,data)
       if method == "handover.still" || method == "handover.usage" {
         // (beside the hand-over a chat takes: handover_asked.pion)

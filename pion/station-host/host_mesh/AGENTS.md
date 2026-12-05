@@ -36,7 +36,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   never spooled, nothing else of it served, but what `src/outside.pion` lets in. A part that serves requests
   registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
   every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
-  changed, so it reads them again then instead of on a timer.
+  changed, so it reads them again then instead of on a timer; `watch_peer_heard` (`src/peer_heard.pion`, `PeerHeardLatch`)
+  wakes a part non-blockingly with coalesced `(peer, workspace)` pairs whenever any admitted workspace peer request
+  arrives (direct or Hub, skipping `connect.directory` and bootstrap rigs), matching `station/src/mesh/bus.ts` `heard`.
 - `src/outside.pion` hears stations of other workspaces a chat is shared with (peer.ts `answerPeerRequest`'s outside
   branch): a request of a station no workspace here admits, or of one asking in a workspace it is not of here, goes to
   the part registered with `PlaneInbox::serve_outside` (host_sessions `xshare*.pion`) as `PeerRequest::outside` only for

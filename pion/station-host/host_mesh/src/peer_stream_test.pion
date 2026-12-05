@@ -181,6 +181,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     rig_ips: Map::new(),
     relay_sample: RelaySample::new(),
     outside: None,
+    heard_latches: [],
   }
   Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=dscp_env),

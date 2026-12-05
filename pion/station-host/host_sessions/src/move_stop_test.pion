@@ -3,7 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 
 fn idle_mover() -> MoveHandle {
-  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new()}
+  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new(),heard_latch:host_mesh::PeerHeardLatch::new(),roster_latch:host_mesh::RosterLatch::new()}
 }
 
 test "a turn stops only while one is under way in the same workspace, by whom first asked it; a turn after it is not stopped" {
@@ -28,4 +28,51 @@ test "a turn stops only while one is under way in the same workspace, by whom fi
   m.release_turn()
   debug_assert(!m.stopping(), "stopping cleared by release_turn")
   debug_assert(m.take("w1") && !m.stopping(), "subsequent POST /move starts cleanly without stale stopping")
+}
+
+test "note_peer_heard respects dirLocal, tried-per-version dedup, told_whole, and stop closes latches" {
+  let m = idle_mover()
+  // Before dirLocal is set (pre-fence), heard peers are ignored without poisoning tried:.
+  m.note_peer_heard("st-a", "w1")
+  let p0 = m.pending.lock()
+  let has0 = p0.contains("heard:st-a")
+  m.pending.unlock()
+  debug_assert(!has0, "pre-fence note_peer_heard must not enqueue")
+  debug_assert(m.get("tried:st-a") is Null, "pre-fence note_peer_heard must not set tried")
+
+  // Once dirLocal is present, first heard enqueues once at dirv=0; duplicate at same dirv is skipped.
+  m.set("dirLocal", base_codec::json_arr([]))
+  m.note_peer_heard("st-a", "w1")
+  let p1 = m.pending.lock()
+  let got1 = p1.get("heard:st-a") == Some("w1")
+  p1.clear()
+  m.pending.unlock()
+  debug_assert(got1, "first heard enqueues heard:st-a")
+
+  m.note_peer_heard("st-a", "w1")
+  let p2 = m.pending.lock()
+  let has2 = p2.contains("heard:st-a")
+  m.pending.unlock()
+  debug_assert(!has2, "duplicate heard at same dirv is deduplicated")
+
+  // Directory version bump allows retrying st-a.
+  m.dir_changed()
+  m.note_peer_heard("st-a", "w1")
+  let p3 = m.pending.lock()
+  let got3 = p3.get("heard:st-a") == Some("w1")
+  p3.clear()
+  m.pending.unlock()
+  debug_assert(got3, "heard after dir_changed re-enqueues")
+
+  // Once told_whole at current dirv, further heard is ignored.
+  m.set("told:st-b", base_codec::json_int64(m.dir_version()))
+  m.note_peer_heard("st-b", "w1")
+  let p4 = m.pending.lock()
+  let has4 = p4.contains("heard:st-b")
+  m.pending.unlock()
+  debug_assert(!has4, "told_whole peer is skipped")
+
+  m.stop()
+  debug_assert(m.heard_latch.take() is None, "stop closes heard_latch")
+  debug_assert(!m.roster_latch.wait(), "stop closes roster_latch")
 }

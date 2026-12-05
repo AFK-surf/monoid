@@ -213,3 +213,56 @@ test "R5 P1: ReplyQueue never drops replies past 128 and PlaneInbox::stop never 
   debug_assert(kept == 129 && got_500, "shared ReplyQueue kept all 128 prior items plus token 500 refusal")
   debug_assert(shared_q.try_send(PeerReply::{ token: 999L, result: Err("after"), unreached: false }), "shared ReplyQueue still open")
 }
+
+test "PeerHeardLatch coalesces non-blockingly, respects cap, and wakes on admitted non-directory peer RPCs" {
+  let latch = PeerHeardLatch::new()
+  // Never blocks even when flooded before any consumer drains it; deduplicates by peer and caps at PEER_HEARD_MAX.
+  for i in 0..<300 {
+    latch.notify("st-" + i.to_string(), "w1")
+  }
+  latch.notify("st-0", "w2")
+  match latch.take() {
+    Some(items) => {
+      debug_assert(items.length() == PEER_HEARD_MAX, "expected cap 256, got " + items.length().to_string())
+      let mut got_w2 = false
+      for kv in items {
+        if kv.0 == "st-0" && kv.1 == "w2" { got_w2 = true }
+      }
+      debug_assert(got_w2, "duplicate peer updated workspace")
+    }
+    None => panic("expected drained peers")
+  }
+
+  // Plane notifies registered PeerHeardLatch for admitted non-connect.directory RPCs (e.g. ways.get / memory.get),
+  // skips connect.directory, and never notifies for unadmitted peers.
+  let p = wr_plane(wr_cloud(""))
+  let heard = PeerHeardLatch::new()
+  p.net.heard_latches.push(heard)
+  p.notify_peer_heard("st-b", "w1", "connect.directory")
+  p.notify_peer_heard("", "w1", "ways.get")
+  p.notify_peer_heard("st-b", "w1", "ways.get")
+  match heard.take() {
+    Some(items) => {
+      debug_assert(items.length() == 1 && items[0].0 == "st-b" && items[0].1 == "w1", "expected st-b on ways.get")
+    }
+    None => panic("expected st-b heard notification")
+  }
+
+  // Real inbound `request_head` admission path: admitted `describe` notifies, unadmitted outsider does not.
+  let head_describe = base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("describe"))])),
+  ])
+  let q_out = exchange_for("outsider", "", Bytes::new(0), None, None, None, 10L, Read, 999999L)
+  p.request_head(q_out, head_describe, 1000L, WR_SECS)
+  let q_ok = exchange_for("st-b", "", Bytes::new(0), None, None, None, 11L, Read, 999999L)
+  p.request_head(q_ok, head_describe, 1000L, WR_SECS)
+  match heard.take() {
+    Some(items) => {
+      debug_assert(items.length() == 1 && items[0].0 == "st-b" && items[0].1 == "w1", "only admitted st-b notified, got " + items.length().to_string())
+    }
+    None => panic("expected admitted describe to notify PeerHeardLatch")
+  }
+  heard.close()
+  debug_assert(heard.take() is None, "closed PeerHeardLatch returns None")
+}
