@@ -358,19 +358,7 @@ fn project_card(
     Some(ask) => out.push(("vaultAsk", ask))
     None => ()
   }
-  // (an agent's request for a password manager's item, and a site's sign-in: `cardShown`'s `passwordAsk`, `signinAsk`)
-  match card_ask_shown(card, "password", "passwordAsk", fn(v : base_codec::Json) -> Option[base_codec::Json] { password_ask_of(lang, v) }) {
-    Some(ask) => out.push(("passwordAsk", ask))
-    None => ()
-  }
-  match card_ask_shown(card, "signin", "signinAsk", signin_ask_of) {
-    Some(ask) => out.push(("signinAsk", ask))
-    None => ()
-  }
-  match card_ask_shown(card, "rig", "rigAsk", rig_ask_of) {
-    Some(ask) => out.push(("rigAsk", ask))
-    None => ()
-  }
+  push_card_asks(out, card, lang)
   let opts = if ctype == "options" {
     Some(project_card_options(card, lang=lang).unwrap_or([]))
   } else {
