@@ -649,55 +649,6 @@ fn parse_revocation_shape_only(raw : form::Json) -> Option[PreRegRevocation] {
   Some(PreRegRevocation::{ ws: ws, sub: sub, base: base, at: at })
 }
 
-/// Strictly reload pre-registration records and tombstones into a fresh candidate before replacing memory.
-/// Rejects malformed JSON, wrong field types (`devices`/`revoked`), or invalid records so callers never overwrite disk with partial state.
-pub fn PreRegDeviceKeys::load_json_text_strict(self : PreRegDeviceKeys, text : String) -> Result[Unit, String] {
-  let parsed = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
-    base_codec::JsonParseResult::Err(_) => return Err("device keys store is not valid JSON")
-  }
-  let tmp = PreRegDeviceKeys::new()
-  match parsed {
-    form::Json::Arr(arr) => {
-      for i in 0..<arr.length() {
-        match parse_prereg_shape_only(arr[i]) {
-          Some(rec) => tmp.rows.set(prereg_row_key(rec.ws, rec.sub, rec.base), rec)
-          None => return Err("invalid device record in device keys store")
-        }
-      }
-    }
-    form::Json::Obj(m) => {
-      match form::json_obj_get(m, "devices") {
-        None => ()
-        Some(form::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match parse_prereg_shape_only(arr[i]) {
-              Some(rec) => tmp.rows.set(prereg_row_key(rec.ws, rec.sub, rec.base), rec)
-              None => return Err("invalid device record in device keys store")
-            }
-          }
-        }
-        _ => return Err("invalid devices field in device keys store")
-      }
-      match form::json_obj_get(m, "revoked") {
-        None => ()
-        Some(form::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match parse_revocation_shape_only(arr[i]) {
-              Some(rv) => tmp.revoked.set(prereg_row_key(rv.ws, rv.sub, rv.base), rv)
-              None => return Err("invalid revocation record in device keys store")
-            }
-          }
-        }
-        _ => return Err("invalid revoked field in device keys store")
-      }
-    }
-    _ => return Err("device keys store must be an object or array")
-  }
-  self.replace_from(tmp)
-  Ok(())
-}
-
 /// Reload kept pre-registration records and tombstones from v2 object or legacy v1 array JSON text on disk.
 pub fn PreRegDeviceKeys::load_json_text(self : PreRegDeviceKeys, text : String) -> Unit {
   let parsed = match base_codec::json_parse(text) {
