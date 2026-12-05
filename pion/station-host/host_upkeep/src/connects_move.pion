@@ -170,7 +170,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   for kv in fields {
     let (k,v) = kv
     // (its term one on, given below; never the hand-over it came by before)
-    if k == "workspace" || k == "epoch" || k == "movedIn" { continue }
+    if k == "workspace" || k == "epoch" || k == "movedIn" || k == "movedInFeishuThreads" { continue }
     if k == "bind" && jstr(v,"profile") != "" {
       match profiles.get(jstr(v,"profile")) {
         Some(there) => { let b : Array[(String,base_codec::Json)] = []; for x in obj_fields(v) { b.push(x) }; base_codec::json_obj_set(b,"profile",base_codec::json_str(there)); given.push((k,base_codec::json_obj(b))); continue }
@@ -398,7 +398,7 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   match entry_of(w,data,id)? { Some(_) => return Err("that connect runs on this station already"); None => () }
   let placed : Array[(String,base_codec::Json)] = []
   // (its own id and workspace here, and the one hand-over it came by now, never one it came by before)
-  for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" && k != "movedIn" && k != "epoch" { placed.push(kv) } }
+  for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" && k != "movedIn" && k != "movedInFeishuThreads" && k != "epoch" { placed.push(kv) } }
   placed.push(("id",base_codec::json_str(id)))
   // (its term as the station it left gave it; a malformed one dropped)
   match base_codec::json_get(entry,"epoch") { Some(Num(n,r)) if is_epoch(n) => placed.push(("epoch",base_codec::Json::Num(n,r))); _ => () }
@@ -412,6 +412,8 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   // refuses it, never written over)
   let threads_taken = kind == "feishu" && (jget(request,"feishuThreads") is Obj(_))
   if threads_taken { feishu_threads_import(data,id,jget(request,"feishuThreads"))? }
+  // (its part taken by this very hand-over, kept with it: what `connect.holds` says, never this version alone)
+  if threads_taken && jstr(request,"transferId") != "" { placed.push(("movedInFeishuThreads",base_codec::json_bool(true))) }
   // (its entry the one step that makes it this station's: `connect.holds` says so once it is written, not before)
   update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
@@ -447,8 +449,9 @@ pub fn connect_holds(w : World, data : String, here : String, home : String, ws 
   }
   // (this very hand-over taken here: never another connect of its id and app already here)
   let verified = holds && jstr(request,"transferId") != "" && (match entry { Some(e) => jstr(e,"movedIn") == jstr(request,"transferId"); None => false })
-  // (`feishuThreads`: this station takes a Feishu connect's part with it, so one it took by this hand-over has it)
-  if verified { return Ok(base_codec::json_obj([("holds",base_codec::json_bool(true)),("verified",base_codec::json_bool(true)),("feishuThreads",base_codec::json_bool(true))])) }
+  // (`feishuThreads`: it took the connect's Feishu part by this very hand-over, as written with it then; one a host of
+  // before took, though started again on this one since, did not)
+  if verified && (match entry { Some(e) => jtrue(e,"movedInFeishuThreads"); None => false }) { return Ok(base_codec::json_obj([("holds",base_codec::json_bool(true)),("verified",base_codec::json_bool(true)),("feishuThreads",base_codec::json_bool(true))])) }
   Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds)),("verified",base_codec::json_bool(verified))]))
 }
 

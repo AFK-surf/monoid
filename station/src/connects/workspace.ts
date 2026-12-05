@@ -69,7 +69,7 @@ export type WorkspaceConnectsDeps = {
     snapshot(connect: string): FeishuThreadsSnapshot | null;
     /// What one event's thread has of it (feishu/threads.ts `snapshotFor`).
     snapshotFor(connect: string, chat: string, thread: string | null): FeishuThreadsSnapshot | null;
-    import(connect: string, snap: unknown, options?: { onlyIfNewer?: boolean }): Promise<void>;
+    import(connect: string, snap: unknown, options?: { expectedChats?: Record<string, string | null> }): Promise<void>;
     drop(connect: string): Promise<void>;
   };
 };
@@ -163,9 +163,9 @@ export class WorkspaceConnects {
       const holds = entry !== undefined && this.workspaceOf(entry) === workspace && (print === "" || fingerprint(kindOf(entry), entry?.[kindOf(entry)]) === print);
       const transfer = typeof request?.transferId === "string" ? request.transferId : "";
       const verified = holds && transfer !== "" && entry?.movedIn === transfer;
-      // (`feishuThreads`: this station takes a Feishu connect's part with it, so one it took by this hand-over has it;
-      // a station of before that proves the hand-over may not have, and the one it left keeps its own)
-      return { holds, verified, ...(verified ? { feishuThreads: true } : {}) };
+      // (`feishuThreads`: it took the connect's Feishu part by this very hand-over, as written with it then
+      // (`movedInFeishuThreads`); one taken by a station of before, though started again on this one since, did not)
+      return { holds, verified, ...(verified && entry?.movedInFeishuThreads === true ? { feishuThreads: true } : {}) };
     });
     // (a request heard: nothing asked of anyone unless a move of this station's is under way with that one)
     d.bus.heard?.((peer) => {
@@ -487,7 +487,8 @@ export class WorkspaceConnects {
   /// a few ms after the other's opened (the drill: 1 to 6 ms both open); what Slack gives this one meanwhile, or as the
   /// hand-off goes on, waits for it and goes to the holder (`receive`), never handled here, nor twice: Slack gives each
   /// event to one socket of an app, and acknowledges it once the holder took it.
-  private readonly handing = new Map<string, { to: Promise<string | null>; ws: string }>();
+  /// `sent`: each Feishu chat's conversation as its part went with the move (`move`): what the taker had of it then.
+  private readonly handing = new Map<string, { to: Promise<string | null>; ws: string; sent?: Record<string, string> }>();
 
   /// The moves of a connect of this station's under way, kept from before it asks the other to take it until it heard
   /// either way (`replica/connects-moving/`): a station that stopped between, or did not hear the other's answer, asks
@@ -563,7 +564,7 @@ export class WorkspaceConnects {
   private async handedOff(id: string, to: string, ws: string, localsTo: string, dropThreads = true): Promise<void> {
     const d = this.described(id);
     const known = knownOf(id, this.d.here());
-    this.handing.set(id, { to: Promise.resolve(to), ws });
+    this.handing.set(id, { to: Promise.resolve(to), ws, sent: this.handing.get(id)?.sent });
     await this.d.config.updateSoon((raw) => {
       raw.connects = (Array.isArray(raw.connects) ? raw.connects : []).filter((c: Json) => c?.id !== id);
     });
@@ -687,11 +688,20 @@ export class WorkspaceConnects {
       // after the move's part was taken goes there with it, else the next message there would land in the one before;
       // only this event's chat and topic, never another chat's, which the station taking it may have moved on since)
       const at = threadOfEvent(event);
-      const lateThreads = this.d.feishuThreads?.snapshotFor(id, at.channel, at.threadTs) ?? null;
+      let lateThreads = this.d.feishuThreads?.snapshotFor(id, at.channel, at.threadTs) ?? null;
+      // (its conversation goes only where this station began another since the move's part went, with the one it
+      // replaces: the taker takes it only where it still has that one, never over one it began since)
+      const sent = handed.sent ?? {};
+      let expect: Record<string, string | null> = {};
+      if (lateThreads !== null && lateThreads.chats[at.channel] !== undefined) {
+        if (lateThreads.chats[at.channel] === sent[at.channel]) delete lateThreads.chats[at.channel];
+        else expect = { [at.channel]: sent[at.channel] ?? null };
+      }
+      if (lateThreads !== null && Object.keys(lateThreads.chats).length + Object.keys(lateThreads.topics).length + Object.keys(lateThreads.seen).length === 0) lateThreads = null;
       const to = await handed.to;
       // (only while it is not this station's: one of that id here again, added anew by a person, is this one's)
       if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) {
-        const answer = await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event, ...(lateThreads !== null ? { feishuThreads: lateThreads } : {}) }, event.type !== "loginCode");
+        const answer = await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event, ...(lateThreads !== null ? { feishuThreads: lateThreads, feishuThreadsExpect: expect } : {}) }, event.type !== "loginCode");
         // (what its socket wrote here since it went: let go once the holder says it took it, kept for one from before)
         if (lateThreads !== null && answer?.feishuThreadsTaken === true && this.entryOf(id) === undefined) await this.d.feishuThreads?.drop(id);
         return;
@@ -1009,14 +1019,14 @@ export class WorkspaceConnects {
     this.handing.delete(id);
     // (one of its home workspace says none, as one added here would; the hand-over it came by kept with it, never one
     // it came by before: what `connect.holds` proves; its term as the station it left gave it, a malformed one dropped)
-    const { workspace: _, movedIn: _before, epoch, ...rest } = entry;
+    const { workspace: _, movedIn: _before, movedInFeishuThreads: _receipt, epoch, ...rest } = entry;
     const transfer = typeof request?.transferId === "string" && request.transferId !== "" ? request.transferId : null;
     // (where its Feishu chats' words go, in place before it runs here: else a flat chat's next message would begin a
     // conversation anew, and what was heard there would be read again)
     const threads = await this.takeThreads(id, entry, request);
     await this.d.config.updateSoon((raw) => {
       const connects = Array.isArray(raw.connects) ? raw.connects : (raw.connects = []);
-      connects.push({ ...rest, id, ...(workspace !== this.d.home() ? { workspace } : {}), ...(isEpoch(epoch) ? { epoch } : {}), ...(transfer !== null ? { movedIn: transfer } : {}) });
+      connects.push({ ...rest, id, ...(workspace !== this.d.home() ? { workspace } : {}), ...(isEpoch(epoch) ? { epoch } : {}), ...(transfer !== null ? { movedIn: transfer } : {}), ...(transfer !== null && threads ? { movedInFeishuThreads: true } : {}) });
     });
     for (const t of Array.isArray(request?.threads) ? request.threads : []) {
       if (typeof t?.channel !== "string" || typeof t?.threadTs !== "string" || typeof t?.station !== "string" || t.station === this.d.here()) continue;
@@ -1033,11 +1043,15 @@ export class WorkspaceConnects {
 
   /// A Feishu connect's part of feishu-threads.json another station sent with it (`feishuThreads`), written here: whether
   /// it was. A write that fails throws: what it asked is refused, the other keeps its own.
-  /// `late`: an event's, taken only where it is not older than what is here (`onlyIfNewer`).
+  /// `late`: an event's, its chat's conversation taken only where this station still has the one it replaces
+  /// (`feishuThreadsExpect`), or none.
   private async takeThreads(id: string, entry: Json, request: Json, late = false): Promise<boolean> {
     const part = request?.feishuThreads;
     if (kindOf(entry) !== "feishu" || part === null || typeof part !== "object" || Array.isArray(part) || this.d.feishuThreads === undefined) return false;
-    await this.d.feishuThreads.import(id, part, { onlyIfNewer: late });
+    const expect: Record<string, string | null> = {};
+    const said = request?.feishuThreadsExpect;
+    if (late && said !== null && typeof said === "object" && !Array.isArray(said)) for (const [chat, root] of Object.entries(said)) expect[chat] = typeof root === "string" && root !== "" ? root : null;
+    await this.d.feishuThreads.import(id, part, late ? { expectedChats: expect } : {});
     return true;
   }
 
@@ -1065,12 +1079,14 @@ export class WorkspaceConnects {
     this.handing.set(id, { to: taken.promise, ws });
     // (this hand-over's own token, kept there as `movedIn`: what `connect.holds` proves it took; the entry one term on)
     const transferId = randomBytes(16).toString("hex");
-    const { movedIn: _before, ...given } = entry;
+    const { movedIn: _before, movedInFeishuThreads: _receipt, ...given } = entry;
     let feishuThreads: FeishuThreadsSnapshot | null = null;
     let answer: Json = null;
     try {
       await this.keepMoving({ id, to, ws, localsTo, transferId });
       feishuThreads = kindOf(entry) === "feishu" ? (this.d.feishuThreads?.snapshot(id) ?? null) : null;
+      const handed = this.handing.get(id);
+      if (handed !== undefined) handed.sent = { ...(feishuThreads?.chats ?? {}) };
       answer = await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: nextEpoch(entry.epoch) }, threads, transferId, ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
     } catch (e) {
       this.handing.delete(id);

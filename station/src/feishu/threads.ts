@@ -150,21 +150,22 @@ export class FeishuThreads {
   /// A part another station handed on with connect `connect` (`snapshot`), taken in over what is here: only non-empty
   /// strings and positive positions, the later position kept; written before it settles. A write that fails throws, and
   /// what was taken in is let go again: the connect must not run here, nor its station let go of its own, on a part
-  /// that would be gone after a restart. `onlyIfNewer` (what an event handed on as it moves carries, `snapshotFor`): a
-  /// chat's conversation is taken only where none is here, or where it was heard no earlier than what is here (none
-  /// heard: only where none is here); a topic's root only where none is. Never one this station moved on from since.
-  async importSnapshot(connect: string, snap: unknown, options: { onlyIfNewer?: boolean } = {}): Promise<void> {
+  /// that would be gone after a restart. `expectedChats` (what an event handed on as it moves carries, `snapshotFor`):
+  /// a chat's conversation is taken only where none is here, or where the one here is the one it replaces (compared,
+  /// never by time: a conversation begun here since may not be heard yet); a topic's root only where none is.
+  async importSnapshot(connect: string, snap: unknown, options: { expectedChats?: Record<string, string | null> } = {}): Promise<void> {
     const s = snap as Partial<FeishuThreadsSnapshot> | null;
     if (!plain(s)) return;
     const [chats, topics, seen] = [strings(s.chats), strings(s.topics), positions(s.seen)];
     if (Object.keys(chats).length + Object.keys(topics).length + Object.keys(seen).length === 0) return;
     const before = this.kept[connect] === undefined ? undefined : structuredClone(this.kept[connect]);
     const at = this.of(connect);
+    const expected = options.expectedChats;
     for (const [chat, root] of Object.entries(chats)) {
-      const newer = at.chats[chat] === undefined || (seen[chat] !== undefined && seen[chat] >= (at.seen[chat] ?? 0));
-      if (!options.onlyIfNewer || newer) at.chats[chat] = root;
+      const replaces = at.chats[chat] === undefined || (typeof expected?.[chat] === "string" && at.chats[chat] === expected[chat]);
+      if (expected === undefined || replaces) at.chats[chat] = root;
     }
-    for (const [topic, root] of Object.entries(topics)) if (!options.onlyIfNewer || at.topics[topic] === undefined) at.topics[topic] = root;
+    for (const [topic, root] of Object.entries(topics)) if (expected === undefined || at.topics[topic] === undefined) at.topics[topic] = root;
     for (const [chat, when] of Object.entries(seen)) at.seen[chat] = Math.max(at.seen[chat] ?? 0, when);
     try {
       await this.file.write(JSON.stringify(this.kept));
