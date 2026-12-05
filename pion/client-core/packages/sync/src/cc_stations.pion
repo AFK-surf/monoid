@@ -657,6 +657,7 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
   self.arm_jobs_prune()
+  self.arm_pending_made_hook()
   self.events.start(self.rt)
   let ks = self.extra_events.keys()
   for i in 0..<ks.length() {

@@ -547,3 +547,115 @@ test "b6e3 R2 pre-send fence, partial overview guard, and live overview same-sub
   }
   b6e3_cs_must(recovered90, "confirm_station_auth_key(chats:<st>) recovered overview Value on same id 90")
 }
+
+test "b6e3 R3 P1-1: all login.* & profile.* (profile.put access.key, profile.add, login.browser, profile.loginBrowser) run direct online/offline/cold-start with 0 changing bytes" {
+  let rt = effect::Runtime::new()
+  let st = B6e3HeaderStation::new()
+  let (sim_db, core) = b6e3_cs_core(rt, st)
+  let addr = ch_st("st1")
+
+  // 1. Online: `profile.put` (`input.access.key`), `profile.add` (`access`), `login.browser`, `profile.loginBrowser`
+  //    all execute directly over transport, return verbatim JSON (`screen`, `{id}`), and write 0 bytes to `changing`!
+  let _ = b6e3_cs_wire(core, "{\"id\":101,\"call\":\"profile.put\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"p1\",\"input\":{\"access\":{\"kind\":\"key\",\"key\":\"sk-placeholder-put\"}}}}")
+  let _ = b6e3_cs_wire(core, "{\"id\":102,\"call\":\"profile.add\",\"params\":{\"station\":\"" + addr + "\",\"runtime\":\"openai\",\"access\":{\"kind\":\"key\",\"key\":\"sk-placeholder-add\"}}}")
+  let _ = b6e3_cs_wire(core, "{\"id\":103,\"call\":\"login.browser\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"lg-1\"}}")
+  let _ = b6e3_cs_wire(core, "{\"id\":104,\"call\":\"profile.loginBrowser\",\"params\":{\"station\":\"" + addr + "\",\"id\":\"p1\"}}")
+  let _ = rt.run_ready()
+  b6e3_cs_must(st.asked.length() == 4, "all 4 profile/login calls dispatched directly: " + st.asked.length().to_string())
+  b6e3_cs_must(sim_db.changing_rows.keys().length() == 0 && sim_db.outbox_rows.length() == 0, "0 changing/outbox rows online")
+
+  let _ = st.answer("PUT", "/profiles/p1", 200, "{\"id\":\"p1\"}")
+  let _ = st.answer("POST", "/profiles", 200, "{\"id\":\"p-added\"}")
+  let _ = st.answer("POST", "/logins/lg-1/browser", 200, "{\"screen\":{\"id\":\"scr-login-1\",\"title\":\"Sign in\"}}")
+  let _ = st.answer("POST", "/profiles/p1/login-browser", 200, "{\"screen\":{\"id\":\"scr-prof-1\",\"title\":\"Re-auth\"}}")
+  let _ = rt.run_ready()
+
+  let online_evs = core.drain_pending_wire_events()
+  let mut ok101 = false
+  let mut ok102 = false
+  let mut ok103 = false
+  let mut ok104 = false
+  for ev in online_evs {
+    if ev.0.contains("\"id\":101") && ev.0.contains("\"p1\"") { ok101 = true }
+    if ev.0.contains("\"id\":102") && ev.0.contains("\"p-added\"") { ok102 = true }
+    if ev.0.contains("\"id\":103") && ev.0.contains("\"scr-login-1\"") { ok103 = true }
+    if ev.0.contains("\"id\":104") && ev.0.contains("\"scr-prof-1\"") { ok104 = true }
+  }
+  b6e3_cs_must(ok101 && ok102 && ok103 && ok104, "all 4 calls returned raw station payload including screen")
+
+  // 2. Offline (both `core_offline_transport()` default station AND unmounted extra station): returns `offline` error immediately and writes 0 bytes to `changing`!
+  let core_off = ClientCore::new(CH_WS, addr, rt, core.db, core_offline_transport(), fn() -> Unit { () })
+  let _ = core_off.set_db_account_sub("u-alice")
+  match core_off.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Team", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => b6e3_cs_must(false, "me committed")
+  }
+  core_off.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let _ = core_off.drain_pending_wire_events()
+  for pair in [
+    (111, "profile.put", "{\"station\":\"" + addr + "\",\"id\":\"p1\",\"input\":{\"access\":{\"key\":\"sk-offline-put\"}}}"),
+    (112, "profile.add", "{\"station\":\"" + addr + "\",\"runtime\":\"openai\",\"access\":{\"key\":\"sk-offline-add\"}}"),
+    (113, "login.browser", "{\"station\":\"" + addr + "\",\"id\":\"lg-1\"}"),
+    (114, "profile.loginBrowser", "{\"station\":\"" + addr + "\",\"id\":\"p1\"}"),
+  ] {
+    let _ = b6e3_cs_wire(core_off, "{\"id\":" + pair.0.to_string() + ",\"call\":\"" + pair.1 + "\",\"params\":" + pair.2 + "}")
+  }
+  let _ = rt.run_ready()
+  let offline_evs = core_off.drain_pending_wire_events()
+  let mut offline_errs = 0
+  for ev in offline_evs {
+    if ev.0.contains("\"offline\"") { offline_errs += 1 }
+  }
+  b6e3_cs_must(offline_errs == 4, "all 4 offline calls failed cleanly with offline: " + offline_errs.to_string())
+  b6e3_cs_must(sim_db.changing_rows.keys().length() == 0 && core_off.local_outbox.pending_overlay_count() == 0, "0 changing bytes written while offline")
+
+  // 3. Direct `apply_op` & cold-start scrub reject any `profile.*` / `login.*` / credential body (`access` object, `token`, `code`)!
+  for item in [
+    ("profile.put", "PUT", "/profiles/p1", "{\"access\":{\"key\":\"sk-placeholder\"}}"),
+    ("profile.add", "POST", "/profiles", "{\"runtime\":\"openai\",\"access\":{\"key\":\"sk-placeholder\"}}"),
+    ("login.browser", "POST", "/logins/lg-1/browser", "{}"),
+    ("profile.loginBrowser", "POST", "/profiles/p1/login-browser", "{}"),
+    ("custom.op", "POST", "/custom", "{\"access\":{\"key\":\"sk-placeholder\"}}"),
+  ] {
+    let body_j = match base_codec::json_parse(item.3) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    let req = OpRequest::{ target: OpTarget::Station(addr), method: item.1, path: item.2, body: body_j, fallback: None, effect: OpEffect::None }
+    match core.local_outbox.apply_op(rt, req, "", item.0, station=Some(addr)) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => b6e3_cs_must(false, "apply_op must reject " + item.0)
+    }
+  }
+  let _ = core.db.run(
+    sql_changing_put(),
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_int(601),
+      base_codec::json_str("{\"id\":601,\"station\":\"" + addr + "\",\"chat\":\"\",\"kind\":\"profile.put\",\"method\":\"PUT\",\"path\":\"/profiles/p1\",\"body\":{\"access\":{\"key\":\"sk-placeholder-cold\"}}}"),
+    ],
+  )
+  let _ = core.db.run(
+    sql_changing_put(),
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_int(602),
+      base_codec::json_str("{\"id\":602,\"station\":\"" + addr + "\",\"chat\":\"\",\"kind\":\"profile.add\",\"method\":\"POST\",\"path\":\"/profiles\",\"body\":{\"access\":{\"key\":\"sk-placeholder-cold2\"}}}"),
+    ],
+  )
+  let _ = core.db.run(
+    sql_changing_put(),
+    params=[
+      base_codec::json_str(addr),
+      base_codec::json_int(603),
+      base_codec::json_str("{\"id\":603,\"station\":\"" + addr + "\",\"chat\":\"c-safe\",\"kind\":\"session.rename\",\"method\":\"PATCH\",\"path\":\"/sessions/c-safe\",\"body\":{\"title\":\"Safe\"}}"),
+    ],
+  )
+  let core_cold2 = ClientCore::new(CH_WS, addr, rt, core.db, st.transport(), fn() -> Unit { () })
+  let _ = core_cold2.local_outbox.load_from_db()
+  let after_cold = match store::list_changing_for_station(core.db, addr) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => []
+  }
+  b6e3_cs_must(after_cold.length() == 1 && after_cold[0].id == 603, "cold-start scrubbed legacy profile.put & profile.add rows while keeping chat rename")
+}

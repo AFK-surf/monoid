@@ -613,19 +613,23 @@ pub fn ClientCore::new(
   }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
-  core.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
-    let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
-    core.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      (t.name == "chat" || t.name == "chatRow" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
-      topic_text(t, "station") == st &&
-      topic_text(t, "session") == want_sess
-    })
-  }
+  core.arm_pending_made_hook()
   core.wire_station_hooks(station, events, sync)
   core.arm_jobs_prune()
   core.restore_lock_state()
   core.restore_notify_state()
   core
+}
+
+fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
+    let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      (t.name == "chat" || t.name == "chatRow" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
+      topic_text(t, "station") == st &&
+      topic_text(t, "session") == want_sess
+    })
+  }
 }
 
 fn core_offline_transport() -> StationTransport {

@@ -16,8 +16,7 @@ struct StationUsageSyncSlot {
   mut current : Bool
   /// `0`: undefined (never dirtied since whole read), `-1`: null (requires whole read), `> 0`: earliest changed ms.
   mut from_state : Int64
-  mut inflight_seq : Int64
-  mut next_seq : Int64
+  mut inflight_req_id : Int64
   mut retry_attempt : Int
 }
 
@@ -25,6 +24,9 @@ struct StationUsageState {
   slots : Map[String, StationUsageSyncSlot]
   /// `station -> (http_status, message, auth_gen)` for 4xx refusals (`sync.ts:2216-2220`).
   errors : Map[String, (Int, String, Int)]
+  /// Monotonic request ID counter across the lifetime of `ClientCore` (NEVER reset by `clear()` or `drop_workspace()`).
+  mut next_req_id : Int64
+  mut updates_armed_at : Int64
   mut updates_wake_gen : Int64
   mut retry_gen : Int64
   /// Per-workspace next `longJobs` deadline in epoch ms (`ws_scope -> target_ms`).
@@ -37,6 +39,8 @@ fn StationUsageState::new() -> StationUsageState {
   StationUsageState::{
     slots: Map::new(),
     errors: Map::new(),
+    next_req_id: 0L,
+    updates_armed_at: 0L,
     updates_wake_gen: 0L,
     retry_gen: 0L,
     long_jobs_deadlines: Map::new(),
@@ -48,6 +52,7 @@ fn StationUsageState::new() -> StationUsageState {
 fn StationUsageState::clear(self : StationUsageState) -> Unit {
   self.slots.clear()
   self.errors.clear()
+  self.updates_armed_at = 0L
   self.updates_wake_gen += 1L
   self.retry_gen += 1L
   self.long_jobs_deadlines.clear()
@@ -79,9 +84,6 @@ fn StationUsageState::drop_workspace(self : StationUsageState, ws : String, stat
 /// Arm a deduplicated one-shot wake at the earliest future `builtAt + STALE_BUILD_MS`
 /// across active `stationUpdates` subscriptions (`views.ts` `#moments.reached(builtAt + STALE_BUILD_MS, true)`).
 pub fn ClientCore::arm_station_updates_stale_wake(self : ClientCore) -> Unit {
-  self.station_usage.updates_wake_gen += 1L
-  let gen = self.station_usage.updates_wake_gen
-  let epoch = self.account_epoch
   let now = self.rt.now()
   let subs = self.all_active_topics()
   let mut earliest : Option[Int64] = None
@@ -101,8 +103,19 @@ pub fn ClientCore::arm_station_updates_stale_wake(self : ClientCore) -> Unit {
     }
   }
   match earliest {
-    None => ()
+    None =>
+    if self.station_usage.updates_armed_at != 0L {
+      self.station_usage.updates_armed_at = 0L
+      self.station_usage.updates_wake_gen += 1L
+    }
     Some(target) => {
+      if self.station_usage.updates_armed_at == target {
+        return
+      }
+      self.station_usage.updates_armed_at = target
+      self.station_usage.updates_wake_gen += 1L
+      let gen = self.station_usage.updates_wake_gen
+      let epoch = self.account_epoch
       let wait = target - now
       let delay = if wait <= 0L { 0 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
       // timer: a station build becomes stale (>7d) by wall clock (`stationUpdates` `#moments.reached`)
@@ -110,6 +123,7 @@ pub fn ClientCore::arm_station_updates_stale_wake(self : ClientCore) -> Unit {
         if self.station_usage.updates_wake_gen != gen || self.account_epoch != epoch {
           return
         }
+        self.station_usage.updates_armed_at = 0L
         self.device_touch("stationUpdates")
         self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
         self.arm_station_updates_stale_wake()
@@ -125,13 +139,22 @@ fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlo
       let slot = StationUsageSyncSlot::{
         current: false,
         from_state: 0L,
-        inflight_seq: 0L,
-        next_seq: 0L,
+        inflight_req_id: 0L,
         retry_attempt: 0,
       }
       self.station_usage.slots.set(st, slot)
       slot
     }
+  }
+}
+
+fn ClientCore::usage_active_slot(self : ClientCore, st : String, req_id : Int64, epoch : Int64, gen : Int) -> Option[StationUsageSyncSlot] {
+  if self.account_epoch != epoch || self.station_gen(st) != gen {
+    return None
+  }
+  match self.station_usage.slots.get(st) {
+    Some(s) => if s.inflight_req_id == req_id { Some(s) } else { None }
+    None => None
   }
 }
 
@@ -200,15 +223,23 @@ fn usage_retry_delay_ms(attempt : Int) -> Int {
   if d > USAGE_READ_RETRY_MAX_MS { USAGE_READ_RETRY_MAX_MS } else { d }
 }
 
-fn ClientCore::handle_station_usage_failure(self : ClientCore, st : String, seq : Int64, status_opt : Option[(Int, base_codec::Json)]) -> Unit {
-  let cur_slot = self.usage_slot(st)
+fn ClientCore::handle_station_usage_failure(
+  self : ClientCore,
+  st : String,
+  req_id : Int64,
+  epoch : Int64,
+  gen : Int,
+  status_opt : Option[(Int, base_codec::Json)],
+) -> Unit {
+  let cur_slot = match self.usage_active_slot(st, req_id, epoch, gen) {
+    Some(s) => s
+    None => return
+  }
   cur_slot.current = false
   cur_slot.from_state = -1L
   match status_opt {
     Some((status, body_json)) if status >= 400 && status < 500 => {
-      if cur_slot.inflight_seq == seq {
-        cur_slot.inflight_seq = 0L
-      }
+      cur_slot.inflight_req_id = 0L
       cur_slot.retry_attempt = 0
       let _ = self.db.run(store::sql_station_doc_delete(), params=[base_codec::json_str(st), base_codec::json_str("usage")])
       let err = station_http_error(self.lang, status, base_codec::json_stringify(body_json).to_bytes())
@@ -219,32 +250,30 @@ fn ClientCore::handle_station_usage_failure(self : ClientCore, st : String, seq 
     _ => ()
   }
   if !self.usage_in_use_for_station(st) {
-    if cur_slot.inflight_seq == seq {
-      cur_slot.inflight_seq = 0L
-    }
+    cur_slot.inflight_req_id = 0L
     return
   }
   // Remain the one active read during the backoff delay (`sync.ts:2222-2229`): usage events coalesce into `from_state`.
   let delay = usage_retry_delay_ms(cur_slot.retry_attempt)
   cur_slot.retry_attempt += 1
-  let epoch = self.account_epoch
-  let gen = self.station_gen(st)
   let rgen = self.station_usage.retry_gen
   // timer: transient `/usage` failure exponential backoff (`sync.ts:2224`)
   self.rt.after_with(delay, fn() -> Unit {
-    if self.station_usage.retry_gen != rgen || self.account_epoch != epoch || self.station_gen(st) != gen {
-      let s = self.usage_slot(st)
-      if s.inflight_seq == seq {
-        s.inflight_seq = 0L
+    if self.station_usage.retry_gen != rgen {
+      match self.station_usage.slots.get(st) {
+        Some(s) => if s.inflight_req_id == req_id { s.inflight_req_id = 0L }
+        None => ()
       }
       return
     }
-    let s = self.usage_slot(st)
-    if s.inflight_seq == seq {
-      s.inflight_seq = 0L
-      if self.usage_in_use_for_station(st) {
-        self.fetch_station_usage(st)
+    match self.usage_active_slot(st, req_id, epoch, gen) {
+      Some(s) => {
+        s.inflight_req_id = 0L
+        if self.usage_in_use_for_station(st) {
+          self.fetch_station_usage(st)
+        }
       }
+      None => ()
     }
   }, false, "usage:retry:" + st)
 }
@@ -296,7 +325,7 @@ pub fn ClientCore::usage_event_told(self : ClientCore, st : String, data : base_
       slot.from_state = f
     }
   }
-  if self.usage_in_use_for_station(st) && slot.inflight_seq == 0L {
+  if self.usage_in_use_for_station(st) && slot.inflight_req_id == 0L {
     self.fetch_station_usage(st)
   }
 }
@@ -307,22 +336,27 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
     return
   }
   let slot = self.usage_slot(st)
-  if slot.inflight_seq != 0L {
+  if slot.inflight_req_id != 0L {
     return
   }
   let changed = slot.from_state
   slot.current = true
   slot.from_state = 0L
-  slot.next_seq += 1L
-  let seq = slot.next_seq
-  slot.inflight_seq = seq
+  self.station_usage.next_req_id += 1L
+  let req_id = self.station_usage.next_req_id
+  slot.inflight_req_id = req_id
+  let epoch = self.account_epoch
+  let gen = self.station_gen(st)
 
   let on_drop_cb = fn() -> Unit {
-    let s = self.usage_slot(st)
-    if s.inflight_seq == seq {
-      s.inflight_seq = 0L
-      s.current = false
-      s.from_state = -1L
+    match self.station_usage.slots.get(st) {
+      Some(s) =>
+      if s.inflight_req_id == req_id {
+        s.inflight_req_id = 0L
+        s.current = false
+        s.from_state = -1L
+      }
+      None => ()
     }
   }
 
@@ -336,13 +370,18 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
     let (part_day, part_from) = usage_day_of(changed, offset)
     let path = "/usage?from=" + part_from.to_string() + "&tz=" + offset.to_string()
     let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
-      let cur_slot = self.usage_slot(st)
+      let cur_slot = match self.usage_active_slot(st, req_id, epoch, gen) {
+        Some(s) => s
+        None => return
+      }
       match got {
         StationGot::Answered(status, answer) =>
         if status >= 200 && status < 300 {
-          if cur_slot.inflight_seq == seq {
-            cur_slot.inflight_seq = 0L
+          if !present::cj_is_obj(answer) {
+            self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+            return
           }
+          cur_slot.inflight_req_id = 0L
           cur_slot.retry_attempt = 0
           let held_now = self.read_held_station_usage_json(st)
           if usage_holds_whole(held_now, from_ms) && usage_same_detail_coverage(held_now, answer) {
@@ -359,11 +398,11 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
             }
           }
         } else {
-          self.handle_station_usage_failure(st, seq, Some((status, answer)))
+          self.handle_station_usage_failure(st, req_id, epoch, gen, Some((status, answer)))
         }
-        StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, seq, None)
+        StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, None)
       }
-    }, on_drop=on_drop_cb)
+    }, on_drop=on_drop_cb, require_json=true)
     if !sent {
       on_drop_cb()
     }
@@ -385,14 +424,29 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
   remote_from.to_string() +
   "&allowPartial=1"
   let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
-    let cur_slot = self.usage_slot(st)
+    let cur_slot = match self.usage_active_slot(st, req_id, epoch, gen) {
+      Some(s) => s
+      None => return
+    }
     match got {
       StationGot::Answered(status, answer) =>
       if status >= 200 && status < 300 {
-        if cur_slot.inflight_seq == seq {
-          cur_slot.inflight_seq = 0L
+        if !present::cj_is_obj(answer) {
+          self.handle_station_usage_failure(st, req_id, epoch, gen, None)
+          return
         }
+        cur_slot.inflight_req_id = 0L
         cur_slot.retry_attempt = 0
+        if present::cj_true(answer, "detailsPreparing") {
+          let held_now = self.read_held_station_usage_json(st)
+          if present::cj_is_obj(held_now) && !present::cj_true(held_now, "detailsPreparing") {
+            self.station_usage.errors.remove(st)
+            if !cur_slot.current && self.usage_in_use_for_station(st) {
+              self.fetch_station_usage(st)
+            }
+            return
+          }
+        }
         let stamped = if base_codec::json_get(answer, "from").is_some() {
           answer
         } else {
@@ -403,11 +457,11 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
           self.fetch_station_usage(st)
         }
       } else {
-        self.handle_station_usage_failure(st, seq, Some((status, answer)))
+        self.handle_station_usage_failure(st, req_id, epoch, gen, Some((status, answer)))
       }
-      StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, seq, None)
+      StationGot::NotAnswered(_) => self.handle_station_usage_failure(st, req_id, epoch, gen, None)
     }
-  }, on_drop=on_drop_cb)
+  }, on_drop=on_drop_cb, require_json=true)
   if !sent {
     on_drop_cb()
   }

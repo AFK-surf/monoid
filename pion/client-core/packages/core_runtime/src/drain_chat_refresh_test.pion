@@ -245,3 +245,68 @@ test "runtime: drain refreshes overview subscription on OverlayApplied(overview)
     "chatRow, chatPeek, and chatJobs all refreshed on same IDs 61..63: " + emitted_text(),
   )
 }
+
+test "runtime: new:<clientKey> subscriptions converge on same IDs 61..63 when pending_made drains BEFORE shared row ChatsChanged arrives" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.overviews.set(station, rsp_overview(0, 10))
+  // Verify `stop()` -> `start()` symmetrically re-arms `on_pending_made` as well!
+  sess.core.stop()
+  sess.core.start()
+  pion_rt_test_emitted_clear()
+
+  let key = "new:rt-mk-late-row"
+  match sess.core.local_outbox.ask_new_chat(h.rt, key, base_codec::json_obj([("runtime", base_codec::json_str("codex"))]), 1L, station) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat: " + e)
+  }
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":61,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  send(h, sess, "{\"id\":62,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  send(h, sess, "{\"id\":63,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"id\":61,\"value\":null") == 1 && emitted("\"id\":62,\"value\":null") == 1, "initial null chatRow & chatPeek")
+
+  // Step 1: `POST /sessions` finishes FIRST (`pending_made` drains while SQLite has NO `c-late-77` chat row yet)!
+  match sess.core.local_outbox.pending_of(key) {
+    Some(op) => {
+      op.made = Some(("c-late-77", 77))
+      op.making = false
+    }
+    None => panic("missing pending op")
+  }
+  sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, key, "pending_made"))
+  let _ = drain_and_emit(sess)
+  dc_must(emitted_view(61L) is base_codec::Json::Null, "chatRow still null before shared row arrives")
+
+  // Step 2: Shared row `c-late-77` arrives via SSE and emits `ChatsChanged(station, ["c-late-77"])`!
+  let late_row = "{\"id\":\"c-late-77\",\"session\":\"c-late-77\",\"thread\":77,\"title\":\"Late Shared Row\",\"agents\":[{\"id\":\"a1\",\"jobs\":[{\"id\":\"j-late\",\"session\":\"c-late-77\",\"name\":\"LateSrv\",\"state\":\"running\",\"port\":9090,\"command\":\"serve\"}]}]}"
+  let canned_late_row = [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-late-77"), base_codec::json_str(late_row),
+    ]),
+  ]
+  h.canned.set(store::sql_chat_by_session(), canned_late_row)
+  h.canned.set(store::sql_chat_by_session_any(), canned_late_row)
+  h.canned.set(store::sql_chat_by_thread(), canned_late_row)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(77), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Late Shared Row\"}"),
+    ]),
+  ])
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["c-late-77"]))
+  let _ = drain_and_emit(sess)
+  dc_must(
+    base_codec::json_stringify(emitted_view(61L)).contains("Late Shared Row") &&
+    base_codec::json_stringify(emitted_view(62L)).contains("Late Shared Row") &&
+    base_codec::json_stringify(emitted_view(63L)).contains("j-late"),
+    "ChatsChanged after pending_made automatically converged original IDs 61..63 to non-null values: " + emitted_text(),
+  )
+}

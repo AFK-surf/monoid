@@ -467,9 +467,10 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
           let kind_s = j_str(cj, "kind")
           let method_s = j_str(cj, "method")
           let path_s = j_str(cj, "path")
-          // (a classification a run before asked: its answer never came, the station's row stands; credential/login
+          let body_raw = base_codec::json_get(cj, "body")
+          // (a classification a run before asked: its answer never came, the station's row stands; login/profile/credential
           // mutations never belong in SQLite `changing` and any legacy row is scrubbed on cold start)
-          if kind_s == "classify" || is_credential_changing_op(kind_s) || is_credential_changing_path(path_s) {
+          if kind_s == "classify" || is_credential_changing_op(kind_s) || is_credential_changing_path(path_s) || is_credential_changing_body(body_raw) {
             let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
             continue
           }
@@ -1074,6 +1075,10 @@ pub fn LocalOutbox::apply_op(
     Some(e) => return sql::SqlResult::Err(e)
     None => ()
   }
+  // Never accept login/profile/credential operations into SQLite `changing`; cc_calls routes them directly.
+  if is_credential_changing_op(op_kind) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: op_kind + " cannot be queued in outbox" })
+  }
   let req_st = match req.target {
     OpTarget::Station(s) => if s.length() > 0 { Some(s) } else { None }
     _ => None
@@ -1107,10 +1112,6 @@ pub fn LocalOutbox::apply_op(
     fallback_method: fb_method,
     fallback_path: fb_path,
     previous_chat_json: prev,
-  }
-  // Never accept credential-bearing operations into the SQLite outbox; cc_calls routes them directly.
-  if is_credential_changing_op(op_kind) || is_credential_changing_path(req.path) {
-    return sql::SqlResult::Err(shell::ShellError::{ message: op_kind + " cannot be queued in outbox" })
   }
   self.queued_overlays.push(ov)
   let body_j = match req.body {

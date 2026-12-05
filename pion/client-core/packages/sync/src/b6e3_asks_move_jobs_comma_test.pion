@@ -650,7 +650,33 @@ test "b6e3 R2 move pre-send fence, longJobs cold-open & authGen & 2-workspace ti
   }
   b6e3_am_must(surfaced_a, "ws_a 10s deadline fired on schedule despite ws_b 60s evaluation!")
 
-  // C. `fleet` with 250 chats (> 200 old window cap) counts all 250 running + archived chats accurately via indexed SQL!
+  // Also test the REVERSE subscription order (`ws_b` 60s FIRST, then `ws_a` 10s SECOND — Sol P1-4)!
+  let _ = core_lj.handle_wire("{\"id\":20,\"unsubscribe\":true}")
+  let _ = core_lj.handle_wire("{\"id\":21,\"unsubscribe\":true}")
+  let now_lj2 = rt_lj.now()
+  let start_a2 = now_lj2 - 3600000L + 10000L
+  let start_b2 = now_lj2 - 3600000L + 60000L
+  core_lj.events.authoritative_jobs_by_id.set("ja", b6e3_am_parse("{\"id\":\"ja\",\"session\":\"ca\",\"name\":\"Job A2\",\"state\":\"running\",\"port\":null,\"startedAt\":" + start_a2.to_string() + "}"))
+  match core_lj.extra_events.get(st_b) {
+    Some(ev_b) => ev_b.authoritative_jobs_by_id.set("jb", b6e3_am_parse("{\"id\":\"jb\",\"session\":\"cb\",\"name\":\"Job B2\",\"state\":\"running\",\"port\":null,\"startedAt\":" + start_b2.to_string() + "}"))
+    None => ()
+  }
+  // Subscribe `ws_b` (60s) FIRST, then `ws_a` (10s) SECOND!
+  let _ = core_lj.handle_wire("{\"id\":22,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_b + "\"}}")
+  let _ = core_lj.handle_wire("{\"id\":23,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws_a + "\"}}")
+  let _ = core_lj.drain_pending_wire_events()
+  rt_lj.advance(10001)
+  let pushed_rev = core_lj.drain_pending_wire_events()
+  let mut surfaced_a2 = false
+  for ev in pushed_rev {
+    if ev.0.contains("\"id\":23,") && ev.0.contains("Job A2") {
+      surfaced_a2 = true
+    }
+  }
+  b6e3_am_must(surfaced_a2, "subscribing ws_b (60s) FIRST then ws_a (10s) SECOND preserved ws_a 10s deadline!")
+
+  // C. `fleet` with 250 chats (> 200 old window cap) counts all 250 running + archived chats accurately via indexed SQL,
+  //    and does NOT inflate chat count when overview `running` exceeds real running chats (multi-session chat)!
   let rt_fl = effect::Runtime::new()
   rt_fl.advance(1800000000)
   let st_fl = ChStation::new()
@@ -669,6 +695,7 @@ test "b6e3 R2 move pre-send fence, longJobs cold-open & authGen & 2-workspace ti
   }
   core_fl.set_viewer("lin@example.com", sub="u-alice", role="owner")
   let _ = store::upsert_workspace(core_fl.db, ws_fl, "{\"id\":\"" + ws_fl + "\",\"name\":\"BigFleet\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Node1\"}]}")
+  let _ = store::upsert_station_doc(core_fl.db, addr_fl, "overview", "{\"id\":\"st1\",\"name\":\"Node1\",\"online\":true,\"running\":999}", confirmed=Some(rt_fl.now()))
   core_fl.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
   let now_fl = rt_fl.now()
   let _ = store::upsert_station_doc(core_fl.db, addr_fl, "usage", "{\"from\":1,\"rows\":[]}", confirmed=Some(now_fl))

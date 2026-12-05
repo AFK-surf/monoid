@@ -76,13 +76,17 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let offline_err = protocol::CoreError::{
+    code: "offline",
+    message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+  }
   let transport = match self.local_outbox.transport_for(canon) {
     Some(t) => t
     None =>
     match self.local_outbox.transport_for(st) {
       Some(t) => t
       None => {
-        k(Err(protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]) }))
+        k(Err(offline_err))
         return
       }
     }
@@ -110,7 +114,10 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     }
     match ex {
       effect::Exit::Interrupted => k(Err(host_failure(lang, "interrupted")))
-      effect::Exit::Failed(e) => k(Err(host_failure(lang, effect_error_text(e))))
+      effect::Exit::Failed(e) => {
+        let text = effect_error_text(e)
+        if text == "offline" { k(Err(offline_err)) } else { k(Err(host_failure(lang, text))) }
+      }
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
         let parsed = if reply.body.length() == 0 {
@@ -152,7 +159,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
                 self.choose_overview_came(canon)
                 self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
                 self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-                  t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "pick"
+                  t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
                 })
               }
               None => ()

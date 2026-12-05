@@ -13,8 +13,8 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { experimentalItemsOf, experimentalOf, featuresOf, stationHasCapability } from "../../../client/core-ts/src/features.ts";
-import { relayedPicture } from "../../../client/core-ts/src/picture-relay.ts";
-import { dayOf, holdsWhole, sameDetailCoverage, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
+import { pictureRelay, relayedPicture } from "../../../client/core-ts/src/picture-relay.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
@@ -264,29 +264,84 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
   assert.equal(updDismissed, null, "dismissed version suppressed");
   assert.deepEqual(linuxUnsigned, { refused: true }, "Linux >=12680 without Ed25519 signature refused");
 
-  // 2. Behavioral verification on TS `usage-part.ts` and `picture-relay.ts`:
+  // 2. Real Pion `parity_cli` vs TS differential verification on `usage-part` and `picture-relay`:
+  const dayVectors = [
+    { at: 1793640600000, offset: 480 },
+    { at: 1793640600000, offset: -420 },
+    { at: 1793577600000, offset: 0 },
+  ];
+  const dayReplies = runParityBatch(dayVectors.map((v) => ({ op: "usagePart.dayOf", args: v })));
+  const rangeReplies = runParityBatch(dayVectors.map((v) => ({ op: "usagePart.historyRange", args: { now: v.at, offset: v.offset } })));
+  for (let i = 0; i < dayVectors.length; i++) {
+    assert.deepEqual(dayReplies[i], dayOf(dayVectors[i].at, dayVectors[i].offset), `dayOf vector ${i}`);
+    assert.deepEqual(rangeReplies[i], usageHistoryRange(dayVectors[i].at, dayVectors[i].offset), `usageHistoryRange vector ${i}`);
+  }
+
   const { day, from } = dayOf(1793640600000, 480);
-  assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+  const prevDay = dayOf(from - 86_400_000, 480).day;
   const held = {
     from: from - 59 * 86_400_000,
-    detailSince: from,
-    rows: [{ day, session: "s1", runtime: "claude", model: "m", calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 50 }],
-    history: { days: [{ day, runtime: "claude", model: "m", tokens: 150, calls: 1 }], cards: 1 },
+    detailSince: from - 86_400_000,
+    rows: [
+      { day: prevDay, session: "s0", runtime: "claude", model: "m0", calls: 2, input: 80, cacheRead: 0, cacheWrite: 0, output: 20 },
+      { day, session: "s1", runtime: "claude", model: "m", calls: 1, input: 100, cacheRead: 0, cacheWrite: 0, output: 50 },
+    ],
+    remoteRuns: [
+      { at: from - 10_000, session: "remote:ws:st:s0", count: 2 },
+      { at: from + 5_000, session: "remote:ws:st:s1", count: 1 },
+    ],
+    history: {
+      days: [
+        { day: prevDay, runtime: "claude", model: "m0", tokens: 100, calls: 2 },
+        { day, runtime: "claude", model: "m", tokens: 150, calls: 1 },
+      ],
+      cards: 2,
+    },
   };
-  assert.equal(holdsWhole(held, held.from), true);
-  assert.equal(holdsWhole({ ...held, historyPending: true }, held.from), false);
   const part = {
     from,
-    detailSince: from,
-    rows: [{ day, session: "s1", runtime: "claude", model: "m", calls: 3, input: 300, cacheRead: 0, cacheWrite: 0, output: 150 }],
+    detailSince: from - 86_400_000,
+    reading: false,
+    profiles: { p1: { name: "Claude" } },
+    rows: [{ day, session: "s1", runtime: "claude", model: "m", calls: 3, input: 300, cacheRead: 10, cacheWrite: 5, output: 150 }],
+    remoteRuns: [{ at: from + 9_000, session: "remote:ws:st:s1", count: 4 }],
   };
-  assert.equal(sameDetailCoverage(held, part), true);
-  const merged = withPart(held, part, day, from);
-  assert.equal(merged.rows[0].calls, 3);
-  assert.equal(merged.history.days[0].tokens, 450);
+  const [
+    pionHoldsOk,
+    pionHoldsPending,
+    pionHoldsPreparing,
+    pionSameOk,
+    pionSameMismatch,
+    pionMerged,
+  ] = runParityBatch([
+    { op: "usagePart.holdsWhole", args: { held, from: held.from } },
+    { op: "usagePart.holdsWhole", args: { held: { ...held, historyPending: true }, from: held.from } },
+    { op: "usagePart.holdsWhole", args: { held: { ...held, detailsPreparing: true }, from: held.from } },
+    { op: "usagePart.sameDetailCoverage", args: { held, part } },
+    { op: "usagePart.sameDetailCoverage", args: { held, part: { ...part, detailSince: from } } },
+    { op: "usagePart.withPart", args: { held, part, day, since: from } },
+  ]);
+  assert.equal(pionHoldsOk, holdsWhole(held, held.from));
+  assert.equal(pionHoldsPending, holdsWhole({ ...held, historyPending: true }, held.from));
+  assert.equal(pionHoldsPreparing, holdsWhole({ ...held, detailsPreparing: true }, held.from));
+  assert.equal(pionSameOk, sameDetailCoverage(held, part));
+  assert.equal(pionSameMismatch, sameDetailCoverage(held, { ...part, detailSince: from }));
+  assert.deepEqual(pionMerged, JSON.parse(JSON.stringify(withPart(held, part, day, from))));
 
-  assert.equal(relayedPicture("https://avatars.slack-edge.com/2026-01-01/123_48.png"), true);
-  assert.equal(relayedPicture("http://avatars.slack-edge.com/2026-01-01/123_48.png"), false);
-  assert.equal(relayedPicture("https://avatars.slack-edge.com:8443/2026-01-01/123_48.png"), false);
-  assert.equal(relayedPicture("https://lh3.googleusercontent.com/a/default-user"), false);
+  const picUrls = [
+    "https://avatars.slack-edge.com/2026-01-01/123_48.png",
+    "https://ca.slack-edge.com/T01-U01-abc-72",
+    "https://SLACK-EDGE.COM/avatar.png?sz=64",
+    "http://avatars.slack-edge.com/2026-01-01/123_48.png",
+    "https://avatars.slack-edge.com:8443/2026-01-01/123_48.png",
+    "https://user@avatars.slack-edge.com/2026-01-01/123_48.png",
+    "https://evilslack-edge.com/2026-01-01/123_48.png",
+    "https://lh3.googleusercontent.com/a/default-user",
+  ];
+  const picRelayedReplies = runParityBatch(picUrls.map((url) => ({ op: "ask.relayedPicture", args: { url } })));
+  const picRelayUrlReplies = runParityBatch(picUrls.map((url) => ({ op: "ask.pictureRelay", args: { origin: "https://app.still.fail", url } })));
+  for (let i = 0; i < picUrls.length; i++) {
+    assert.equal(picRelayedReplies[i], relayedPicture(picUrls[i]), `relayedPicture(${picUrls[i]})`);
+    assert.equal(picRelayUrlReplies[i], pictureRelay("https://app.still.fail", picUrls[i]), `pictureRelay(${picUrls[i]})`);
+  }
 });

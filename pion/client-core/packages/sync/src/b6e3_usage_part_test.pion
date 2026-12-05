@@ -528,3 +528,145 @@ test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recove
   let _ = rt.run_ready()
   b6e3_up_must(st_b.seen.length() == 3 && !st_b.seen[2].contains("history=1"), "SSE usage refreshed incremental part for fleet subscriber")
 }
+
+test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_workspace, shown_again_on_confirm, 200 invalid JSON guard, overview quota push, and stationUpdates timer dedup" {
+  let rt = effect::Runtime::new()
+  rt.advance(1793640600)
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let st_addr = OPS_WS + "/st1"
+  core.note_station_link(st_addr, ConnectionState::Connected)
+
+  // 1. [P1-2] 503 retry -> `drop_workspace()` & `clear()` -> new GET /usage -> old timer & stale 200 response MUST NOT clobber new slot or fire 3rd GET!
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 1, "req #1 sent")
+  st.answer(st.seen[0], 503, "{\"error\":\"overloaded\"}")
+  let _ = rt.run_ready()
+  // Drop workspace slot (note: `retry_gen` is NOT bumped by `drop_workspace`, only `req_id` protects the recreated slot!)
+  core.station_usage.drop_workspace(OPS_WS, [st_addr])
+  // Start new read #2 on the same station:
+  core.fetch_station_usage(st_addr)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 2, "req #2 sent on recreated slot")
+  // Advance 1000ms so old retry timer from req #1 fires while req #2 is still in flight!
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 2, "old retry timer from req #1 did NOT clear req #2 inflight guard or fire 3rd GET: " + st.seen.length().to_string())
+  // Also test stale late 200 response from req #2 arriving AFTER `clear()` + fresh req #3!
+  core.station_usage.clear()
+  core.fetch_station_usage(st_addr)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 3, "req #3 sent after clear()")
+  let (today_day, today_from) = usage_day_of(rt.now(), core.utc_offset_min)
+  let from_ms = today_from - 59L * USAGE_DAY_MS
+  let valid_usage = base_codec::json_stringify(base_codec::json_obj([
+    ("from", base_codec::json_int64(from_ms)),
+    ("rows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("day", base_codec::json_str(today_day)),
+        ("session", base_codec::json_str("s-keep")),
+        ("person", base_codec::json_str("lin@example.com")),
+        ("profile", base_codec::json_str("p1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("calls", base_codec::json_int(5)),
+        ("cost", base_codec::json_num(12.0)),
+        ("input", base_codec::json_int(500)),
+        ("cacheRead", base_codec::json_int(0)),
+        ("cacheWrite", base_codec::json_int(0)),
+        ("output", base_codec::json_int(250)),
+      ]),
+    ])),
+    ("history", base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("day", base_codec::json_str(today_day)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("tokens", base_codec::json_int(750)), ("calls", base_codec::json_int(5))])])), ("cards", base_codec::json_int(3))])),
+  ]))
+  // Note: CarryStation.answer answers the first matching unanswered path; answer req #2 FIRST with poisoned body, then req #3 with valid_usage!
+  st.answer(st.seen[1], 200, "{\"from\":1,\"rows\":[]}")
+  let _ = rt.run_ready()
+  let after_stale = match store::get_station_doc(core.db, st_addr, kind="usage") {
+    sql::SqlResult::Ok(opt) => opt
+    sql::SqlResult::Err(_) => None
+  }
+  b6e3_up_must(after_stale.is_none(), "stale 200 from req #2 before clear() was ignored and did NOT write SQLite")
+  st.answer(st.seen[2], 200, valid_usage)
+  let _ = rt.run_ready()
+
+  // 2. [P1-4] Valid `rows`/`history` already cached -> next full `GET /usage` returns 200 + empty `""` or truncated JSON `"{\"rows\":[1"` -> cached doc preserved & exponential backoff scheduled!
+  match core.station_usage.slots.get(st_addr) {
+    Some(s) => {
+      s.current = false
+      s.from_state = -1L
+    }
+    None => ()
+  }
+  core.fetch_station_usage(st_addr)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 4, "req #4 sent")
+  st.answer(st.seen[3], 200, "")
+  let _ = rt.run_ready()
+  let held_after_empty = match store::get_station_doc(core.db, st_addr, kind="usage") {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => ""
+  }
+  b6e3_up_must(held_after_empty.contains("s-keep") && held_after_empty.contains("\"cards\":3"), "200 empty body preserved existing rows & history: " + held_after_empty)
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 5, "200 empty body scheduled 1000ms backoff retry #5")
+  st.answer(st.seen[4], 200, "{\"rows\":[1,2")
+  let _ = rt.run_ready()
+  let held_after_trunc = match store::get_station_doc(core.db, st_addr, kind="usage") {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => ""
+  }
+  b6e3_up_must(held_after_trunc.contains("s-keep") && held_after_trunc.contains("\"cards\":3"), "200 truncated JSON preserved existing rows & history")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 6, "200 truncated JSON scheduled 2000ms backoff retry #6")
+  st.answer(st.seen[5], 200, valid_usage)
+  let _ = rt.run_ready()
+
+  // 3. [P1-5] `overview` quota update alone (`20 -> 70`) pushes `usage` subscription (`id: 1`) with updated `accounts[0].quota`!
+  let ov_q20 = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":20}],\"checkedAt\":1}}]}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-q20"), name: "overview", data: ov_q20 }])
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  let ov_q70 = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"enabled\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":70}],\"checkedAt\":2}}]}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-q70"), name: "overview", data: ov_q70 }])
+  let _ = rt.run_ready()
+  let q_evs = core.drain_pending_wire_events()
+  let mut pushed_q70 = false
+  for ev in q_evs {
+    if ev.0.contains("\"id\":1,") && ev.0.contains("70") {
+      pushed_q70 = true
+    }
+  }
+  b6e3_up_must(pushed_q70, "overview quota 20 -> 70 immediately pushed usage subscription id 1")
+
+  // 4. [P1-3] `shown_again_on_confirm`: subscribing `usage` / `fleet` during `PendingAuthConfirm`, then confirming `chats:<st>` (with NO manual `fetch_station_usage` and NO SSE `usage`), automatically issues `GET /usage`!
+  let st_conf = CarryStation::new()
+  let core_conf = bp_core(rt, st_conf)
+  core_conf.note_station_link(st_addr, ConnectionState::Connected)
+  let cgen = core_conf.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core_conf.membership.install_pending_auth_confirm(OPS_WS, cgen, 2L)
+  let _ = core_conf.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
+  let _ = core_conf.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = rt.run_ready()
+  b6e3_up_must(st_conf.seen.length() == 0, "no GET /usage while PendingAuthConfirm unconfirmed")
+  let _ = core_conf.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, cgen, captured_cred_epoch=2L)
+  let _ = core_conf.confirm_cloud_auth_key(OPS_WS, "stations:" + OPS_WS, cgen, captured_cred_epoch=2L)
+  let _ = core_conf.confirm_station_auth_key(OPS_WS, "chats:" + st_addr, cgen, 2L)
+  let _ = rt.run_ready()
+  b6e3_up_must(st_conf.seen.length() == 1 && st_conf.seen[0].starts_with("GET /usage?from="), "confirm_station_auth_key(chats:<st>) automatically triggered first GET /usage: " + st_conf.seen.join(" | "))
+
+  // 5. [P2-5] `stationUpdates` timer deduplication: repeated `overview` updates with identical `builtAt` keep `updates_wake_gen` unchanged!
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"Ops\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Studio\"}]}")
+  let built_at = rt.now() - 86400000L
+  let ov_upd = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[],\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.1\",\"latest\":\"0.1.2\",\"newer\":true,\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"state\":\"idle\",\"builtAt\":" + built_at.to_string() + "}]}"
+  let _ = core.handle_wire("{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-u1"), name: "overview", data: ov_upd }])
+  let gen_after_first = core.station_usage.updates_wake_gen
+  let armed_target = core.station_usage.updates_armed_at
+  b6e3_up_must(armed_target > rt.now(), "stationUpdates timer armed at builtAt + 7d")
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("ov-u2"), name: "overview", data: "{\"id\":\"st1\",\"name\":\"Studio Renamed\",\"online\":true,\"connects\":[],\"profiles\":[],\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.1\",\"latest\":\"0.1.2\",\"newer\":true,\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"state\":\"idle\",\"builtAt\":" + built_at.to_string() + "}]}" }])
+  b6e3_up_must(core.station_usage.updates_wake_gen == gen_after_first && core.station_usage.updates_armed_at == armed_target, "stationUpdates reused identical future deadline without stacking duplicate timers")
+}

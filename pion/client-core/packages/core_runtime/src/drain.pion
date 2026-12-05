@@ -50,6 +50,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_cards = false
     let mut refresh_feedback = false
     let mut refresh_pending_made = false
+    let mut refresh_chat_rows_meta = false
     // (the chats' list says whether its stations keep projects, as their overviews say: `#chatsOf`'s `projects`)
     let mut refresh_chats_head = false
     let changed_chat_keys : Array[(String, String)] = []
@@ -105,6 +106,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           // (what was classified from here and is done: shown as the station says it from now on)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
+          refresh_chat_rows_meta = true
           // (a chat's page says what its row's agents' last turns offer on the notices they name)
           refresh_chat = true
           refresh_chat_all = true
@@ -219,6 +221,13 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "chatRow")
       emit_topic_refresh(sess, "chatPeek")
       emit_topic_refresh(sess, "imageNear")
+    } else if refresh_chat_rows_meta {
+      let row_deltas = sess.core.refresh_chat_row_topics_for(all_chats_dirty || changed_chat_keys.length() == 0, changed_chat_keys)
+      for i in 0..<row_deltas.length() {
+        let (topic, ev) = row_deltas[i]
+        let (dj, db) = sess.core.encode_sub_event(topic, ev)
+        emit_wire(dj, payload=db)
+      }
     }
     // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
     if refresh_chats || refresh_stations {
@@ -238,6 +247,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       // `data.ts` `beginModels` tells `$overview-profiles`)
       emit_topic_refresh(sess, "profiles")
       emit_topic_refresh(sess, "profilesOverview")
+      // (each account's allowance and profile metadata in `usage` / `fleet` and `stationUpdates` read the stations' overviews: `views.test.ts:137-152`)
+      emit_topic_refresh(sess, "usage")
+      emit_topic_refresh(sess, "fleet")
+      emit_topic_refresh(sess, "stationUpdates")
       // (a connect's page and its choice of a session, the stations a station's things may move to and their use: each
       // of the stations' overviews, `views.ts` `#connectOf`, `topics.ts` `#moveShown`)
       emit_topic_refresh(sess, "connect")

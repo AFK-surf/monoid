@@ -100,7 +100,6 @@ fn ClientCore::collect_usage_sources(
   online_only_values : Bool = false,
 ) -> (Array[present::UsageSource], Option[Int64]) {
   let sources : Array[present::UsageSource] = []
-  let seen_addrs : Array[String] = []
   let mut max_day_ms : Option[Int64] = None
   let note_rows = fn(doc : base_codec::Json) -> Unit {
     for r in present::cj_arr(doc, "rows") {
@@ -118,7 +117,6 @@ fn ClientCore::collect_usage_sources(
   }
   for i in 0..<briefs.length() {
     let b = briefs[i]
-    seen_addrs.push(b.address)
     let on = b.online
     let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
     let read_val = if !allowed || (online_only_values && !on) {
@@ -157,40 +155,6 @@ fn ClientCore::collect_usage_sources(
       online: on,
       value: read_val,
     })
-  }
-  // Fallback for standalone unit tests that seed `station(kind="usage")` without `overview` briefs or `account_doc("usage:<ws>")`.
-  if scope_ok {
-    match store::list_stations(self.db, kind="usage") {
-      sql::SqlResult::Ok(st_rows) => {
-        let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-        for i in 0..<st_rows.length() {
-          let r = st_rows[i]
-          if prefix.length() > 0 && !r.address.starts_with(prefix) {
-            continue
-          }
-          if present::ch_has(seen_addrs, r.address) || !self.can_read_station_key(r.address, "chats:" + r.address) {
-            continue
-          }
-          let doc = cctu_parse_or_null(r.json)
-          if present::cj_is_obj(doc) {
-            seen_addrs.push(r.address)
-            note_rows(doc)
-            let stamped = if base_codec::json_get(doc, "from").is_some() {
-              doc
-            } else {
-              present::cj_with(doc, "from", base_codec::json_int64(0L))
-            }
-            sources.push(present::UsageSource::{
-              address: r.address,
-              name: self.station_display_name(r.address),
-              online: true,
-              value: present::UsageRead::Said(stamped),
-            })
-          }
-        }
-      }
-      _ => ()
-    }
   }
   if include_workspace_doc && ws_scope.length() > 0 {
     match store::get_account_doc(self.db, "usage:" + ws_scope) {
@@ -298,39 +262,10 @@ fn ClientCore::chat_of_job_row(
     _ => ()
   }
   match store::chat_named_of_agent(self.db, station, key) {
-    sql::SqlResult::Ok(Some((cid, _))) => {
-      match store::get_chat_by_key(self.db, station, 0, cid) {
-        sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
-        _ => ()
-      }
-      match store::get_chat_by_key(self.db, station, 1, cid) {
-        sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  // Fallback for archived chats whose `agents` array holds `key`.
-  let arch_sql = "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 1 ORDER BY last_active DESC LIMIT ?"
-  match self.db.all(arch_sql, params=[base_codec::json_str(station), base_codec::json_int(200)]) {
-    sql::SqlResult::Ok(rows) => {
-      for r_i in 0..<rows.length() {
-        let row = rows[r_i]
-        let r_json = sql::col_text(row, 5)
-        let doc = cctu_parse_or_null(r_json)
-        for ag in present::cj_arr(doc, "agents") {
-          let ak = present::cj_string(ag, "key").unwrap_or(present::cj_string(ag, "session").unwrap_or(""))
-          if ak == key {
-            let rec = store::ChatRecord::{
-              station: sql::col_text(row, 0),
-              archived: sql::col_int(row, 1),
-              id: sql::col_text(row, 2),
-              json: r_json,
-            }
-            return Some(parse_rec(rec))
-          }
-        }
-      }
+    sql::SqlResult::Ok(Some((cid, _))) =>
+    match store::get_chat_by_key(self.db, station, 0, cid) {
+      sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
+      _ => ()
     }
     _ => ()
   }
@@ -393,7 +328,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let st_ok = scope_ok && self.can_read_station_key(st, "chats:" + st)
     let running_ids : Array[String] = []
     let mut had_today = false
-    let archived_ats : Array[Int64] = []
+    let archived_days : Array[(Int64, Int)] = []
     if st_ok {
       match self.db.all(views::sql_fleet_running(), params=[base_codec::json_str(st)]) {
         sql::SqlResult::Ok(rrows) => {
@@ -411,16 +346,6 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
         sql::SqlResult::Ok(trows) => if trows.length() > 0 { had_today = true }
         _ => ()
       }
-      if b.running > running_ids.length() {
-        for ri in running_ids.length()..<b.running {
-          running_ids.push("__brief_run_" + ri.to_string())
-        }
-      }
-      if st == self.station && self.running_session_count() > running_ids.length() {
-        for ri in running_ids.length()..<self.running_session_count() {
-          running_ids.push("__live_run_" + ri.to_string())
-        }
-      }
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
       match self.db.all(
@@ -433,10 +358,10 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
             match sql::col_opt_int64(row, 0) {
               Some(day_idx) => {
                 let cnt = sql::col_int(row, 1)
-                let raw_at = day_idx * 86400000L - off_ms + 43200000L
-                let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
-                for _ in 0..<cnt {
-                  archived_ats.push(eff_at)
+                if cnt > 0 {
+                  let raw_at = day_idx * 86400000L - off_ms + 43200000L
+                  let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
+                  archived_days.push((eff_at, cnt))
                 }
               }
               None => ()
@@ -474,7 +399,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
           None => None
         }
       },
-      archived: archived_ats,
+      archived: archived_days,
       jobs: st_jobs,
       runs: runs,
       calls: calls,
@@ -974,7 +899,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
     None => self.station_usage.long_jobs_deadlines.remove(ws_scope)
   }
-  self.arm_earliest_long_jobs_wake(now_ms)
+  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(ws_scope))
 
   let ran_from = fn(sess : String) -> Option[present::JobFrom] {
     let (owner_st, owner_sess) = match present::remote_owner(sess) {
@@ -1020,8 +945,12 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   Some(protocol::CoreEvent::Value(id, res, None))
 }
 
-fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64) -> Unit {
+fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {
   let active_scopes : Array[String] = []
+  match keep_scope {
+    Some(ks) => active_scopes.push(ks)
+    None => ()
+  }
   for t in self.all_active_topics() {
     if t.name == "longJobs" {
       let sc = topic_text(t, "scope")
@@ -1034,7 +963,7 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64) ->
   let mut earliest : Option[Int64] = None
   let mut armed_still_valid = false
   for sc in self.station_usage.long_jobs_deadlines.keys() {
-    if active_scopes.length() > 0 && !active_scopes.contains(sc) {
+    if !active_scopes.contains(sc) {
       self.station_usage.long_jobs_deadlines.remove(sc)
       continue
     }
@@ -1055,7 +984,11 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64) ->
     }
   }
   match earliest {
-    None => { self.station_usage.long_jobs_armed_at = 0L }
+    None =>
+    if self.station_usage.long_jobs_armed_at != 0L {
+      self.station_usage.long_jobs_armed_at = 0L
+      self.station_usage.long_jobs_wake_gen += 1L
+    }
     Some(target) => {
       if armed_still_valid && self.station_usage.long_jobs_armed_at > 0L && self.station_usage.long_jobs_armed_at <= target {
         return

@@ -138,7 +138,8 @@ pub struct FleetStation {
   pub today : Bool
   pub running : Array[String]
   pub chat_of : (String) -> Option[String]
-  pub archived : Array[Int64]
+  /// Day-bucketed `(moment_ms, count)` pairs directly from SQLite `GROUP BY day` (`count > 0`).
+  pub archived : Array[(Int64, Int)]
   pub jobs : Array[base_codec::Json]
   pub runs : Array[base_codec::Json]
   pub calls : Array[base_codec::Json]
@@ -374,14 +375,17 @@ pub fn fleet_view(
       xs.push(v)
     }
   }
-  let archived : Array[Int64] = []
+  let archived : Array[(Int64, Int)] = []
   let runs : Array[base_codec::Json] = []
   for s in online {
     let mut had_today = s.today
-    for at in s.archived {
-      archived.push(at)
-      if is_today(at) {
-        had_today = true
+    for ac in s.archived {
+      let (at, cnt) = ac
+      if cnt > 0 {
+        archived.push(ac)
+        if is_today(at) {
+          had_today = true
+        }
       }
     }
     for r in s.runs {
@@ -445,9 +449,12 @@ pub fn fleet_view(
       let daily = cj_arr(u, "daily")
       if tiles.length() >= 3 && daily.length() > 0 {
         let on_day : Map[String, Int] = Map::new()
-        for at in archived {
-          let d = usage_local_day(at, offset_min)
-          on_day.set(d, on_day.get(d).unwrap_or(0) + 1)
+        for ac in archived {
+          let (at, cnt) = ac
+          if cnt > 0 {
+            let d = usage_local_day(at, offset_min)
+            on_day.set(d, on_day.get(d).unwrap_or(0) + cnt)
+          }
         }
         let count_d = fn(dj : base_codec::Json) -> Int {
           on_day.get(fl_nonempty(dj, "day").unwrap_or("")).unwrap_or(0)

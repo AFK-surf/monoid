@@ -716,23 +716,37 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
 /// database or a failed write); the rest is its words.
 pub let OUTBOX_STORAGE : String = "storage: "
 
-/// Credential-bearing operations that must execute directly over mounted station transport and never enter SQLite `changing`.
+/// Operations that must execute directly over mounted station transport and never enter SQLite `changing`
+/// (`views/local.ts:3`: `changing` only holds chat optimistic mutations).
 pub fn is_credential_changing_op(op_kind : String) -> Bool {
-  op_kind == "login.new" ||
-  op_kind == "login.code" ||
-  op_kind == "login.drop" ||
-  op_kind == "profile.loginCode" ||
-  op_kind == "profile.loginToken" ||
-  op_kind == "profile.newClaudeToken" ||
-  op_kind == "profile.addModel" ||
+  op_kind.starts_with("login.") ||
+  op_kind.starts_with("profile.") ||
   op_kind == "signin.fill"
 }
 
 pub fn is_credential_changing_path(path : String) -> Bool {
   path == "/logins" ||
   path.starts_with("/logins/") ||
-  path.ends_with("/login-code") ||
-  path.ends_with("/login-token") ||
-  path == "/profiles/claude-token" ||
-  path == "/signin/fill"
+  path == "/profiles" ||
+  path.starts_with("/profiles/") ||
+  path == "/signin/fill" ||
+  (path.starts_with("/signin/") && path.ends_with("/fill"))
+}
+
+pub fn is_credential_changing_body(body : Option[base_codec::Json]) -> Bool {
+  match body {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if k == "token" || k == "code" || k == "password" || k == "apiKey" || k == "secret" {
+          return true
+        }
+        if (k == "access" || k == "login") && (v is base_codec::Json::Obj(_)) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
 }

@@ -166,6 +166,7 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);\n" +
@@ -329,7 +330,7 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
   // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`:
   // made again, as schema.ts does)
   let mut listed_old = false
-  let idx_ok = match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread', 'chat_listed')") {
+  let idx_ok = match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread', 'chat_listed', 'chat_archived_at')") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
@@ -337,7 +338,7 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
           listed_old = true
         }
       }
-      rows.length() == 3 && !listed_old
+      rows.length() == 4 && !listed_old
     }
   }
   // (its triggers there, `chat_agent` is: both are made in one transaction)

@@ -531,11 +531,12 @@ fn ClientCore::preset_projects_owed_to(self : ClientCore, address : String) -> B
   (!present::ch_has(present::ch_strings(present::cj_arr(held, "before")), sid) && !present::ch_has(present::ch_strings(present::cj_arr(held, "metPresetProjects")), sid))
 }
 
-/// Direct station calls for provider sign-in steps, Claude tokens, and profile model additions
-/// (`login.new`, `login.code`, `login.drop`, `profile.newClaudeToken`, `profile.loginToken`, `profile.addModel`):
-/// NEVER written into the offline SQLite outbox (protects OAuth codes & Claude tokens and returns live `{id, job}` / `{id}`).
+/// Direct station calls for all `login.*` and `profile.*` mutations (`views/local.ts:3`: `changing` is strictly for
+/// chat optimistic overlays; `login.*` / `profile.*` never enter SQLite `changing`, protecting credentials and
+/// returning raw station JSON such as `{ screen }` on `login.browser` / `profile.loginBrowser` or `{ id, job }`).
 fn ClientCore::call_direct_profile_login_op(
   self : ClientCore,
+  req : protocol::CoreRequest,
   id : Int64,
   call_name : String,
   params : base_codec::Json,
@@ -543,6 +544,9 @@ fn ClientCore::call_direct_profile_login_op(
   let enriched = match base_codec::json_get(params, "station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
     _ => j_set_field(params, "station", base_codec::json_str(self.station))
+  }
+  if ops_request(call_name, enriched) is OpResult::Unknown {
+    return self.router.handle(req)
   }
   self.choose_perform_k(call_name, enriched, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
