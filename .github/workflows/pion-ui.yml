@@ -395,6 +395,8 @@ jobs:
             --shard 1/1 \
             --fps 60,120 \
             --include-file-substr button_reshape \
+            --include-file-substr chip_node_wbtest \
+            --include-file-substr key_pad_bar_node_wbtest \
             --include-file-substr menu_node_beside \
             --include-file-substr panel_live_motion \
             --include-file-substr panel_steps_motion \
@@ -557,11 +559,21 @@ jobs:
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
+          # sizes_across_known keys by the Tester::new helper file, so list every test file exercising those helpers.
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
             --shard 1/1 \
             --fps 60,120 \
+            --include-file accounts_wbtest_test.pion \
             --include-file chat_body_keyed_wbtest_test.pion \
-            --chunk-size 4 --jobs 4
+            --include-file chat_body_node_wbtest_test.pion \
+            --include-file chat_row_parts_wbtest_test.pion \
+            --include-file message_decision_node_wbtest_test.pion \
+            --include-file message_working_node_wbtest_test.pion \
+            --include-file permissions_wbtest_test.pion \
+            --include-file row_menus_wbtest_test.pion \
+            --include-file screen_panel_wbtest_test.pion \
+            --include-file screen_wbtest_test.pion \
+            --chunk-size 8 --jobs 4
           echo "Phase sfpages motion (60+120fps): $(( $(date +%s) - T0 ))s"
 
       - name: Check sfpages cache save budget (main / workflow_dispatch)

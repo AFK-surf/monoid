@@ -128,3 +128,27 @@ test "radio_chip_group/item and check_chip_node: Radio arrows & sticky selected,
   t.draw()
   { let __mbt_aa_67 = side_changes; let __mbt_aa_68 = [true, false]; let __mbt_aa_69 : String = "disabled check_chip_node ignores clicks"; if !(__mbt_aa_67 == __mbt_aa_68) { panic("assert_eq failed at chip_node_wbtest.mbt:133" + ": " + __mbt_aa_69) } }
 }
+
+///|
+test "check_chip_node: toggling check icon slides sibling chip smoothly along_row" {
+  let on = signals::signal(true)
+  let t = ui::Tester::new(fn(_c) { }, w=400.0, h=120.0, platform=0, loc="src/controls/chip_node_wbtest.mbt:135:11-135:69@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.row(.Is(true), loc="src/controls/chip_node_wbtest.mbt:138:5-138:23@ui").padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/chip_node_wbtest.mbt:138:5-138:61@ui").gap(.Is(8.0), loc="src/controls/chip_node_wbtest.mbt:138:5-138:74@ui") |> ignore
+    check_chip_node(root, fn() { "First" }, fn() { on.get() }, fn(v) { on.set(v) }, fn(v) {
+      words_node(v, fn() { "First" }, fn() { toggle_chip_words }, loc="src/controls/chip_node_wbtest.mbt:140:7-140:63@ui") |> ignore
+    }, loc="src/controls/chip_node_wbtest.mbt:139:5-141:6@ui") |> ignore
+    chip_node(root, fn() { "Sibling" }, fn() { }, loc="src/controls/chip_node_wbtest.mbt:142:5-142:50@ui") |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  let x_on = t.get(.Button, label="Sibling").rect.0
+  t.click(.Checkbox, label="First")
+  t.run_for(ui::move_most_ms)
+  let x_off = t.get(.Button, label="Sibling").rect.0
+  if !(x_off < x_on - 10.0) { panic("expected Sibling to shift left when checkmark hides") }
+  t.click(.Checkbox, label="First")
+  t.run_for(ui::move_most_ms)
+  let x_back = t.get(.Button, label="Sibling").rect.0
+  if (x_back - x_on).abs() > 0.5 { panic("expected Sibling to return to original x") }
+}

@@ -983,7 +983,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           }, fn(btn) {
             sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.mbt:1035:15-1035:122@stillfail")
             sf::hover_ground_node(btn)
-            sf::words_node(btn, st_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1037:15-1037:69@stillfail") |> ignore
+            let st_w = sf::words_node(btn, st_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1037:15-1037:69@stillfail")
+            st_w.reacts(fn() { station_filter.get() }, at_start=false, fn(_) { st_w.resizes(across=true, loc="src/sfpages/profiles_manage.mbt:1037:15-1037:69@stillfail") |> ignore })
             sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.mbt:1038:15-1038:90@stillfail") |> ignore
           }, loc="src/sfpages/profiles_manage.mbt:1006:11-1040:12@stillfail")
           |> ignore
@@ -1015,7 +1016,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         }, fn(btn) {
           sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.mbt:1080:13-1080:120@stillfail")
           sf::hover_ground_node(btn)
-          sf::words_node(btn, grp_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1082:13-1082:68@stillfail") |> ignore
+          let grp_w = sf::words_node(btn, grp_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1082:13-1082:68@stillfail")
+          grp_w.reacts(fn() { group_filter.get() }, at_start=false, fn(_) { grp_w.resizes(across=true, loc="src/sfpages/profiles_manage.mbt:1082:13-1082:68@stillfail") |> ignore })
           sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.mbt:1083:13-1083:88@stillfail") |> ignore
         }, loc="src/sfpages/profiles_manage.mbt:1058:9-1085:10@stillfail")
         |> ignore
@@ -1036,7 +1038,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         }, fn(btn) {
           sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.mbt:1131:13-1131:120@stillfail")
           sf::hover_ground_node(btn)
-          sf::words_node(btn, flt_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1133:13-1133:68@stillfail") |> ignore
+          let flt_w = sf::words_node(btn, flt_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1133:13-1133:68@stillfail")
+          flt_w.reacts(fn() { status_filter.get() }, at_start=false, fn(_) { flt_w.resizes(across=true, loc="src/sfpages/profiles_manage.mbt:1133:13-1133:68@stillfail") |> ignore })
           sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.mbt:1134:13-1134:88@stillfail") |> ignore
         }, loc="src/sfpages/profiles_manage.mbt:1098:9-1136:10@stillfail")
         |> ignore
@@ -1058,7 +1061,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         }, fn(btn) {
           sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.mbt:1190:13-1190:120@stillfail")
           sf::hover_ground_node(btn)
-          sf::words_node(btn, sh_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1192:13-1192:67@stillfail") |> ignore
+          let sh_w = sf::words_node(btn, sh_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.mbt:1192:13-1192:67@stillfail")
+          sh_w.reacts(fn() { share_filter.get() }, at_start=false, fn(_) { sh_w.resizes(across=true, loc="src/sfpages/profiles_manage.mbt:1192:13-1192:67@stillfail") |> ignore })
           sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.mbt:1193:13-1193:88@stillfail") |> ignore
         }, loc="src/sfpages/profiles_manage.mbt:1150:9-1195:10@stillfail")
         |> ignore
