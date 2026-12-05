@@ -333,7 +333,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     let iconed = fn() {
       let items = cur_items()
       for let mut i = 0; i < items.length(); i = i + 1 {
-        if items[i] is Some(it) && it.chosen is Option::None && it.icon != "" {
+        if items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
           return true
         }
       }
@@ -1119,8 +1119,9 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           match it.chosen {
             // (at its row's end where the menu says so: none here)
             // (at its row's end where the menu says so: none here)
-            Some(true) => if check_end { "" } else { "\u{1}check" }
-            Some(false) => ""
+            // (a choice's icon in its place where its check is at its end)
+            Some(true) => if check_end { it.icon } else { "\u{1}check" }
+            Some(false) => if check_end { it.icon } else { "" }
             Option::None => it.icon
           }
         }
@@ -1413,7 +1414,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
                   _ =>
                   if item.chosen == Some(true) && !check_end {
                     icon_node(col, "check", 14.0, view::Live::By(fn() { library_theme().p.text }), loc="src/controls/menu_node.mbt:1683:21-1683:87@ui") |> ignore
-                  } else if item.chosen is Option::None && item.icon != "" {
+                  } else if (item.chosen is Option::None || check_end) && item.icon != "" {
                     icon_node(col, item.icon, 14.0, view::Live::By(fn() {
                       let p = library_theme().p
                       if item.danger {

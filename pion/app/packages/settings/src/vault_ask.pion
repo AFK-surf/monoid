@@ -272,7 +272,9 @@ fn vault_save_to_set(core : Core, ws : String, id : String) -> Unit {
 
 ///|
 /// The place of `targets` the secret asked by `request` goes to: the one picked on its card, else the one last chosen
-/// in workspace `ws` where it is one of them, else the first; and whether it was chosen so (picked or last chosen).
+/// in workspace `ws` where it is one of them; and whether it was chosen so (picked or last chosen), the only way a vault
+/// is named to the core. Chosen neither way, it goes where the core keeps it with none named: shown as the first of
+/// the person's own (one of id "" where `targets` names none of theirs).
 fn vault_save_target_of(core : Core, ws : String, request : String, targets : Array[(String, String, Bool)]) -> ((String, String, Bool), Bool) {
   if targets.is_empty() {
     return (("", "", false), false)
@@ -286,7 +288,12 @@ fn vault_save_target_of(core : Core, ws : String, request : String, targets : Ar
       return (t, true)
     }
   }
-  (targets[0], false)
+  for t in targets {
+    if !t.2 {
+      return (t, false)
+    }
+  }
+  (("", "", false), false)
 }
 
 ///|
@@ -295,6 +302,18 @@ fn vault_save_target_of(core : Core, ws : String, request : String, targets : Ar
 fn vault_save_chosen(core : Core, ws : String, request : String, targets : Array[(String, String, Bool)]) -> Option[(String, String, Bool)] {
   let (t, chosen) = vault_save_target_of(core, ws, request, targets)
   if chosen { Some(t) } else { Option::None }
+}
+
+///|
+/// What Bitwarden took for a save card, said without what was typed in it: the connection it went to (its server and
+/// account) and a 64-bit FNV-1a of the typed words, so a retry can tell the same from a change without keeping them.
+fn vault_bw_taken(core : Core, ws : String, typed : String) -> String {
+  let pv = (core.topic)("passwords", mbt_compat::ordered_map_from_array([("workspace", str(ws))])).get().value
+  let mut h = -3750763034362895579L
+  for i in 0..<mbt_compat::utf16_len(typed) {
+    h = (h ^ mbt_compat::utf16_code_unit_at(typed, i).to_int64()) * 1099511628211L
+  }
+  text(pv, "serverUrl") + "\n" + text(pv, "email") + "\n" + h.to_string()
 }
 
 ///|

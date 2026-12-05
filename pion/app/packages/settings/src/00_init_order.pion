@@ -1213,7 +1213,8 @@ let vault_target_picked : sf::LiveMap[String, (String, String, Bool)] = sf::Live
 // Where a secret to keep goes, chosen here a moment ago, by workspace, before the core's prefs say it (`saveTo`)
 let vault_save_to_chosen : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// What Bitwarden took from a save card, by request: what was given with it (typed), so 存入 again only approves it
+// What Bitwarden took from a save card, by request: the connection it went to and a fingerprint of what was typed
+// with it (never the words themselves), so 存入 again of the same, to the same, only approves it
 let vault_bw_saved : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 // origin: vault_ask.mbt:480:1:35:35
