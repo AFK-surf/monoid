@@ -446,16 +446,16 @@ fn Plane::issue(self : Plane,call : mesh_door::ShellEnvelope) -> Int64 {
 
 fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
   if q.priority.is_none() { return }
-  if self.ways_sync.busy_waiting {
-    self.ways_sync.busy_waiting = false
+  if self.ways_sync.busy_keys.length() > 0 {
+    self.ways_sync.busy_keys.clear()
     self.ways_sync.dirty = true
   }
-  if self.lock_sync.busy_waiting {
-    self.lock_sync.busy_waiting = false
+  if self.lock_sync.busy_keys.length() > 0 {
+    self.lock_sync.busy_keys.clear()
     self.lock_sync.dirty = true
   }
-  if self.lock_sync.persons.busy_waiting {
-    self.lock_sync.persons.busy_waiting = false
+  if self.lock_sync.persons.busy_keys.length() > 0 {
+    self.lock_sync.persons.busy_keys.clear()
     self.lock_sync.persons.dirty = true
   }
 }
