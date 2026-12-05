@@ -1,4 +1,5 @@
 import "host_http"
+import "host_runtime"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -64,7 +65,7 @@ fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persi
 
 fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord) -> Option[String] {
   let saved = saved_job(j)
-  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) {
+  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms) {
     Ok(true) => None
     Ok(false) => Some("job row missing in store")
     Err(e) => Some(e.message)
@@ -86,6 +87,7 @@ fn stored_job(r : station_store::JobRecord) -> station_jobs::JobRecord {
 }
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",fn(_ : String,_ : String) -> Unit {},fn(_ : station_jobs::JobRecord) -> Unit {})
+  jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let stop_due = j.stop_deadline_at.unwrap_or(-1L)
     let restart_due = j.next_restart_at.unwrap_or(-1L)
@@ -237,15 +239,20 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
   }
 }
 
-fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, text : String) -> host_http::Reply {
+fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String) -> host_http::Reply {
   let now = clock_now_ms(w)
-  let answer = jobs.handle_notify(auth,text.to_bytes(),now)
+  let answer = jobs.handle_notify(auth,body.to_bytes(),now)
   if answer.status != 200 { return reply(answer.status,base_codec::json_stringify(answer.body)) }
   let token = auth.slice(7,auth.length())
-  let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key LEFT JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
-    let _ = t.run("INSERT INTO job_notices(job_id,at,text) VALUES(?,?,?)",[sql_db::row_val(row,"id"),sql_db::int64_to_json(now),base_codec::json_str(text)])?
-    let _ = t.run("DELETE FROM job_notices WHERE job_id=?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id=?1 ORDER BY at DESC,rowid DESC LIMIT ?2)",[sql_db::row_val(row,"id"),base_codec::json_int(station_store::JOB_NOTICES_KEEP)])?
+  let text = station_store::job_notice_text(body)
+  let result = db.tx(fn(t : sql_db::Db) -> Result[Option[String],sql_db::SqlError] {
+    let row = match t.first(
+      "SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key LEFT JOIN threads th ON th.home=s.key WHERE j.token=? AND (j.session_key LIKE 'remote:%' OR (s.key IS NOT NULL AND s.archived_at IS NULL)) ORDER BY th.id DESC LIMIT 1",
+      [base_codec::json_str(token)],
+    )? { Some(r) => r; None => return Err(reject("job no longer active")) }
+    let id = text_column(row,"id")
+    station_store::add_job_notice_in_tx(t,id,now,text)?
+    if text_column(row,"session_key").starts_with("remote:") { return Ok(Some(id)) }
     let watch = match sql_db::row_val(row,"watch") { Num(v,_) => v != 0.0; _ => false }
     if watch {
       match sql_db::row_val(row,"thread") {
@@ -257,7 +264,33 @@ fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth 
         _ => ()
       }
     }
-    Ok(())
+    Ok(None)
   })
-  match result { Ok(_) => reply(200,base_codec::json_stringify(answer.body)); Err(e) => reply(409,e.message) }
+  match result {
+    Ok(id) => {
+      match id { Some(job_id) => (jobs.on_notice_committed)(job_id); None => () }
+      reply(200,base_codec::json_stringify(answer.body))
+    }
+    Err(e) => reply(409,e.message)
+  }
+}
+
+// The rig's loopback agents door sends job notices to the jobs' SQLite owner.
+pub fn register_rig_job_notice(routes : host_http::Routes, requests : host_runtime::Mailbox[Request]) -> Unit {
+  routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+      if requests.try_send(Request::Http(Command::JobNotify(auth,text),done)) { wake() }
+      else { let _ = done.send(reply(503,"the rig cannot take a job notice now")) }
+    })
+  }))
+}
+
+fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request]) -> Unit {
+  while true {
+    match requests.receive() {
+      Some(Http(JobNotify(auth,text),done)) => { let _ = done.send(job_notice(remote.w,remote.db,remote.jobs,auth,text)) }
+      _ => break
+    }
+  }
 }

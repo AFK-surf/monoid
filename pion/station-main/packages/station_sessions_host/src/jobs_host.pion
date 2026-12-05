@@ -1,5 +1,5 @@
 // `JobsHost` (`#jobs` `ProgramShell`, `station/src/jobs/jobs.ts` equivalent):
-// - All 11 `#jobs` `call` methods (`claims`, `exited`, `memorySeen`, `notified`, `queueOf`,
+// - All 12 `#jobs` `call` methods (`claims`, `exited`, `memorySeen`, `noticeChanged`, `notified`, `queueOf`,
 //   `relaunch`, `screenAsked`, `screenHolder`, `shutdown`, `startId`, `stop`).
 // - All 17 `node.*` RPCs with async once-only `reply` callbacks (`append`, `endLeftBehind`,
 //   `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`,
@@ -161,7 +161,7 @@ pub fn JobsHost::close(self : JobsHost) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// All 11 `#jobs` `call` Methods
+// All 12 `#jobs` `call` Methods
 // ---------------------------------------------------------------------------
 
 fn JobsHost::call_jobs(
@@ -306,6 +306,11 @@ pub fn JobsHost::start_id(
     ],
     on_done,
   )
+}
+
+/// A notice is already stored by the host. Send the updated task to its source.
+pub fn JobsHost::notice_changed(self : JobsHost, id : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_jobs("noticeChanged", [base_codec::json_str(id)], on_done)
 }
 
 /// 11. `stop(id)`

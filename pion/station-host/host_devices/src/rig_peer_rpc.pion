@@ -1,6 +1,7 @@
 // Thin adapter over `station_rig::Rig` (`RigGrants` + `CommandLog`) for formal `stillfail/station/2`
 // `rig.*` Peer RPCs (`rig.{describe,grant,revoke,release,settings,device,proof,log,added}`) and
 // session-grant authorization with `touch` renewal on the serial `DevicesActor` thread.
+import "base_codec"
 import "form"
 import "host_runtime"
 import "rig_proto"
@@ -103,11 +104,11 @@ fn make_command_log_backend(w : World) -> station_rig::LogBackend {
   }
 }
 
-fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, RigState]) -> station_rig::Rig {
+fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, RigState], event_subs : Array[DeviceEventsQueue]) -> station_rig::Rig {
   let data_dir = parent_dir_of(cfg.db_path)
   let grants_path = data_dir + "/rig/grants.json"
   let cloud_path = data_dir + "/mesh/cloud.json"
-  let log_path = data_dir + "/rig/commands.jsonl"
+  let log_path = data_dir + "/rig/commands.log"
   let rig_crypto = station_rig::default_rig_crypto()
   let gdeps = station_rig::GrantsDeps::{
     read_text: fn() -> Option[String] {
@@ -150,9 +151,24 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
     stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },
-    ended: fn(_ev : station_rig::Ended) -> Unit { () },
+    ended: fn(ev : station_rig::Ended) -> Unit {
+      let fields = [
+        ("workspace",base_codec::json_str(ev.workspace)),
+        ("request",base_codec::json_str(ev.request)),
+        ("station",base_codec::json_str(ev.station)),
+        ("session",base_codec::json_str(ev.session)),
+        ("why",base_codec::json_str(station_rig::ended_why_str(ev.why))),
+      ]
+      match ev.device { Some(device) => fields.push(("device",base_codec::json_str(device))); None => () }
+      let notice = DeviceEvent::{
+        name:"rig.ended",workspace:ev.workspace,email:"",
+        key:"rig.ended\u{0}" + ev.workspace + "\u{0}" + ev.request,
+        data_json:base_codec::json_stringify(base_codec::json_obj(fields)),
+      }
+      for sub in event_subs { sub.push(notice) }
+    },
     cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
-    changed: fn(_ws : String) -> Unit { () },
+    changed: fn(ws : String) -> Unit { push_rig_device_event(event_subs,ws,"rig.changed",clock_now_ms(w)) },
     held: false,
     crypto: rig_crypto,
   }
@@ -356,6 +372,7 @@ fn handle_record_rig_command(
   key : String,
   name : String,
   command : String,
+  secret : Bool,
 ) -> Unit {
   rig_mod.commands.add(station_rig::Command::{
     at: now_ms,
@@ -365,7 +382,7 @@ fn handle_record_rig_command(
     key: key,
     name: name,
     command: command,
-    kind: station_rig::CommandKind::Task,
+    kind: if secret { station_rig::CommandKind::Secret } else { station_rig::CommandKind::Task },
   })
 }
 
@@ -510,8 +527,9 @@ pub fn DevicesService::record_rig_command(
   key : String,
   name : String,
   command : String,
+  secret : Bool = false,
 ) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command))
+  let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
 }
 
 pub fn DevicesService::on_rig_heard(

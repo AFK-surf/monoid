@@ -314,8 +314,8 @@ fn handle_command(
     DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, reply) => {
       handle_check_rig_session_access(w, cfg, store, rigs, rig_mod, now_secs, workspace, rig_id, station, session, touch, reply)
     }
-    DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command) => {
-      handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command)
+    DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret) => {
+      handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command, secret)
     }
     DeviceCommand::SetRigHostBridge(bridge) => {
       store.rig_host_bridge = Some(bridge)

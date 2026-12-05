@@ -129,7 +129,9 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
     }
     "jobsUp" => reply(Ok(self.jobs_up()))
     "jobEnded" => {
-      match self.jobs.get(arg_str(args,0)) {
+      let id = arg_str(args,0)
+      let _ = self.jobs.unfollow(id)
+      match self.jobs.get(id) {
         Some(j) => {
           j.state = state_of(match arg_str(args,1) { "" => "exited"; s => s })
           j.pgid = None
@@ -160,7 +162,10 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
     "addJobNotice" => {
       let id = arg_str(args,0)
       let at = arg_i64(args,2,remote_now())
-      let _ = station_store::add_job_notice(self.db,id,at,arg_str(args,1))
+      match station_store::add_job_notice(self.db,id,at,arg_str(args,1)) {
+        Ok(_) => ()
+        Err(e) => { reply(Err(rpc_err(e.message))); return }
+      }
       match self.jobs.get(id) { Some(j) => j.notices.push(station_jobs::JobNotice::{at:at,text:arg_str(args,1)}); None => () }
       reply(Ok(base_codec::json_null()))
     }
@@ -196,10 +201,13 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
     append:fn(path : String, text : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(if (self.fs.append_file)(path,text) { Ok(base_codec::json_null()) } else { Err(rpc_err("job log append failed")) })
     },
-    end_left_behind:fn(pgid : Int, _id : String, running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+    end_left_behind:fn(pgid : Int, id : String, running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       let mut held = false
       for r in running { if r.pgid==pgid { held = true } }
-      if !held && pgid>0 { let _ = station_sys::proc_kill(pgid,station_sys::SIG_TERM,true) }
+      if !held && pgid > 0 {
+        let _ = self.jobs.unfollow(id)
+        let _ = station_sys::proc_kill(pgid,station_sys::SIG_TERM,true)
+      }
       reply(Ok(base_codec::json_null()))
     },
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {

@@ -837,6 +837,10 @@ fn test_e2e_domains(db_path : String, target_path : String) -> Result[Unit, Stri
   }
   match station_store::insert_job(s.db, j_watch) { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }
   match station_store::insert_job(s.db, j_remote) { Ok(_) => (), Err(e) => { s.close(); return Err(e.message) } }
+  match s.db.first("SELECT pgid FROM processes WHERE pgid=4242 AND started_at=3000 AND runtime='job' AND label='job: ci-watch'", []) {
+    Ok(Some(_)) => ()
+    _ => { s.close(); return Err("inserting a running job must register its process group") }
+  }
   match station_store::has_session_active_watch(s.db, "slack2:C1:100.1") {
     Ok(true) => ()
     _ => { s.close(); return Err("expected active watch for session") }
