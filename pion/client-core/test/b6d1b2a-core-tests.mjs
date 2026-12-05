@@ -491,7 +491,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
           quota: { state: "ok", windows: [{ label: "Allowance", kind: "rolling", minutes: 300, usedPercent: 80, resetsAt: 300_000 }] },
         }],
       })]);
-      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true });
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true, startMs: 60_000 });
       const wire = msg => pion.call(sql, "core.wire", { msg });
       const subscribe = { topic: "profiles", scope: "ws" };
       for (const [index, lang] of ["en", "zh"].entries()) {
@@ -511,6 +511,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.deepEqual([raw.kind, raw.minutes, raw.resetsAt], ["rolling", 300, 300_000]);
         pion.ran = [];
         const frame = (await pion.call(sql, "budget.advance", { ms: 60_000 })).find(frame => frame.id === id);
+        assert.ok(frame, "the next minute publishes the changed refill words");
         const value = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: before, ops: frame.delta });
         assert.notEqual(window(value).refills, window(before).refills);
         assert.deepEqual(value, {
