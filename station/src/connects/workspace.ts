@@ -2,7 +2,7 @@
 // platform's events routed to the station a chat of their thread runs on, the calls of those chats answered, the connect
 // moved to another station by hand (POST /connects/:id/move); on the station a chat runs on, the events taken and the
 // connect's surface asked; on every one, whether a connect being added runs on another station already.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -21,6 +21,7 @@ import { ControlPlane, Parts, Paths, Peers, StationConfig, Store } from "../serv
 import type { Store as StoreT } from "../store/store.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
 import { lessBusy } from "../../../shared/station-busy.ts";
+import type { FeishuThreadsSnapshot } from "../feishu/threads.ts";
 import type { NameBook } from "./names.ts";
 import { BOTS, CALL, EVENT, HOLDS, LIST, MOVED, ROUTE, ROUTED, RemoteConnects, RemoteSurface, TAKE, type Described, type Known, answerCall, describe, knownIn, knownOf, localOf, threadOfEvent } from "./remote.ts";
 
@@ -62,7 +63,21 @@ export type WorkspaceConnectsDeps = {
   acceptWaitMs?: number;
   /// The Effect clock that bounds that wait (the timer ends once the connects are ready); without it, `sleep` does.
   clock?: Clock.Clock;
+  /// Where a Feishu connect's chats' words go here (feishu/threads.ts): handed on with it as it moves (`move`), taken in
+  /// before it runs here (`take`), let go once another station took it (`handedOff`). None: nothing handed on.
+  feishuThreads?: {
+    snapshot(connect: string): FeishuThreadsSnapshot | null;
+    import(connect: string, snap: unknown): Promise<void>;
+    drop(connect: string): Promise<void>;
+  };
 };
+
+/// The term a connect's entry runs in: one more each time it moves to another station (none before its first move: 1),
+/// so the entry a station takes is always newer than the one it left.
+export function nextEpoch(epoch: unknown): number {
+  return isEpoch(epoch) ? epoch + 1 : 1;
+}
+const isEpoch = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
 const DESCRIBE_TIMEOUT_MS = 1_500;
 const CONNECTS_READY_TIMEOUT_MS = 15_000;
@@ -129,14 +144,23 @@ export class WorkspaceConnects {
       for (const name of readdirSync(this.movingDir())) { // sync: read once, before the station serves
         try {
           const m = JSON.parse(readFileSync(join(this.movingDir(), name), "utf8")) as Moving; // sync: read once, before the station serves
-          if (typeof m?.id === "string" && typeof m.to === "string") this.moving.set(m.id, m);
+          if (typeof m?.id !== "string" || typeof m.to !== "string") continue;
+          if (typeof m.transferId !== "string" || m.transferId === "") delete m.transferId;
+          this.moving.set(m.id, m);
         } catch {}
       }
     } catch {}
+    // Whether this station holds the connect, of that workspace and, where asked by it, by the same secret; `verified`:
+    // by the very hand-over the asker made (`transferId`, kept as `movedIn` by `take`), never one of its id taken another
+    // way (host_upkeep connects_move.pion `connect_holds`).
     d.bus.on(HOLDS, async (peer, request, workspace) => {
       const known = knownIn(request?.connect);
       if (known === null || typeof workspace !== "string" || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
-      return { holds: this.entryOf(localOf(known, d.here())) !== undefined };
+      const entry = this.entryOf(localOf(known, d.here()));
+      const print = typeof request?.fingerprint === "string" ? request.fingerprint : "";
+      const holds = entry !== undefined && this.workspaceOf(entry) === workspace && (print === "" || fingerprint(kindOf(entry), entry?.[kindOf(entry)]) === print);
+      const transfer = typeof request?.transferId === "string" ? request.transferId : "";
+      return { holds, verified: holds && transfer !== "" && entry?.movedIn === transfer };
     });
     // (a request heard: nothing asked of anyone unless a move of this station's is under way with that one)
     d.bus.heard?.((peer) => {
@@ -489,16 +513,28 @@ export class WorkspaceConnects {
     const turn = this.#settling.then(async () => {
       for (const m of [...this.moving.values()]) {
         if ((peer !== undefined && m.to !== peer) || this.asking.has(m.id)) continue;
-        let holds: boolean;
+        const entry = this.entryOf(m.id);
+        const print = entry === undefined ? null : fingerprint(kindOf(entry), entry?.[kindOf(entry)]);
+        let held: "yes" | "no" | "unproven";
         try {
-          holds = (await this.d.bus.ask(m.to, { method: HOLDS, workspace: m.ws, connect: knownOf(m.id, this.d.here()) }))?.holds === true;
+          held = heldOf(await this.d.bus.ask(m.to, { method: HOLDS, workspace: m.ws, connect: knownOf(m.id, this.d.here()), ...(print !== null ? { fingerprint: print } : {}), ...(m.transferId !== undefined ? { transferId: m.transferId } : {}) }), m.transferId);
         } catch (e) {
           log.info("connects", "a connect's move under way not settled yet: the station it went to not heard", { connect: m.id, to: m.to, error: (e as Error).message });
           continue;
         }
-        if (holds && this.entryOf(m.id) !== undefined) await this.handedOff(m.id, m.to, m.ws, m.localsTo);
-        else if (holds) await this.doneMoving(m.id);
-        else {
+        if (held === "unproven") {
+          // (it holds one of its id and secret, but says it did not take it by this hand-over: one a person added there,
+          // or a later move's; never taken as this one's, which could leave neither station running it: kept, asked again)
+          log.warn("connects", "a connect's move under way not settled: the station it went to holds one of its id by another hand-over", { connect: m.id, to: m.to });
+          continue;
+        }
+        const holds = held === "yes";
+        if (holds && entry !== undefined) await this.handedOff(m.id, m.to, m.ws, m.localsTo);
+        else if (holds) {
+          // (its end here cut short after its entry went: what is left of it let go too)
+          await this.d.feishuThreads?.drop(m.id);
+          await this.doneMoving(m.id);
+        } else {
           this.handing.delete(m.id);
           await this.doneMoving(m.id);
         }
@@ -519,6 +555,8 @@ export class WorkspaceConnects {
       raw.connects = (Array.isArray(raw.connects) ? raw.connects : []).filter((c: Json) => c?.id !== id);
     });
     this.d.store.dropConnectThreads(id);
+    // (where its Feishu chats' words go is the other's now: kept only until it took it, so a refusal keeps it here)
+    await this.d.feishuThreads?.drop(id);
     // The chats here go on through it there.
     if (d !== null && localsTo === this.d.here()) this.remote.learn(id, to, d);
     for (const p of this.d.stations(ws)) {
@@ -945,11 +983,16 @@ export class WorkspaceConnects {
     if (this.entryOf(id) !== undefined) throw new Error("that connect runs on this station already");
     // (one handed from here before, back: this station's again)
     this.handing.delete(id);
-    // (one of its home workspace says none, as one added here would)
-    const { workspace: _, ...rest } = entry;
+    // (one of its home workspace says none, as one added here would; the hand-over it came by kept with it, never one
+    // it came by before: what `connect.holds` proves; its term as the station it left gave it, a malformed one dropped)
+    const { workspace: _, movedIn: _before, epoch, ...rest } = entry;
+    const transfer = typeof request?.transferId === "string" && request.transferId !== "" ? request.transferId : null;
+    // (where its Feishu chats' words go, in place before it runs here: else a flat chat's next message would begin a
+    // conversation anew, and what was heard there would be read again)
+    if (kindOf(entry) === "feishu" && request?.feishuThreads !== null && typeof request?.feishuThreads === "object") await this.d.feishuThreads?.import(id, request.feishuThreads);
     await this.d.config.updateSoon((raw) => {
       const connects = Array.isArray(raw.connects) ? raw.connects : (raw.connects = []);
-      connects.push({ ...rest, id, ...(workspace !== this.d.home() ? { workspace } : {}) });
+      connects.push({ ...rest, id, ...(workspace !== this.d.home() ? { workspace } : {}), ...(isEpoch(epoch) ? { epoch } : {}), ...(transfer !== null ? { movedIn: transfer } : {}) });
     });
     for (const t of Array.isArray(request?.threads) ? request.threads : []) {
       if (typeof t?.channel !== "string" || typeof t?.threadTs !== "string" || typeof t?.station !== "string" || t.station === this.d.here()) continue;
@@ -985,9 +1028,13 @@ export class WorkspaceConnects {
     this.asking.add(id);
     const taken = Promise.withResolvers<string | null>();
     this.handing.set(id, { to: taken.promise, ws });
+    // (this hand-over's own token, kept there as `movedIn`: what `connect.holds` proves it took; the entry one term on)
+    const transferId = randomBytes(16).toString("hex");
+    const { movedIn: _before, ...given } = entry;
     try {
-      await this.keepMoving({ id, to, ws, localsTo });
-      await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...entry, workspace: ws }, threads, ...(awaiting.length > 0 ? { awaiting } : {}) });
+      await this.keepMoving({ id, to, ws, localsTo, transferId });
+      const feishuThreads = kindOf(entry) === "feishu" ? (this.d.feishuThreads?.snapshot(id) ?? null) : null;
+      await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: nextEpoch(entry.epoch) }, threads, transferId, ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
     } catch (e) {
       this.handing.delete(id);
       this.asking.delete(id);
@@ -1004,8 +1051,18 @@ export class WorkspaceConnects {
   }
 }
 
-/// A connect's move under way, as kept (`moving`).
-type Moving = { id: string; to: string; ws: string; localsTo: string };
+/// A connect's move under way, as kept (`moving`); `transferId`: the hand-over's token (none in one kept before it was).
+type Moving = { id: string; to: string; ws: string; localsTo: string; transferId?: string };
+
+/// What a `connect.holds` answer says of a move (`transferId`: the one asked of; host_upkeep connects_move.pion
+/// `held_of`): "yes", it holds it; "no", it never took it; "unproven", it holds one of its id and secret but says it did
+/// not take it by this hand-over (`verified: false`), which settles nothing. A station from before says no `verified`
+/// at all, and a move kept from before has no token to prove: either `holds` alone says it, as it did before.
+export function heldOf(a: Json, transferId: string | undefined): "yes" | "no" | "unproven" {
+  if (a?.holds !== true) return "no";
+  if (a?.verified === true || a?.verified === undefined || transferId === undefined) return "yes";
+  return "unproven";
+}
 
 const kindOf = (c: Json): string => (typeof c?.kind === "string" ? c.kind : "slack");
 
@@ -1030,6 +1087,12 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
       sleep: (ms) => Effect.runPromise(Effect.sleep(Duration.millis(ms)).pipe(Effect.provideService(Clock.Clock, clock))),
       connectsReady: () => agents.connectsReady,
       clock,
+      // (read as a move asks: the Feishu part is made beside this one, in either order)
+      feishuThreads: {
+        snapshot: (id) => agents.feishuThreads?.snapshot(id) ?? null,
+        import: async (id, snap) => agents.feishuThreads?.importSnapshot(id, snap),
+        drop: async (id) => agents.feishuThreads?.drop(id),
+      },
     });
     // (the connects of other stations its chats run on, known before the hub asks for them)
     yield* Effect.promise(() => connects.remote.ready());

@@ -275,7 +275,10 @@ kept in `<data>/move/hosts-moving.json` till all of it is done and asked again t
 each bound to its login as the station it goes to names it (`<data>/move/accounts-mapped.json`, kept till the move is
 done; a copy of a login that station hosts, as it says by `move.accounts`) (host_upkeep `connects_move.pion`: `connect.take` with `drained`, sent only for one as it was stopped, the only
 kind this host takes; `connect.holds` by workspace and secret, `verified` only for the hand-over it took (`transferId`,
-kept with the connect as `movedIn`), a bare word of a station from before never taken as holding it; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
+kept with the connect as `movedIn`), a bare word of a station from before never taken as holding it; the entry one
+`epoch` on each move; a Feishu connect's part of `<data>/feishu-threads.json` (`feishu_threads_slice.pion`, the file's one
+lock) sent as `feishuThreads`, written there before its entry and let go here once taken, an unreadable file on either
+side refusing the move, never written over; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
 connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused

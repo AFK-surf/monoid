@@ -169,7 +169,8 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   let given : Array[(String,base_codec::Json)] = []
   for kv in fields {
     let (k,v) = kv
-    if k == "workspace" { continue }
+    // (its term one on, given below; never the hand-over it came by before)
+    if k == "workspace" || k == "epoch" || k == "movedIn" { continue }
     if k == "bind" && jstr(v,"profile") != "" {
       match profiles.get(jstr(v,"profile")) {
         Some(there) => { let b : Array[(String,base_codec::Json)] = []; for x in obj_fields(v) { b.push(x) }; base_codec::json_obj_set(b,"profile",base_codec::json_str(there)); given.push((k,base_codec::json_obj(b))); continue }
@@ -180,11 +181,16 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
     given.push(kv)
   }
   given.push(("workspace",base_codec::json_str(ws)))
+  given.push(("epoch",base_codec::json_int64(next_epoch(jget(entry,"epoch")))))
+  // (where its Feishu chats' words go, handed on with it so the station taking it neither begins a flat chat's
+  // conversation anew nor reads again what was heard here; a file that cannot be read stops the move, never lost)
+  let threads_part = if jstr(entry,"kind") == "feishu" { feishu_threads_snapshot(data,id)? } else { None }
   // (kept before it is asked: a stop from here on is settled by asking it)
   keep_moving(w,data,m)?
   // (`drained`: this station stopped taking what its platform says before it asks, what it took in its store: the one
   // way this host takes a connect, as it hands nothing on between stations)
   let request = base_codec::json_obj([("method",base_codec::json_str("connect.take")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here)),("entry",base_codec::json_obj(given)),("threads",base_codec::json_arr(threads)),("drained",base_codec::json_bool(true)),("transferId",base_codec::json_str(transfer))])
+  match (threads_part,request) { (Some(part),Obj(f)) => f.push(("feishuThreads",part)); _ => () }
   match ask(request) {
     Ok(_) => ()
     // (refused there, asked the first time: it did not take it, whatever it has of the same id; it stays here)
@@ -209,6 +215,8 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
     Ok(db) => { let r = db.run("DELETE FROM connect_threads WHERE connect=?1",[base_codec::json_str(m.id)]); db.close(); match r { Err(e) => return Err(e.message); Ok(_) => () } }
     Err(e) => return Err(e.message)
   }
+  // (where its Feishu chats' words go is the other's now; one that cannot be let go is said, the move done all the same)
+  match feishu_threads_drop(data,m.id) { Ok(_) => (); Err(e) => io_eprintln(w,"connects: a moved connect's Feishu threads not let go here: " + e) }
   for p in others {
     if p == here || p == m.to { continue }
     tell(p,base_codec::json_obj([("method",base_codec::json_str("connect.moved")),("workspace",base_codec::json_str(m.ws)),("connect",known_of(m.id,here)),("station",base_codec::json_str(m.to))]))
@@ -382,12 +390,17 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   match entry_of(w,data,id)? { Some(_) => return Err("that connect runs on this station already"); None => () }
   let placed : Array[(String,base_codec::Json)] = []
   // (its own id and workspace here, and the one hand-over it came by now, never one it came by before)
-  for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" && k != "movedIn" { placed.push(kv) } }
+  for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" && k != "movedIn" && k != "epoch" { placed.push(kv) } }
   placed.push(("id",base_codec::json_str(id)))
+  // (its term as the station it left gave it; a malformed one dropped)
+  match base_codec::json_get(entry,"epoch") { Some(Num(n,r)) if is_epoch(n) => placed.push(("epoch",base_codec::Json::Num(n,r))); _ => () }
   if ws != home { placed.push(("workspace",base_codec::json_str(ws))) }
   // (the hand-over it came by, kept with it in the one write that makes it this station's)
   if jstr(request,"transferId") != "" { placed.push(("movedIn",base_codec::json_str(jstr(request,"transferId")))) }
   let bound = jstr(jget(entry,"bind"),"profile")
+  // (where its Feishu chats' words go, in place before its entry makes it run here; a file here that cannot be read
+  // refuses it, never written over)
+  if kind == "feishu" { match jget(request,"feishuThreads") { Obj(_) => feishu_threads_import(data,id,jget(request,"feishuThreads"))?; _ => () } }
   // (its entry the one step that makes it this station's: `connect.holds` says so once it is written, not before)
   update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
@@ -456,6 +469,14 @@ pub fn whole_accounts(w : World, data : String, here : String, home : String, ws
   }
   Ok(out)
 }
+
+// A connect's term (workspace.ts `nextEpoch`): one more each time it moves (none before its first move: 1).
+fn next_epoch(epoch : base_codec::Json) -> Int64 {
+  match epoch { Num(n,_) if is_epoch(n) => n.to_int64() + 1L; _ => 1L }
+}
+
+// A whole positive term, as JSON says it (at most 2^53 - 1: JavaScript's safe integers).
+fn is_epoch(n : Double) -> Bool { n >= 1.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() }
 
 // A station's id as a log line names it: its first 12 characters.
 fn short_id(id : String) -> String { if id.length() > 12 { id.slice(0,12) } else { id } }

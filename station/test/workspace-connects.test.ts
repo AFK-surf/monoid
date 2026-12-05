@@ -12,7 +12,7 @@ import { Cloud } from "../src/cloud/state.ts";
 import { type Inbox, NoLink, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, PeerStopped, STOPPING, peerCall, servePeer } from "../src/mesh/peer.ts";
 import type { Connection, Endpoint } from "../src/mesh/native.ts";
-import { WorkspaceConnects, fingerprint, mayHaveTaken } from "../src/connects/workspace.ts";
+import { WorkspaceConnects, fingerprint, heldOf, mayHaveTaken, nextEpoch } from "../src/connects/workspace.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 import { connectEdits } from "../src/api/routes/connects.ts";
 import { overview } from "../src/api/overview.ts";
@@ -42,7 +42,7 @@ function across(v: Json): Json {
   return bytes === null ? copy : withBytes(copy, bytes);
 }
 
-type Station = { rig: Rig; bus: PeerBus; connects: WorkspaceConnects; up: boolean; restart(): void; local: Map<string, ChatSurface> };
+type Station = { rig: Rig; bus: PeerBus; connects: WorkspaceConnects; up: boolean; restart(): void; local: Map<string, ChatSurface>; threads: FeishuThreads };
 
 /// Two stations of workspace "ws", each a hub of its own whose connects are config.json's and the other's it was told
 /// of; H has the Slack connect `cl`.
@@ -51,6 +51,7 @@ function workspace(): { h: Station; s: Station; close(): Promise<void> } {
   const make = (id: string): Station => {
     const rig = new Rig({ place: { workspace: "ws", station: id } });
     const station = { rig, up: true } as Station;
+    station.threads = new FeishuThreads(join(rig.dir, "feishu-threads.json"));
     const wire = () => {
       const bus = new PeerBus({ sleep: async () => {} });
       bus.attach(async (to, ws, request) => {
@@ -72,6 +73,7 @@ function workspace(): { h: Station; s: Station; close(): Promise<void> } {
         home: () => "ws",
         stations: (ws) => (ws === "ws" ? roster : []),
         names: () => null,
+        feishuThreads: { snapshot: (c) => station.threads.snapshot(c), import: (c, snap) => station.threads.importSnapshot(c, snap), drop: (c) => station.threads.drop(c) },
       });
     };
     // (started again: a new bus and connects over the same data and config.json; what was under way in memory gone)
@@ -522,6 +524,160 @@ test("a connect's move cut as the station it goes to stops after it took it, bef
     assert.deepEqual(kept(h), [], "nothing of the move kept");
     await close();
   }
+});
+
+/// What a station's feishu-threads.json says (read anew, as a station starting would).
+const threadsOn = async (st: Station): Promise<Json> => {
+  await st.threads.written();
+  try {
+    return JSON.parse(await readFile(join(st.rig.dir, "feishu-threads.json"), "utf8"));
+  } catch {
+    return {};
+  }
+};
+/// H's Feishu connect `fl`, its chats' conversations, a topic's root and a chat's reconnect position kept.
+function feishuOnH(h: Station): void {
+  h.rig.raw.connects.push({ id: "fl", kind: "feishu", feishu: { appId: "cli_fl", appSecret: "sec" } });
+  h.threads.begin("fl", "oc_flat", "om_root");
+  h.threads.heardTopic("fl", "omt_topic", "om_topic_root");
+  h.threads.heard("fl", "oc_flat", 1_700_000_000_123);
+  // (another connect's, untouched by its move)
+  h.threads.begin("other", "oc_o", "om_o");
+}
+
+test("a Feishu connect moved takes where its chats' words go with it (conversations, topics, reconnect positions), in place before it runs there; gone from the station it left; each move one term on", async () => {
+  const { h, s, close } = workspace();
+  feishuOnH(h);
+  // (S's entry written only once its part of the file is: what S's Feishu part starts on finds it)
+  let placedFirst: boolean | null = null;
+  const list: Json[] = s.rig.raw.connects;
+  const push = list.push.bind(list);
+  list.push = (...items: Json[]) => {
+    placedFirst = s.threads.current(`fl@${H}`, "oc_flat") === "om_root";
+    return push(...items);
+  };
+  await h.connects.move("fl", S, "ws");
+  delete (list as Json).push;
+  assert.equal(placedFirst, true, "its part in place before its entry");
+  const there = await threadsOn(s);
+  assert.deepEqual(there[`fl@${H}`], { chats: { oc_flat: "om_root" }, topics: { omt_topic: "om_topic_root" }, seen: { oc_flat: 1_700_000_000_123 } }, "all of it, as the workspace knows it there");
+  assert.equal(s.threads.current(`fl@${H}`, "oc_flat"), "om_root", "the flat chat's conversation goes on there");
+  assert.deepEqual(s.threads.conversations(`fl@${H}`), [["oc_flat", 1_700_000_000_123]], "read on from where it was heard, never again");
+  const here = await threadsOn(h);
+  assert.equal(here.fl, undefined, "gone from the station it left");
+  assert.deepEqual(here.other, { chats: { oc_o: "om_o" }, topics: {}, seen: {} }, "another connect's untouched");
+  const entry = s.rig.raw.connects.find((c: Json) => c.id === `fl@${H}`);
+  assert.equal(entry.epoch, 1, "its first move: term 1");
+  assert.match(entry.movedIn, /^[0-9a-f]{32}$/, "the hand-over it came by kept with it");
+  // (and back: the next term, its part back with it, a new hand-over's token)
+  const first = entry.movedIn;
+  await s.connects.move(`fl@${H}`, H, "ws");
+  const back = h.rig.raw.connects.find((c: Json) => c.id === "fl");
+  assert.equal(back.epoch, 2, "moved again: term 2");
+  assert.match(back.movedIn, /^[0-9a-f]{32}$/);
+  assert.notEqual(back.movedIn, first, "a hand-over of its own");
+  assert.equal((await threadsOn(h)).fl?.chats?.oc_flat, "om_root", "its part back here");
+  assert.equal((await threadsOn(s))[`fl@${H}`], undefined, "gone there");
+  await close();
+});
+
+test("a Feishu connect whose move is refused there keeps where its chats' words go here, and nothing of it is left there", async () => {
+  const { h, s, close } = workspace();
+  feishuOnH(h);
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    if (request?.method === "connect.take") throw new Refused("not taken here");
+    return handle(ws, from, request);
+  };
+  await assert.rejects(h.connects.move("fl", S, "ws"));
+  assert.equal(h.rig.raw.connects.some((c: Json) => c.id === "fl"), true, "still here");
+  assert.deepEqual((await threadsOn(h)).fl?.chats, { oc_flat: "om_root" }, "its part kept here");
+  assert.equal(h.threads.current("fl", "oc_flat"), "om_root");
+  assert.equal((await threadsOn(s))[`fl@${H}`], undefined, "none there");
+  assert.deepEqual(kept(h), [], "nothing of the move kept");
+  await close();
+});
+
+test("a taken Feishu part keeps only well-formed entries, and the later reconnect position of the two", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "feishu-threads-"));
+  const t = new FeishuThreads(join(dir, "feishu-threads.json"));
+  t.heard("c", "oc_1", 500);
+  t.heard("c", "oc_2", 900);
+  await t.importSnapshot("c", { chats: { oc_1: "om_1", oc_bad: 3, "": "om_x" }, topics: { tp: "om_t", tp2: "" }, seen: { oc_1: 400, oc_2: 1000, oc_3: -1, oc_4: Number.NaN, oc_5: "7" } });
+  assert.deepEqual(t.snapshot("c"), { chats: { oc_1: "om_1" }, topics: { tp: "om_t" }, seen: { oc_1: 500, oc_2: 1000 } });
+  await t.importSnapshot("c", "not a part");
+  await t.importSnapshot("d", { chats: {} });
+  assert.equal(t.snapshot("d"), null, "nothing taken: none kept");
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "feishu-threads.json"), "utf8")).c.seen, { oc_1: 500, oc_2: 1000 }, "written before it settles");
+  await t.drop("c");
+  assert.equal(t.snapshot("c"), null);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "feishu-threads.json"), "utf8")), {}, "let go on disk");
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("connect.holds says verified only for the very hand-over the asker made, by the same secret, in the same workspace", async () => {
+  const { h, s, close } = workspace();
+  h.rig.raw.connects.find((c: Json) => c.id === "cl").slack = { botToken: "xoxb-1", appToken: "xapp-1" };
+  const print = fingerprint("slack", { botToken: "xoxb-1" });
+  await h.connects.move("cl", S, "ws");
+  const transferId = s.rig.raw.connects.find((c: Json) => c.id === `cl@${H}`).movedIn;
+  const ask = (request: Json) => s.bus.handle("ws", H, { method: "connect.holds", connect: { id: "cl", origin: H }, ...request });
+  assert.deepEqual(await ask({ fingerprint: print, transferId }), { holds: true, verified: true }, "this hand-over");
+  assert.deepEqual(await ask({ transferId }), { holds: true, verified: true }, "by the id, this hand-over");
+  assert.deepEqual(await ask({ fingerprint: print, transferId: "another" }), { holds: true, verified: false }, "another hand-over");
+  assert.deepEqual(await ask({ fingerprint: print }), { holds: true, verified: false }, "none named");
+  assert.deepEqual(await ask({ fingerprint: "not-this-one", transferId }), { holds: false, verified: false }, "another secret");
+  assert.deepEqual(await ask({ connect: { id: "zz", origin: H } }), { holds: false, verified: false }, "another connect");
+  await close();
+});
+
+test("a move under way is never settled by a station holding one of its id by another hand-over; a station from before (no verified) or a move kept from before (no token) settles it by holds alone", async () => {
+  assert.equal(heldOf({ holds: true, verified: true }, "t"), "yes");
+  assert.equal(heldOf({ holds: true, verified: false }, "t"), "unproven");
+  assert.equal(heldOf({ holds: true }, "t"), "yes", "a station from before");
+  assert.equal(heldOf({ holds: true, verified: false }, undefined), "yes", "a move kept from before");
+  assert.equal(heldOf({ holds: false, verified: false }, "t"), "no");
+  assert.equal(heldOf(null, "t"), "no");
+  assert.deepEqual([nextEpoch(undefined), nextEpoch(1), nextEpoch(41), nextEpoch(0), nextEpoch(-3), nextEpoch(1.5), nextEpoch("2")], [1, 2, 42, 1, 1, 1, 1]);
+
+  // (S takes it, then stops before it answered: H hears nothing and keeps the move)
+  const cutAfterTake = (st: Station, holdsOnly = false) => {
+    const handle = st.bus.handle.bind(st.bus);
+    st.bus.handle = async (ws: string, from: string, request: Json) => {
+      if (request?.method === "connect.holds" && holdsOnly) return { holds: (await handle(ws, from, request)).holds };
+      if (request?.method !== "connect.take") return handle(ws, from, request);
+      const answer = await handle(ws, from, request);
+      st.up = false;
+      return answer;
+    };
+  };
+  const { h, s, close } = workspace();
+  cutAfterTake(s);
+  await assert.rejects(h.connects.move("cl", S, "ws"));
+  s.up = true;
+  // (what S holds came by another hand-over since: one a person added, or a later move's)
+  const there = s.rig.raw.connects.find((c: Json) => c.id === `cl@${H}`);
+  const ours = there.movedIn;
+  there.movedIn = "a-later-hand-over";
+  await h.connects.settleMoving(S);
+  assert.deepEqual(holders(h, s), ["H", "S"], "not taken as this one's: H's entry kept");
+  assert.equal(kept(h).length, 1, "the move still under way");
+  // (asked again once S holds it by this one: settled)
+  there.movedIn = ours;
+  await h.connects.settleMoving(S);
+  assert.deepEqual(holders(h, s), ["S"], "this hand-over's: H's end done");
+  assert.deepEqual(kept(h), []);
+  await close();
+
+  // (a station from before answers holds alone: taken as it was before)
+  const w = workspace();
+  cutAfterTake(w.s, true);
+  await assert.rejects(w.h.connects.move("cl", S, "ws"));
+  w.s.up = true;
+  await w.h.connects.settleMoving(S);
+  assert.deepEqual(holders(w.h, w.s), ["S"], "a bare holds from a station from before settles it");
+  assert.deepEqual(kept(w.h), []);
+  await w.close();
 });
 
 test("a connect is added on one station of the workspace: the same bot on another is refused, named by where it is", async () => {

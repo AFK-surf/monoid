@@ -1,30 +1,17 @@
 import "base_codec"
 import "host_native"
+import "host_upkeep"
 
 // Node's `<data>/feishu-threads.json` (`station/src/feishu/threads.ts`): for each Feishu connect, the current
 // conversation root of each flat chat (`chats[chatId] = messageId`) and the root message of each topic/thread
 // (`topics[topicId] = rootMessageId`), serialized by a process-wide lock.
 // Read/parse errors never silently fall back to an empty map (which would clobber other connects' mappings on write).
-let FEISHU_THREADS_LOCK : Mutex[Int] = Mutex::new(0)
-
-fn feishu_threads_read(data : String) -> Result[Array[(String, base_codec::Json)], String] {
-  let path = data + "/feishu-threads.json"
-  match host_native::read_text_strict(path) {
-    Ok(None) => Ok([])
-    Ok(Some(text)) => match base_codec::json_parse(text) {
-      Ok(Obj(fs)) => Ok(fs)
-      Ok(_) => Err("invalid feishu-threads.json")
-      Err(_) => Err("corrupt JSON in " + path)
-    }
-    Err(e) => Err("cannot read " + path + ": " + e)
-  }
-}
-
+// The file and its lock are host_upkeep's (`feishu_threads_slice.pion`), which hands a connect's part on as it moves.
 fn feishu_threads_get(data : String, connect : String, bucket : String, key : String) -> Option[String] {
   if connect == "" || key == "" { return None }
-  let _ = FEISHU_THREADS_LOCK.lock()
-  let read = feishu_threads_read(data)
-  FEISHU_THREADS_LOCK.unlock()
+  let _ = host_upkeep::FEISHU_THREADS_LOCK.lock()
+  let read = host_upkeep::feishu_threads_read(data)
+  host_upkeep::FEISHU_THREADS_LOCK.unlock()
   let all = match read { Ok(fs) => base_codec::json_obj(fs); Err(_) => return None }
   let at = base_codec::json_get(all, connect).unwrap_or(base_codec::json_null())
   let map = base_codec::json_get(at, bucket).unwrap_or(base_codec::json_null())
@@ -34,8 +21,8 @@ fn feishu_threads_get(data : String, connect : String, bucket : String, key : St
 
 fn feishu_threads_set(data : String, connect : String, bucket : String, key : String, value : String) -> Result[Unit, String] {
   if connect == "" || key == "" || value == "" { return Ok(()) }
-  let _ = FEISHU_THREADS_LOCK.lock()
-  let res = match feishu_threads_read(data) {
+  let _ = host_upkeep::FEISHU_THREADS_LOCK.lock()
+  let res = match host_upkeep::feishu_threads_read(data) {
     Err(e) => Err(e)
     Ok(all) => {
       let at = match base_codec::json_get(base_codec::json_obj(all), connect) { Some(Obj(fs)) => fs; _ => [] }
@@ -54,7 +41,7 @@ fn feishu_threads_set(data : String, connect : String, bucket : String, key : St
       }
     }
   }
-  FEISHU_THREADS_LOCK.unlock()
+  host_upkeep::FEISHU_THREADS_LOCK.unlock()
   res
 }
 
