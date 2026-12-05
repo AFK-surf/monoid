@@ -9,10 +9,10 @@ import "views"
 
 /// `client.focus`.
 fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  // (the workspace it shows: the rest of its stations' histories follows it, `cc_history_focus.pion`)
+  // (where this window of the page is, each window its own (`window`, `closed`): the rest of its stations' histories
+  // follows the workspaces in view, a push is shown only while no window is, a notice of a chat a window in front shows
+  // is not: `cc_focus_windows.pion`, `cc_history_focus.pion`)
   self.history_focus(params)
-  // (whether the page is in view: a push shown only while none is, `attend.ts` `pushed`)
-  self.attend_focus(params)
   // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
   self.station_shown_now(None)
   match proto_int(params, "thread") {

@@ -5580,9 +5580,12 @@ export class Views implements Owner {
 
   /// A chat's page says how many of its messages it opens on at its end (`chat.window`): as many as fill its screen,
   /// told before the chat is asked; it asks more before them once it is read back and less than a screen of them is
-  /// above what shows (`chat.older` with its `rows`).
+  /// above what shows (`chat.older` with its `rows`). Told again while the chat is kept, it only grows (another window
+  /// showing the chat on a shorter screen never takes rows from one showing more), until its topic is let go of.
   setChatWindow(station: string, thread: number | null, session: string | null, rows: number): void {
-    this.#chatWindows.set(chatWindowKey(station, thread, session), rows);
+    const key = chatWindowKey(station, thread, session);
+    const was = this.#chatWindows.get(key);
+    this.#chatWindows.set(key, was === undefined ? rows : Math.max(was, rows));
   }
 
   /// How many of chat list `list`'s rows go out (`chatsWindow`'s): as it was told, WINDOW_UNTOLD where it was not.

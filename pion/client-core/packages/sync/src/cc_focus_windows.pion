@@ -1,0 +1,198 @@
+// Where the page's windows are (`client/core-ts/src/attend.ts` `#focus`, `focus`, `#windows`): one app with one link
+// and many windows is one page here, each window's `client.focus` (`window`, 0 where it says none) a focus of its own
+// that another window's never changes; `closed: true` lets go of that window alone. What follows from all of them:
+// whether a page is in view (`seen`), in front (`#inFront`), the workspaces in view (`currentWorkspaces`), the chats
+// shown in front (`noticed`'s `looking`) and the stations shown (`focusedStations`).
+
+import "base_codec"
+import "present"
+
+/// What one window shows (`attend.ts` `Focus`). `said_visible`: whether it ever said whether it is in view (one that
+/// never says is taken as looking, as before windows were told apart).
+pub struct FocusWindow {
+  mut visible : Bool
+  mut said_visible : Bool
+  mut focused : Bool
+  mut chat : Option[present::AttendChat]
+  /// The workspace of its chat's station (`attend.ts` `workspaceOf`'s `ofAddress`).
+  mut chat_ws : Option[String]
+  /// The workspace it says it shows; none where it said none or `""`.
+  mut workspace : Option[String]
+}
+
+fn FocusWindow::new() -> FocusWindow {
+  FocusWindow::{ visible: false, said_visible: false, focused: false, chat: None, chat_ws: None, workspace: None }
+}
+
+/// `attend.ts` `workspaceOf`: the workspace it says, else its chat's.
+fn FocusWindow::ws(self : FocusWindow) -> Option[String] {
+  match self.workspace {
+    Some(w) => Some(w)
+    None => self.chat_ws
+  }
+}
+
+/// In view, or never said whether it is.
+fn FocusWindow::looks(self : FocusWindow) -> Bool {
+  self.visible || !self.said_visible
+}
+
+/// `client.focus`'s `window` (0 where it says none or `null`).
+fn focus_window_of(params : base_codec::Json) -> Int {
+  match base_codec::json_get(params, "window") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+}
+
+/// `client.focus` as one window says it (`attend.ts` `focus`: each field given changes, the rest stays; `left` lets go
+/// of its chat only where it is the one it shows; `chat: null` none shown; `closed` that window gone). What every
+/// window together says is put in `attend_visible` / `attend_focus_seen` after.
+pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Json) -> Unit {
+  let window = focus_window_of(params)
+  let closed = match base_codec::json_get(params, "closed") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  if closed {
+    self.notices.windows.remove(window)
+    self.focus_windows_summed()
+    return
+  }
+  let f = match self.notices.windows.get(window) {
+    Some(f) => f
+    None => {
+      let f = FocusWindow::new()
+      self.notices.windows.set(window, f)
+      f
+    }
+  }
+  match base_codec::json_get(params, "visible") {
+    Some(base_codec::Json::Bool(b)) => {
+      f.visible = b
+      f.said_visible = true
+    }
+    _ => ()
+  }
+  match base_codec::json_get(params, "focused") {
+    Some(base_codec::Json::Bool(b)) => f.focused = b
+    _ => ()
+  }
+  match base_codec::json_get(params, "left") {
+    Some(l) => match (nc_chat_of(l), f.chat) {
+      (Some(left), Some(c)) => if present::attend_is(c, left.station, left.thread, left.session) {
+        f.chat = None
+        f.chat_ws = None
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(params, "chat") {
+    Some(base_codec::Json::Null) => {
+      f.chat = None
+      f.chat_ws = None
+    }
+    Some(c) => {
+      f.chat = nc_chat_of(c)
+      f.chat_ws = match f.chat {
+        Some(ch) => Some(history_ws_of(ch.station))
+        None => None
+      }
+    }
+    None => ()
+  }
+  match base_codec::json_get(params, "workspace") {
+    Some(base_codec::Json::Str(w)) => f.workspace = if w.length() > 0 { Some(w) } else { None }
+    _ => ()
+  }
+  self.focus_windows_summed()
+}
+
+/// Every window, in the order of their numbers.
+fn ClientCore::focus_windows_all(self : ClientCore) -> Array[FocusWindow] {
+  let ks = self.notices.windows.keys()
+  ks.sort()
+  let out : Array[FocusWindow] = []
+  for k in ks {
+    match self.notices.windows.get(k) {
+      Some(f) => out.push(f)
+      None => ()
+    }
+  }
+  out
+}
+
+/// What every window says together: a page in view (`seen`), and whether any ever said so (`shown`).
+fn ClientCore::focus_windows_summed(self : ClientCore) -> Unit {
+  let mut visible = false
+  let mut said = false
+  for f in self.focus_windows_all() {
+    visible = visible || f.visible
+    said = said || f.said_visible
+  }
+  self.attend_visible = visible
+  self.attend_focus_seen = said
+}
+
+/// `attend.ts` `#inFront`: any window in view and in front.
+pub fn ClientCore::focus_in_front(self : ClientCore) -> Bool {
+  for f in self.focus_windows_all() {
+    if f.visible && f.focused {
+      return true
+    }
+  }
+  false
+}
+
+/// The chats shown in a window in front (`noticed`'s `looking`).
+pub fn ClientCore::focus_front_chats(self : ClientCore) -> Array[present::AttendChat] {
+  let out : Array[present::AttendChat] = []
+  for f in self.focus_windows_all() {
+    if f.visible && f.focused {
+      match f.chat {
+        Some(c) => out.push(c)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+/// Whether a window that looks shows a chat of station `addr` (`focusedStations`).
+pub fn ClientCore::focus_shows_station(self : ClientCore, addr : String) -> Bool {
+  for f in self.focus_windows_all() {
+    if f.looks() {
+      match f.chat {
+        Some(c) => if c.station == addr { return true }
+        None => ()
+      }
+    }
+  }
+  false
+}
+
+/// `attend.ts` `currentWorkspaces`: the workspaces of the windows that look, else of every window; sorted, none where
+/// no window says one.
+pub fn ClientCore::focus_workspaces(self : ClientCore) -> Array[String] {
+  let shown = self.focus_workspaces_of(true)
+  if shown.length() > 0 {
+    return shown
+  }
+  self.focus_workspaces_of(false)
+}
+
+fn ClientCore::focus_workspaces_of(self : ClientCore, looking : Bool) -> Array[String] {
+  let out : Array[String] = []
+  for f in self.focus_windows_all() {
+    if looking && !f.looks() {
+      continue
+    }
+    match f.ws() {
+      Some(w) => if !out.contains(w) { out.push(w) }
+      None => ()
+    }
+  }
+  out.sort()
+  out
+}
