@@ -159,7 +159,7 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
 
 /// A prepared workspace hello stays valid only while each workspace's admission mode and access still match.
 fn ClientCore::pair_admission_matches(self : ClientCore, y : PairTry) -> Bool {
-  if y.personal.is_some() || y.adopt.is_some() {
+  if y.adopt.is_some() || y.personal.is_some() {
     return true
   }
   for ws in y.workspaces {
@@ -185,7 +185,7 @@ fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
   y.boxed = None
   pair_drop(y)
   self.pair.moved_hook = None
-  if y.personal.is_none() && y.adopt.is_none() && self.pair_redirect_outside(y) {
+  if y.adopt.is_none() && y.personal.is_none() && self.pair_redirect_outside(y) {
     return false
   }
   self.pair_fail(y, pair_ended_text(self.lang, []))
@@ -203,11 +203,28 @@ fn ClientCore::pair_sync_approvers(self : ClientCore, y : PairTry) -> Map[String
   now_approvers
 }
 
+fn pair_static_approver(y : PairTry, id : String) -> Bool {
+  for ws in y.workspaces {
+    match y.approvers.get(ws) {
+      Some(ids) => if ids.contains(id) { return true }
+      None => ()
+    }
+  }
+  false
+}
+
 /// Single live source of truth for whether `id` may currently receive credentials or `confirm.later` for `wss`.
+/// Explicit three-state dispatch: 1) `y.adopt` (workspace root adoption), 2) `y.personal` (direct personal pairing),
+/// 3) ordinary / checked workspace pairing.
 fn ClientCore::pair_peer_live_eligible(self : ClientCore, y : PairTry, id : String, wss : Array[String]) -> Bool {
+  if y.adopt.is_some() {
+    return pair_static_approver(y, id)
+  }
   match y.personal {
-    Some(p) => if p.elsewhere.is_none() && !p.unverified.contains(y.sub) &&
-    (self.lock_writes.personal.seen.length() > 0 || self.personal_pinned().length() > 0) {
+    Some(p) => {
+      if p.elsewhere.is_some() || p.unverified.contains(y.sub) {
+        return pair_static_approver(y, id)
+      }
       let ids : Array[String] = []
       for d in self.personal_approvers() {
         if d.id != y.base && !ids.contains(d.id) {
@@ -218,15 +235,6 @@ fn ClientCore::pair_peer_live_eligible(self : ClientCore, y : PairTry, id : Stri
       return ids.contains(id)
     }
     None => ()
-  }
-  if y.personal.is_some() || y.adopt.is_some() {
-    for ws in y.workspaces {
-      match y.approvers.get(ws) {
-        Some(ids) => if ids.contains(id) { return true }
-        None => ()
-      }
-    }
-    return false
   }
   if wss.length() == 0 {
     return false
@@ -266,7 +274,7 @@ fn pair_hello_workspaces(hello : base_codec::Json) -> Option[Array[String]] {
 }
 
 fn ClientCore::pair_hello_live_eligible(self : ClientCore, y : PairTry, id : String, hello : base_codec::Json) -> Bool {
-  if y.personal.is_some() || y.adopt.is_some() {
+  if y.adopt.is_some() || y.personal.is_some() {
     return self.pair_peer_live_eligible(y, id, [])
   }
   match pair_hello_workspaces(hello) {
@@ -284,7 +292,7 @@ fn ClientCore::pair_code_live_eligible(
   wss : Array[String],
 ) -> Bool {
   if y.adopt.is_some() {
-    return true
+    return pair_static_approver(y, id)
   }
   if y.personal.is_some() {
     return self.pair_peer_live_eligible(y, id, [])
@@ -335,16 +343,25 @@ fn ClientCore::pair_peer_current(self : ClientCore, y : PairTry, id : String, he
 }
 
 fn ClientCore::pair_confirm_peer_current(self : ClientCore, y : PairTry, id : String) -> Bool {
-  self.pair_admission_current(y) && match y.hello {
+  if !self.pair_admission_current(y) {
+    return false
+  }
+  if y.adopt.is_some() {
+    return true
+  }
+  if y.personal.is_some() {
+    return self.pair_peer_live_eligible(y, id, [])
+  }
+  match y.hello {
     Some(checked) => self.pair_peer_live_eligible(y, id, [checked.workspace])
-    None => if y.personal.is_some() { self.pair_peer_live_eligible(y, id, []) } else { true }
+    None => true
   }
 }
 
 /// Rebuilds a narrowed `hello` scoped to `id`'s remaining live-eligible workspaces when a multi-workspace `hello` lost
 /// eligibility for only a subset of its workspaces.
 fn ClientCore::pair_narrow_hello(self : ClientCore, y : PairTry, id : String) -> Option[base_codec::Json] {
-  if y.personal.is_some() || y.adopt.is_some() || y.hello.is_some() || !self.pair_admission_current(y) {
+  if y.adopt.is_some() || y.personal.is_some() || y.hello.is_some() || !self.pair_admission_current(y) {
     return None
   }
   let parts = match y.hello_parts {

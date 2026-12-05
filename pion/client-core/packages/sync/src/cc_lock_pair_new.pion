@@ -1297,8 +1297,14 @@ fn ClientCore::pair_conclude_k(
       }
     }
   }
-  // (a root's confirmation signs nothing anywhere: no lock to find it signed in by)
-  if approved.is_some() || ends.length() == 0 || y.adopt.is_some() {
+  let mut any_confirmed = false
+  for i in 0..<results.length() {
+    if results[i].0.confirmed {
+      any_confirmed = true
+    }
+  }
+  // (a root's confirmation signs nothing anywhere: no lock to find it signed in by; nor a try where no confirmation went)
+  if approved.is_some() || ends.length() == 0 || y.adopt.is_some() || !any_confirmed {
     finish(approved, false)
     return
   }

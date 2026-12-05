@@ -750,6 +750,7 @@ test "b6b1 R5 pair: first-device removal after code shown cancels confirm.later 
       pt_settle(net.rt)
     }
 
+    let station_reads_before = s1.seen.length()
     pt_call(core, 741, "lock.pairCode", pt_code_param(LW_WS, valid_code))
     pm_settle(net.rt)
 
@@ -769,6 +770,7 @@ test "b6b1 R5 pair: first-device removal after code shown cancels confirm.later 
       lw_must(!wire.contains("\"later\"") && !wire.contains("\"credentials\"") && !wire.contains("\"credential\"") && !wire.contains("\"boxCerts\""), "no sensitive credential/log/boxCert leaked before or during PAKE: " + wire)
     }
     lw_must(peer_closed[0], "connection to removed recipient was closed in mode " + mode)
+    lw_must(s1.seen.length() == station_reads_before, "local confirm refusal skipped signedAnyway station rereads in mode " + mode + ": " + s1.seen.length().to_string())
     let ans = pt_answer(core, 741)
     lw_must(ans.is_some() && !pt_ok(ans) && pt_err(ans) == "pair_ended", "pairCode resolved immediately with pair_ended in mode " + mode + ": " + pt_err(ans))
   }
@@ -1130,4 +1132,96 @@ test "b6b1 R6 pair: verified personal pairing drops peer revoked on refreshed pe
   w2.fresh.personal_begin_k(Some(told), fn(r) -> Unit { begun.push(r) })
   pt_settle(w2.rt)
   lw_must(begun.length() == 1 && begun[0].is_ok() && pt_pairing(w2.trusted).length() == 1, "elsewhere join still reaches trusted device via told fallback")
+}
+
+test "b6b1 R7 pair: adoptNewRoot by member with pinned own personal log dials another account admin on replacement root" {
+  let k = pt_keys()
+  let g1 = pt_genesis(k, PT_WS, [("u-carol", "carol@example.com", "member")])
+  let g2 = pt_genesis(k, PT_WS, [("u-carol", "carol@example.com", "member"), ("u-dave", "dave@example.com", "member")])
+  let w = pt_world("b6b1-r7-adopt-member", "u-carol", "carol@example.com", "member", [g1], k)
+  match w.trusted.end_confirmed_lock(PT_WS, lw_hash(g1), lw_hash(g1)) {
+    Ok(true) => ()
+    _ => panic("old lock not let go of")
+  }
+  match w.trusted.apply_lock_chain([g2], lw_hash(g2)) {
+    Ok(_) => ()
+    Err(e) => panic("new root: " + e)
+  }
+
+  // Carol's member app already has Carol's own personal log pinned (`personal_approvers()` is empty and excludes Alice's owner app).
+  let carol_pseed = lw_seed(371)
+  let carol_phost = PlHost::new(carol_pseed)
+  carol_phost.id = Some(ed25519_key_id(carol_pseed))
+  w.fresh.set_personal_host(carol_phost.host())
+  w.fresh.set_on_person_lock_pinned(fn(_s, _e, done) -> Unit { done(true) })
+  let carol_pg = lw_entry(carol_pseed, "person:u-carol", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-carol")),
+    ("device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(carol_pseed))),
+      ("id", lw_s(lw_pub_hex(k.n_base))),
+      ("label", lw_s("Carol App")),
+      ("sign_key", lw_s(ed25519_key_id(k.n_sign))),
+    ])),
+  ]))
+  lw_must(w.fresh.load_person_lock_json(lw_codec([carol_pg]), "u-carol"), "carol personal log pinned")
+  lw_must(w.fresh.personal_standing() == "member" && w.fresh.personal_approvers().length() == 0, "carol has pinned own personal log with zero other personal devices")
+
+  pt_call(w.fresh, 1, "lock.adoptNewRoot", "{\"workspace\":\"" + PT_WS + "\",\"expectedGenesis\":\"" + lw_hash(g2) + "\"}")
+  pt_settle(w.rt)
+  lw_must(pa_answer(w.fresh_station, "GET /lock", 200, pa_lock_answer(g2)) >= 1, "member station probed for replacement root")
+  pt_settle(w.rt)
+  w.n_cloud.reply(200, pa_cloud_answer(g2))
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 1)), "adoptNewRoot started for member with pinned personal log")
+  lw_must(w.dials.contains(lw_pub_hex(k.a1_base)), "replacement root owner device dialed")
+  let code = pt_code(w.trusted)
+
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_settle(w.rt)
+  lw_must(pa_answer(w.fresh_station, "GET /lock", 200, pa_lock_answer(g2)) >= 1, "station reprobed on adopt commit")
+  pt_settle(w.rt)
+  w.n_cloud.reply(200, pa_cloud_answer(g2))
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 2)), "adoptNewRoot pairCode succeeded: " + pt_err(pt_answer(w.fresh, 2)))
+  lw_must(w.fresh.held_genesis_of(PT_WS) == Some(lw_hash(g2)), "member pinned replacement workspace root")
+}
+
+test "b6b1 R7 pair: verified personal pairing rejects stale approver when seen and pinned are both cleared" {
+  let k = pt_keys()
+  let tp = lw_seed(381)
+  let np = lw_seed(382)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let a1_id = lw_pub_hex(k.a1_base)
+  let (w, _th, _nh) = pp_world("b6b1-r7-personal-empty", [g], tp, np)
+  let late_a1 : Array[() -> Unit] = []
+  let received : Array[base_codec::Json] = []
+  let closed = [false]
+  w.fresh.set_pair_host(PairHost::new(
+    fn(_, ck) -> Unit { ck(Ok(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))) },
+    fn(id, _, dk) -> Unit {
+      if id == a1_id {
+        late_a1.push(fn() -> Unit {
+          dk(Ok(PairDuplex::new(
+            fn(msg) -> Unit { received.push(msg) },
+            fn(_on) -> Unit { () },
+            fn() -> Unit { closed[0] = true },
+          )))
+        })
+        return
+      }
+      dk(Err("not reached"))
+    },
+  ))
+
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [g])
+  lw_must(pt_ok(pt_answer(w.fresh, 1)) && late_a1.length() == 1, "personalJoin queued dial to a1")
+
+  // Clear `seen` while `personal_pinned()` is also empty: verified personal pairing must NOT fall back to stale `y.approvers`.
+  w.fresh.lock_writes.personal.seen.clear()
+  lw_must(w.fresh.lock_writes.personal.seen.length() == 0 && w.fresh.personal_pinned().length() == 0, "both seen and pinned are empty")
+
+  (late_a1[0])()
+  pt_settle(w.rt)
+  lw_must(received.length() == 0 && closed[0], "stale approver rejected with 0 hello frames when seen and pinned are both empty")
 }
