@@ -3313,9 +3313,7 @@ jobs:
           (
             set -euo pipefail
             "$PIONC" fmt --check pion/client-core
-            # (core_runtime after the workspace: it takes the workspace's release objects from the CAS)
             "$PIONC" test --release pion/client-core
-            "$PIONC" test --release pion/client-core/packages/core_runtime
           ) &
           PID_CORE=$!
           RC=0
@@ -3329,7 +3327,7 @@ jobs:
           T3="$(date +%s)"
           echo "::group::pion/rules (fmt, release tests)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
           echo "::group::structure gate, secure natives, chat_tag"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
-          echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s"
+          echo "Phase client-core (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s"
           [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules fmt or tests failed ($RC_RULES)"
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives or chat_tag failed ($RC_NATIVE)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core fmt or release tests failed ($RC)"
@@ -3382,7 +3380,7 @@ jobs:
   # saves none (`pion-client-core-test` saves them).
   pion-client-core-contract:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.client_core_contract == 'true' || needs.plan.outputs.client_core_test == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -3475,11 +3473,18 @@ jobs:
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Live contract against the cloud's and the station's sources
+        if: needs.plan.result == 'skipped' || needs.plan.outputs.client_core_contract == 'true'
         run: |
           set -euo pipefail
           T0="$(date +%s)"
           node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs
           echo "Live contract: $(( $(date +%s) - T0 ))s"
+
+      # The workspace release suite runs on its own runner. Keep the standalone runtime's
+      # release suite here so each job fits the same deadline.
+      - name: Test standalone core_runtime in release
+        if: ${{ !cancelled() && (needs.plan.result == 'skipped' || needs.plan.outputs.client_core_test == 'true') }}
+        run: '"$PIONC" test --release pion/client-core/packages/core_runtime'
 
       - name: Warn if job exceeded 60s budget
         if: always()
