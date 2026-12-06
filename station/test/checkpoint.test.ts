@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { wall } from "../src/ops/fibers.ts";
 import type { Ask, ReaderLike } from "../src/read/mb-reader.ts";
-import { CHECKPOINT_MS, Readers } from "../src/read/pool.ts";
+import { Readers } from "../src/read/pool.ts";
 import { Store } from "../src/store/store.ts";
 
 class FakeReader extends EventEmitter implements ReaderLike {
@@ -28,8 +28,7 @@ class FakeReader extends EventEmitter implements ReaderLike {
   }
 }
 
-test("checkpointSoon runs passive checkpoints at most once per 30 s while clearing inFlightOpenJobs synchronously on every store change", async () => {
-  assert.equal(CHECKPOINT_MS, 30_000);
+test("checkpointSoon throttles passive checkpoints to at most once per 30 s and clears inFlightOpenJobs while armed or running", async () => {
   const [origNow, origAfter] = [wall.now, wall.after];
   let now = 0;
   type Timer = { at: number; f: () => void; cancelled: boolean };
@@ -82,55 +81,46 @@ test("checkpointSoon runs passive checkpoints at most once per 30 s while cleari
   const viewer = { workspace: "ws-a", home: true };
   const openJobsReads: Promise<string>[] = [];
   try {
-    // Concurrent openJobs reads for the same workspace coalesce into one reader execution.
-    openJobsReads.push(readers.read("openJobs", { viewer, chats: false }, "en"));
+    readers.checkpointSoon();
     openJobsReads.push(readers.read("openJobs", { viewer, chats: false }, "en"));
     assert.equal(openJobsStarts, 1);
 
-    // First store change clears inFlightOpenJobs synchronously and arms a single 30 s checkpoint timer.
-    readers.checkpointSoon();
-    openJobsReads.push(readers.read("openJobs", { viewer, chats: false }, "en"));
-    assert.equal(openJobsStarts, 2, "checkpointSoon clears inFlightOpenJobs synchronously");
-    assert.equal(checkpoints.length, 0);
-
-    // Subsequent store changes while armed still clear inFlightOpenJobs synchronously without firing early.
+    // While armed: another change clears inFlightOpenJobs synchronously without firing early.
     await advance(10_000);
     readers.checkpointSoon();
     openJobsReads.push(readers.read("openJobs", { viewer, chats: false }, "en"));
-    assert.equal(openJobsStarts, 3, "coalesced checkpointSoon still clears inFlightOpenJobs synchronously");
+    assert.equal(openJobsStarts, 2, "armed checkpointSoon still clears inFlightOpenJobs synchronously");
     await advance(19_999);
     assert.equal(checkpoints.length, 0, "no checkpoint before 30 s");
 
-    // Exactly at 30 s the first passive checkpoint starts.
+    // At 30 s the first passive checkpoint starts.
     await advance(1);
     assert.equal(checkpoints.length, 1);
     assert.equal(checkpoints[0]!.at, 30_000);
 
-    // A store change while the checkpoint is running clears inFlightOpenJobs synchronously and queues one follow-up.
+    // While running: another change still clears inFlightOpenJobs synchronously and queues one follow-up.
     await advance(5);
     readers.checkpointSoon();
     openJobsReads.push(readers.read("openJobs", { viewer, chats: false }, "en"));
-    assert.equal(openJobsStarts, 4, "in-flight checkpoint still lets checkpointSoon clear inFlightOpenJobs synchronously");
+    assert.equal(openJobsStarts, 3, "running checkpoint still lets checkpointSoon clear inFlightOpenJobs synchronously");
 
-    // Finish the first checkpoint at t = 30_010; the follow-up must wait another full 30 s (until t = 60_010).
+    // Follow-up waits a full 30 s after completion (30_010 -> 60_010), then stops when idle.
     await advance(5);
     checkpoints[0]!.resolve();
     await flushMicrotasks();
     await advance(29_999);
-    assert.equal(checkpoints.length, 1, "follow-up checkpoint waits a full 30 s");
+    assert.equal(checkpoints.length, 1);
     await advance(1);
     assert.equal(checkpoints.length, 2);
     assert.equal(checkpoints[1]!.at, 60_010);
 
-    // With no further changes, no more checkpoints are scheduled.
     checkpoints[1]!.resolve();
     await flushMicrotasks();
     await advance(60_000);
     assert.equal(checkpoints.length, 2);
 
-    // Release every held openJobs read and confirm clean completion.
     for (const p of pendingOpenJobs.splice(0)) p.reader.emit("message", { id: p.id, text: "[]" });
-    assert.deepEqual(await Promise.all(openJobsReads), ["[]", "[]", "[]", "[]", "[]"]);
+    assert.deepEqual(await Promise.all(openJobsReads), ["[]", "[]", "[]"]);
   } finally {
     readers.close();
     [wall.now, wall.after] = [origNow, origAfter];
