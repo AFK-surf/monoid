@@ -398,13 +398,17 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
           "test": "what was kept of a token login's allowance before this run stands for it, once, never over a sign-in anew"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-claude-setup-token.test.ts",
+          "test": "blackbox HTTP: POST /profiles/claude-token & /login-token validate, check Anthropic, persist credentials, and enforce RBAC"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "End-to-end POST /profiles/claude-token and /login-token HTTP routes with live one-turn Haiku subprocess probe in isolated empty directory"
+        "Live one-turn Haiku subprocess quota probe in isolated empty directory and borrowed-station allowance recheck"
       ],
-      "notes": "Setup-token validation, rate_limit_event parsing, #probeDue scheduling, and sign-in generation isolation verified in profiles_test.pion."
+      "notes": "Setup-token validation, rate_limit_event parsing, #probeDue scheduling, sign-in generation isolation, and real-binary HTTP POST /profiles/claude-token, /login-token, and 409 claudeTokenNoReset on /reset-quota (with idempotency-key) verified; live Haiku subprocess probe remains partial."
     },
     {
       "ts_file": "station/test/claude.test.ts",
