@@ -328,7 +328,7 @@ fn exec_cold(inst : WasmInstance, fp : Int64, w : Int64, w1 : Int64) -> Int {
       // MEM_GROW
       let delta = g(fp, b) & 0xffffffffL
       // A page costs 64 fuel (1 per KiB), charged before anything is allocated.
-      if delta <= inst.mem.max_pages && !charge(inst, delta * 64L) {
+      if inst.mem.pages() + delta <= inst.mem.max_pages && !charge(inst, delta * 64L) {
         return -TRAP_OUT_OF_FUEL
       }
       let r = inst.mem.grow(delta)

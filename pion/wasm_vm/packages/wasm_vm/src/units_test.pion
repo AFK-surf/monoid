@@ -327,3 +327,62 @@ test "units: reset and release_memory refuse while a call runs; a failed reset s
     panic("after reset")
   }
 }
+
+test "units: a reset whose start function traps keeps the instance refusing calls" {
+  let cfg = WasmConfig::default()
+  let switch : Array[Bool] = [false]
+  let l = HostLinker::new()
+  l.define_func("host", "fail", [], [T_I32], fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+    Ok([if switch[0] { 1L } else { 0L }])
+  })
+  let i = inst_of(unit("start_switch", cfg), l, cfg)
+  if ret(i, "ok", []) != 1L {
+    panic("ok")
+  }
+  switch[0] = true
+  match i.reset() {
+    Ok(_) => panic("reset passed a trapping start function")
+    Err(e) => if !e.starts_with("uninstantiable:") { panic(e) }
+  }
+  match i.call("ok", []) {
+    Ok(_) => panic("called after a failed reset")
+    Err(_) => ()
+  }
+  switch[0] = false
+  match i.reset() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  if ret(i, "ok", []) != 1L {
+    panic("ok after a good reset")
+  }
+}
+
+test "units: a call into another instance stays within the caller's depth" {
+  let deep = WasmConfig::default()
+  let callee = inst_of(unit("depth", deep), HostLinker::new(), deep)
+  let l = HostLinker::new()
+  l.define_instance("callee", callee)
+  let shallow = WasmConfig::{ ..WasmConfig::default(), max_call_depth: 50 }
+  let caller = inst_of(unit("caller_depth", shallow), l, shallow)
+  if ret(caller, "via", [20L]) != 20L {
+    panic("within the caller's depth")
+  }
+  if trap_of(caller, "via", [500L]) != TRAP_STACK_OVERFLOW {
+    panic("the callee's own depth let the caller recurse past its limit")
+  }
+  // The callee keeps its own limit afterwards.
+  if ret(callee, "d", [500L]) != 500L {
+    panic("callee depth after the call")
+  }
+}
+
+test "units: memory.grow past the cap returns -1 without charging fuel" {
+  let cfg = WasmConfig::{ ..WasmConfig::default(), max_pages: 256L }
+  let i = inst_of(unit("fuel_bulk", cfg), HostLinker::new(), cfg)
+  // The memory starts full (256 pages): grow fails at once, on almost no fuel.
+  i.set_fuel(100L)
+  if ret(i, "grow_loop", []) != 0L {
+    panic("grew past the cap")
+  }
+}

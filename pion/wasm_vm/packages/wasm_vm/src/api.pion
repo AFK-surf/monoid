@@ -533,8 +533,14 @@ pub fn WasmInstance::export_extern(self : WasmInstance, name : String) -> Option
             results: t.results,
             call: fn(caller : WasmInstance, args : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
               // The callee runs on the caller's budget.
+              // The callee runs on the caller's fuel and within the caller's depth.
               me.fuel = caller.fuel
+              let saved_dl = me.depth_left
+              if caller.depth_left < saved_dl {
+                me.depth_left = caller.depth_left
+              }
               let r = me.invoke_index(idx, args)
+              me.depth_left = saved_dl
               caller.fuel = me.fuel
               r
             },

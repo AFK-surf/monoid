@@ -1486,8 +1486,8 @@ fn skip_rest(r : Reader, depth0 : Int, invalid : String) -> String {
       let b = if r.pos < r.end { r.b[r.pos].to_int() } else { 0 }
       if b == 0x40 || b == T_I32 || b == T_I64 || b == T_F32 || b == T_F64 {
         r.pos += 1
-      } else {
-        let _ = r.fsleb(33)
+      } else if r.fsleb(33) < 0L && r.err.length() == 0 {
+        return "malformed: invalid block type"
       }
       depth += 1
     } else if op == 0x0b {

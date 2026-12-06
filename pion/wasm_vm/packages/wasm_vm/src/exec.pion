@@ -2060,10 +2060,15 @@ fn indirect_call_slow(inst : WasmInstance, w1 : Int64, idx : Int64, frame : Int6
     args.push(if t == T_I32 || t == T_F32 { v & 0xffffffffL } else { v })
   }
   owner.fuel = inst.fuel
+  let saved_dl = owner.depth_left
+  if !physical_equal(owner, inst) && inst.depth_left < saved_dl {
+    owner.depth_left = inst.depth_left
+  }
   let saved_rt = inst.reg_top
   inst.reg_top = frame - inst.regs_base()
   let res = owner.invoke_index(f, args)
   inst.reg_top = saved_rt
+  owner.depth_left = saved_dl
   inst.fuel = owner.fuel
   match res {
     Ok(out) => {

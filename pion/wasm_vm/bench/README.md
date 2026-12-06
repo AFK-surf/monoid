@@ -19,7 +19,8 @@ them and stays out of the geometric means.
 
 Pass marks: against the old `viz_wasm_vm` a 3.0x geometric mean; against `wasmi` 0.45
 a 0.85x geometric mean (1.0x aimed for) and 0.65x for each workload; each workload's
-absolute time at most 1.15x `wasmi`'s on the same machine and `.wasm`.
+absolute time at most 1.15x `wasmi`'s on the same machine and `.wasm`, judged with fuel on
+(the production plugin configuration) on both sides.
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
