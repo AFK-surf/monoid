@@ -849,7 +849,7 @@ fn tape_side_hidden() -> Bool {
 fn tape_top() -> sfbase::Page {
   let pages = sfbase::app.nav.pages()
   for let mut i = pages.length() - 1; i >= 0; i = i - 1 {
-    if !((match pages[i] { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false })) {
+    if !(sfbase::page_over_all(pages[i])) {
       return pages[i]
     }
   }
@@ -1377,7 +1377,7 @@ fn tape_swiped(p : TapePane, dx : Double, dy : Double) -> Option[TapePane] {
   guard !sf::pointer_rests() &&
   wide.tape_at.get() == p &&
   !tape_covered(p) &&
-  !((match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false })) &&
+  !(sfbase::page_over_all(sfbase::app.nav.top())) &&
   dx.abs() > ui::press_slop &&
   dx.abs() > dy.abs() * tape_swipe_steep else {
     return Option::None

@@ -301,6 +301,7 @@ pub fn open_drive_fixture(mode : String) -> Unit {
       open_play_fixture(mode)
       open_service_fixture(mode)
       open_share_fixture(mode)
+      open_web_fixture(mode)
     }
   }
 }
@@ -1133,4 +1134,15 @@ pub fn fixture_corner_modes() -> Array[String] {
     modes.push("share-card-" + looks[i])
   }
   modes
+}
+
+///|
+/// MBUI_FIXTURE=webpage: the first row's chat, a page of the open web over it in the app's browser (its 在新窗口打开
+/// pressed by a film's drive, MBUI_FILM_WINDOWS=1: its place saying where it is, sfbase's window_held_node).
+fn open_web_fixture(mode : String) -> Unit {
+  guard mode == "webpage" else { return }
+  let at = sfbase::web_page_new_at("https://example.com/docs/getting-started", sfbase::account_principal_now())
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  sfbase::web_session(at) |> ignore
+  sfbase::app.nav.push(sfbase::Page::WebPage(at))
 }
