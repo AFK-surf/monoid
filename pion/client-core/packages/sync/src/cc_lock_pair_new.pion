@@ -124,6 +124,7 @@ enum PairTried {
 /// and what it is still looking for.
 struct PairTry {
   run : Int
+  begin_seq : Int64
   epoch : Int64
   sub : String
   base : String
@@ -186,7 +187,7 @@ fn PairTry::forget_met(self : PairTry, id : String) -> Unit {
 /// Whether `y` is still this device's try, of the account mounted (`tryings.get(inner) === y`).
 fn ClientCore::pair_current(self : ClientCore, y : PairTry) -> Bool {
   match self.pair.trying {
-    Some(t) => t.run == y.run && y.epoch == self.account_epoch && y.sub == self.membership.effective_sub()
+    Some(t) => t.run == y.run && y.begin_seq == self.pair.begin_seq && y.epoch == self.account_epoch && y.sub == self.membership.effective_sub()
     None => false
   }
 }
@@ -222,7 +223,7 @@ fn ClientCore::pair_fail(self : ClientCore, y : PairTry, error : String) -> Unit
 
 /// Each workspace's member credential asked for, every PAIR_REDIAL_MS, PAIR_DIAL_TRIES times at most, until one
 /// workspace can be asked; one whose login was refused does not recover by asking again.
-fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHost, n : Int, sign_key : Option[String], prep : PairPreparedLogs) -> Unit {
+fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHost, n : Int, sign_key : Option[String], carried_key : Option[String]) -> Unit {
   if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
     return
   }
@@ -244,7 +245,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
     }
     if got.length() == 0 && failures.length() > 0 && !all_final && n + 1 < PAIR_DIAL_TRIES {
       let wait = PAIR_REDIAL_MS - (self.rt.now() - began).to_int()
-      self.pair_after(wait, "pair credential", fn() -> Unit { self.pair_credentials_k(y, host, n + 1, sign_key, prep) })
+      self.pair_after(wait, "pair credential", fn() -> Unit { self.pair_credentials_k(y, host, n + 1, sign_key, carried_key) })
       return
     }
     y.credential_errors.clear()
@@ -263,7 +264,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
       return
     }
     self.pair_changed()
-    self.pair_search(y, host, got, sign_key, prep)
+    self.pair_search(y, host, got, sign_key, carried_key)
   }
   for i in 0..<y.workspaces.length() {
     let ws = y.workspaces[i]
@@ -299,7 +300,7 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, parts : PairHelloPa
 }
 
 /// The trusted devices sought (`refresh`): each named where a credential was had, dialled once per try (`asked`).
-fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got : Map[String, String], sign_key : Option[String], prep : PairPreparedLogs) -> Unit {
+fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got : Map[String, String], sign_key : Option[String], carried_key : Option[String]) -> Unit {
   if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
     return
   }
@@ -307,14 +308,7 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   for i in 0..<ks.length() {
     y.credentialed.push(ks[i])
   }
-  let parts = PairHelloParts::{
-    got,
-    sign_key,
-    carried_subs: prep.carried_subs,
-    carried_key: prep.carried_key,
-    logs: prep.logs,
-    fallback_log: prep.fallback_log,
-  }
+  let parts = PairHelloParts::{ got, sign_key, carried_key }
   y.hello_parts = Some(parts)
   y.searching = true
   y.active = 1
@@ -1423,8 +1417,8 @@ fn ClientCore::pair_personal_moved(self : ClientCore) -> Unit {
   }
 }
 
-/// `lock.pairCancel`, or an account let go of: the try given up, its connections closed (`cancel`).
-fn ClientCore::pair_cancel(self : ClientCore) -> Unit {
+/// Drop any active try and advance the monotonic pairing attempt generation (`begin_seq`) so parked pre-reads abort.
+fn ClientCore::pair_claim_begin_seq(self : ClientCore) -> Int64 {
   match self.pair.trying {
     Some(y) => {
       pair_drop(y)
@@ -1435,4 +1429,11 @@ fn ClientCore::pair_cancel(self : ClientCore) -> Unit {
     }
     None => ()
   }
+  self.pair.begin_seq += 1L
+  self.pair.begin_seq
+}
+
+/// `lock.pairCancel`, or an account let go of: the try given up, its connections closed (`cancel`).
+fn ClientCore::pair_cancel(self : ClientCore) -> Unit {
+  let _ = self.pair_claim_begin_seq()
 }

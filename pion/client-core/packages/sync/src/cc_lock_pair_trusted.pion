@@ -155,9 +155,14 @@ fn pair_rules(
 fn ClientCore::pair_locks_to_read(self : ClientCore, hello : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   let c = native_lock_crypto()
-  let ws_list = match base_codec::json_get(hello, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
+  let ws_list : Array[base_codec::Json] = []
+  match base_codec::json_get(hello, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push(xs[i]) } }
+    _ => ()
+  }
+  match base_codec::json_get(hello, "fallbackWorkspaces") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push(xs[i]) } }
+    _ => ()
   }
   for i in 0..<ws_list.length() {
     let ws = match pair_jstr(ws_list[i], "ws") {
@@ -1101,7 +1106,13 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
   let email = a.email
   let name = pair_pending_of(email)
   let held_added : Option[(String, String)] = match name {
-    Some(n) => self.find_waiting_added_pending(fence.ws, n)
+    Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
+      Ok(found) => found
+      Err(msg) => {
+        k(Err(lock_err("storage", msg)))
+        return
+      }
+    }
     None => None
   }
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", email)]) }

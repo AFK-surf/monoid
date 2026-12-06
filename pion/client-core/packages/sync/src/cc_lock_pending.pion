@@ -157,30 +157,35 @@ fn ClientCore::lock_pending_read_pair_checked(
     sql::SqlResult::Ok(None) => Ok((items, took))
     sql::SqlResult::Ok(Some(raw)) =>
     match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(doc) => {
-        match base_codec::json_get(doc, "items") {
-          Some(base_codec::Json::Arr(xs)) => {
-            for i in 0..<xs.length() {
-              match lp_parse_item(xs[i]) {
-                Some(it) => items.push(it)
-                None => ()
+      base_codec::JsonParseResult::Ok(doc) =>
+      match doc {
+        base_codec::Json::Obj(_) => {
+          match base_codec::json_get(doc, "items") {
+            Some(base_codec::Json::Arr(xs)) => {
+              for i in 0..<xs.length() {
+                match lp_parse_item(xs[i]) {
+                  Some(it) => items.push(it)
+                  None => ()
+                }
               }
             }
+            None | Some(base_codec::Json::Null) => ()
+            _ => return Err(protocol::CoreError::{ code: "storage", message: "corrupt lockPending: invalid items" })
           }
-          _ => ()
-        }
-        match base_codec::json_get(doc, "took") {
-          Some(base_codec::Json::Arr(ts)) => {
-            for i in 0..<ts.length() {
-              let h = lp_str_or(ts[i], "hash")
-              if h.length() > 0 {
-                took.push(LockPendingTook::{ hash: h, at_ms: lp_int64_or(ts[i], "at") })
+          match base_codec::json_get(doc, "took") {
+            Some(base_codec::Json::Arr(ts)) => {
+              for i in 0..<ts.length() {
+                let h = lp_str_or(ts[i], "hash")
+                if h.length() > 0 {
+                  took.push(LockPendingTook::{ hash: h, at_ms: lp_int64_or(ts[i], "at") })
+                }
               }
             }
+            _ => ()
           }
-          _ => ()
+          Ok((items, took))
         }
-        Ok((items, took))
+        _ => Err(protocol::CoreError::{ code: "storage", message: "corrupt lockPending: expected object" })
       }
       base_codec::JsonParseResult::Err(e) =>
       Err(protocol::CoreError::{ code: "storage", message: "corrupt lockPending: " + e })
@@ -336,8 +341,15 @@ fn ClientCore::drop_waiting_member_pending(self : ClientCore, ws : String, sub :
 }
 
 /// Non-destructively read a waiting `member` add under `pending:<email>` in `lockPending` (`Lock.admit`), returning `(id, role)`.
-fn ClientCore::find_waiting_added_pending(self : ClientCore, ws : String, pending_name : String) -> Option[(String, String)] {
-  let (items, _) = self.lock_pending_read_pair(ws)
+fn ClientCore::find_waiting_added_pending(
+  self : ClientCore,
+  ws : String,
+  pending_name : String,
+) -> Result[Option[(String, String)], String] {
+  let (items, _) = match self.lock_pending_read_pair_checked(ws) {
+    Ok(pair) => pair
+    Err(e) => return Err(e.message)
+  }
   for i in 0..<items.length() {
     let x = items[i]
     if x.state == "waiting" && form_str(x.entry, "kind") == Some("member") {
@@ -345,11 +357,11 @@ fn ClientCore::find_waiting_added_pending(self : ClientCore, ws : String, pendin
       let sub_ok = match form::json_field(body, "sub") { Some(form::Json::Str(s)) => s == pending_name; _ => false }
       if sub_ok {
         let role = match form::json_field(body, "role") { Some(form::Json::Str(r)) => r; _ => "member" }
-        return Some((x.id, role))
+        return Ok(Some((x.id, role)))
       }
     }
   }
-  None
+  Ok(None)
 }
 
 fn ClientCore::drop_lock_pending_by_id(self : ClientCore, ws : String, id : String) -> Unit {
@@ -402,6 +414,36 @@ fn lw_entries_codec(es : Array[form::Json]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+fn lp_active_member_emails(st : lock::LockState) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let ms = st.members.values()
+  for i in 0..<ms.length() {
+    if !ms[i].sub.starts_with("pending:") && ms[i].email.length() > 0 {
+      out.set(ascii_lower_trim(ms[i].email), true)
+    }
+  }
+  out
+}
+
+fn lp_pending_email_admitted(entry : form::Json, active_emails : Map[String, Bool]) -> Bool {
+  if form_str(entry, "kind") != Some("member") {
+    return false
+  }
+  let body = form::json_field(Some(entry), "body")
+  let sub = match form::json_field(body, "sub") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  if !sub.starts_with("pending:") {
+    return false
+  }
+  let email = match form::json_field(body, "email") {
+    Some(form::Json::Str(em)) if em.length() > 0 => ascii_lower_trim(em)
+    _ => ascii_lower_trim(sub.slice(8, sub.length()))
+  }
+  email.length() > 0 && active_emails.get(email).is_some()
+}
+
 /// Reconcile persisted `lockPending` when a verified workspace chain is held (`lock.ts` `hold`):
 /// entries now on `chain_entries` leave `items`, enter `took`, and mirror to Cloud if `sent != true`.
 /// When the chain names 0 stations and is not disabled, triggers `deliver_lock_pending`.
@@ -420,6 +462,13 @@ fn ClientCore::reconcile_lock_pending_on_hold(
       on.set(chain_hashes[i], true)
     }
     let c = native_lock_crypto()
+    let active_emails : Map[String, Bool] = match self.held_lock_state(ws) {
+      Some(st) => lp_active_member_emails(st)
+      None => match lock::fold(chain_entries, None, c) {
+        Ok(st) => lp_active_member_emails(st)
+        Err(_) => Map::new()
+      }
+    }
     let left : Array[LockPendingItem] = []
     let next_took = took.copy()
     let taken_unsent : Array[form::Json] = []
@@ -431,6 +480,8 @@ fn ClientCore::reconcile_lock_pending_on_hold(
         if !x.sent {
           taken_unsent.push(x.entry)
         }
+      } else if x.state == "waiting" && lp_pending_email_admitted(x.entry, active_emails) {
+        ()
       } else {
         left.push(x)
       }
@@ -669,6 +720,11 @@ fn ClientCore::deliver_lock_pending_step_k(
       self.deliver_lock_pending_step_k(ws, epoch, passes, again_map, done)
       return
     }
+  }
+  if lp_pending_email_admitted(item.entry, lp_active_member_emails(st)) {
+    self.lp_update_item(ws, item.id, fn(_x : LockPendingItem) -> Option[LockPendingItem] { None })
+    self.deliver_lock_pending_step_k(ws, epoch, passes, again_map, done)
+    return
   }
   if st.disabled {
     self.lp_update_item(ws, item.id, fn(x : LockPendingItem) -> Option[LockPendingItem] {

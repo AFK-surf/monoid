@@ -473,10 +473,12 @@ fn ClientCore::lock_read_hold(
         return Ok(false)
       }
     }
-  } else {
+  } else if self.lock_pending_read_pair(ws).0.length() > 0 {
     let c = native_lock_crypto()
+    let p = self.lock_read_part(ws)
     let hashes : Array[String] = []
     for i in 0..<was.entries.length() {
+      p.unchanged_hold_hashes += 1
       hashes.push(lock_entry_hash(was.entries[i], c))
     }
     let st_opt = self.held_lock_state(ws)

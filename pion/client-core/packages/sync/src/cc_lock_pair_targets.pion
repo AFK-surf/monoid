@@ -1,8 +1,4 @@
-import "base_codec"
-import "form"
-import "i18n"
 import "lock"
-import "protocol"
 import "views"
 
 /// The workspaces this device waits in (a lock without it, or, an app, one where it does not sign with its key), and
@@ -12,16 +8,13 @@ import "views"
 fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[String], Map[String, Array[String]]) {
   let out : Array[String] = []
   let approvers : Map[String, Array[String]] = Map::new()
+  let sub = self.membership.effective_sub()
   let now = self.pair_now_secs()
   let all = self.membership.known_workspaces()
   for i in 0..<all.length() {
     let ws = all[i]
     if out.contains(ws) || !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() {
       continue
-    }
-    let sub = match self.pair_ws_owner(ws) {
-      Some(s) => s
-      None => continue
     }
     let eff = self.held_effective_lock(ws)
     if self.lock_rebound(ws, eff) {
@@ -40,7 +33,7 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
       Err(_) => continue
     }
     if st.moved.is_some() {
-      match self.pair_moved_targets(ws, sub, base, st, eff, left, now) {
+      match self.pair_moved_targets(ws, base, st, eff, left, now) {
         Some(ids) => {
           out.push(ws)
           approvers.set(ws, ids)
@@ -83,7 +76,6 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
 fn ClientCore::pair_moved_targets(
   self : ClientCore,
   ws : String,
-  sub : String,
   base : String,
   chain : lock::LockState,
   effective : Option[views::EffectiveLockState],
@@ -94,8 +86,9 @@ fn ClientCore::pair_moved_targets(
   if (eff.on == "off" && left.is_none()) || self.lock_left_needs_app(ws) {
     return None
   }
+  let sub = self.membership.effective_sub()
   let app = self.device_kind == "app"
-  let standing = self.personal_standing_of(sub)
+  let standing = self.personal_standing()
   if app && standing != "none" && standing != "member" {
     return None
   }
@@ -104,7 +97,7 @@ fn ClientCore::pair_moved_targets(
       Some(d) => if pair_live(d, now) && (!app || d.sign_key == self.device_sign_key) { return None }
       None => ()
     }
-    if self.personal_bound_in_for(sub, effective) {
+    if self.personal_bound_in(effective) {
       return None
     }
   } else {
@@ -123,7 +116,7 @@ fn ClientCore::pair_moved_targets(
   }
   let st = if eff.on == "on" { eff.state } else { chain }
   let first = app && eff.on == "on" && (!st.members.contains(sub) ||
-    (st.persons.contains(sub) && st.persons.get(sub) != self.personal_root_of_sub(sub))) && !self.pair_carried_unbound(ws, sub, base)
+    (st.persons.contains(sub) && st.persons.get(sub) != self.personal_root())) && !self.pair_carried_unbound(ws, sub, base)
   let ids : Array[String] = []
   for d in st.devices.values() {
     let manages = match st.members.get(d.sub) {
@@ -139,7 +132,7 @@ fn ClientCore::pair_moved_targets(
 
 /// A listed app of the same person can start that person's log when approving their new device.
 fn ClientCore::pair_carried_unbound(self : ClientCore, ws : String, sub : String, base : String) -> Bool {
-  if self.personal_standing_of(sub) != "none" || !self.lock_left_has_app(ws) {
+  if self.personal_standing() != "none" || !self.lock_left_has_app(ws) {
     return false
   }
   let chain = match self.held_lock_state(ws) {
@@ -155,621 +148,4 @@ fn ClientCore::pair_carried_unbound(self : ClientCore, ws : String, sub : String
     }
   }
   false
-}
-
-fn ClientCore::pair_ws_owner(self : ClientCore, ws : String) -> Option[String] {
-  match self.workspace_owner(ws) {
-    Some(sub) => Some(sub)
-    None => {
-      let eff = self.membership.effective_sub()
-      if eff.length() > 0 && self.can_read_workspace(ws) && self.membership.role_of(ws).is_some() {
-        Some(eff)
-      } else {
-        None
-      }
-    }
-  }
-}
-
-fn ClientCore::personal_pinned_of_sub(self : ClientCore, sub : String) -> Array[form::Json] {
-  if sub == self.membership.effective_sub() {
-    return self.personal_pinned()
-  }
-  if sub.length() == 0 {
-    return []
-  }
-  let raw_opt : Option[Array[base_codec::Json]] = match self.lock_writes.person_writes.get(sub) {
-    Some(w) => if w.deleting { None } else if w.latest.length() > 0 { Some(w.latest) } else { self.lock_writes.other_person_locks.get(sub) }
-    None => self.lock_writes.other_person_locks.get(sub)
-  }
-  let xs = match raw_opt {
-    Some(a) => a
-    None => return []
-  }
-  let out : Array[form::Json] = []
-  for i in 0..<xs.length() {
-    out.push(codec_to_form(xs[i]))
-  }
-  if out.length() > 0 && personal_check(out, sub).is_some() { out } else { [] }
-}
-
-fn ClientCore::personal_root_of_sub(self : ClientCore, sub : String) -> Option[String] {
-  if sub == self.membership.effective_sub() {
-    return self.personal_root()
-  }
-  let es = self.personal_pinned_of_sub(sub)
-  if es.length() > 0 { Some(personal_root_of(es)) } else { None }
-}
-
-fn ClientCore::personal_standing_of(self : ClientCore, sub : String) -> String {
-  if sub == self.membership.effective_sub() {
-    return self.personal_standing()
-  }
-  if sub.length() == 0 {
-    return "none"
-  }
-  match self.lock_writes.other_person_standing.get(sub) {
-    Some(st) => return st
-    None => ()
-  }
-  let es = self.personal_pinned_of_sub(sub)
-  if es.length() == 0 {
-    return "none"
-  }
-  match personal_check(es, sub) {
-    Some(devs) => match self.personal_main_key() {
-      Some(k) => if devs.contains(k) { "member" } else { "outside" }
-      None => "outside"
-    }
-    None => "none"
-  }
-}
-
-fn ClientCore::personal_bound_in_for(self : ClientCore, sub : String, effective : Option[views::EffectiveLockState]) -> Bool {
-  if sub == self.membership.effective_sub() {
-    return self.personal_bound_in(effective)
-  }
-  let ef = match effective {
-    Some(e) => e
-    None => return false
-  }
-  if !ef.safe_mode || self.personal_standing_of(sub) != "member" {
-    return false
-  }
-  let root = match self.personal_root_of_sub(sub) {
-    Some(r) => r
-    None => return false
-  }
-  ef.state.persons.get(sub) == Some(root)
-}
-
-fn ClientCore::pair_preload_other_locks_k(self : ClientCore, k : () -> Unit) -> Unit {
-  let host = match self.lock_writes.personal_host {
-    Some(h) => h
-    None => {
-      k()
-      return
-    }
-  }
-  let eff = self.membership.effective_sub()
-  let subs : Array[String] = []
-  for a in self.auth_store.accounts {
-    if a.sub.length() > 0 && a.sub != eff && !self.lock_writes.other_person_locks.contains(a.sub) && !subs.contains(a.sub) {
-      subs.push(a.sub)
-    }
-  }
-  if subs.length() == 0 {
-    k()
-    return
-  }
-  let rem = [subs.length()]
-  for i in 0..<subs.length() {
-    let sub = subs[i]
-    (host.read)(person_lock_storage_key(sub), fn(r : Result[Option[base_codec::Json], String]) -> Unit {
-      match r {
-        Ok(Some(raw)) => { let _ = self.load_person_lock_json(raw, sub) }
-        _ => ()
-      }
-      rem[0] -= 1
-      if rem[0] == 0 {
-        k()
-      }
-    })
-  }
-}
-
-fn ClientCore::pair_refresh_other_sub_k(
-  self : ClientCore,
-  sub : String,
-  moved_wss : Array[String],
-  k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
-) -> Unit {
-  let after_storage = fn() -> Unit {
-    let addrs : Array[String] = []
-    for ws in moved_wss {
-      for id in self.lock_stations(ws) {
-        let addr = ws + "/" + id
-        if self.station_contacts.contains(addr) && !addrs.contains(addr) {
-          addrs.push(addr)
-        }
-      }
-    }
-    let apply_chains = fn(chains : Array[Array[form::Json]], answered_any : Bool) -> Unit {
-      let c = native_lock_crypto()
-      let valid : Array[Array[form::Json]] = []
-      let roots : Array[String] = []
-      for ch in chains {
-        if ch.length() > 0 && personal_check(ch, sub).is_some() {
-          valid.push(ch)
-          let r = lock_entry_hash(ch[0], c)
-          if !roots.contains(r) {
-            roots.push(r)
-          }
-        }
-      }
-      let cur = self.personal_pinned_of_sub(sub)
-      if cur.length() > 0 {
-        let cur_root = lock_entry_hash(cur[0], c)
-        let mut saw_cur = false
-        let combined : Array[form::Json] = cur.copy()
-        for ch in valid {
-          if lock_entry_hash(ch[0], c) == cur_root {
-            saw_cur = true
-            for e in ch {
-              combined.push(e)
-            }
-          }
-        }
-        if saw_cur {
-          match lock::person_chain(combined, cur_root, native_person_crypto()) {
-            Ok(merged) => {
-              let next_codec : Array[base_codec::Json] = []
-              for e in merged.entries {
-                next_codec.push(form_to_codec(e))
-              }
-              self.lock_writes.other_person_locks.set(sub, next_codec)
-              self.lock_writes.other_person_standing.remove(sub)
-            }
-            Err(_) => ()
-          }
-        } else if valid.length() > 0 && answered_any {
-          self.lock_writes.other_person_standing.set(sub, "replaced")
-        }
-      } else if valid.length() > 0 {
-        let first_ch = valid[0]
-        match personal_check(first_ch, sub) {
-          Some(devs) => {
-            let mine = match self.personal_main_key() {
-              Some(mk) => devs.contains(mk)
-              None => false
-            }
-            if mine && roots.length() == 1 {
-              let next_codec : Array[base_codec::Json] = []
-              for e in first_ch {
-                next_codec.push(form_to_codec(e))
-              }
-              self.lock_writes.other_person_locks.set(sub, next_codec)
-              self.lock_writes.other_person_standing.remove(sub)
-            } else {
-              self.lock_writes.other_person_standing.set(sub, "outside")
-            }
-          }
-          None => ()
-        }
-      }
-      let heard_none = answered_any && valid.length() == 0
-      k(Ok(Some(LockRead::{
-        no: 1,
-        heard_none,
-        kept_none: heard_none,
-        fresh: answered_any,
-        roots,
-        unasked: [],
-        unreached: [],
-        elsewhere: [],
-      })))
-    }
-    if addrs.length() == 0 {
-      if self.lock_writes.cloud_exec.is_none() {
-        apply_chains([], self.personal_pinned_of_sub(sub).length() > 0)
-        return
-      }
-      let epoch = self.account_epoch
-      self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
-        match step {
-          CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-            Some(es) => apply_chains(if es.length() > 0 { [es] } else { [] }, true)
-            None => apply_chains([], true)
-          }
-          CloudLockStep::Refused(_, _, _) => apply_chains([], false)
-        }
-      })
-      return
-    }
-    let rem = [addrs.length()]
-    let answered = [false]
-    let chains : Array[Array[form::Json]] = []
-    for addr in addrs {
-      let at = addr.index_of("/")
-      let ws = if at >= 0 { addr.slice(0, at) } else { "" }
-      let st_id = if at >= 0 { addr.slice(at + 1, addr.length()) } else { addr }
-      self.lock_station_ask_k(ws, st_id, "GET", "/lock/person", Bytes::new(0), fn(said : StationSaid) -> Unit {
-        match said {
-          StationSaid::Answered(status, j) => if status >= 200 && status < 300 {
-            answered[0] = true
-            for item in mv_arr(base_codec::json_get(j, "chains")) {
-              let es : Array[form::Json] = []
-              let raw_es = match base_codec::json_get(item, "entries") {
-                Some(base_codec::Json::Arr(xs)) => xs
-                _ => match item { base_codec::Json::Arr(xs) => xs; _ => [] }
-              }
-              for r in raw_es {
-                es.push(codec_to_form(r))
-              }
-              if es.length() > 0 {
-                chains.push(es)
-              }
-            }
-          }
-          _ => ()
-        }
-        rem[0] -= 1
-        if rem[0] == 0 {
-          apply_chains(chains, answered[0])
-        }
-      })
-    }
-  }
-  match self.lock_writes.personal_host {
-    Some(host) => if !self.lock_writes.other_person_locks.contains(sub) {
-      (host.read)(person_lock_storage_key(sub), fn(r : Result[Option[base_codec::Json], String]) -> Unit {
-        match r {
-          Ok(Some(raw)) => { let _ = self.load_person_lock_json(raw, sub) }
-          _ => ()
-        }
-        after_storage()
-      })
-    } else {
-      after_storage()
-    }
-    None => after_storage()
-  }
-}
-
-fn ClientCore::pair_begin_other_sub_k(
-  self : ClientCore,
-  sub : String,
-  moved_wss : Array[String],
-  read : Option[LockRead],
-  k : (Result[Unit, protocol::CoreError]) -> Unit,
-) -> Unit {
-  let heard_none = match read {
-    Some(rd) => rd.heard_none && rd.unreached.length() == 0
-    None => false
-  }
-  if !heard_none {
-    k(Err(self.personal_not_known_none(read)))
-    return
-  }
-  let host = match self.lock_writes.personal_host {
-    Some(h) => h
-    None => {
-      k(Err(self.personal_no_key_err()))
-      return
-    }
-  }
-  let base = self.device_id
-  if base.length() == 0 {
-    k(Err(self.personal_no_key_err()))
-    return
-  }
-  let with_handle = fn(key : String, handle : Int) -> Unit {
-    let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      (host.release)(handle)
-      k(r)
-    }
-    let sign_and_publish = fn(sk : Option[String], bsig : Option[String]) -> Unit {
-      let dev_fs : Array[(String, form::Json)] = [
-        ("key", form::Json::Str(key)),
-        ("id", form::Json::Str(base)),
-        ("label", form::Json::Str(self.lock_device_name())),
-      ]
-      match sk { Some(s) => dev_fs.push(("sign_key", form::Json::Str(s))); None => () }
-      match bsig { Some(b) => dev_fs.push(("base_sig", form::Json::Str(b))); None => () }
-      let body = form::Json::Obj([("sub", form::Json::Str(sub)), ("device", form::Json::Obj(dev_fs))])
-      let e = match self.personal_entry(sub, handle, key, "genesis", body, []) {
-        Ok(x) => x
-        Err(err) => {
-          finish(Err(err))
-          return
-        }
-      }
-      let store_and_bring = fn() -> Unit {
-        let arr = [form_to_codec(e)]
-        self.lock_writes.other_person_locks.set(sub, arr)
-        self.lock_writes.other_person_standing.remove(sub)
-        for ws in moved_wss {
-          for st_id in self.lock_stations(ws) {
-            let addr = ws + "/" + st_id
-            if self.station_contacts.contains(addr) {
-              let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(arr))])).to_bytes()
-              self.lock_station_ask_k(ws, st_id, "POST", "/lock/person", payload, fn(_ : StationSaid) -> Unit { () })
-            }
-          }
-        }
-        (host.write)(person_lock_storage_key(sub), Some(base_codec::json_arr(arr)), fn(wr : Result[Unit, String]) -> Unit {
-          match wr {
-            Ok(_) => finish(Ok(()))
-            Err(msg) => finish(Err(personal_err("storage", msg)))
-          }
-        })
-      }
-      if self.lock_writes.cloud_exec.is_none() {
-        store_and_bring()
-        return
-      }
-      let epoch = self.account_epoch
-      let post_body = base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(e)])), ("cas", base_codec::json_bool(true))])
-      self.cloud_lock_req_k(sub, "POST", PERSONAL_LOCK_PATH, Some(post_body), CLOUD_WRITE_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
-        match step {
-          CloudLockStep::Done(_) => store_and_bring()
-          CloudLockStep::Refused(err, _, _) => finish(Err(err))
-        }
-      })
-    }
-    let sk_opt = self.personal_sign_key()
-    match sk_opt {
-      Some(sk) => match personal_genesis_base_bytes(sub, base, key, sk) {
-        Some(bytes) => (host.sign_base)(bytes, fn(sig : Option[Bytes]) -> Unit {
-          sign_and_publish(Some(sk), match sig { Some(b) => if b.length() == 64 { Some(base_codec::hex_encode(b)) } else { None }; None => None })
-        })
-        None => sign_and_publish(Some(sk), None)
-      }
-      None => sign_and_publish(None, None)
-    }
-  }
-  let reason = i18n::tr(self.lang, "core-misc.personal.reason.open")
-  let ask_reason = if self.personal_main_key().is_none() { None } else { Some(reason) }
-  self.personal_make_k(ask_reason, fn(made : Result[(String, Option[Int]), String]) -> Unit {
-    match made {
-      Err(e) => k(Err(self.personal_key_refused(e)))
-      Ok((key, Some(h))) => {
-        let _ = (host.keep_fresh)(key)
-        with_handle(key, h)
-      }
-      Ok((key, None)) => match (host.keep_fresh)(key) {
-        Some(fh) => with_handle(key, fh)
-        None => (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
-          match u {
-            Ok(h) => with_handle(key, h)
-            Err(e) => k(Err(self.personal_key_refused(e)))
-          }
-        })
-      }
-    }
-  })
-}
-
-fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Result[PairPreparedLogs, protocol::CoreError]) -> Unit) -> Unit {
-  let empty = PairPreparedLogs::{ carried_subs: [], carried_key: None, logs: None, fallback_log: None }
-  if self.device_kind != "app" {
-    k(Ok(empty))
-    return
-  }
-  let owners : Array[(String, Array[String])] = []
-  for ws in y.workspaces {
-    if self.moved_held(ws).is_none() {
-      continue
-    }
-    let sub = match self.pair_ws_owner(ws) {
-      Some(s) => s
-      None => continue
-    }
-    let mut found = false
-    for i in 0..<owners.length() {
-      if owners[i].0 == sub {
-        owners[i].1.push(ws)
-        found = true
-      }
-    }
-    if !found {
-      owners.push((sub, [ws]))
-    }
-  }
-  if owners.length() == 0 {
-    k(Ok(empty))
-    return
-  }
-  let eff = self.membership.effective_sub()
-  let fence = self.personal_begin_fence(self.personal_fence())
-  let reads : Map[String, Result[Option[LockRead], protocol::CoreError]] = Map::new()
-  let rem = [owners.length()]
-  let after_reads = fn() -> Unit {
-    if !self.pair_current(y) {
-      return
-    }
-    let logs_out : Array[(String, Array[base_codec::Json])] = []
-    let push_if_member = fn(sub : String) -> Unit {
-      if self.personal_standing_of(sub) != "member" {
-        return
-      }
-      let pinned = self.personal_pinned_of_sub(sub)
-      let arr : Array[base_codec::Json] = []
-      for e in pinned {
-        arr.push(form_to_codec(e))
-      }
-      if arr.length() > 0 && base_codec::json_stringify(base_codec::json_arr(arr)).to_bytes().length() <= PAIR_CARRY_BYTES {
-        logs_out.push((sub, arr))
-      }
-    }
-    let finish_logs = fn() -> Unit {
-      if !self.pair_current(y) {
-        return
-      }
-      let has_log = fn(s : String) -> Bool {
-        for pair in logs_out {
-          if pair.0 == s {
-            return true
-          }
-        }
-        false
-      }
-      let carried_subs : Array[String] = []
-      if y.hello.is_none() {
-        for pair in owners {
-          let (sub, moved_wss) = pair
-          if !has_log(sub) && !carried_subs.contains(sub) {
-            let mut any_carried = false
-            for ws in moved_wss {
-              if self.pair_carried_unbound(ws, sub, y.base) {
-                any_carried = true
-              }
-            }
-            if any_carried {
-              carried_subs.push(sub)
-            }
-          }
-        }
-      }
-      let logs_opt = if logs_out.length() > 0 { Some(logs_out) } else { None }
-      let fb_opt = if logs_out.length() > 0 { Some(logs_out[0].1) } else { None }
-      if carried_subs.length() == 0 {
-        k(Ok(PairPreparedLogs::{ carried_subs: [], carried_key: None, logs: logs_opt, fallback_log: fb_opt }))
-        return
-      }
-      let host = match self.lock_writes.personal_host {
-        Some(h) => h
-        None => {
-          k(Err(self.personal_no_key_err()))
-          return
-        }
-      }
-      self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
-        match made {
-          Ok((key, opened)) => {
-            match opened {
-              Some(handle) => (host.release)(handle)
-              None => ()
-            }
-            k(Ok(PairPreparedLogs::{ carried_subs, carried_key: Some(key), logs: logs_opt, fallback_log: fb_opt }))
-          }
-          Err(e) => k(Err(self.personal_key_refused(e)))
-        }
-      })
-    }
-    let step = fn(idx : Int, next_step : (Int) -> Unit) -> Unit {
-      if idx >= owners.length() {
-        finish_logs()
-        return
-      }
-      if !self.pair_current(y) {
-        return
-      }
-      let (sub, moved_wss) = owners[idx]
-      let r = reads.get(sub).unwrap_or(Ok(None))
-      if sub == eff {
-        match self.personal_fence_broken(fence) {
-          Some(e) => {
-            k(Err(e))
-            return
-          }
-          None => ()
-        }
-      }
-      let standing = self.personal_standing_of(sub)
-      if standing == "member" {
-        push_if_member(sub)
-        next_step(idx + 1)
-        return
-      }
-      if standing == "outside" {
-        next_step(idx + 1)
-        return
-      }
-      if standing != "none" {
-        k(Err(personal_err("personal_replaced", i18n::tr(self.lang, "core-misc.personal.replaced"))))
-        return
-      }
-      let read = match r {
-        Ok(x) => x
-        Err(e) => {
-          k(Err(e))
-          return
-        }
-      }
-      let mut all_carried = true
-      for ws in moved_wss {
-        if !self.pair_carried_unbound(ws, sub, y.base) {
-          all_carried = false
-        }
-      }
-      if all_carried && y.hello.is_none() {
-        next_step(idx + 1)
-        return
-      }
-      if sub == eff {
-        if !self.personal_heard_none(true, read) {
-          k(Err(self.personal_not_known_none(read)))
-          return
-        }
-        let decided = match read {
-          Some(x) => x.no
-          None => self.lock_writes.personal.read.read_no
-        }
-        self.personal_begin_quietly_k(fence, true, read, fn(quiet : Result[Bool, protocol::CoreError]) -> Unit {
-          if !self.pair_current(y) {
-            return
-          }
-          match quiet {
-            Err(e) => k(Err(e))
-            Ok(began) => if began || self.personal_standing() == "member" {
-              push_if_member(sub)
-              next_step(idx + 1)
-            } else {
-              let reason = i18n::tr(self.lang, "core-misc.personal.reason.open")
-              self.personal_begin_with_k(fence, reason, decided, fn(br : Result[Int, protocol::CoreError]) -> Unit {
-                match br {
-                  Ok(handle) => {
-                    match self.lock_writes.personal_host {
-                      Some(host) => (host.release)(handle)
-                      None => ()
-                    }
-                    push_if_member(sub)
-                    next_step(idx + 1)
-                  }
-                  Err(e) => k(Err(e))
-                }
-              })
-            }
-          }
-        })
-      } else {
-        self.pair_begin_other_sub_k(sub, moved_wss, read, fn(br : Result[Unit, protocol::CoreError]) -> Unit {
-          match br {
-            Ok(_) => {
-              push_if_member(sub)
-              next_step(idx + 1)
-            }
-            Err(e) => k(Err(e))
-          }
-        })
-      }
-    }
-    loop_int(step, 0)
-  }
-  for pair in owners {
-    let (sub, moved_wss) = pair
-    let done_one = fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
-      reads.set(sub, r)
-      rem[0] -= 1
-      if rem[0] == 0 {
-        after_reads()
-      }
-    }
-    if sub == eff {
-      self.personal_refresh_k(fence, None, done_one)
-    } else {
-      self.pair_refresh_other_sub_k(sub, moved_wss, done_one)
-    }
-  }
 }

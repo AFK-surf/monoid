@@ -419,16 +419,14 @@ fn ClientCore::adopt_begin_k(self : ClientCore, a : PairAdopt, approvers : Array
       return
     }
   }
-  match self.pair.trying {
-    Some(before) => pair_drop(before)
-    None => ()
-  }
+  let seq = self.pair_claim_begin_seq()
   self.pair.runs += 1
   let sub = self.membership.effective_sub()
   let appr : Map[String, Array[String]] = Map::new()
   appr.set(a.ws, approvers)
   let y = PairTry::{
     run: self.pair.runs,
+    begin_seq: seq,
     epoch: self.account_epoch,
     sub: sub,
     base: self.device_id,

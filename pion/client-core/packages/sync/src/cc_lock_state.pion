@@ -723,37 +723,6 @@ pub fn ClientCore::load_person_lock_json(
   raw : base_codec::Json,
   sub : String,
 ) -> Bool {
-  if sub.length() == 0 {
-    return false
-  }
-  let eff = self.membership.effective_sub()
-  let mut is_sibling = false
-  if eff.length() > 0 && sub != eff {
-    for i in 0..<self.auth_store.accounts.length() {
-      if self.auth_store.accounts[i].sub == sub {
-        is_sibling = true
-        break
-      }
-    }
-  }
-  if is_sibling {
-    let xs = match raw {
-      base_codec::Json::Arr(arr) => arr
-      _ => return false
-    }
-    if xs.length() == 0 {
-      return false
-    }
-    let c = native_lock_crypto()
-    return match validate_person_lock_entries_one(xs, sub, None, c) {
-      Some((_, validated)) => {
-        self.lock_writes.other_person_locks.set(sub, validated)
-        self.lock_writes.other_person_standing.remove(sub)
-        true
-      }
-      None => false
-    }
-  }
   // (what this run pinned of them is the word: the disk's read never put up first, not even for a moment)
   match self.lock_writes.person_writes.get(sub) {
     Some(w) => if w.deleting || w.latest.length() > 0 {

@@ -66,7 +66,7 @@ fn r2_make_big_person_log(seed : Bytes, sub : String, dev_id : String, sign_id :
   out
 }
 
-test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 KiB), ordinary vs first isolation, and in-flight first cancellation" {
+test "b6b1b1 r2 P1-1 [39]: public lock.pair per-peer framing (>56 KiB), moved vs unmoved log scoping, ordinary vs first isolation, and in-flight first cancellation" {
   let rt = effect::Runtime::new()
   let pk = pt_keys()
   let dev_base = lw_pub_hex(lw_seed(6410))
@@ -74,11 +74,9 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
   let p_seed = lw_seed(6412)
   let sign_id = ed25519_key_id(dev_sign)
 
-  let accounts = ["s1", "s2", "s3", "s4", "s5", "s6"]
   let ws_list = [LW_WS, "w2", "w3", "w4", "w5", "w6"]
   let approvers : Array[String] = []
-  let logs_by_sub : Map[String, Array[base_codec::Json]] = Map::new()
-  for i in 0..<accounts.length() {
+  for i in 0..<ws_list.length() {
     approvers.push(lw_pub_hex(lw_seed(6420 + i)))
   }
 
@@ -89,7 +87,7 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
     st_map.set(ws_list[i], mh)
   }
 
-  let db = mv_db(rt, "r2-p1-1-multi")
+  let db = mv_db(rt, "r3-p1-1-single-acct")
   let st_first = st_map.get(LW_WS).unwrap_or(MhStation::new(rt))
   let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, st_first.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub("s1")
@@ -103,36 +101,22 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
   core.set_personal_host(host.host())
   core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
 
-  let owner_map : Map[String, String] = Map::new()
-  for i in 0..<accounts.length() {
-    let sub = accounts[i]
-    let ws = ws_list[i]
-    owner_map.set(ws, sub)
-    core.auth_store.register_account(views::StoredAccount::{
-      sub: sub,
-      email: sub + "@example.com",
-      name: sub,
-      picture: "",
-      access: "tok-" + sub,
-      refresh: "ref-" + sub,
-      access_expires: 0L,
-    })
-    let plog = r2_make_big_person_log(p_seed, sub, dev_base, sign_id, i)
-    let plog_codec = lw_form_codec(plog)
-    let raw_plog = base_codec::json_stringify(base_codec::json_arr(plog_codec))
-    let bytes_len = raw_plog.to_bytes().length()
-    ho_must(bytes_len >= 9500 && bytes_len <= PAIR_CARRY_BYTES, "per-account log ~10 KiB within PAIR_CARRY_BYTES: " + bytes_len.to_string())
-    logs_by_sub.set(sub, plog_codec)
-    host.kv.set(person_lock_storage_key(sub), raw_plog)
-    if i == 0 {
-      ho_must(core.load_person_lock_json(base_codec::json_arr(plog_codec), sub), "mounted s1 log loaded")
-    }
+  let plog = r2_make_big_person_log(p_seed, "s1", dev_base, sign_id, 0)
+  let plog_codec = lw_form_codec(plog)
+  let raw_plog = base_codec::json_stringify(base_codec::json_arr(plog_codec))
+  let bytes_len = raw_plog.to_bytes().length()
+  ho_must(bytes_len >= 9500 && bytes_len <= PAIR_CARRY_BYTES, "s1 personal log ~10 KiB within PAIR_CARRY_BYTES: " + bytes_len.to_string())
+  host.kv.set(person_lock_storage_key("s1"), raw_plog)
+  ho_must(core.load_person_lock_json(base_codec::json_arr(plog_codec), "s1"), "mounted s1 log loaded")
 
-    // Moved workspace chain for `ws` (unadmitted here, with `left.approvers = [approvers[i]]`).
+  let me_ws_items : Array[String] = []
+  for i in 0..<ws_list.length() {
+    let ws = ws_list[i]
+    me_ws_items.push("{\"id\":\"" + ws + "\",\"name\":\"W-" + ws + "\",\"role\":\"member\",\"stations\":1}")
     let root_owner_seed = lw_seed(6440 + i)
     let root_owner_pseed = lw_seed(6450 + i)
-    let root_pg = lw_entry(root_owner_pseed, "person:root-" + sub, 0, None, 900.0, "genesis", form::Json::Obj([
-      ("sub", lw_s("root-" + sub)),
+    let root_pg = lw_entry(root_owner_pseed, "person:root-" + i.to_string(), 0, None, 900.0, "genesis", form::Json::Obj([
+      ("sub", lw_s("root-" + i.to_string())),
       ("device", form::Json::Obj([
         ("key", lw_s(ed25519_key_id(root_owner_pseed))),
         ("id", lw_s(approvers[i])),
@@ -141,41 +125,60 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
       ])),
     ]))
     let g_ws = lw_entry(root_owner_seed, ws, 0, None, 900.0, "genesis", form::Json::Obj([
-      ("owner", lw_s("root-" + sub)),
+      ("owner", lw_s("root-" + i.to_string())),
       ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
       ("rp_id", lw_s("stillfail.test")),
       ("cloud_keys", pt_cloud_keys(pk)),
       ("members", form::Json::Arr([
-        form::Json::Obj([("sub", lw_s("root-" + sub)), ("email", lw_s("r@example.com")), ("role", lw_s("owner"))]),
-        form::Json::Obj([("sub", lw_s(sub)), ("email", lw_s(sub + "@example.com")), ("role", lw_s("member"))]),
+        form::Json::Obj([("sub", lw_s("root-" + i.to_string())), ("email", lw_s("r@example.com")), ("role", lw_s("owner"))]),
+        form::Json::Obj([("sub", lw_s("s1")), ("email", lw_s("s1@example.com")), ("role", lw_s("member"))]),
       ])),
       ("devices", form::Json::Arr([
-        form::Json::Obj([("id", lw_s(approvers[i])), ("sub", lw_s("root-" + sub)), ("kind", lw_s("app")), ("label", lw_s("Approver")), ("sign_key", lw_s(ed25519_key_id(root_owner_seed)))]),
+        form::Json::Obj([("id", lw_s(approvers[i])), ("sub", lw_s("root-" + i.to_string())), ("kind", lw_s("app")), ("label", lw_s("Approver")), ("sign_key", lw_s(ed25519_key_id(root_owner_seed)))]),
       ])),
       ("passkeys", form::Json::Arr([])),
       ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
       ("gateways", form::Json::Arr([])),
     ]))
-    let mv_ws = lw_entry(root_owner_seed, ws, 1, Some(lw_hash(g_ws)), 901.0, "moved", form::Json::Obj([("root", lw_s(lw_hash(root_pg)))]))
     core.membership.set_role(ws, "member")
     let mh_ws = st_map.get(ws).unwrap_or(st_first)
     core.attach_station_transport(ws + "/" + mv_st(), mh_ws.transport(), workspace=ws)
     let ws_doc = "{\"id\":\"" + ws + "\",\"name\":\"W-" + ws + "\",\"role\":\"member\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"A\",\"online\":true}],\"members\":[]}"
     let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(ws_doc), base_codec::json_int64(1000L)])
-    match core.apply_lock_chain_for_workspace(ws, [g_ws, mv_ws], lw_hash(g_ws)) {
-      Ok(_) => ()
-      Err(e) => panic("apply moved chain " + ws + ": " + e)
+    if i < 5 {
+      // w1..w5: moved chains where `s1` waits on `approvers[i]`
+      let mv_ws = lw_entry(root_owner_seed, ws, 1, Some(lw_hash(g_ws)), 901.0, "moved", form::Json::Obj([("root", lw_s(lw_hash(root_pg)))]))
+      match core.apply_lock_chain_for_workspace(ws, [g_ws, mv_ws], lw_hash(g_ws)) {
+        Ok(_) => ()
+        Err(e) => panic("apply moved chain " + ws + ": " + e)
+      }
+      let _ = core.lock_refused_told(ws, mv_st(), b6b1_first_device([base_codec::json_str(approvers[i])], false))
+    } else {
+      // w6: unmoved chain where `s1` waits on owner approver `approvers[5]`
+      match core.apply_lock_chain_for_workspace(ws, [g_ws], lw_hash(g_ws)) {
+        Ok(_) => ()
+        Err(e) => panic("apply unmoved chain " + ws + ": " + e)
+      }
     }
-    let _ = core.lock_refused_told(ws, mv_st(), b6b1_first_device([base_codec::json_str(approvers[i])], false))
   }
-  core.set_workspace_owner_reader(fn(ws : String) -> Option[String] { owner_map.get(ws) })
+  let me_doc = "{\"sub\":\"s1\",\"email\":\"s1@example.com\",\"workspaces\":[" + me_ws_items.join(",") + "]}"
+  let _ = store::put_account_doc(core.db, "me", me_doc)
+  let _ = store::put_workspace_pref(core.db, "__global__", "prefs", "{\"otherWorkspaces\":true}")
+
+  // Pad each workspace credential to ~8.5 KiB so all 6 credentials + s1's ~10.5 KiB log = ~61.5 KiB > 56 KiB PAIR_MAX_HELLO_BYTES,
+  // while each per-peer frame via `build_pair_hello_for_peer` is ~19 KiB <= 56 KiB!
+  let mut pad = "x"
+  for _ in 0..<14 {
+    pad = pad + pad
+  }
+  let cred_pad = pad.slice(0, 8500)
 
   let fetched : Array[String] = []
   let received : Map[String, base_codec::Json] = Map::new()
   core.set_pair_host(PairHost::new(
     fn(ws : String, k_c : (Result[String, PairCredError]) -> Unit) -> Unit {
       fetched.push(ws)
-      k_c(Ok("cred-" + ws))
+      k_c(Ok("cred-" + ws + "-" + cred_pad))
     },
     fn(id : String, _wss : Array[String], k_d : (Result[PairDuplex, String]) -> Unit) -> Unit {
       let (_, _, here, there) = pt_link(rt, 1)
@@ -194,37 +197,37 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
     },
   ))
 
-  // 1. Public `lock.pair` across 6 accounts (~63 KiB total logs > 56 KiB): dials all 6 approvers,
-  //    and 6th approver receives ONLY `w6` and `s6`'s log!
+  // 1. Public `lock.pair` across 6 workspaces (>56 KiB combined): dials all 6 approvers via `build_pair_hello_for_peer`,
+  //    scoping moved `w5` to `[w5] + s1's log` and unmoved `w6` to `[w6]` with NO `log`/`logs`!
   core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
   let _ = rt.run_ready()
   let out1 = hf_call_done(rt, core, 1, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
   ho_must(lw_ok(Some(out1)), "[39.1] lock.pair succeeded")
   let mut steps = 0
-  while received.length() < accounts.length() && steps < 20 {
+  while received.length() < ws_list.length() && steps < 20 {
     let _ = rt.run_ready()
-    if received.length() < accounts.length() {
+    if received.length() < ws_list.length() {
       rt.advance(200)
     }
     steps += 1
   }
   ho_must(received.length() == 6, "[39.1] dialled all 6 approvers, got " + received.length().to_string())
-  let last_approver = approvers[5]
-  let last_hello = match received.get(last_approver) {
-    Some(h) => h
-    None => panic("6th approver received no hello")
-  }
-  let last_raw = base_codec::json_stringify(last_hello)
-  ho_must(last_raw.to_bytes().length() <= PAIR_MAX_HELLO_BYTES, "[39.1] wire hello fits within PAIR_MAX_HELLO_BYTES")
-  let last_wss = mv_arr(base_codec::json_get(last_hello, "workspaces"))
-  ho_must(last_wss.length() == 1 && proto_str(last_wss[0], "ws") == Some("w6"), "[39.1] 6th approver scoped to [w6]: " + last_raw)
-  let s6_want = base_codec::json_stringify(base_codec::json_arr(logs_by_sub.get("s6").unwrap_or([])))
-  let s6_got = base_codec::json_stringify(base_codec::json_get(last_hello, "log").unwrap_or(base_codec::json_null()))
-  ho_must(s6_got == s6_want && base_codec::json_get(last_hello, "logs").is_none(), "[39.1] 6th approver received s6's log and only s6's")
+  let h_moved = received.get(approvers[4]).unwrap_or(base_codec::json_null())
+  let h_moved_raw = base_codec::json_stringify(h_moved)
+  ho_must(h_moved_raw.to_bytes().length() <= PAIR_MAX_HELLO_BYTES, "[39.1] moved peer hello fits within PAIR_MAX_HELLO_BYTES")
+  let moved_wss = mv_arr(base_codec::json_get(h_moved, "workspaces"))
+  ho_must(moved_wss.length() == 1 && proto_str(moved_wss[0], "ws") == Some("w5"), "[39.1] 5th approver scoped to [w5]")
+  let s1_got = base_codec::json_stringify(base_codec::json_get(h_moved, "log").unwrap_or(base_codec::json_null()))
+  ho_must(s1_got == raw_plog && base_codec::json_get(h_moved, "logs").is_none(), "[39.1] moved approver received s1's log")
 
-  // 2. Same approver (`approvers[0]`) serves ordinary `LW_WS` (`s1`) AND checked first admission `w6` (`s6`):
-  //    (a) Asking `lock.pair { workspace: "w6" }` scopes strictly to `["w6"]` with `sub: "s6"`!
-  let _ = core.lock_refused_told("w6", mv_st(), base_codec::json_obj([
+  let h_unmoved = received.get(approvers[5]).unwrap_or(base_codec::json_null())
+  let unmoved_wss = mv_arr(base_codec::json_get(h_unmoved, "workspaces"))
+  ho_must(unmoved_wss.length() == 1 && proto_str(unmoved_wss[0], "ws") == Some("w6"), "[39.1] 6th approver scoped to [w6]")
+  ho_must(base_codec::json_get(h_unmoved, "log").is_none() && base_codec::json_get(h_unmoved, "logs").is_none(), "[39.1] unmoved approver received no personal log")
+
+  // 2. Same approver (`approvers[0]`) serves ordinary `LW_WS` AND checked first admission `w5`:
+  //    (a) Asking `lock.pair { workspace: "w5" }` scopes strictly to `["w5"]` with `sub: "s1"`!
+  let _ = core.lock_refused_told("w5", mv_st(), base_codec::json_obj([
     ("left", base_codec::json_obj([
       ("first", base_codec::json_bool(true)),
       ("apps", base_codec::json_bool(false)),
@@ -234,21 +237,21 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
   ]))
   fetched.clear()
   received.clear()
-  let out2 = hf_call_done(rt, core, 2, "lock.pair", "{\"workspace\":\"w6\"}")
-  ho_must(lw_ok(Some(out2)), "[39.2a] checked lock.pair w6 started")
+  let out2 = hf_call_done(rt, core, 2, "lock.pair", "{\"workspace\":\"w5\"}")
+  ho_must(lw_ok(Some(out2)), "[39.2a] checked lock.pair w5 started")
   steps = 0
   while received.length() == 0 && steps < 20 {
     let _ = rt.run_ready()
     if received.length() == 0 { rt.advance(200) }
     steps += 1
   }
-  ho_must(fetched.length() == 1 && fetched[0] == "w6", "[39.2a] fetched credential ONLY for w6")
+  ho_must(fetched.length() == 1 && fetched[0] == "w5", "[39.2a] fetched credential ONLY for w5")
   let h_first = received.get(approvers[0]).unwrap_or(base_codec::json_null())
   ho_must(
-    base_codec::json_stringify(h_first) == "{\"t\":\"hello\",\"v\":1,\"workspaces\":[],\"fallbackWorkspaces\":[{\"ws\":\"w6\",\"sub\":\"s6\"}],\"kind\":\"app\",\"label\":\"\",\"sign_key\":null}",
-    "[39.2a] exact zero-disclosure first hello with sub=s6: " + base_codec::json_stringify(h_first),
+    base_codec::json_stringify(h_first) == "{\"t\":\"hello\",\"v\":1,\"workspaces\":[],\"fallbackWorkspaces\":[{\"ws\":\"w5\",\"sub\":\"s1\"}],\"kind\":\"app\",\"label\":\"\",\"sign_key\":null}",
+    "[39.2a] exact zero-disclosure first hello with sub=s1: " + base_codec::json_stringify(h_first),
   )
-  //    (b) Asking ordinary `lock.pair { workspace: LW_WS }` while `w6` is `left.first` sends `approvers[0]` ONLY `LW_WS` (`s1`), never `w6`/`s6`!
+  //    (b) Asking ordinary `lock.pair { workspace: LW_WS }` while `w5` is `left.first` sends `approvers[0]` ONLY `LW_WS`, never `w5`!
   fetched.clear()
   received.clear()
   let out2b = hf_call_done(rt, core, 3, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
@@ -259,30 +262,28 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair multi-account per-peer framing (>56 
     if received.length() < 5 { rt.advance(200) }
     steps += 1
   }
-  ho_must(!fetched.contains("w6"), "[39.2b] ordinary lock.pair never fetched w6 credential")
+  ho_must(!fetched.contains("w5"), "[39.2b] ordinary lock.pair never fetched w5 credential")
   let h_ord0 = received.get(approvers[0]).unwrap_or(base_codec::json_null())
   let h_ord0_s = base_codec::json_stringify(h_ord0)
-  let s1_want = base_codec::json_stringify(base_codec::json_arr(logs_by_sub.get("s1").unwrap_or([])))
-  ho_must(!h_ord0_s.contains("\"w6\"") && base_codec::json_stringify(base_codec::json_get(h_ord0, "log").unwrap_or(base_codec::json_null())) == s1_want, "[39.2b] approvers[0] got only LW_WS and s1's log")
+  ho_must(!h_ord0_s.contains("\"w5\"") && base_codec::json_stringify(base_codec::json_get(h_ord0, "log").unwrap_or(base_codec::json_null())) == raw_plog, "[39.2b] approvers[0] got only LW_WS and s1's log")
 
-  // 3. Clearing `w6`'s `first` admission during `s6`'s personal refresh (`ownLogsFor`) keeps `first`-only scope (0 credentials/dials, never falling back to ordinary workspaces)!
-  let mh_w6 = st_map.get("w6").unwrap_or(st_first)
-  let base_w6_tr = mh_w6.transport()
+  // 3. Clearing `w5`'s `first` admission during `s1`'s personal refresh keeps `first`-only scope (0 credentials/dials, never falling back to ordinary workspaces)!
+  let base_lw_tr = st_first.transport()
   let cleared_in_person = [false]
   let person_clear_transport = StationTransport::{
     request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k_t : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if m == "GET" && p == "/lock/person" {
+      if m == "GET" && p == "/lock/person" && !cleared_in_person[0] {
         cleared_in_person[0] = true
-        let _ = core.lock_refused_told("w6", mv_st(), base_codec::json_obj([]))
+        let _ = core.lock_refused_told("w5", mv_st(), base_codec::json_obj([]))
       }
-      (base_w6_tr.request_k)(m, p, h, b, k_t)
+      (base_lw_tr.request_k)(m, p, h, b, k_t)
     },
-    stream_k: base_w6_tr.stream_k,
+    stream_k: base_lw_tr.stream_k,
   }
-  core.attach_station_transport("w6/" + mv_st(), person_clear_transport, workspace="w6")
+  core.attach_station_transport(LW_WS + "/" + mv_st(), person_clear_transport, workspace=LW_WS)
   fetched.clear()
   received.clear()
-  let out3 = hf_call_done(rt, core, 4, "lock.pair", "{\"workspace\":\"w6\"}")
+  let out3 = hf_call_done(rt, core, 4, "lock.pair", "{\"workspace\":\"w5\"}")
   let _ = rt.run_ready()
   rt.advance(200)
   let _ = rt.run_ready()
@@ -350,6 +351,40 @@ test "b6b1b1 r2 P1-2: pair_serve waits on the same connection while stale Cloud 
   w_close.t_cloud.reply(200, lw_chain_json([g, newer]))
   pt_settle(w_close.rt)
   ho_must(pt_pairing(w_close.trusted).length() == 0, "P1-2: closed connection leaves 0 pairing prompts")
+
+  // R3-4a (Sol P2-1): minimal checked `hello` (`workspaces: []`, `fallbackWorkspaces: [{ ws, sub }]`) ALSO triggers
+  // `pair_locks_to_read` stale lock refresh before `pair_places_for` decides!
+  let min_checked_hello = base_codec::json_obj([
+    ("t", base_codec::json_str("hello")),
+    ("v", base_codec::json_int(1)),
+    ("workspaces", base_codec::json_arr([])),
+    ("fallbackWorkspaces", base_codec::json_arr([base_codec::json_obj([
+      ("ws", base_codec::json_str(PT_WS)),
+      ("sub", base_codec::json_str("u-bob")),
+    ])])),
+    ("kind", base_codec::json_str("app")),
+    ("label", base_codec::json_str("")),
+    ("sign_key", base_codec::json_null()),
+  ])
+  let w_fb = pt_world("r3-p2-1-fb-stale", "u-alice", "alice@example.com", "owner", [g], k)
+  let _ = store::upsert_workspace(w_fb.trusted.db, PT_WS, view)
+  let stale_fb = w_fb.trusted.pair_locks_to_read(min_checked_hello)
+  ho_must(stale_fb.length() == 1 && stale_fb[0] == PT_WS, "R3-4a: pair_locks_to_read includes fallbackWorkspaces")
+  let (_, _, phone_fb, trusted_fb) = pt_link(w_fb.rt, 1)
+  let fb_answers : Array[base_codec::Json] = []
+  phone_fb.listen(fn(m : Option[base_codec::Json]) -> Unit {
+    match m {
+      Some(j) => fb_answers.push(j)
+      None => ()
+    }
+  })
+  w_fb.trusted.pair_serve(phone_id, trusted_fb)
+  phone_fb.send(min_checked_hello)
+  pt_settle(w_fb.rt)
+  ho_must(w_fb.t_cloud.waiting() == 1 && fb_answers.length() == 0, "R3-4a: minimal checked hello holds connection while refreshing stale lock")
+  w_fb.t_cloud.reply(200, lw_chain_json([g, newer]))
+  pt_settle(w_fb.rt)
+  ho_must(fb_answers.length() == 1 && proto_str(fb_answers[0], "error") == Some("not_here") && base_codec::json_get(fb_answers[0], "admitCheck") is Some(base_codec::Json::Bool(true)), "R3-4a: answered after refresh with admitCheck=true")
 }
 
 test "b6b1b1 r2 P1-3: stationless workspace cold restart with unchanged Cloud head reconciles and delivers waiting lockPending via CAS" {
@@ -785,4 +820,281 @@ test "b6b1b1 r2 P2-3 & P2-4: shared 6-station cap + more formatter (6 vs 7 stati
   for i in 0..<want_ids.length() {
     ho_must(kept_lp[i].id == want_ids[i], "P2-4: item[" + i.to_string() + "] expected " + want_ids[i] + ", got " + kept_lp[i].id)
   }
+}
+
+test "b6b1b1 r3 R3-2: cancellable attempt generation on pair_begin_k / pair_begin_as_k / personal_begin_k pre-reads (lock.pairCancel, reopen out-of-order, account switch)" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+
+  // Part A: Cold-start `key_k` pre-read cancelled by `lock.pairCancel` AND superseded by out-of-order reopen!
+  let w_cold = pt_world("r3-2-cold-key", "u-alice", "alice@example.com", "owner", [g], k)
+  w_cold.fresh.device_id = ""
+  let parked_keys : Array[(Result[String, String]) -> Unit] = []
+  let cold_dials : Array[String] = []
+  w_cold.fresh.set_pair_host(PairHost::new(
+    fn(ws : String, k_c : (Result[String, PairCredError]) -> Unit) -> Unit {
+      k_c(Ok(pt_jwt(k.cloud, ws, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0)))
+    },
+    fn(id : String, _wss : Array[String], k_d : (Result[PairDuplex, String]) -> Unit) -> Unit {
+      cold_dials.push(id)
+      let (_, _, here, there) = pt_link(w_cold.rt, 1)
+      w_cold.trusted.pair_serve(lw_pub_hex(k.n_base), there)
+      k_d(Ok(here))
+    },
+    key=Some(fn(kk : (Result[String, String]) -> Unit) -> Unit { parked_keys.push(kk) }),
+  ))
+  pt_call(w_cold.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w_cold.rt)
+  ho_must(parked_keys.length() == 1 && pt_answer(w_cold.fresh, 1).is_none(), "R3-2a: cold key_k #1 parked")
+  pt_call(w_cold.fresh, 2, "lock.pairCancel", pt_ws_param(PT_WS))
+  pt_settle(w_cold.rt)
+  ho_must(pt_ok(pt_answer(w_cold.fresh, 2)), "R3-2a: pairCancel answered")
+  let k1 = parked_keys[0]
+  k1(Ok(lw_pub_hex(k.n_base)))
+  pt_settle(w_cold.rt)
+  ho_must(pt_err(pt_answer(w_cold.fresh, 1)) == "pair_ended" && cold_dials.length() == 0, "R3-2a: cancelled key_k answered pair_ended with 0 dials")
+
+  // Reopen out-of-order: Request #3 parks in `key_k`, then device_id arrives and Request #4 completes FIRST (dialing 1 approver),
+  // then stale Request #3's `key_k` finishes AFTER Request #4!
+  pt_call(w_cold.fresh, 3, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w_cold.rt)
+  ho_must(parked_keys.length() == 2 && pt_answer(w_cold.fresh, 3).is_none(), "R3-2b: cold key_k #3 parked")
+  let _ = w_cold.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(ed25519_key_id(k.n_sign)))
+  pt_call(w_cold.fresh, 4, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w_cold.rt)
+  let dials_after_4 = cold_dials.length()
+  ho_must(pt_ok(pt_answer(w_cold.fresh, 4)) && dials_after_4 >= 1, "R3-2b: newer request #4 dialed approvers")
+  let k3 = parked_keys[1]
+  k3(Ok(lw_pub_hex(k.n_base)))
+  pt_settle(w_cold.rt)
+  ho_must(pt_err(pt_answer(w_cold.fresh, 3)) == "pair_ended" && cold_dials.length() == dials_after_4, "R3-2b: stale #3 resolved out-of-order -> pair_ended, 0 extra dials")
+  ho_must(pt_pair_field(w_cold.fresh, PT_WS, "state") == "code", "R3-2b: newer request #4 remains active in code state")
+
+  // Part B: `pair_begin_as_k` `lock_outside_own` `personal_refresh_k` pre-read cancelled by `lock.pairCancel`,
+  // superseded out-of-order, and invalidated by account switch!
+  let rt = effect::Runtime::new()
+  let alice_pseed = lw_seed(6601)
+  let alice_dev1 = lw_pub_hex(lw_seed(6602))
+  let new_dev = lw_pub_hex(lw_seed(6603))
+  let new_sign = lw_seed(6604)
+  let alice_pg = lw_entry(alice_pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(alice_pseed))),
+      ("id", lw_s(alice_dev1)),
+      ("label", lw_s("Alice Phone")),
+      ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+    ])),
+  ]))
+  let g_mv = lw_entry(k.a1_sign, LW_WS, 0, None, 100.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-alice")),
+    ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
+    ("rp_id", lw_s("stillfail.test")),
+    ("cloud_keys", pt_cloud_keys(k)),
+    ("members", form::Json::Arr([form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([("id", lw_s(alice_dev1)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let mv_e = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g_mv)), 101.0, "moved", form::Json::Obj([("root", lw_s(lw_hash(alice_pg)))]))
+
+  let base_mh = MhStation::new(rt)
+  let base_tr = base_mh.transport()
+  let parked_person_gets : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let hold_person_tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, kt : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p == "/lock/person" {
+        parked_person_gets.push(kt)
+      } else {
+        kt(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"chains\":[]}".to_bytes() }))
+      }
+    },
+    stream_k: base_tr.stream_k,
+  }
+  let db = mv_db(rt, "r3-2-outside-preread")
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, hold_person_tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  let _ = store::put_account_doc(core.db, "me", "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":1}]}")
+  let _ = core.db.run(
+    sql_workspace_put(),
+    params=[
+      base_codec::json_str(LW_WS),
+      base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"A\",\"online\":true}],\"members\":[]}"),
+      base_codec::json_int64(1000L),
+    ],
+  )
+  let _ = core.set_device_identity(new_dev, Some(ed25519_key_id(new_sign)))
+  core.set_lock_signer(Some(b6b1_signer(new_sign)))
+  let phost = PlHost::new(lw_seed(6605))
+  core.set_personal_host(phost.host())
+  core.set_on_person_lock_pinned(fn(_s, _es, done) -> Unit { done(true) })
+  ho_must(core.load_person_lock_json(base_codec::json_arr(lw_form_codec([alice_pg])), "u-alice"), "R3-2c: pinned alice_pg so new_dev is outside")
+  core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
+  let _ = rt.run_ready()
+  match core.apply_lock_chain_for_workspace(LW_WS, [g_mv, mv_e], lw_hash(g_mv)) {
+    Ok(_) => ()
+    Err(e) => panic("apply moved: " + e)
+  }
+  let _ = core.lock_refused_told(LW_WS, mv_st(), b6b1_first_device([base_codec::json_str(alice_dev1)], false))
+  let out_dials : Array[String] = []
+  core.set_pair_host(PairHost::new(
+    fn(_ws, kc) -> Unit { kc(Ok("cred")) },
+    fn(id, _wss, kd) -> Unit {
+      out_dials.push(id)
+      kd(Err("offline"))
+    },
+  ))
+
+  // 1) Cancel during `personal_refresh_k` -> `pair_ended`, 0 `make_k` calls, 0 dials!
+  pt_call(core, 10, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  ho_must(parked_person_gets.length() == 1 && pt_answer(core, 10).is_none(), "R3-2c: personal_refresh_k parked")
+  pt_call(core, 11, "lock.pairCancel", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  let reply_chains = "{\"chains\":[" + base_codec::json_stringify(mv_log_json(lw_hash(alice_pg), [alice_pg])) + "]}"
+  let g1 = parked_person_gets[0]
+  g1(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: reply_chains.to_bytes() }))
+  let _ = rt.run_ready()
+  ho_must(pt_err(pt_answer(core, 10)) == "pair_ended" && out_dials.length() == 0 && phost.id.is_none(), "R3-2c: cancelled pre-read dialed 0 peers and made 0 keys")
+
+  // 2) Account switch during `personal_refresh_k` -> `signed_out`, 0 dials!
+  pt_call(core, 12, "lock.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  ho_must(parked_person_gets.length() == 2, "R3-2d: second personal_refresh_k parked")
+  let mem_db = mv_db(rt, "r3-2-unauth")
+  core.switch_to_unauthenticated_db(mem_db)
+  let g2 = parked_person_gets[1]
+  g2(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: reply_chains.to_bytes() }))
+  let _ = rt.run_ready()
+  ho_must(pt_err(pt_answer(core, 12)) == "signed_out" && out_dials.length() == 0, "R3-2d: account switch during pre-read returned signed_out with 0 dials")
+}
+
+test "b6b1b1 r3 R3-3: find_waiting_added_pending fails closed with storage error before signing on SQLite read error, and post-commit delete failure cleans up idempotently on next chain read" {
+  let k = pt_keys()
+  let g = pt_genesis(k, PT_WS, [])
+  let w = pt_world("r3-3-pending-storage", "u-dave", "dave@example.com", "member", [g], k)
+  let sim_t = match PT_SIMS.get("r3-3-pending-storage-t") {
+    Some(x) => x
+    None => panic("missing r3-3-pending-storage-t sim db")
+  }
+  let pending_invite = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 5.0, "member", form::Json::Obj([
+    ("sub", lw_s("pending:dave@example.com")),
+    ("email", lw_s("dave@example.com")),
+    ("role", lw_s("admin")),
+  ]))
+  let lp_raw = base_codec::json_stringify(base_codec::json_obj([
+    ("items", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("inv-dave-admin")),
+        ("entry", form_to_codec(pending_invite)),
+        ("act", base_codec::json_str("addMember")),
+        ("name", base_codec::json_str("dave@example.com")),
+        ("role", base_codec::json_str("admin")),
+        ("at", base_codec::json_int64(5000L)),
+        ("state", base_codec::json_str("waiting")),
+      ]),
+    ])),
+  ]))
+  let _ = store::put_workspace_pref(w.trusted.db, PT_WS, "lockPending", lp_raw)
+
+  // Part A1: SQLite read error on `SELECT json FROM workspace_pref` fails closed with `"storage"` BEFORE signing!
+  sim_t.fail_sql_contains = "SELECT json FROM workspace_pref"
+  match w.trusted.find_waiting_added_pending(PT_WS, "pending:dave@example.com") {
+    Ok(_) => panic("R3-3a1: expected Err on SQLite read failure")
+    Err(msg) => ho_must(msg.contains("failed to read lockPending"), "R3-3a1: surfaced SQLite read error: " + msg)
+  }
+  sim_t.fail_sql_contains = ""
+
+  pt_call(w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let code1 = pt_code(w.trusted)
+  sim_t.fail_sql_contains = "SELECT json FROM workspace_pref"
+  pt_call(w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code1))
+  pt_settle(w.rt)
+  sim_t.fail_sql_contains = ""
+  ho_must(!pt_ok(pt_answer(w.fresh, 2)), "R3-3a1: lock.pairCode failed closed on SQLite read failure")
+  ho_must(w.t_cloud.asked.length() == 0, "R3-3a1: 0 Cloud CAS POSTs issued when lockPending read failed")
+  ho_must(w.trusted.lock_kept_entries().length() == 1, "R3-3a1: u-dave was NOT signed in as degraded member")
+
+  // Part A2: Corrupt `lockPending` JSON also fails closed before signing!
+  let _ = store::put_workspace_pref(w.trusted.db, PT_WS, "lockPending", "{corrupt-json")
+  pt_call(w.fresh, 3, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let code2 = pt_code(w.trusted)
+  pt_call(w.fresh, 4, "lock.pairCode", pt_code_param(PT_WS, code2))
+  pt_settle(w.rt)
+  ho_must(!pt_ok(pt_answer(w.fresh, 4)) && w.t_cloud.asked.length() == 0, "R3-3a2: corrupt lockPending failed closed with 0 Cloud POSTs")
+
+  // Part B: Restore valid `"admin"` `lockPending`; fail post-commit `drop_lock_pending_by_id` write -> admit still succeeds as `"admin"`,
+  // and next chain read idempotently cleans up the stale `pending:dave@example.com` row with 0 duplicate Cloud POSTs!
+  let _ = store::put_workspace_pref(w.trusted.db, PT_WS, "lockPending", lp_raw)
+  pt_call(w.fresh, 5, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let code3 = pt_code(w.trusted)
+  pt_call(w.fresh, 6, "lock.pairCode", pt_code_param(PT_WS, code3))
+  pt_settle(w.rt)
+  ho_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[0].1 == "POST", "R3-3b: member CAS POST in flight")
+  // Fail `DELETE` / `PUT` on `"lockPending"` when post-commit `drop_lock_pending_by_id` runs!
+  sim_t.fail_pref_key = "lockPending"
+  pt_commit(w)
+  pt_commit(w)
+  pt_new_reads(w)
+  sim_t.fail_pref_key = ""
+  ho_must(pt_ok(pt_answer(w.fresh, 6)), "R3-3b: post-commit lockPending delete failure is non-fatal")
+  match lock::fold(w.trusted.lock_kept_entries(), Some(20.0), native_lock_crypto()) {
+    Ok(st) => match st.members.get("u-dave") {
+      Some(m) => ho_must(m.role == "admin", "R3-3b: u-dave admitted as admin")
+      None => panic("R3-3b: u-dave missing")
+    }
+    Err(e) => panic("R3-3b fold: " + lock::error_msg(e))
+  }
+  let (stale_lp, _) = w.trusted.lock_pending_read_pair(PT_WS)
+  ho_must(stale_lp.length() == 1 && stale_lp[0].id == "inv-dave-admin", "R3-3b: pending row remained on disk after delete error")
+
+  // Next chain read on `w.trusted` (unchanged head `[g, member_dave, device_dave]`): idempotently deletes `inv-dave-admin` with 0 Cloud POSTs!
+  let posts_before = w.t_cloud.asked.length()
+  let cur_es = w.trusted.lock_kept_entries()
+  let cur_last = cur_es[cur_es.length() - 1]
+  let cur_head_only = "{\"serves\":[\"told\"],\"head\":{\"seq\":" + (cur_es.length() - 1).to_string() + ",\"hash\":\"" + lw_hash(cur_last) + "\",\"genesis\":\"" + lw_hash(g) + "\"},\"entries\":[]}"
+  let read_done = [false]
+  w.trusted.read_lock_of_k(PT_WS, [PT_ST], fn(_ : LockReadOut) -> Unit { read_done[0] = true })
+  pt_settle(w.rt)
+  ho_must(pa_answer(w.t_station, "GET /lock", 200, cur_head_only) >= 1, "R3-3b: answered station GET /lock")
+  pt_settle(w.rt)
+  ho_must(read_done[0], "R3-3b: station read finished")
+  let (cleaned_lp, _) = w.trusted.lock_pending_read_pair(PT_WS)
+  ho_must(cleaned_lp.length() == 0, "R3-3b: reconcile_lock_pending_on_hold idempotently cleaned admitted pending:<email> row")
+  ho_must(w.t_cloud.asked.length() == posts_before, "R3-3b: 0 duplicate Cloud POSTs on next read")
+}
+
+test "b6b1b1 r3 R3-4b: unchanged-head lock read computes 0 entry hashes when lockPending is empty" {
+  let (w, chain) = rd_plain("r3-4b-zero-hash")
+  let g = chain[0]
+  w.st1.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+  w.st2.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+
+  // 1) Empty `lockPending` (no row in SQLite): repeated unchanged-head station polls compute 0 entry hashes!
+  for _round in 0..<2 {
+    let out = w.read([mv_st(), mv_st2()])
+    ho_must(out.got && out.err.is_none(), "R3-4b: unchanged-head station read finished")
+  }
+  ho_must(w.core.lock_read_part(LW_WS).unchanged_hold_hashes == 0, "R3-4b: 0 entry hashes computed when lockPending row is absent")
+
+  // 2) `lockPending` row present with empty `items` (`took` only): still computes 0 entry hashes!
+  let _ = store::put_workspace_pref(w.core.db, LW_WS, "lockPending", "{\"items\":[],\"took\":[{\"hash\":\"" + lw_hash(g) + "\",\"at\":100}]}")
+  let out2 = w.read([mv_st(), mv_st2()])
+  ho_must(out2.got && out2.err.is_none() && w.core.lock_read_part(LW_WS).unchanged_hold_hashes == 0, "R3-4b: 0 entry hashes computed when lockPending items is empty")
+
+  // 3) Non-empty `lockPending` (`failed` item): computes `chain.length() == 1` entry hash to reconcile!
+  let _ = store::put_workspace_pref(
+    w.core.db,
+    LW_WS,
+    "lockPending",
+    "{\"items\":[{\"id\":\"f1\",\"entry\":" + base_codec::json_stringify(form_to_codec(g)) + ",\"act\":\"setRole\",\"name\":\"Bob\",\"at\":200,\"state\":\"failed\",\"what\":\"Bob\"}]}",
+  )
+  let out3 = w.read([mv_st(), mv_st2()])
+  ho_must(out3.got && out3.err.is_none() && w.core.lock_read_part(LW_WS).unchanged_hold_hashes == chain.length(), "R3-4b: hashed chain entries once lockPending items became non-empty")
 }
