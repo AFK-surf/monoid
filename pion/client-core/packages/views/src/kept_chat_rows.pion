@@ -4,14 +4,22 @@ import "store"
 
 // A key describes the non-record inputs of build_listed_chat. Local drafts and
 // pending overlays bypass the kept row. A record write drops it in SQLite.
-fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int], last : Int64, marks : ViewerMarks, multi : Bool, lang : String, now : Int64) -> String {
+fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, multi : Bool, lang : String, archive_hint : String) -> String {
   let selves : Array[base_codec::Json] = []
   for s in marks.selves { selves.push(base_codec::json_str(s)) }
   let inputs : Array[(String,base_codec::Json)] = [
     ("name",base_codec::json_str(st.name)), ("swipe",base_codec::json_bool(true)),
     ("multi",base_codec::json_bool(multi)), ("me",base_codec::json_str(marks.me)), ("selves",base_codec::json_arr(selves)),
-    ("aged",base_codec::json_bool(now > 0L && last > 0L && now - last >= 86400000L)),
+    ("archiveHint",base_codec::json_str(archive_hint)),
   ]
+  match marks.slack_by_station.get(st.address) {
+    Some(ids) if ids.length() > 0 => {
+      let users : Array[base_codec::Json] = []
+      for id in ids { users.push(base_codec::json_str(id)) }
+      inputs.push(("slackUsers", base_codec::json_arr(users)))
+    }
+    _ => ()
+  }
   push_opt_str(inputs,"emoji",st.emoji)
   push_opt_str(inputs,"icon",st.icon)
   push_opt_int64(inputs,"pin",marks.pins.get(wr.station + ":" + wr.id))
@@ -89,9 +97,8 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
     }
     None => ()
   }
-  let at = if j_bool(ctx,"aged") { last + 86400000L } else { 0L }
   let count = match unread { Some(n) => Some(n.to_int()); None => None }
-  let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),false,marks,db_unread=count,now_ms=at,lang=lang)
+  let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),false,marks,db_unread=count,archive_hint=store::archive_hint_of(ctx),lang=lang)
   let state = [("lastActive",base_codec::json_int64(eff_last)), ("archived",base_codec::json_bool(arch))]
   push_opt_int64(state,"pinnedAt",eff_pin)
   db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",

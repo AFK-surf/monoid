@@ -3,12 +3,60 @@
 // - `parse_link_target` (`asks.ts` `linkTarget` + `linkNow` with replaced-station `copies.formerly` + multi-hop `moved`)
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
 // ---------------------------------------------------------------------------
 // 1. `chatRow` (`client/core-ts/src/views/views.ts` `#wholeRow` / `#chatRow` / `#rowMenu`)
 // ---------------------------------------------------------------------------
+
+// `present.ts` `person` and `swipeAsk`, only for the whole row a swipe asks for.
+fn archive_starter_name(creator : base_codec::Json, members : Array[base_codec::Json], lang : String) -> Option[String] {
+  let id = j_str(creator, "id")
+  let email = j_str(creator, "email")
+  if id == "local" {
+    return Some(i18n::tr(lang, "core-views.present.local_page"))
+  }
+  let by = if email.length() > 0 { email } else { id }
+  for member in members {
+    if by.length() > 0 && cv_ascii_lower(j_str(member, "email")) == cv_ascii_lower(by) {
+      let name = j_str(member, "name")
+      if name.length() > 0 { return Some(name) }
+      break
+    }
+  }
+  let name = j_str(creator, "name")
+  if name.length() > 0 { Some(name) } else if by.length() > 0 { Some(by) } else { None }
+}
+
+fn swipe_archive_ask(row : base_codec::Json, watch : Option[base_codec::Json], starter : Option[String], lang : String) -> Option[String] {
+  let mut state = match watch { Some(w) => j_opt_str(w, "ask"); None => None }
+  if state.is_none() {
+    for a in j_arr(row, "agents") {
+      let status = shown_status(a)
+      if status == "running" || status == "queued" {
+        state = Some(i18n::tr(lang, "core-views.present.run_ask"))
+        break
+      }
+    }
+  }
+  match starter {
+    None => state
+    Some(name) => {
+      let hides = match base_codec::json_get(row, "hidden") { Some(base_codec::Json::Bool(_)) => true; _ => false }
+      let others = if hides {
+        i18n::tr(lang, "core-views.present.others_ask_hide", [("name", name)])
+      } else {
+        i18n::tr(lang, "core-views.present.others_ask", [("name", name)])
+      }
+      match state {
+        Some(state_words) => Some(i18n::tr(lang, "core-views.present.asks_both", [("first", others), ("then", state_words)]))
+        None => Some(others)
+      }
+    }
+  }
+}
 
 /// Project a single whole `ChatItem` row (`chatRow` topic) by indexed `(station, session)` lookup.
 /// Applies local `changing` overlays (rename/pin/archive) and aligns menu permissions 1:1 with
@@ -23,8 +71,26 @@ pub fn project_chat_row(
   lang : String = "zh",
   allow_station : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
+  match project_chat_row_with_source(db, station, session, briefs, marks, now_ms, lang, allow_station, true) {
+    sql::SqlResult::Ok((row, _)) => sql::SqlResult::Ok(row)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// The active row and the record it came from. A watch reads the row without menu details.
+pub fn project_chat_row_with_source(
+  db : sql::Sql,
+  station : String,
+  session : String,
+  briefs : Array[StationBrief],
+  marks : ViewerMarks,
+  now_ms : Int64,
+  lang : String,
+  allow_station : Option[(String) -> Bool],
+  menu : Bool,
+) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   match allow_station {
-    Some(pred) => if !pred(station) { return sql::SqlResult::Ok(base_codec::json_null()) }
+    Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
     None => ()
   }
   // Follow moved-chat pointer if present.
@@ -40,17 +106,17 @@ pub fn project_chat_row(
     _ => ()
   }
   match allow_station {
-    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok(base_codec::json_null()) }
+    Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
     None => ()
   }
   let rec_opt = chat_record_for_session(db, cur_st, cur_sess)
   let rec = match rec_opt {
-    None => return sql::SqlResult::Ok(base_codec::json_null())
+    None => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
     Some(r) => r
   }
   let raw = parse_json_or_null(rec.json)
   if j_bool(raw, "archived") {
-    return sql::SqlResult::Ok(base_codec::json_null())
+    return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
   }
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats`.
   let changing_rows = match store::list_changing_for_station(db, cur_st) {
@@ -78,7 +144,7 @@ pub fn project_chat_row(
     None => ()
   }
   match overlay.archive_override {
-    Some(true) => return sql::SqlResult::Ok(base_codec::json_null())
+    Some(true) => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
     _ => ()
   }
 
@@ -116,11 +182,14 @@ pub fn project_chat_row(
     overlay,
     has_draft,
     marks,
-    now_ms=now_ms,
+    archive_hint=if menu { store::device_archive_hint(db) } else { "done" },
     lang=lang,
   )
   if eff_archived {
-    return sql::SqlResult::Ok(base_codec::json_null())
+    return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
+  }
+  if !menu {
+    return sql::SqlResult::Ok((row_j, raw))
   }
   // Enrich with whole-row menu flags strictly aligned with `views.ts:3637,3731-3743` (`#rowMenu`):
   // - `mayShare`: viewer has at least one other workspace AND (starter || owner || admin)
@@ -132,6 +201,7 @@ pub fn project_chat_row(
     _ => ""
   }
   let mut ws_role = "member"
+  let mut members : Array[base_codec::Json] = []
   let mut has_other_workspace = false
   match store::list_workspaces(db) {
     sql::SqlResult::Ok(wrows) => {
@@ -139,6 +209,7 @@ pub fn project_chat_row(
         let wr = wrows[wi]
         if wr.id == ws_id {
           let wj = parse_json_or_null(wr.json)
+          members = j_arr(wj, "members")
           match j_opt_str(wj, "role") {
             Some(r) => { ws_role = r }
             None => ()
@@ -151,27 +222,30 @@ pub fn project_chat_row(
     sql::SqlResult::Err(_) => ()
   }
   let is_admin = ws_role == "owner" || ws_role == "admin"
-  let starter = if marks.me.length() > 0 {
-    match base_codec::json_get(raw, "creator") {
-      Some(cj) => j_str(cj, "id") == marks.me || j_str(cj, "email") == marks.me
-      None => false
-    }
-  } else {
-    false
-  }
+  let creator = base_codec::json_get(raw, "creator").unwrap_or(base_codec::json_null())
+  let starter = is_viewer_person(creator, marks)
+  let watch = row_watch(j_arr(raw, "agents"), lang)
   let is_pending = j_bool(raw, "pending") || j_bool(row_j, "pending")
   let extra : Array[(String, base_codec::Json)] = match row_j {
     base_codec::Json::Obj(fs) => {
       let copy : Array[(String, base_codec::Json)] = []
       for i in 0..<fs.length() {
-        copy.push(fs[i])
+        if fs[i].0 != "swipeArchive" || brief.offline_text.is_none() {
+          copy.push(fs[i])
+        }
       }
       copy
     }
     _ => []
   }
+  if j_bool(raw, "archiveReminderDismissed") {
+    extra.push(("kept", base_codec::json_bool(true)))
+  }
   if !is_pending {
-    extra.push(("swipeArchive", base_codec::json_bool(true)))
+    if brief.offline_text.is_none() {
+      let starter_name = if starter { None } else { archive_starter_name(creator, members, lang) }
+      push_opt_str(extra, "swipeAsk", swipe_archive_ask(raw, watch, starter_name, lang))
+    }
     if has_other_workspace && (starter || is_admin) {
       extra.push(("mayShare", base_codec::json_bool(true)))
     }
@@ -182,11 +256,31 @@ pub fn project_chat_row(
       extra.push(("mayMove", base_codec::json_bool(true)))
     }
   }
-  match base_codec::json_get(raw, "watch") {
+  match card_of_row(raw) {
+    Some(waiting) => {
+      let raw_card = base_codec::json_get(waiting, "card").unwrap_or(base_codec::json_null())
+      let (card, options) = project_card(raw_card, lang=lang)
+      let message = base_codec::json_get(waiting, "message").unwrap_or(base_codec::json_null())
+      let fields : Array[(String, base_codec::Json)] = [
+        ("seq", base_codec::json_get(waiting, "seq").unwrap_or(base_codec::json_null())),
+        ("card", card),
+        ("options", base_codec::json_arr(options.unwrap_or([]))),
+      ]
+      if j_bool(waiting, "dismissed") {
+        fields.push(("dismissed", base_codec::json_bool(true)))
+      } else {
+        fields.push(("text", base_codec::json_str(decision_line(j_str(message, "text"), lang))))
+      }
+      extra.push(("decision", base_codec::json_obj(fields)))
+    }
+    None => ()
+  }
+  let shown_watch = match watch { Some(w) => Some(w); None => base_codec::json_get(raw, "watch") }
+  match shown_watch {
     Some(w) => extra.push(("watch", w))
     None => ()
   }
-  sql::SqlResult::Ok(base_codec::json_obj(extra))
+  sql::SqlResult::Ok((base_codec::json_obj(extra), raw))
 }
 
 /// Project one chat's hover-preview row (`chatPeek` topic), including archived SQLite records so Pion client-core
@@ -260,7 +354,6 @@ pub fn project_chat_peek_raw(
     empty_change_overlay(),
     false,
     marks,
-    now_ms=now_ms,
     lang=lang,
   )
   let raw_archived = match base_codec::json_get(raw, "archived") {

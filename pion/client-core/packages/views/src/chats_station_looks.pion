@@ -83,6 +83,93 @@ pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
   }
 }
 
+// A list with rows always has the same note, including during a title-only delta.
+let CHATS_NOTE_WITH_ROWS : base_codec::Json = base_codec::json_obj([
+  ("reading", base_codec::json_bool(false)),
+  ("failing", base_codec::json_arr([])),
+  ("empty", base_codec::json_bool(false)),
+])
+
+/// The chat list header and its empty-state text read the same station states as its trouble line.
+pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[StationBrief], working_stations : Array[String], any : Bool, lang : String) -> (base_codec::Json, base_codec::Json) {
+  let connecting : Array[String] = []
+  let mut online = 0
+  let mut offline = 0
+  let mut running = 0
+  let mut working = 0
+  let mut network = 0
+  let mut loading = false
+  let failing : Array[base_codec::Json] = []
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    let state = st.list_state()
+    let cause = cl_str(st.link, "cause")
+    loading = loading || (st.online && !st.read)
+    match state {
+      "online" => {
+        online += 1
+        running += briefs[i].running
+        if working_stations.contains(st.address) { working += 1 }
+      }
+      "connecting" => connecting.push(st.name)
+      "offline" => {
+        offline += 1
+        if cause == Some("network") { network += 1 }
+      }
+      _ => ()
+    }
+    if !any && (state == "error" || (state == "offline" && !st.read)) {
+      let key = if state == "error" || cause == Some("unreached") { "core-logic.looks.failing.retrying" }
+      else if cause == Some("network") { "core-logic.looks.failing.network" }
+      else if cause == Some("lock") { "core-logic.looks.failing.lock" }
+      else if cause == Some("updating") { "core-logic.looks.failing.updating" }
+      else { "core-logic.looks.failing.offline" }
+      failing.push(base_codec::json_obj([
+        ("station", base_codec::json_str(st.address)),
+        ("text", base_codec::json_str(i18n::tr(lang, key, [("name", st.name)]))),
+        ("message", base_codec::json_get(st.link, "message").unwrap_or(base_codec::Json::Null)),
+      ]))
+    }
+  }
+  let n = stations.length()
+  let dim = connecting.length() + offline
+  let errors = n - online - dim
+  let count = fn(key : String, value : Int) -> String { i18n::tr(lang, key, [("n", value.to_string())]) }
+  let total = count("core-logic.looks.stations", n)
+  let summary = if n == 1 && stations[0].name != "" {
+    if working > 0 { i18n::tr(lang, "core-logic.looks.one_working", [("name", stations[0].name)]) } else { stations[0].name }
+  } else if working > 0 {
+    i18n::tr(lang, "core-logic.looks.stations_working", [("n", n.to_string()), ("working", working.to_string())])
+  } else { total }
+  let labels = [total, count("core-logic.looks.online", online)]
+  if working > 0 { labels.push(count("core-logic.looks.working", working)) }
+  if connecting.length() > 0 { labels.push(count("core-logic.looks.connecting", connecting.length())) }
+  if offline > 0 { labels.push(count("core-logic.looks.offline", offline)) }
+  if errors > 0 { labels.push(count("core-logic.looks.failing", errors)) }
+  let glyph = base_codec::json_obj([
+    ("online", base_codec::json_int(online)), ("dim", base_codec::json_int(dim)),
+    ("connecting", base_codec::json_int(connecting.length())), ("failing", base_codec::json_int(errors)),
+    ("asleep", base_codec::json_bool(n > 0 && network == n)), ("working", base_codec::json_int(working)),
+    ("summary", base_codec::json_str(summary)), ("label", base_codec::json_str(labels.join(i18n::tr(lang, "core-logic.looks.sep")))),
+    ("running", base_codec::json_int(running)),
+    ("now", base_codec::json_str(if running > 0 { count("core-views.station.running_agents", running) } else { i18n::tr(lang, "core-logic.looks.none_running") })),
+    ("unit", base_codec::json_str(count("core-logic.looks.running_unit", running))),
+  ])
+  if any { return (glyph, CHATS_NOTE_WITH_ROWS) }
+  let reading = loading || connecting.length() > 0
+  let shown_failures = if loading { [] } else { failing }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("reading", base_codec::json_bool(reading)),
+    ("failing", base_codec::json_arr(shown_failures)),
+    ("empty", base_codec::json_bool(!reading && shown_failures.length() == 0)),
+  ]
+  let words = if connecting.length() == 0 { i18n::tr(lang, "core-logic.looks.reading") }
+  else if connecting.length() == 1 { i18n::tr(lang, "core-logic.looks.reading.connecting_one", [("name", connecting[0])]) }
+  else { count("core-logic.looks.reading.connecting", connecting.length()) }
+  fields.push(("text", base_codec::json_str(words)))
+  (glyph, base_codec::json_obj(fields))
+}
+
 /// `#chatsOf`'s `trouble`: the stations not working as they should, in a line, and the worst of it (`StationTrouble`);
 /// none while all are. One alone says its station; several say how many, or once what they all say (the device's
 /// network).

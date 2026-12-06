@@ -715,10 +715,8 @@ fn sort_newest_first(xs : Array[(String, String, Double)]) -> Unit {
 
 // ── the chats' list ──
 
-/// `views.ts` `#chatsOf`'s `projects` and `projectsWritable`: whether a station of the workspace that is not a rig
-/// keeps projects (its overview's `features`, `stationHasCapability`), and one of them online for a viewer who may
-/// write.
-fn ClientCore::with_chats_projects(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief]) -> base_codec::Json {
+/// The station's link and the part of its overview that the `chats` topic reads (`views.ts` `#chatsOf`).
+fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], parts : Map[String, base_codec::Json], host : TopicHost, unknown_runtimes : Array[String], working : Array[String]) -> base_codec::Json {
   let rigs : Array[String] = []
   for s in self.choose_ws_stations(ws) {
     let mode = cj_string(s, "mode")
@@ -730,51 +728,74 @@ fn ClientCore::with_chats_projects(self : ClientCore, v : base_codec::Json, ws :
     }
   }
   let role = self.ws_view_role(ws, true)
+  let moves : Map[String, base_codec::Json] = Map::new()
   let mut projects = false
   let mut writable = false
-  for b in briefs {
-    if rigs.contains(b.id) || !store::station_has_capability(self.choose_overview_or_null(b.address), "projects") {
-      continue
+  let interrupted : Array[base_codec::Json] = []
+  let ins : Array[views::StationTroubleIn] = []
+  let states = present::cj_arr(v, "stations").copy()
+  for i in 0..<briefs.length() {
+    let b = briefs[i]
+    // (its link as its stream said it, else as the host's link has it: up, or being opened)
+    let told = self.station_link_json(b.address)
+    let read = self.chats_listed(b.address)
+    // An attached stream with no result is still opening its first list.
+    let opening = told.is_none() && !read && self.station_events(b.address).is_some() && !self.station_down(b.address)
+    let link = told.unwrap_or(base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))]))
+    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening, link, read }
+    ins.push(shown)
+    let state = shown.list_state()
+    if i < states.length() {
+      let row = if opening { present::cj_without(states[i], "offline") } else { states[i] }
+      states[i] = present::cj_with(row, "state", base_codec::json_str(state))
     }
-    projects = true
-    // (its state online: up, its link said so where its stream said it, `#chatsOf`'s `state === "online"`)
-    let linked = match self.station_link_told(b.address) {
-      Some(seen) => seen.state == "online"
-      None => true
+    let part = parts.get(b.address).unwrap_or(base_codec::Json::Null)
+    if !rigs.contains(b.id) && store::station_has_capability(part, "projects") {
+      projects = true
+      writable = writable || (state == "online" && role != "viewer")
     }
-    if b.online && linked && b.reconnecting_text.is_none() && role != "viewer" {
-      writable = true
+    let mv = present::cj_at(part, "move")
+    if present::cj_arr(mv, "failed").length() > 0 {
+      moves.set(b.address, mv)
+    }
+    let restart = present::cj_at(part, "interrupted")
+    let count = present::pt_u64(base_codec::json_get(restart, "count")).unwrap_or(0.0)
+    if b.online && count > 0.0 {
+      let chats : Array[base_codec::Json] = []
+      for item in present::cj_arr(restart, "items") {
+        let key = cj_string(item, "key").unwrap_or("")
+        if key.length() == 0 { continue }
+        let fields = [("key", base_codec::json_str(key))]
+        match present::pt_u64(base_codec::json_get(item, "thread")) {
+          Some(th) => fields.push(("thread", base_codec::json_num(th)))
+          None => ()
+        }
+        fields.push(("title", base_codec::json_str(cj_string(item, "title").unwrap_or(""))))
+        chats.push(base_codec::json_obj(fields))
+      }
+      interrupted.push(base_codec::json_obj([
+        ("station", base_codec::json_str(b.address)),
+        ("stationName", base_codec::json_str(b.name)),
+        ("count", base_codec::json_num(count)),
+        ("chats", base_codec::json_arr(chats)),
+      ]))
     }
   }
-  let mut out = v
+  let mut out = self.with_chats_moves(v, ws, moves, host)
   if projects {
     out = present::cj_with(out, "projects", base_codec::json_bool(true))
   }
   if writable {
     out = present::cj_with(out, "projectsWritable", base_codec::json_bool(true))
   }
-  out
-}
 
-/// `views.ts` `#chatsOf`'s parts of its stations: `projects` and `projectsWritable` (`with_chats_projects`), each row
-/// whose chat's move to another station failed (`#unsentRow`'s `withMove`, `#moveFailedRow`) and the stations not
-/// working as they should, in a line (`trouble`).
-fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], host : TopicHost, unknown_runtimes : Array[String]) -> base_codec::Json {
-  let mut out = self.with_chats_moves(self.with_chats_projects(v, ws, briefs), ws, briefs, host)
-  let ins : Array[views::StationTroubleIn] = []
-  let states = present::cj_arr(out, "stations").copy()
-  for i in 0..<briefs.length() {
-    let b = briefs[i]
-    // (its link as its stream said it, else as the host's link has it: up, or being opened)
-    let link = match self.station_link_json(b.address) {
-      Some(l) => l
-      None => base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))])
-    }
-    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online, link, read: self.chats_listed(b.address) }
-    ins.push(shown)
-    if i < states.length() { states[i] = present::cj_with(states[i], "state", base_codec::json_str(shown.list_state())) }
+  if interrupted.length() > 0 {
+    out = present::cj_with(out, "interrupted", base_codec::json_arr(interrupted))
   }
   out = present::cj_with(out, "stations", base_codec::json_arr(states))
+  let any = present::cj_arr(v, "days").length() > 0 || present::cj_num(v, "more").unwrap_or(0.0) > 0.0
+  let (glyph, note) = views::chats_header_status(ins, briefs, working, any, host.lang)
+  out = present::cj_with(present::cj_with(out, "glyph", glyph), "note", note)
   let app_keys = self.device_kind == "app" && self.device_app != "web"
   match views::chats_trouble(ins, host.lang, app_keys=app_keys, unknown_runtimes=unknown_runtimes, web=self.device_app == "web") {
     Some(t) => out = present::cj_with(out, "trouble", t)
@@ -793,14 +814,7 @@ fn ClientCore::chats_listed(self : ClientCore, station : String) -> Bool {
 
 /// Each row of the list whose station's overview says its chat's move failed (`move.failed`), not let be and not
 /// moving now, with that (`moveFailed`, `views::move_failed_row`); the list as it is where no station's did.
-fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], host : TopicHost) -> base_codec::Json {
-  let moves : Map[String, base_codec::Json] = Map::new()
-  for b in briefs {
-    let mv = present::cj_get(self.choose_overview_or_null(b.address), "move").unwrap_or(base_codec::Json::Null)
-    if present::cj_arr(mv, "failed").length() > 0 {
-      moves.set(b.address, mv)
-    }
-  }
+fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : String, moves : Map[String, base_codec::Json], host : TopicHost) -> base_codec::Json {
   if moves.keys().length() == 0 {
     return v
   }

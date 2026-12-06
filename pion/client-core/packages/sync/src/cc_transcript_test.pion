@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "sql"
 import "store"
@@ -589,9 +590,19 @@ test "transcript: another station let go of leaves this one's reads to finish; a
   let _ = rt.run_ready()
   tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 3, "an answer after its station was let go of writes nothing more")
   // a chat a link names: its title where its station is readable, none of a workspace not the account's
-  sim.chats.set(tr_st() + ":0:c-01", SimChatRow::{ station: tr_st(), archived: 0, id: "c-01", ord: 1.0, thread: None, session: Some("c-01"), pinned_at: None, last_active: 1L, unread: 0, tone: None, asks: 0, json: "{\"id\":\"c-01\",\"title\":\"Fix\"}" })
+  let listed = SimChatRow::{ station: tr_st(), archived: 0, id: "c-01", ord: 1.0, thread: None, session: Some("chat:c-01"), pinned_at: None, last_active: 1L, unread: 0, tone: None, asks: 0, json: "{\"id\":\"c-01\",\"title\":\"Fix\"}" }
+  sim.chats.set(tr_st() + ":0:c-01", listed)
+  sim.chats.set(tr_st() + ":0:c-untitled", SimChatRow::{ ..listed, id: "c-untitled", session: None, json: "{\"id\":\"c-untitled\",\"title\":null}" })
+  sim.chat_order.push(tr_st() + ":0:c-01")
+  sim.chat_order.push(tr_st() + ":0:c-untitled")
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/chat%3Ac-01", "") == Some("Fix"), "a linked session key gives the listed chat's title")
   tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/c-01", tr_st()) == Some("Fix"), "its title")
+  tr_must(core.chat_title_of_link("https://app.still.fail/w/" + TR_WS + "/s/st1/chats/c-01", "") == Some("Fix"), "the station's chat page gives the same title")
   tr_must(core.chat_title_of_link("https://app.still.fail/chats/c-01", tr_st()) == Some("Fix"), "a link of no station of its own: the history's")
+  tr_must(core.chat_title_of_link("https://app.still.fail/chats/c-01", "").is_none(), "a local link with no station context has no title")
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/chat%3Amissing", "").is_none() &&
+    core.chat_title_of_link("https://example.com/a", tr_st()).is_none(), "a missing chat and an external page have no listed title")
+  tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/c-untitled", "") == Some(i18n::tr(core.lang, "core-views.new_chat")), "an untitled listed chat uses the new-chat label")
   // its workspace's permissions being confirmed again: none said till its station confirms them
   let gen = core.auth.workspace_auth_gen(TR_WS).to_int64()
   let _ = core.membership.install_pending_auth_confirm(TR_WS, gen, 2L)
@@ -666,6 +677,7 @@ test "transcript: a page asked for while the transcript moved on is asked again 
   // a workspace no longer the account's: a link to its chat names nothing
   let other = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
   sim.chats.set(other + "/st9:0:c-02", SimChatRow::{ station: other + "/st9", archived: 0, id: "c-02", ord: 1.0, thread: None, session: Some("c-02"), pinned_at: None, last_active: 1L, unread: 0, tone: None, asks: 0, json: "{\"id\":\"c-02\",\"title\":\"Secret\"}" })
+  sim.chat_order.push(other + "/st9:0:c-02")
   match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(TR_WS, "Core", "owner"), (other, "Other", "member")]), req_seq=2L) {
     Ok(_) => ()
     Err(_) => tr_must(false, "me committed")

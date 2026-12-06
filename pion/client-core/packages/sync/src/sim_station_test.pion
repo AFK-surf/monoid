@@ -913,6 +913,16 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?" {
     self.lists.set(p_str(p, 0), true)
     changed = 1
+  } else if stmt == "SELECT 1 FROM list WHERE station = ? AND list = 'threads'" {
+    if self.lists.get(p_str(p, 0) + ":threads").is_some() {
+      rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+    }
+  } else if stmt == "INSERT OR IGNORE INTO list(station, list) VALUES (?, 'threads')" {
+    let key = p_str(p, 0) + ":threads"
+    if self.lists.get(key).is_none() {
+      self.lists.set(key, true)
+      changed = 1
+    }
   } else if stmt == "SELECT 1 FROM list WHERE station = ? AND list = 'jobs'" {
     if self.lists.get(p_str(p, 0) + ":jobs").is_some() {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
@@ -1218,7 +1228,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
     self.station_doc_order.clear()
     for i in 0..<next_ord.length() { self.station_doc_order.push(next_ord[i]) }
-  } else if stmt == "SELECT chat IS NOT NULL, chat FROM station_part WHERE address = ?1" || stmt == "SELECT settings IS NOT NULL, settings FROM station_part WHERE address = ?1" || stmt == "SELECT connects IS NOT NULL, connects FROM station_part WHERE address = ?1" {
+  } else if stmt == "SELECT part IS NOT NULL, part FROM station_part WHERE address = ?1" || stmt == "SELECT chat IS NOT NULL, chat FROM station_part WHERE address = ?1" || stmt == "SELECT settings IS NOT NULL, settings FROM station_part WHERE address = ?1" || stmt == "SELECT connects IS NOT NULL, connects FROM station_part WHERE address = ?1" {
     match self.station_docs.get(p_str(p, 0) + ":overview") {
       Some((_, _, j, _)) => rows.push(base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(j)]))
       None => ()

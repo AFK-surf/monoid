@@ -398,22 +398,31 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
-  events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
+  events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     self.forget_drawn_stations(ws)
     self.choose_overview_came(st)
     self.forms_station_changed(st)
-    if origin_changed {
+    if changed.contains("origin") {
       self.station_origin_noted(st)
     }
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }
     self.arm_station_updates_stale_wake()
+    if overview_changes_chats(changed) { self.refresh_chats_after_overview(ws) }
     let include = fn(t : protocol::Topic) -> Bool {
       if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
         let tst = topic_text(t, "station")
         (if tst.length() > 0 { tst } else { self.station }) == st
+      } else if t.name == "chatRow" && changed.contains("part") {
+        let address = topic_text(t, "station")
+        let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
+        if source == st { return true }
+        match store::resolve_chat_now(self.db, source, topic_text(t, "session")) {
+          sql::SqlResult::Ok(Some(to)) => to.station == st
+          _ => false
+        }
       } else if t.name == "profiles" || t.name == "profilesOverview" || t.name == "stationUpdates" || t.name == "usage" || t.name == "fleet" {
         let sc = topic_text(t, "scope")
         let eff = if sc.length() > 0 { sc } else { self.workspace }
@@ -1285,17 +1294,7 @@ fn ClientCore::sync_viewer_marks_from_payload(
       }
       if next_selves.length() > 0 && !str_arrays_equal_cc(self.viewer_marks.selves, next_selves) {
         let prev = self.viewer_marks
-        self.viewer_marks = views::ViewerMarks::{
-          me: prev.me,
-          selves: next_selves,
-          reads: prev.reads,
-          pins: prev.pins,
-          kept: prev.kept,
-          hidden: prev.hidden,
-          muted: prev.muted,
-          dismissed: prev.dismissed,
-          quoted_threads: prev.quoted_threads,
-        }
+        self.viewer_marks = views::ViewerMarks::{ ..prev, selves: next_selves }
         self.events.set_viewer_selves(next_selves)
         let eks = self.extra_events.keys()
         for i in 0..<eks.length() {

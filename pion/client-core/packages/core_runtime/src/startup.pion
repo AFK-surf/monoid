@@ -123,6 +123,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     conn_seq=Some(device_conn_seq),
   )
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
+  core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   let account_prefs = seed_core_prefs(db, prefs_map, core)
   if comma.is_none() {
     let reporting_prefs = if prefs_map.get("reports") is Some(base_codec::Json::Str("off")) {

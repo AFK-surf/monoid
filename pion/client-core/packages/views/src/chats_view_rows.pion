@@ -95,6 +95,45 @@ pub fn is_led_subchat(row : base_codec::Json) -> Bool {
   }
 }
 
+/// `firstLine`: its first line with words, plain (no `**`, `__`, backticks, nor a heading's, quote's or list's marks).
+fn decision_first_line(text : String) -> String {
+  let lines = text.split("\n")
+  let mut first = ""
+  for i in 0..<lines.length() {
+    let mut l = lines[i]
+    if l.ends_with("\r") {
+      l = l.slice(0, l.length() - 1)
+    }
+    let t = l.trim()
+    if t.length() > 0 {
+      first = t
+      break
+    }
+  }
+  let clean = fv_replace_literal(fv_replace_literal(fv_replace_literal(clean_text(first), "**", ""), "__", ""), "`", "")
+  let bs = clean.to_bytes()
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int()
+    if b == 35 || b == 62 || b == 45 || b == 42 || b == 32 {
+      i += 1
+    } else {
+      break
+    }
+  }
+  clean.slice(i, clean.length()).trim()
+}
+
+/// `line`: a card's line as a list says it (待处理 · …).
+pub fn decision_line(text : String, lang : String) -> String {
+  let first = decision_first_line(text)
+  if first.length() == 0 {
+    i18n::tr(lang, "core-logic.decisions.line.empty")
+  } else {
+    i18n::tr(lang, "core-logic.decisions.line", args=[("text", first)])
+  }
+}
+
 /// `decisions.ts ofRow(row)`.
 pub fn card_of_row(row : base_codec::Json) -> Option[base_codec::Json] {
   let card = base_codec::json_get(row, "card")
@@ -392,8 +431,12 @@ pub fn settled_row(row : base_codec::Json) -> Bool {
 }
 
 /// `present.ts archivable(row)`.
-pub fn archivable_row(row : base_codec::Json) -> Bool {
-  if !settled_row(row) || is_pinned_row(row) || j_bool(row, "archiveReminderDismissed") {
+pub fn archivable_row(
+  row : base_codec::Json,
+  unread : Option[Bool] = None,
+  pinned : Option[Bool] = None,
+) -> Bool {
+  if unread.unwrap_or(j_bool(row, "unread")) || pinned.unwrap_or(is_pinned_row(row)) || j_bool(row, "archiveReminderDismissed") || !ended_row(row) {
     return false
   }
   !j_bool(row, "archiveReviewed") || j_bool(row, "archiveRecommended")
@@ -527,5 +570,73 @@ fn push_classified(out : Array[(String, base_codec::Json)], raw : base_codec::Js
       }
     }
     _ => ()
+  }
+}
+
+/// `present.ts` `rowWatch`: watch names only on the whole row or chat.
+fn row_watch(agents : Array[base_codec::Json], lang : String) -> Option[base_codec::Json] {
+  let names : Array[String] = []
+  let quoted : Array[String] = []
+  for agent in agents {
+    let watch = base_codec::json_get(agent, "watch").unwrap_or(base_codec::Json::Null)
+    for name in j_arr(watch, "names") {
+      match name {
+        base_codec::Json::Str(text) => {
+          names.push(text)
+          quoted.push(i18n::tr(lang, "core-views.quoted", [("text", text)]))
+        }
+        _ => ()
+      }
+    }
+  }
+  if names.length() == 0 { return None }
+  let separator = i18n::tr(lang, "core-views.list_separator")
+  Some(base_codec::json_obj([
+    ("text", base_codec::json_str(i18n::tr(lang, "core-views.present.watching_names", [("names", names.join(separator))]))),
+    ("ask", base_codec::json_str(i18n::tr(lang, "core-views.present.watch_ask", [("names", quoted.join(separator))]))),
+  ]))
+}
+
+fn chat_row_failed_send(row : base_codec::Json, text : String, lang : String) -> base_codec::Json {
+  let words = plain_text_preview(text, lang=lang)
+  let shown = if words == "" { i18n::tr(lang, "core-views.file") } else { words }
+  let fields = cl_without(row, ["tone", "unsent", "stage", "stateText", "stateAbout", "stateLead", "stateLeadText", "stateRest"])
+  let out = match fields { base_codec::Json::Obj(items) => items.copy(); _ => [] }
+  out.push(("tone", base_codec::json_str("alert")))
+  out.push(("unsent", base_codec::json_bool(true)))
+  out.push(("stage", base_codec::json_str("wait")))
+  out.push(("stateText", base_codec::json_str(i18n::tr(lang, "core-views.unsent", [("text", shown)]))))
+  base_codec::json_obj(out)
+}
+
+fn chat_rows_failed_sends(rows : Array[ProjectedItem], failed_sends : Map[String, Map[Int, String]], lang : String) -> Unit {
+  if failed_sends.keys().length() == 0 { return }
+  for i in 0..<rows.length() {
+    let item = rows[i]
+    let sends = match failed_sends.get(item.station) { Some(sends) => sends; None => continue }
+    let thread = match j_opt_int(item.row, "thread") { Some(thread) => thread; None => continue }
+    match sends.get(thread) {
+      Some(text) => rows[i] = ProjectedItem::{ ..item, row: chat_row_failed_send(item.row, text, lang) }
+      None => ()
+    }
+  }
+}
+
+fn chat_row_made_here(entry : MemoEntry, going : Option[Map[Int, Bool]], made : Option[Array[(Int, String, String)]]) -> base_codec::Json {
+  let mut row = entry.row
+  let thread = match j_opt_int(row, "thread") { Some(th) => th; None => return row }
+  if j_opt_str(row, "clientKey").is_none() {
+    for known in made.unwrap_or([]) {
+      if known.0 == thread && j_str(row, "session") == known.1 {
+        row = nv_set(row, "clientKey", base_codec::json_str(known.2))
+        break
+      }
+    }
+  }
+  if j_opt_str(row, "stage").is_some() { return row }
+  match going {
+    Some(threads) if threads.contains(thread) && no_turn_begun(parse_json_or_null(entry.raw_json)) =>
+    nv_set(nv_del(row, "archiveRead"), "stage", base_codec::json_str("run"))
+    _ => row
   }
 }

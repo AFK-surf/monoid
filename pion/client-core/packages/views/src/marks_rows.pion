@@ -7,6 +7,7 @@ struct MarkedRow {
   at : Int64
   thread : Option[Int]
   decision_seq : Option[Int]
+  login : Option[String]
   last_seq : Option[Int]
   waits : Bool
   mine : Bool
@@ -16,6 +17,7 @@ struct MarkedRow {
   tone : Option[String]
   failure : Option[String]
   text : String
+  what : String
 }
 
 fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
@@ -41,13 +43,23 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
       None => j_str(last, "preview")
     }
   }
+  let (login, marked_text, what) = match decision {
+    Some(d) => {
+      let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
+      let message = base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null)
+      let words = j_str(message, "text")
+      let login_id = if j_str(card, "type") == "login" { j_opt_str_any(card, "login") } else { None }
+      (login_id, decision_line(words, lang), decision_first_line(words))
+    }
+    None => (None, text, text)
+  }
   Some(MarkedRow::{
     id: sql::col_text(r, 0), title: j_opt_str_any(raw, "title").unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread: j_opt_int(raw, "thread"),
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
-    waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
+    login, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone,
-    failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text,
+    failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text: marked_text, what,
   })
 }
 

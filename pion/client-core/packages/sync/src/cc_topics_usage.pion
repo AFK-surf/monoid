@@ -406,8 +406,8 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   Some(protocol::CoreEvent::Value(id, res, None))
 }
 
-/// The `usage` topic (`views.ts` `#usage` + `usage.ts` + `usage-summary.ts`).
-fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+/// The usage value includes the account allowances and scale inputs used inside the core.
+fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, want_prices : Bool) -> base_codec::Json {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
@@ -429,10 +429,6 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let want_prices = match topic.param("prices") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
@@ -444,8 +440,7 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     None => raw_now
   }
   if want_prices {
-    let pv = present::usage_prices_view(sources, days, now_ms, offset, self.lang)
-    return Some(protocol::CoreEvent::Value(id, pv, None))
+    return present::usage_prices_view(sources, days, now_ms, offset, self.lang)
   }
   let ws_doc = if ws_doc_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
   let members = present::cj_arr(ws_doc, "members")
@@ -470,11 +465,21 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     lang=self.lang,
   )
   let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand_origin=self.cloud_origin)
-  let combined = match summary_opt {
+  match summary_opt {
     Some(sum_j) => present::cj_with(base_view, "summary", sum_j)
     None => base_view
   }
-  Some(protocol::CoreEvent::Value(id, combined, None))
+}
+
+/// The `usage` topic (`views.ts` `#usage` + `usage.ts` + `usage-summary.ts`).
+fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let prices = match topic.param("prices") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  let value = self.usage_topic_value(topic, prices)
+  let shape = if prices { "UsagePricesView" } else { "UsageView" }
+  Some(protocol::CoreEvent::Value(id, present::as_shaped(shape, value), None))
 }
 
 /// The `usageWorkload` topic.
@@ -556,6 +561,67 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
     })
   }
   Some(protocol::CoreEvent::Value(id, present::agent_rates(sources, self.lang), None))
+}
+
+/// A session's held jobs can change before the station has sent a jobs list.
+fn ClientCore::session_jobs_told(self : ClientCore, station : String, key : String) -> Unit {
+  match self.station_events(station) {
+    Some(events) if events.has_authoritative_jobs() => return
+    _ => ()
+  }
+  let depends : Map[Int, Bool] = Map::new()
+  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+    if topic.name != "chatJobs" { return false }
+    let asked = topic_text(topic, "station")
+    let named = self.membership.canonicalize(if asked.length() == 0 { self.station } else { asked }, fallback_ws=self.workspace)
+    let thread = match topic.param("thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => None
+    }
+    let session = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => match topic.param("key") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => None
+      }
+    }
+    let (st, th, sk) = match self.resolve_consistent_chat_target(named, thread, session) {
+      Ok(t) => t
+      Err(_) => return false
+    }
+    if st != station || !self.can_read_station(named) || !self.can_read_station(st) { return false }
+    if sk == Some(key) { return true }
+    let id = match th {
+      Some(t) => t
+      None => match sk {
+        Some(s) => match self.lookup_thread_for_session(st, s) { Some(t) => t; None => return false }
+        None => return false
+      }
+    }
+    match depends.get(id) {
+      Some(hit) => hit
+      None => {
+        let hit = match store::get_chat_by_thread(self.db, st, id) {
+          sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+            base_codec::JsonParseResult::Ok(doc) => {
+              let mut found = false
+              for agent in present::cj_arr(doc, "agents") {
+                if present::cj_string(agent, "key") == Some(key) {
+                  found = true
+                  break
+                }
+              }
+              found
+            }
+            _ => false
+          }
+          _ => false
+        }
+        depends.set(id, hit)
+        hit
+      }
+    }
+  })
 }
 
 /// The `chatJobs` topic.

@@ -741,7 +741,10 @@ pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base
         }
       }
     }
-    sql::SqlResult::Ok(seen.length())
+    match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'threads')", params=[base_codec::json_str(self.station)]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(seen.length())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
   })
   match res {
     sql::SqlResult::Ok(_) => true

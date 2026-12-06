@@ -333,6 +333,14 @@ fn project_overview_row(ov : base_codec::Json) -> base_codec::Json {
 /// `slackUsers`, `slackTeams`, `logins`, `updates`, `agentEnv`).
 /// `online`, where the host knows its links to the stations, says which are online: their state is then the link's
 /// (`reconnecting` false, `stateText` and `summary` the link's words), never what a document kept of it says.
+pub fn incompatible_station_problem(lang : String, origin : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str("incompatible")),
+    ("level", base_codec::json_str("amber")),
+    ("text", base_codec::json_str(i18n::tr(lang, "core-views.station.incompatible", args=[("name", i18n::product_of(origin).name)]))),
+  ])
+}
+
 pub fn project_stations(
   db : sql::Sql,
   workspace_id : String,
@@ -340,6 +348,7 @@ pub fn project_stations(
   lang : String = "zh",
   online : Option[(String) -> Bool] = None,
   is_mine : Option[(String) -> Option[Bool]] = None,
+  origin : String = "",
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, workspace_id) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -380,9 +389,19 @@ pub fn project_stations(
       (None, Some(s)) => s
       _ => link_text
     }
-    let summary = match (linked, j_opt_str(j, "summary")) {
-      (None, Some(s)) => s
-      _ => state_text
+    let incompatible = is_online && j_bool(j, "_overviewUnreadable")
+    let summary = if incompatible {
+      i18n::tr(lang, "core-views.station.incompatible_short")
+    } else {
+      match (linked, j_opt_str(j, "summary")) {
+        (None, Some(s)) => s
+        _ => state_text
+      }
+    }
+    let problems = if incompatible {
+      [incompatible_station_problem(lang, origin)]
+    } else {
+      j_arr(j, "problems")
     }
     let sf : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(r.address)),
@@ -393,7 +412,7 @@ pub fn project_stations(
       ("reconnecting", base_codec::json_bool(reconnecting)),
       ("stateText", base_codec::json_str(state_text)),
       ("stateBusy", base_codec::json_bool(state_busy)),
-      ("problems", base_codec::json_arr(j_arr(j, "problems"))),
+      ("problems", base_codec::json_arr(problems)),
       ("joined", base_codec::json_bool(j_bool(j, "joined"))),
       ("mine", base_codec::json_bool(match is_mine {
         Some(f) => match f(id) {
@@ -419,7 +438,7 @@ pub fn project_stations(
       sf.push(("osIcon", base_codec::json_bool(true)))
     }
     push_opt_str(sf, "face", j_opt_str(j, "face"))
-    push_opt_str(sf, "line", j_opt_str(j, "line"))
+    push_opt_str(sf, "line", if incompatible { Some(summary) } else { j_opt_str(j, "line") })
     push_opt_str(sf, "blocked", j_opt_str(j, "blocked"))
     push_opt_bool(sf, "protect", j_opt_bool(j, "protect"))
     push_opt_int64(sf, "lastSeen", j_opt_int64(j, "lastSeen"))

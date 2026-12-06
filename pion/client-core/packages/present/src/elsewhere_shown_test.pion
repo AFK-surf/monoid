@@ -147,16 +147,23 @@ test "sent_elsewhere: preserves per-message agent_identity across model and runt
   let opus = esh_json("{\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"runtime\":\"claude\"}")
   let gemini = esh_json("{\"model\":\"gemini-4-neon\",\"effort\":null,\"runtime\":\"agy\"}")
   let said = [
-    Said::{ i: 1, k: 0, out: true, call: Some("c1"), user: None, who: None, at: 1000.0, to: "oc_demo1/om_root1", text: "before", failed: false, refused: false, agent_identity: Some(opus) },
-    Said::{ i: 2, k: 0, out: true, call: Some("c2"), user: None, who: None, at: 2000.0, to: "oc_demo1/om_root1", text: "after", failed: false, refused: false, agent_identity: Some(gemini) },
-    Said::{ i: 3, k: 0, out: true, call: Some("c3"), user: None, who: None, at: 3000.0, to: "oc_demo1/om_root1", text: "legacy", failed: false, refused: false, agent_identity: None },
+    Said::{ i: 1, k: 0, out: true, call: Some("c1"), user: None, who: None, at: 1000.0, to: "oc_demo1/om_root1", text: "切换前回复", failed: false, refused: false, agent_identity: Some(opus) },
+    Said::{ i: 2, k: 0, out: true, call: Some("c2"), user: None, who: None, at: 2000.0, to: "oc_demo1/om_root1", text: "旧进程退出前回复", failed: false, refused: false, agent_identity: Some(opus) },
+    Said::{ i: 3, k: 0, out: true, call: Some("c3"), user: None, who: None, at: 3000.0, to: "oc_demo1/om_root1", text: "切换后新回复", failed: false, refused: false, agent_identity: Some(gemini) },
+    Said::{ i: 4, k: 0, out: true, call: Some("c4"), user: None, who: None, at: 4000.0, to: "oc_demo1/om_root1", text: "无身份旧记录", failed: false, refused: false, agent_identity: None },
   ]
   let all = sent_elsewhere([ElsewhereAgent::{ key: "k", session, threads, said }], esh_cx([], false, false, []))
-  esh_must(all.length() == 3, "three items")
-  let b0 = hw_at(all[0], "by")
-  let b1 = hw_at(all[1], "by")
-  let b2 = hw_at(all[2], "by")
-  esh_must(hw_s(b0, "name") == "Opus 5.5 · high" && hw_s(hw_at(b0, "maker"), "id") == "anthropic" && hw_s(b0, "runtime") == "claude" && hw_s(b0, "agent") == "k", "pre-switch keeps Opus: " + base_codec::json_stringify(b0))
-  esh_must(hw_s(b1, "name") == "Gemini 4 Neon" && hw_s(hw_at(b1, "maker"), "id") == "gemini" && hw_s(b1, "runtime") == "agy", "post-switch shows Gemini: " + base_codec::json_stringify(b1))
-  esh_must(hw_s(b2, "name") == "Gemini 4 Neon" && hw_s(hw_at(b2, "maker"), "id") == "gemini" && hw_s(b2, "runtime") == "agy", "legacy falls back to session: " + base_codec::json_stringify(b2))
+  esh_must(all.length() == 4, "four messages in the Feishu thread")
+  let expected = [
+    ("切换前回复", "Opus 5.5 · high", "anthropic", "claude"),
+    ("旧进程退出前回复", "Opus 5.5 · high", "anthropic", "claude"),
+    ("切换后新回复", "Gemini 4 Neon", "gemini", "agy"),
+    ("无身份旧记录", "Gemini 4 Neon", "gemini", "agy"),
+  ]
+  for i in 0..<expected.length() {
+    let (text, name, maker, runtime) = expected[i]
+    let by = hw_at(all[i], "by")
+    esh_must(hw_s(all[i], "text") == text && hw_s(by, "name") == name && hw_s(hw_at(by, "maker"), "id") == maker &&
+      hw_s(by, "runtime") == runtime && hw_s(by, "agent") == "k", "the text and its original maker in Feishu: " + base_codec::json_stringify(all[i]))
+  }
 }

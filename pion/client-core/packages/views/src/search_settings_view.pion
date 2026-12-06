@@ -99,19 +99,20 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
     ("lastActiveAt", base_codec::json_int64(last_active)),
   ]
   push_opt_int(fields, "thread", thread)
+  push_opt_bool(fields, "hidden", j_opt_bool(doc, "hidden"))
   base_codec::json_obj(fields)
 }
 
 /// Use the list's projection for the chat attached to a message hit.
 pub fn search_message_chat(
   brief : StationBrief, multi_station : Bool, id : String, thread : Int, doc : base_codec::Json,
-  last_active : Int64, marks : ViewerMarks, lang : String, now_ms : Int64 = 0L,
+  last_active : Int64, marks : ViewerMarks, lang : String,
   pinned_at : Option[Int64] = None, unread : Option[Int] = None,
 ) -> base_codec::Json {
   let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
     brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
-    db_unread=unread, now_ms=now_ms, lang=lang,
+    db_unread=unread, lang=lang,
   )
   chat
 }
@@ -543,16 +544,41 @@ pub fn project_chat_search(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  let raw_items = j_arr(full, "items")
-  let items : Array[base_codec::Json] = match station {
-    Some(st) if st.length() > 0 => {
-      let out : Array[base_codec::Json] = []
-      for item in raw_items {
-        out.push(if j_str(item, "station") != st { nv_set(item, "otherStation", base_codec::json_bool(true)) } else { item })
+  let changed : Map[String, StationBrief] = Map::new()
+  for brief in briefs {
+    if brief.offline_text.is_some() || brief.reconnecting_text.is_some() { changed.set(brief.address, brief) }
+  }
+  let items : Array[base_codec::Json] = []
+  for item in j_arr(full, "items") {
+    let address = j_str(item, "station")
+    let mut row = item
+    match changed.get(address) {
+      Some(brief) => {
+        match brief.offline_text {
+          Some(words) => {
+            row = nv_set(nv_del(nv_del(row, "swipeArchive"), "swipeAsk"), "offline", base_codec::json_str(words))
+            if brief.updating {
+              row = nv_set(row, "updating", base_codec::json_bool(true))
+              if j_opt_str(row, "stateLead") != Some("need") {
+                row = nv_set(row, "stateText", base_codec::json_str(words))
+                for field in ["stateLead", "stateLeadText", "stateRest", "stateAbout"] { row = nv_del(row, field) }
+              }
+            }
+          }
+          None => ()
+        }
+        match brief.reconnecting_text {
+          Some(words) => row = nv_set(row, "reconnecting", base_codec::json_str(words))
+          None => ()
+        }
       }
-      out
+      None => ()
     }
-    _ => raw_items
+    match station {
+      Some(st) if st.length() > 0 && address != st => row = nv_set(row, "otherStation", base_codec::json_bool(true))
+      _ => ()
+    }
+    items.push(row)
   }
   sql::SqlResult::Ok(base_codec::json_obj([
     ("items", base_codec::json_arr(items)),

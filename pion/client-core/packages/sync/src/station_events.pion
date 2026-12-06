@@ -694,7 +694,7 @@ pub struct StationEvents {
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
   mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
-  mut on_overview_written : (String, Bool, Array[base_codec::Json]) -> Unit
+  mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   rows_told : Array[RowTold]
@@ -816,7 +816,7 @@ pub fn StationEvents::new(
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
-    on_overview_written: fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit {},
+    on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     rows_told: [],
     rows_told_at: Map::new(),
@@ -863,7 +863,7 @@ pub fn StationEvents::set_on_memory_event(self : StationEvents, cb : (String, ba
 }
 
 /// What is told as the station's overview is written (by its stream, a patch or a read whole), once committed.
-pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Bool, Array[base_codec::Json]) -> Unit) -> Unit {
+pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Array[String], Array[base_codec::Json]) -> Unit) -> Unit {
   self.on_overview_written = cb
 }
 
@@ -1101,7 +1101,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
-  self.on_overview_written = fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit { }
+  self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
