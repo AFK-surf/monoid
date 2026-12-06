@@ -471,7 +471,7 @@ fn validate_person_lock_entries_one(
   match expected_genesis {
     Some(g) => {
       if g.length() > 0 {
-        match verify_person_lock(form_entries, sub, g) {
+        match verify_person_lock(form_entries, sub, g, c=c) {
           Ok(vp) => {
             let out : Array[base_codec::Json] = []
             for i in 0..<vp.chain.entries.length() {
@@ -488,7 +488,7 @@ fn validate_person_lock_entries_one(
     }
     None => ()
   }
-  match lock::fold_person(form_entries, sub, native_person_crypto()) {
+  match lock::fold_person(form_entries, sub, c) {
     Ok(_) => {
       let g = lock_entry_hash(form_entries[0], c)
       Some((g, xs))
@@ -524,7 +524,7 @@ fn ClientCore::load_person_lock_json_inner(
   if xs.length() == 0 {
     return (false, false)
   }
-  let c = native_lock_crypto()
+  let c = self.verified_person_crypto()
   let cur_genesis = if self.person_lock_entries.length() > 0 {
     lock_entry_hash(codec_to_form(self.person_lock_entries[0]), c)
   } else {
@@ -660,11 +660,11 @@ fn ClientCore::load_person_lock_json_inner(
     push_unique(incoming_form[i])
   }
 
-  let ch = match lock::person_chain(combined, cur_genesis, native_person_crypto()) {
+  let ch = match lock::person_chain(combined, cur_genesis, c) {
     Ok(x) => x
     Err(_) => return (false, false)
   }
-  match lock::fold_person(ch.entries, sub, native_person_crypto()) {
+  match lock::fold_person(ch.entries, sub, c) {
     Ok(_) => ()
     Err(_) => return (false, false)
   }

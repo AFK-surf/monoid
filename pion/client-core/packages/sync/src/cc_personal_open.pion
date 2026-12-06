@@ -225,7 +225,7 @@ fn ClientCore::personal_open_k(self : ClientCore, fence : PersonalFence, reason 
     }
     None => ()
   }
-  self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+  self.personal_refresh_with_pin_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
