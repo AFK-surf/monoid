@@ -15,9 +15,10 @@ import type { Owner } from "./core/routing.ts";
 import { topicKey, type Topic } from "./protocol.ts";
 import * as model from "./shapes/model.ts";
 import { Marks } from "./reactive.ts";
+import { timed } from "./spent.ts";
 import type { Store, Value } from "./store.ts";
 import { arr as arrU, equal, get as getU, isObject } from "./util.ts";
-import { borrowable, effortDefault, lends, models, quotaLine, servingIn, sourced, stationModels, subsetEfforts } from "./views/models.ts";
+import { borrowable, effortDefault, lends, quotaLine, servingIn, sourced, stationModels, subsetEfforts } from "./views/models.ts";
 import { type SafeModeBlock, type StationSafeGuard, safeModeBlockFor } from "./views/lock.ts";
 import { profileServes } from "./views/profile-scope.ts";
 import { pendingKeyMade } from "./views/local.ts";
@@ -150,14 +151,52 @@ const linkUp = (v: Value | undefined): boolean => {
 const linkOldOf = (v: Value | undefined): string | null =>
   v !== undefined && "ok" in v ? text(get(v.ok, "old")) : null;
 
+/// The fields of a station's overview that model choice (`newChat` and `pick`) reads: projected via `store.select` so
+/// volatile overview ticks (`counts.running`, `interrupted`, `move`, `jobs`, `slackUsers`, `connects`, …) keep the
+/// same selected reference and wake neither `pick` nor `newChat`.
+const MODEL_OVERVIEW_FIELDS = [
+  "profiles",
+  "sharing",
+  "modelMakers",
+  "contextCaps",
+  "accountSubsets",
+  "modelSpeeds",
+  "claudeTui",
+  "sessionRuntimeChange",
+  "connectRuntimeChange",
+  "updates",
+] as const;
+
+const overviewConnects = (v: Value | undefined): J =>
+  v !== undefined && "ok" in v ? arr(get(v.ok, "connects")) : [];
+
+const modelOverviewCache = new WeakMap<object, J>();
+const modelOverviewOf = (v: Value | undefined): J => {
+  if (v === undefined || !("ok" in v)) return undefined;
+  const o = v.ok;
+  if (!isObject(o)) return o;
+  const immutable = Object.isFrozen(o);
+  if (immutable) {
+    const cached = modelOverviewCache.get(o);
+    if (cached !== undefined) return cached;
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of MODEL_OVERVIEW_FIELDS) {
+    if (k in o) out[k] = (o as Record<string, unknown>)[k];
+  }
+  if (!immutable) return out;
+  const kept = Object.freeze(out);
+  modelOverviewCache.set(o, kept);
+  return kept;
+};
+
 /// A station's overview as a model's choice reads another station's (views/models.ts `borrowable`, `sourced` and
 /// `#likedFirst`), of its profiles decorated as its page has them (`stationPart` `profiles`, the same objects): what
 /// they read of the whole decorated overview (its `sharing` and its profiles; the rest it has no field of in the
 /// overview's shape), null where that is none (not read, or not readable here). The same object while both are.
 const shownOverviews = new WeakMap<object, { sharing: boolean; overview: J }>();
-function shownOverview(raw: J, profiles: J): J {
+function shownOverview(sharing: boolean, profiles: J): J {
   if (!Array.isArray(profiles)) return null;
-  const sharing = get(raw, "sharing") === true;
   const was = shownOverviews.get(profiles);
   if (was !== undefined && was.sharing === sharing) return was.overview;
   const overview = Object.freeze({ sharing, profiles });
@@ -641,11 +680,22 @@ export class Choose implements Owner {
     this.#chosen.read();
     try {
       if (topic.topic === "newChat") return { ok: this.#newChat(topic.scope as string) };
-      return this.#pick(topic, topic.station as string, topic.of as string);
+      return timed("pick.make", () => this.#pick(topic, topic.station as string, topic.of as string));
     } catch (e) {
       if (!(e instanceof CoreError)) throw e;
       return { err: e };
     }
+  }
+
+  #modelOverview(station: string): J {
+    return this.#env.store.select({ topic: "overview", station }, modelOverviewOf);
+  }
+
+  /// A station's profiled overview slice (`sharing`, `profiles`, …), read from `data.overviewProfiled` so other
+  /// stations in the workspace never read full overviews from SQLite just for sharing/borrowing checks.
+  #profiledOverview(station: string): J {
+    if (typeof this.#env.data.overviewProfiled === "function") return this.#env.data.overviewProfiled(station);
+    return this.#modelOverview(station);
   }
 
   #changed(): void {
@@ -663,7 +713,7 @@ export class Choose implements Owner {
     const pm = this.#bound(scope)?.model;
     if (pm !== null && pm !== undefined) return boundChoice(pm, kept);
     const station = address(scope, id);
-    const supported = get(this.#env.store.get({ topic: "overview", station }), "claudeTui") === true;
+    const supported = get(this.#modelOverview(station), "claudeTui") === true;
     return { ...kept, tui: supported && (this.#next.get(scope)?.tui ?? (this.#record("defaultTui") === true)) };
   }
 
@@ -689,7 +739,7 @@ export class Choose implements Owner {
   #runsBound(addr: string, pm: J): boolean {
     const entry = optionOf(this.#stationOptions(addr), text(get(pm, "model")));
     if (entry === undefined) return false;
-    const overview = this.#env.store.get({ topic: "overview", station: addr });
+    const overview = this.#modelOverview(addr);
     const rt = text(get(pm, "runtime"));
     if (pm.tui === true && ((rt !== null && rt !== "claude") || !arr(entry.runtimes).includes("claude") || get(overview, "claudeTui") !== true)) return false;
     if (pm.speed === "ultrafast") {
@@ -780,7 +830,7 @@ export class Choose implements Owner {
     const station = this.#pickBest(allowlisted, scope, pm);
     if (station === undefined || typeof station.station !== "string" || typeof station.id !== "string") return station;
     const addr = station.station;
-    const raw: J = this.#env.store.get({ topic: "overview", station: addr });
+    const raw: J = this.#modelOverview(addr);
     const updates = arr(get(raw, "updates"));
     if (updates.length === 0 || !updates.some((u) => get(u, "installed") === false)) return station;
     const shownProfiles = this.#profilesShown(addr);
@@ -792,7 +842,7 @@ export class Choose implements Owner {
     if (wanted === null || runtimeInstalled(raw, wanted)) return station;
     const installedPool = allowlisted.filter((s) => {
       if (typeof s.station !== "string" || s.station === addr) return false;
-      const ov = this.#env.store.get({ topic: "overview", station: s.station });
+      const ov = this.#modelOverview(s.station);
       return runtimeInstalled(ov, wanted);
     });
     return this.#pickBest(installedPool, scope, pm) ?? station;
@@ -877,9 +927,9 @@ export class Choose implements Owner {
     // what it runs is worked out from the one it starts on alone: its overview's profiles as its page has them (none
     // while its overview is not read or not readable here; never its page, which its machine's every reading makes
     // again), the models it serves this workspace (not every station's, by the minute).
+    let raw: J = this.#modelOverview(addr);
     let shownProfiles = this.#profilesShown(addr);
     let overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
-    let raw: J = this.#env.store.get({ topic: "overview", station: addr });
     let served = servingIn(raw, scope, station.joined === true);
     let options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
     let r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
@@ -887,7 +937,7 @@ export class Choose implements Owner {
       const wanted = r.runtime;
       const installedPool = allowlisted.filter((s) => {
         if (typeof s.station !== "string" || s.station === addr) return false;
-        const ov = this.#env.store.get({ topic: "overview", station: s.station });
+        const ov = this.#modelOverview(s.station);
         return runtimeInstalled(ov, wanted);
       });
       const alt = this.#pickBest(installedPool, scope, binds?.model ?? null);
@@ -896,9 +946,9 @@ export class Choose implements Owner {
         id = typeof station.id === "string" ? station.id : "";
         name = typeof station.name === "string" ? station.name : "";
         addr = typeof station.station === "string" ? station.station : "";
+        raw = this.#modelOverview(addr);
         shownProfiles = this.#profilesShown(addr);
         overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
-        raw = this.#env.store.get({ topic: "overview", station: addr });
         served = servingIn(raw, scope, station.joined === true);
         options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
         r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
@@ -1015,7 +1065,7 @@ export class Choose implements Owner {
   }
 
   #onStation(addr: string): [J[], Resolved] {
-    const overview = this.#env.store.get({ topic: "overview", station: addr });
+    const overview = this.#modelOverview(addr);
     const options = this.#stationOptions(addr);
     const subsets = overview === undefined || get(overview, "accountSubsets") === true;
     return [options, resolve(options, this.#choice(ofAddress(addr), stationId(addr)), subsets)];
@@ -1024,7 +1074,7 @@ export class Choose implements Owner {
   /// The models station `addr` runs for its workspace's chats (`#onStation`'s, without what is picked there), the same
   /// list while its overview and the minute are (`servingIn`, `stationModels`).
   #stationOptions(addr: string): J[] {
-    const overview = this.#env.store.get({ topic: "overview", station: addr });
+    const overview = this.#modelOverview(addr);
     const scope = ofAddress(addr);
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
     const row = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === stationId(addr)) : undefined;
@@ -1050,7 +1100,7 @@ export class Choose implements Owner {
 
   #onStationFor(addr: string, oName: string): [J[], Resolved] {
     if (oName === "new") return this.#onStation(addr);
-    const overview = this.#env.store.get({ topic: "overview", station: addr });
+    const overview = this.#modelOverview(addr);
     const options = stationModels(overview, this.#env.now()) as J[];
     const subsets = overview === undefined || get(overview, "accountSubsets") === true;
     return [options, resolve(options, this.#choiceOf(addr, oName), subsets)];
@@ -1063,7 +1113,7 @@ export class Choose implements Owner {
   /// topic, asked as it opens: every option annotated, the workspace's other stations' models after them, made for
   /// the panel, never for the page. None while the station's overview is not read (`pick`'s none).
   #face(station: string, options: J[]): J {
-    const overview = this.#env.store.get({ topic: "overview", station });
+    const overview = this.#modelOverview(station);
     if (overview === undefined) return null;
     const r = resolve(options, this.#choice(ofAddress(station), stationId(station)), get(overview, "accountSubsets") === true);
     const value = picked(r);
@@ -1082,7 +1132,7 @@ export class Choose implements Owner {
   /// of the scope's stations' rows and the overviews of those up, as they are kept, none of their models made.
   #lends(scope: string, here: string): boolean {
     const v = this.#env.store.value({ topic: "stations", scope });
-    return lends(v !== undefined && "ok" in v ? v.ok : [], here, (station) => this.#env.store.get({ topic: "overview", station }));
+    return lends(v !== undefined && "ok" in v ? v.ok : [], here, (station) => this.#profiledOverview(station));
   }
 
   /// The scope's stations as listed (StationRow), up or not.
@@ -1116,7 +1166,7 @@ export class Choose implements Owner {
       const canUpdate =
         isTooOld &&
         this.#env.store.select({ topic: "link", station: stationAddr }, linkUp) &&
-        arr(get(this.#env.store.get({ topic: "overview", station: stationAddr }), "updates")).some(
+        arr(get(this.#modelOverview(stationAddr), "updates")).some(
           (u) => get(u, "id") === "station" && get(u, "updatable") === true,
         );
       return safeModeBlockFor(guard, id, version, linkOld, canUpdate);
@@ -1149,7 +1199,7 @@ export class Choose implements Owner {
         online: this.#env.store.select({ topic: "link", station }, linkUp),
         joined: get(s, "joined") === true,
         ...(guard !== null && !guard.protects(id) ? { unprotected: true } : {}),
-        overview: shownOverview(this.#env.store.get({ topic: "overview", station }), this.#profilesShown(station)),
+        overview: shownOverview(get(this.#profiledOverview(station), "sharing") === true, this.#profilesShown(station)),
       }];
     });
   }
@@ -1549,7 +1599,7 @@ export class Choose implements Owner {
   /// What a control runs on now: its options, its value, the account it is on, whether its runtime is fixed, whether it
   /// names its account only when asked to, and how many accounts could run it (a chat's: its runtime's with its model).
   #now(station: string, o: Of): [J[], J, J, boolean, boolean, number] | undefined {
-    const overview = () => this.#env.store.get({ topic: "overview", station });
+    const overview = () => this.#modelOverview(station);
     const now = this.#env.now();
     switch (o.kind) {
       case "new": {
@@ -1571,20 +1621,20 @@ export class Choose implements Owner {
           const r = saved !== undefined ? resolve(options, saved, get(ov, "accountSubsets") === true) : base;
           return [options, saved !== undefined ? picked(r) : { ...picked(r), model: null, tui: undefined }, null, false, true, 0];
         }
-        const options = models(ov, now);
+        const options = stationModels(ov, now) as J[];
         const r = resolve(options, this.#adding.get(`${station}\u0001${o.form}`) ?? {}, get(ov, "accountSubsets") === true);
         return [options, picked(r), null, false, false, 0];
       }
       case "connect": {
         const ov = overview();
         if (ov === undefined) return undefined;
-        const connect = arr(get(ov, "connects")).find((c) => c.id === o.id);
+        const connect = arr(this.#env.store.select({ topic: "overview", station }, overviewConnects)).find((c) => c.id === o.id);
         if (connect === undefined) throw new CoreError("http_404", t("core-logic.choose.error.no_connect"), 404);
         const own = (o.worker ? connect.workerBind : null) ?? connect.bind;
         const bind = o.tier !== undefined ? (get(get(get(own, "auto"), "tiers"), o.tier) ?? own) : own;
         // (a station from before keeps a connect on the runtime it was made with)
         const switchable = get(ov, "connectRuntimeChange") === true;
-        const options = models(ov, now).filter((m) => switchable || runsOn(m, get(bind, "runtime")));
+        const options = stationModels(ov, now).filter((m) => switchable || runsOn(m, get(bind, "runtime")));
         const bProfiles = normProfiles(get(bind, "profiles"));
         const bProfile = bProfiles !== null && bProfiles.length === 1 ? bProfiles[0]! : text(get(bind, "profile"));
         const bMulti = bProfile === null && bProfiles !== null && bProfiles.length > 1 ? bProfiles : null;
@@ -1608,10 +1658,7 @@ export class Choose implements Owner {
         const current = isObject(agent.account) ? agent.account : null;
         const ov = overview();
         const switchable = get(ov, "sessionRuntimeChange") === true;
-        const scope = ofAddress(station);
-        const stationView = this.#stationsForModels(scope).find((s) => s.id === stationId(station));
-        const available = servingIn(ov, scope, get(stationView, "joined") === true);
-        const list = switchable ? models(available, now) : arr(agent.choices);
+        const list = switchable ? this.#stationOptions(station) : arr(agent.choices);
         normalizeTieredValue(list, value);
         return [list, value, current, !switchable, false, arr(agent.profiles).length];
       }
@@ -1623,7 +1670,7 @@ export class Choose implements Owner {
   #withWorkspace(station: string, own: J[], runtime: string | null): J[] {
     // (every station's names and overviews, none of their models made but those another could lend: `borrowable`)
     const stations = this.#stationsForModels(ofAddress(station));
-    const overview = this.#env.store.get({ topic: "overview", station });
+    const overview = this.#modelOverview(station);
     return [...sourced(own, overview, stations), ...borrowable(stations, station, own, runtime, this.#env.now())];
   }
 
@@ -1750,7 +1797,7 @@ export class Choose implements Owner {
     const cPicked = contextOf("context" in draft ? draft.context : get(value, "context"));
     const context = cPicked !== null && contexts.includes(cPicked) ? cPicked : null;
     const nextModel = option !== undefined && (valueOption === undefined || valueOption.model !== option.model) ? option.model : (value.model ?? null);
-    const overview = this.#env.store.get({ topic: "overview", station });
+    const overview = this.#modelOverview(station);
     const allowedIds: string[] | null = profiles ?? (profile !== null ? [profile] : null);
     const fastAvailable =
       fastRuntime(onName) &&
@@ -2245,7 +2292,7 @@ export class Choose implements Owner {
   #likedFirst(scope: string, station: string | null): string[] {
     const out: string[] = [];
     // (the control's own station's overview first, then the workspace's others' profiles as their pages have them)
-    const overviews = [station !== null ? this.#env.store.get({ topic: "overview", station }) : undefined, ...this.#stationsForModels(scope).map((s) => get(s, "overview"))];
+    const overviews = [station !== null ? this.#modelOverview(station) : undefined, ...this.#stationsForModels(scope).map((s) => get(s, "overview"))];
     for (const ov of overviews) {
       for (const p of arr(get(ov, "profiles"))) {
         // (a station of before `named`: what it ran was what was ticked on)
@@ -2288,8 +2335,8 @@ export class Choose implements Owner {
     if (text(get(choice, "model")) === null) throw CoreError.invalid(t("core-misc.params.missing", { field: "model" }));
     const key = `ws:${ofAddress(station)}:frequent`;
     const history = arr(this.#record(key));
-    const overview = this.#env.store.get({ topic: "overview", station });
-    const opts = overview !== undefined ? models(overview, this.#env.now()) : [];
+    const overview = this.#modelOverview(station);
+    const opts = overview !== undefined ? (stationModels(overview, this.#env.now()) as J[]) : [];
     const normEntry = (v: J): J => {
       const rt = get(v, "runtime");
       if (typeof get(v, "model") !== "string") return v;

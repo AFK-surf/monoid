@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { Choose } from "../src/choose.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import type { Topic } from "../src/protocol.ts";
+import { spent, spentClock } from "../src/spent.ts";
 import { borrowable, models, sourced } from "../src/views/models.ts";
 import { work, workSince } from "../src/work.ts";
 import { CHAT, UP, fixture, hostReading, more, OPENS, records, STATIONS } from "./real-size.ts";
@@ -107,4 +108,145 @@ test("the_panels_models_are_those_every_stations_page_with_its_models_would_give
   const options = pick.options.map(({ usual: _u, usualText: _t, usualMost: _m, liked: _l, ...o }: J) => o);
   assert.ok(was.some((o) => o.availability === "borrowable"));
   assert.deepEqual(JSON.parse(JSON.stringify(options)), JSON.parse(JSON.stringify(was)));
+});
+
+test("volatile_overview_ticks_do_not_remake_pick_newChat_or_profiled_stationParts", async () => {
+  const { t, made } = await opened();
+  const profilesPart: Topic = { topic: "stationPart", scope: "ws", station: CHAT.station, part: "profiles" };
+  const loginsPart: Topic = { topic: "stationPart", scope: "ws", station: CHAT.station, part: "machineLogins" };
+  t.store.subscribe(1, 3, profilesPart, true);
+  t.store.subscribe(1, 4, loginsPart, true);
+  await t.host.time.pass(100);
+  const pickBefore = t.store.get(PICK) as J;
+  const profilesBefore = t.store.get(profilesPart) as J;
+  const loginsBefore = t.store.get(loginsPart) as J;
+  assert.ok(Array.isArray(profilesBefore) && profilesBefore.length > 0);
+  assert.ok(Array.isArray(loginsBefore));
+
+  made.clear();
+  const from = { ...work };
+  // Non-row volatile overview ticks (interrupted, slackUsers): neither pick, newChat, nor profiled stationParts wake.
+  for (let i = 1; i <= 10; i++) {
+    for (const at of UP) {
+      const ov = t.data.shared({ topic: "overview", station: at }) as J;
+      assert.ok(ov && typeof ov === "object");
+      t.set({ topic: "overview", station: at }, {
+        ...ov,
+        interrupted: i % 2,
+        slackUsers: [`U${i}`],
+      });
+    }
+    await t.host.time.pass(100);
+  }
+  const nonRowDelta = workSince(from);
+  assert.equal(made.get("pick") ?? 0, 0, "non-row volatile overview ticks must not remake pick");
+  assert.equal(made.get("newChat") ?? 0, 0, "non-row volatile overview ticks must not remake newChat");
+  assert.equal(made.get("stationPart") ?? 0, 0, "non-row volatile overview ticks must not remake profiles/machineLogins stationPart");
+  assert.equal(nonRowDelta.profiledParts, 0, "no profiled part decorated on volatile ticks");
+  assert.equal(nonRowDelta.models, 0, "no station models recomputed on volatile ticks");
+
+  // Row volatile overview ticks (counts.running): stations/newChat update, while pick, stationPart, and models stay idle.
+  made.clear();
+  const fromCounts = { ...work };
+  for (let i = 1; i <= 10; i++) {
+    for (const at of UP) {
+      const ov = t.data.shared({ topic: "overview", station: at }) as J;
+      t.set({ topic: "overview", station: at }, {
+        ...ov,
+        counts: { ...(ov.counts ?? {}), running: i },
+      });
+    }
+    await t.host.time.pass(100);
+  }
+  const countsDelta = workSince(fromCounts);
+  assert.equal(made.get("pick") ?? 0, 0, "counts.running ticks must not remake pick");
+  assert.equal(made.get("stationPart") ?? 0, 0, "counts.running ticks must not remake profiles/machineLogins stationPart");
+  assert.equal(countsDelta.profiledParts, 0, "no profiled part decorated on counts.running ticks");
+  assert.equal(countsDelta.models, 0, "no station models recomputed on counts.running ticks");
+  assert.deepEqual(t.store.get(PICK), pickBefore);
+  assert.deepEqual(t.store.get(profilesPart), profilesBefore);
+  assert.deepEqual(t.store.get(loginsPart), loginsBefore);
+
+  // Turning sharing off on another station must still propagate to pick.
+  const other = UP.find((at) => at !== CHAT.station)!;
+  const otherOv = t.data.shared({ topic: "overview", station: other }) as J;
+  assert.equal(otherOv.sharing, true);
+  t.set({ topic: "overview", station: other }, { ...otherOv, sharing: false });
+  await t.host.time.pass(100);
+  assert.ok((made.get("pick") ?? 0) > 0, "sharing change must update pick");
+
+  // On a fresh core over the persisted DB, stationPart(profiles/machineLogins) reads only overviewFit + overviewProfiled.
+  t.store.runner.shutdown();
+  const fresh = setup({ all: true, host: t.host });
+  const freshFrom = { ...work };
+  fresh.store.subscribe(1, 1, profilesPart, true);
+  fresh.store.subscribe(1, 2, loginsPart, true);
+  await fresh.host.time.pass(100);
+  const freshDelta = workSince(freshFrom);
+  assert.equal(freshDelta.overviewsRead, 0, "cold stationPart(profiles/machineLogins) must not read whole overview");
+  assert.equal(freshDelta.overviews, 0, "cold stationPart(profiles/machineLogins) must not decorate whole overview");
+  assert.equal(freshDelta.profiledParts, 1, "profiles and machineLogins share one profiled decoration");
+  assert.deepEqual((fresh.store.get(profilesPart) as J[]).map((p: J) => p.id), profilesBefore.map((p: J) => p.id));
+  assert.deepEqual(
+    (fresh.store.get(loginsPart) as J[]).map((l: J) => [l.runtime, l.email, l.offered, l.planText]),
+    loginsBefore.map((l: J) => [l.runtime, l.email, l.offered, l.planText]),
+  );
+});
+
+test("session_and_connect_pick_isolate_volatile_overviews_cache_models_and_record_pick_make", async () => {
+  let clock = 1000;
+  spentClock(() => (clock += 2));
+  try {
+    const { t, choose, made } = await opened();
+    const ov0 = t.data.shared({ topic: "overview", station: CHAT.station }) as J;
+    t.set({ topic: "overview", station: CHAT.station }, {
+      ...ov0,
+      sessionRuntimeChange: true,
+      connectRuntimeChange: true,
+    });
+    await t.host.time.pass(100);
+
+    const sessionPick: Topic = { topic: "pick", station: CHAT.station, of: `session:${CHAT.keys[0]}` };
+    const connectId = ov0.connects?.[0]?.id;
+    assert.ok(typeof connectId === "string" && connectId !== "", "fixture has a connect");
+    const connectPick: Topic = { topic: "pick", station: CHAT.station, of: `connect:${connectId}` };
+    const connectNewPick: Topic = { topic: "pick", station: CHAT.station, of: "connect-new:slack" };
+
+    const spentBefore = spent["pick.make"] ?? 0;
+    t.store.subscribe(1, 5, sessionPick, true);
+    t.store.subscribe(1, 6, connectPick, true);
+    t.store.subscribe(1, 7, connectNewPick, true);
+    await t.host.time.pass(100);
+    assert.ok((spent["pick.make"] ?? 0) > spentBefore, "pick.make timing recorded");
+    assert.ok(((t.store.get(sessionPick) as J)?.options?.length ?? 0) > 0);
+    assert.ok(((t.store.get(connectPick) as J)?.options?.length ?? 0) > 0);
+    assert.ok(((t.store.get(connectNewPick) as J)?.options?.length ?? 0) > 0);
+
+    // Volatile ticks on all stations must not wake session/connect/connectNew picks.
+    made.clear();
+    const from = { ...work };
+    for (let i = 1; i <= 5; i++) {
+      for (const at of UP) {
+        const ov = t.data.shared({ topic: "overview", station: at }) as J;
+        t.set({ topic: "overview", station: at }, {
+          ...ov,
+          counts: { ...(ov.counts ?? {}), running: 100 + i },
+          interrupted: i,
+        });
+      }
+      await t.host.time.pass(100);
+    }
+    assert.equal(made.get("pick") ?? 0, 0, "volatile ticks must not remake session/connect/connectNew picks");
+    assert.equal(workSince(from).models, 0, "no models recomputed on volatile ticks");
+
+    // Draft edits on session and connectNew reuse cached stationModels.
+    const draftFrom = { ...work };
+    choose.set(CHAT.station, `session:${CHAT.keys[0]}`, { effort: "high" });
+    choose.set(CHAT.station, "connect-new:slack", { effort: "low" });
+    choose.set(CHAT.station, `connect:${connectId}`, { effort: "medium" });
+    await t.host.time.pass(100);
+    assert.equal(workSince(draftFrom).models, 0, "draft edits reuse cached stationModels");
+  } finally {
+    spentClock(() => 0);
+  }
 });

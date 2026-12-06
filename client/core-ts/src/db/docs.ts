@@ -4,7 +4,7 @@ import type { Topic } from "../protocol.ts";
 import { isObject } from "../util.ts";
 import { work } from "../work.ts";
 import { type DbEnv, type Doc, type J, K, frozen, parse } from "./collection.ts";
-import { type SchemaSnapshot, ensureOverviewParts, HOT_PART_COLUMNS, overviewProfilesOf, PART_COLUMNS, partRev, PROFILE_PART_COLUMNS, PROFILE_PART_SET } from "./schema.ts";
+import { type SchemaSnapshot, ensureOverviewParts, HOT_PART_COLUMNS, OVERVIEW_PROFILED, overviewProfilesOf, PART_COLUMNS, partRev, PROFILE_PART_COLUMNS, PROFILE_PART_SET } from "./schema.ts";
 
 export class DocsStore {
   readonly #env: DbEnv;
@@ -147,8 +147,22 @@ export class DocsStore {
   }
 
   /// What the workspace's profiles read of a station's overview (schema.ts overviewProfiledOf), undefined while no
-  /// overview is held: kept beside its part (`station_part.profiled`).
+  /// overview is held: kept beside its part (`station_part_profiles.profiled`). When the full overview is already
+  /// cached in memory, project `OVERVIEW_PROFILED` from it instead of issuing a second SQLite read.
   overviewProfiled(station: string): J {
+    const key = K("profiled", station);
+    if (this.#env.cache.has(key)) return this.#env.cache.get(key) ?? undefined;
+    const full = this.#env.cache.get(K("st", station, "overview"));
+    if (full !== undefined) {
+      let v: J;
+      if (isObject(full)) {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(full)) if ((OVERVIEW_PROFILED as readonly string[]).includes(k)) out[k] = full[k];
+        v = frozen(out);
+      }
+      this.#env.cache.set(key, v ?? null);
+      return v;
+    }
     return this.#overviewColumn(station, "profiled");
   }
 
