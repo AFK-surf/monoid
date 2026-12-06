@@ -630,8 +630,8 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (eight shards — `faults`, `moves`, `copies`,
-`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1`/`blackbox-2` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (ten shards — `faults-0`, `faults-1`, `moves`, `copies`,
+`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1`/`blackbox-2`/`blackbox-3` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
 launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity
@@ -641,7 +641,7 @@ given in the release's `main.js`, never as STILLFAIL_PION_READER, which the laun
 with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
 `station-host-token` job, as does `overview-workspaces.test.ts` (each member's overview of their own workspace alone,
 asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
-`member-door.ts`). `xshare-workspaces.test.ts` (in `station-host-e2e`'s `faults` shard) shares a chat of one host's workspace with two hosts of another and a station of none: what each may reach, read and write, trusts vouched, reply grants, a share lapsed and one stopped. `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
+`member-door.ts`). `xshare-workspaces.test.ts` (in `station-host-e2e`'s `faults-0` shard) shares a chat of one host's workspace with two hosts of another and a station of none: what each may reach, read and write, trusts vouched, reply grants, a share lapsed and one stopped. `ways-told.test.ts` (in `station-host-e2e`'s `faults-0` shard) has a member change a workspace's ways on one
 of two hosts: each tells the test's cloud `ways.put`, once a socket, and the other's devices are told `event: ways`. A cloud
 entry's race (the shell's `race`, from curl's `CONNECT_TO` form that `cloud_entry.pion` gives: the release feed, rollbacks
 and the `update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on

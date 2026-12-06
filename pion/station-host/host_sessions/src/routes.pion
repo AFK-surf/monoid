@@ -88,6 +88,8 @@ pub enum Request {
   RemoteJobNotice(String,String)
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
   RunningSessions(Channel[String])
+  // Evict all idle warm session runners on the actor under memory pressure, returning evicted count.
+  EvictAllIdle(Channel[Int])
   // Per-key live in-memory running check on the actor (avoids copying active map per room recheck).
   IsSessionRunning(String,Channel[Bool])
   // Station rejoined workspace `ws` (hub.ts `backIn`): recover running sessions and kick pending deliveries.

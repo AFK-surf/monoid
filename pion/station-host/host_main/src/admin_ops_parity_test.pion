@@ -1,0 +1,77 @@
+import "base_codec"
+import "host_upkeep"
+
+test "parity(egress): admin_ops host_sample_cached refreshes egress and slow host sample off-thread without blocking" {
+  let replies : Array[Result[String, String]] = [
+    Ok("loc=JP\ncolo=NRT\n"),
+    Err("offline"),
+  ]
+  let calls = AtomicInt::new(0)
+  let egress = host_upkeep::EgressLook::new(fn() -> Result[String, String] {
+    let idx = calls.fetch_add(1)
+    if idx < replies.length() { replies[idx] } else { Err("done") }
+  })
+  let cache = host_upkeep::HostSampleCache::new(host_upkeep::GpuSampleCache::new())
+  let sample_info = fn() -> base_codec::Json {
+    base_codec::json_obj([("hostname", base_codec::json_str("box"))])
+  }
+  let no_gpus = fn() -> base_codec::Json { base_codec::json_null() }
+
+  // 1. Egress lookup is queued off-thread (not run synchronously during the request).
+  // Host/GPU cold-seed runs immediately in bg_immediate, while egress is deferred in pending_egress.
+  let pending_bg : Array[() -> Unit] = []
+  let mut defer_first = true
+  let spawn_defer_egress = fn(job : () -> Unit) -> Unit {
+    if defer_first {
+      defer_first = false
+      pending_bg.push(job)
+    } else {
+      job()
+    }
+  }
+  let first = host_sample_cached(1_000_000L, spawn_defer_egress, sample_info, no_gpus, cache, egress)
+  debug_assert(pending_bg.length() == 1, "egress lookup scheduled asynchronously")
+  debug_assert(calls.load() == 0, "egress ask did not block request thread")
+  debug_assert(base_codec::json_get(first, "egress") is None, "egress omitted before async lookup completes")
+
+  // 2. Once background egress finishes, next request immediately sees JP/NRT.
+  pending_bg[0]()
+  debug_assert(calls.load() == 1, "background egress ran once")
+  let second = host_sample_cached(1_000_000L + 1_000L, fn(j) { j() }, sample_info, no_gpus, cache, egress)
+  let eg2 = match base_codec::json_get(second, "egress") {
+    Some(v) => v
+    None => panic("expected egress after background lookup")
+  }
+  debug_assert(base_codec::json_stringify(eg2) == "{\"country\":\"JP\",\"colo\":\"NRT\"}", "JP/NRT attached")
+
+  // 3. Slow host refresh while stale cache (<60s) exists: info_read stays pending in background;
+  // request falls back to stale reading after INFO_WAIT_MS without running slow info_read synchronously.
+  let stalled : Array[() -> Unit] = []
+  let slow_info_called = AtomicInt::new(0)
+  let slow_info = fn() -> base_codec::Json {
+    let _ = slow_info_called.fetch_add(1)
+    base_codec::json_obj([("hostname", base_codec::json_str("fresh"))])
+  }
+  let stale_reply = host_sample_cached(
+    1_000_000L + 10_000L,
+    fn(job : () -> Unit) -> Unit { stalled.push(job) },
+    slow_info,
+    no_gpus,
+    cache,
+    egress,
+  )
+  debug_assert(stalled.length() >= 1, "slow refresh spawned off-thread")
+  debug_assert(slow_info_called.load() == 0, "slow sampler did not block caller")
+  debug_assert(base_codec::json_get(stale_reply, "hostname") is Some(_), "stale reading returned on 400ms timeout")
+  // Complete the deferred background refresh before the +1h check.
+  for job in stalled { job() }
+  debug_assert(slow_info_called.load() == 1, "deferred background sampler completed")
+
+  // 4. After 30m+ recheck fails -> last-good egress retained.
+  let third = host_sample_cached(1_000_000L + 3_600_000L, fn(j) { j() }, sample_info, no_gpus, cache, egress)
+  let eg3 = match base_codec::json_get(third, "egress") {
+    Some(v) => v
+    None => panic("expected retained egress after failed recheck")
+  }
+  debug_assert(base_codec::json_stringify(eg3) == "{\"country\":\"JP\",\"colo\":\"NRT\"}", "JP/NRT retained")
+}

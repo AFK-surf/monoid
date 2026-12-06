@@ -1580,20 +1580,64 @@ fn naive_fitted_ref(tools : Array[ToolDecl], budget : Int) -> FittedResult {
       indirect.push(t)
     }
   }
+  let final_ind_w = if indirect.length() == 0 { 0 } else { tool_weight(indirect_tool(indirect)) }
+  if out_weight + final_ind_w <= budget {
+    let declared : Array[ToolDecl] = []
+    for i in 0..<visible.length() {
+      let mut found = false
+      for j in 0..<out.length() {
+        if out[j].name == visible[i].name {
+          found = true
+          break
+        }
+      }
+      if found {
+        declared.push(visible[i])
+      }
+    }
+    return FittedResult::{ declared: declared, indirect: indirect, room: budget - out_weight }
+  }
+  let least = tool_weight(indirect_tool(queue, room=0))
+  let kept : Array[ToolDecl] = []
+  let mut kept_weight = 0
+  for i in 0..<visible.length() {
+    if is_core(visible[i].name) {
+      kept.push(visible[i])
+      kept_weight += tool_weight(visible[i])
+    }
+  }
+  let prio_names = priority_tools()
+  for i in 0..<prio_names.length() {
+    let pn = prio_names[i]
+    if !is_core(pn) {
+      for j in 0..<visible.length() {
+        if visible[j].name == pn {
+          let tw = tool_weight(visible[j])
+          if kept_weight + tw + least <= budget {
+            kept.push(visible[j])
+            kept_weight += tw
+          }
+        }
+      }
+    }
+  }
   let declared : Array[ToolDecl] = []
   for i in 0..<visible.length() {
     let mut found = false
-    for j in 0..<out.length() {
-      if out[j].name == visible[i].name {
-        found = true
-        break
-      }
+    for j in 0..<kept.length() {
+      if kept[j].name == visible[i].name { found = true; break }
     }
-    if found {
-      declared.push(visible[i])
-    }
+    if found { declared.push(visible[i]) }
   }
-  FittedResult::{ declared: declared, indirect: indirect }
+  let left : Array[ToolDecl] = []
+  for i in 0..<queue.length() {
+    let mut found = false
+    for j in 0..<kept.length() {
+      if kept[j].name == queue[i].name { found = true; break }
+    }
+    if !found { left.push(queue[i]) }
+  }
+  FittedResult::{ declared: declared, indirect: left, room: budget - kept_weight }
 }
 
 test "registry: linear fitted matches brute-force byte accounting across escaping, UTF-8, and large tool sets" {
