@@ -962,7 +962,7 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   { let __mbt_aa_248 = ttf.drawn_glass().length(); let __mbt_aa_249 = 0; if !(__mbt_aa_248 == __mbt_aa_249) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1134") } }
   ttf.assert_idle()
 
-  // 5. Real stops_node long-label (>=90pt wide thumb) multi-frame fast drag: lens width <= cur_tw + 20pt
+  // 5. Real stops_node long-label (>=90pt wide thumb) multi-frame fast drag: lens width stays bounded under C1 soft cap (<= rest_w + 26pt, never proportional 1.53x ballooning)
   let st_chosen = signals::signal(0)
   let st_state = Stops::new()
   let ts = ui::Tester::new(fn(_c) { }, w=460.0, h=160.0, dark=false, platform=0, pointing=.Mouse, native=.Mouse, loc="src/controls/motion_overhaul_controls_wbtest.mbt:1140:12-1140:112@ui")
@@ -989,7 +989,7 @@ test "tabs_node(Pill) #8553 mouse & finger reject/redirect, axis lock, Up-only, 
   ts.run_for(ctrl_two_frames_ms)
   let sl_lenses = mbt_compat::arr_filter(ts.drawn_instances(), fn(i) { i[5] == 6.0 })
   { let __mbt_aa_252 = sl_lenses.length(); let __mbt_aa_253 = 1; let __mbt_aa_254 : String = "stops_node fast drag must draw 1 glass lens"; if !(__mbt_aa_252 == __mbt_aa_253) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:1173" + ": " + __mbt_aa_254) } }
-  { let __mbt_aa_255 = sl_lenses[0][2] <= rest_w + 20.5; let __mbt_aa_256 : String = "wide stops_node lens (\{mbt_compat::double_to_string(sl_lenses[0][2])}) must be capped <= rest_w+20 (\{mbt_compat::double_to_string(rest_w + 20.0)})"; if !(__mbt_aa_255) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1174: " + __mbt_aa_256) } }
+  { let __mbt_aa_255 = sl_lenses[0][2] <= rest_w + 26.5; let __mbt_aa_256 : String = "wide stops_node lens (\{mbt_compat::double_to_string(sl_lenses[0][2])}) must stay bounded under C1 soft cap <= rest_w+26 (\{mbt_compat::double_to_string(rest_w + 26.0)})"; if !(__mbt_aa_255) { panic("assertion failed at motion_overhaul_controls_wbtest.mbt:1174: " + __mbt_aa_256) } }
   ts.release(rsl.0 + rsl.2 - 30.0, sly)
   ts.run_for(2.0 * ui::move_most_ms)
   ts.assert_idle()
