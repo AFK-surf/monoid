@@ -67,18 +67,20 @@ fn window_keys_at_line(kl : KeysLine, roots : paint::CornerRoots) -> (Double, Do
 /// video stage), switches the pill glass, solid fallback, and button icons/hover wash to dark-surface styling.
 /// `dock`: in a window of the run beside the first, what takes what it shows back there (移回主窗口), its key first in
 /// the pill, before minimize (`[移回主窗口 | − | □ | ×]`); none (the first window's, a window run alone), the three.
+/// `close`: what its close button does, where the app says it otherwise than the window's own close (the first window
+/// hidden while another of the run is the app whole); none, the window's own close (@ui.window_act 3).
 
-pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
+pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], close? : () -> Unit, loc~ : String = "") -> Unit {
   let whole = match whole { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let dark = match dark { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
-  window_keys_made(loc=loc, root, whole, fn(_) { }, line?=line, dark=dark, dock?=dock)
+  window_keys_made(loc=loc, root, whole, fn(_) { }, line?=line, dark=dark, dock?=dock, close?=close)
 }
 
 ///|
 /// window_keys_node's buttons, `made` given their pill as it is made (a test's hold on it).
 
-fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
+fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], close? : () -> Unit, loc~ : String = "") -> Unit {
   let dark = match dark { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let dock = match dock { Some(f) => f, None => fn() { Option::None } }
   // (whether its pill holds 移回主窗口, the window's own to know (window_keys_w: its width, what is kept clear of it),
@@ -155,7 +157,12 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
       // (pressed with the keys alone: the pointer's press on it is the host's, the pill's press as the host says it is held)
       let max_btn = icon_button_by(loc=loc, r, "square", fn() { t(if ui::window_zoomed() { "desktop.window.restore" } else { "desktop.window.maximize" }) }, fn(_) { ui::window_act(2) }, tips, bar_key_side, 16.0, Some(fn() { if ui::window_zoomed() { "copy" } else { "square" } }), never_disabled, on=fn() { ui::window_snap_state() == 2 }, lit=fn() { ui::window_snap_state() == 1 }, dark_surface=on_dark)
       bind_pill_press_by(max_btn, fn() { ui::window_snap_state() == 2 })
-      let close_btn = icon_button_by(loc=loc, r, "close", fn() { t("desktop.menu.close") }, fn(_) { ui::window_act(3) }, tips, bar_key_side, 16.0, Option::None, never_disabled, ink=fn() { 0xFFFFFFFFL }, hover_bg=fn() { if on_dark() { 0xFF453AD9L } else { 0xE53935D9L } }, dark_surface=on_dark)
+      let close_btn = icon_button_by(loc=loc, r, "close", fn() { t("desktop.menu.close") }, fn(_) {
+        match close {
+          Some(f) => f()
+          Option::None => ui::window_act(3)
+        }
+      }, tips, bar_key_side, 16.0, Option::None, never_disabled, ink=fn() { 0xFFFFFFFFL }, hover_bg=fn() { if on_dark() { 0xFF453AD9L } else { 0xE53935D9L } }, dark_surface=on_dark)
       close_btn.focus_ring(.Is(Some((1.5, -1.5, 0xFFFFFFD9L))), loc="src/controls/window_keys_node.mbt:183:9-183:65@ui") |> ignore
     })
     let pid = pill.id()
