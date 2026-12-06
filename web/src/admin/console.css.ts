@@ -284,3 +284,28 @@ globalStyle(`${hubPodHead} > span`, { fontSize: vars.textMeta, color: vars.subtl
 export const hubCharts = style([relayCharts, { gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))" }]);
 export const hubNumbers = style([relayNumbers, {}]);
 globalStyle(`${hubNumbers} :is(dt, dd)`, { whiteSpace: "normal", overflowWrap: "anywhere" });
+
+// Client metrics use the same chart surfaces as the relay and Hub pages.
+export const metricsLayout = style({ display: "grid", maxWidth: "920px", marginInline: "auto", gap: "14px" });
+globalStyle(`${metricsLayout} > header`, { marginBottom: "0" });
+export const metricsPicker = style({ display: "flex", justifyContent: "flex-start" });
+export const metricsSummary = style({
+  margin: "0", display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "12px",
+  "@media": { [NARROW]: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } },
+});
+globalStyle(`${metricsSummary} > div:nth-child(n)`, { marginTop: "0", gap: "6px", gridTemplateRows: "1fr auto" });
+globalStyle(`${metricsSummary} dt`, { color: vars.muted, fontSize: vars.textMeta, overflowWrap: "anywhere" });
+globalStyle(`${metricsSummary} dd`, { margin: "0", fontSize: vars.textHeading, fontWeight: "600", fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" });
+export const metricsHeading = style({ margin: "0", fontSize: vars.textHeading, fontWeight: "600" });
+export const metricsTables = style({
+  display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "20px 32px", alignItems: "start",
+  "@media": { [NARROW]: { gridTemplateColumns: "minmax(0, 1fr)" } },
+});
+export const metricsTable = style({ width: "100%", borderCollapse: "collapse", fontSize: vars.textMeta, fontVariantNumeric: "tabular-nums" });
+globalStyle(`${metricsTable} caption`, { color: vars.text, fontSize: vars.textUi, fontWeight: "600", textAlign: "start", paddingBottom: "6px" });
+globalStyle(`${metricsTable} :is(th, td)`, { padding: "6px 4px", borderBottom: `1px solid ${vars.line}`, textAlign: "end", verticalAlign: "top", overflowWrap: "anywhere" });
+globalStyle(`${metricsTable} th`, { fontWeight: "500" });
+globalStyle(`${metricsTable} thead th`, { color: vars.muted });
+globalStyle(`${metricsTable} tr > :first-child`, { textAlign: "start", paddingInlineStart: "0" });
+globalStyle(`${metricsTable} tr > :last-child`, { paddingInlineEnd: "0" });
+globalStyle(`${metricsTable} tbody tr:last-child > *`, { borderBottom: "0" });

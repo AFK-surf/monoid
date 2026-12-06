@@ -1358,16 +1358,19 @@ fn events_ws_loop_k(
           k(effect::Exit::Interrupted)
         }
         effect::Exit::Failed(e) => {
-          if is_ws_unauthorized_err(e) {
+          let is_unauth = is_ws_unauthorized_err(e)
+          if is_unauth {
             match on_unauthorized {
               Some(cb) => cb()
               None => ()
             }
           }
           let delay = cloud_ws_backoff_ms(attempt)
-          match on_socket_down {
-            Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
-            None => ()
+          if !is_unauth {
+            match on_socket_down {
+              Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
+              None => ()
+            }
           }
           cloud_ws_sleep_or_wake_k(delay, ws_wake, fn(sex : effect::Exit[Bool]) -> Unit {
             match sex {

@@ -907,6 +907,25 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
       self.session_detail_read(st, key)
     }
   }
+  if topic.name == "chat" {
+    let sess = topic_text(topic, "session")
+    let eff_sess = if sess.length() > 0 { sess } else { key }
+    let has_thread = match topic.param("thread") {
+      Some(base_codec::Json::Num(_, _)) => true
+      _ => false
+    }
+    if eff_sess.length() > 0 && !eff_sess.starts_with("new:") && !has_thread {
+      if views::bound_thread_for_session(self.db, st, eff_sess).is_none() {
+        if store::session_detail(self.db, st, eff_sess).is_none() {
+          self.session_detail_read(st, eff_sess)
+        }
+        let anchor = views::conversation_of_session(self.db, st, eff_sess)
+        if anchor != eff_sess && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() {
+          self.session_detail_read(st, anchor)
+        }
+      }
+    }
+  }
   // (a connect's page and its choice of a session list the station's sessions: `views.ts` `#connectOf`)
   if topic.name == "sessions" || topic.name == "agentCard" || topic.name == "connect" || topic.name == "connectCandidates" {
     if self.transcripts.sessions_listed.get(st) != Some(true) {
@@ -1185,11 +1204,13 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       None => -1
     }
     self.transcripts.detail_turns.set(tkey, turns)
-    let _ = store::session_detail_put(self.db, st, key, body)
+    let changed = store::session_detail_put(self.db, st, key, body)
+    let mut threads_changed = false
     // (its threads kept as it says them, listed as they were: `setDetail`'s `#upsertThread`)
     match base_codec::json_get(body, "threads") {
       Some(base_codec::Json::Arr(views)) =>
       if views.length() > 0 {
+        threads_changed = true
         let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
           for v in views {
             match put_thread_in_burst(b, st, v, None) {
@@ -1202,7 +1223,16 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       }
       _ => ()
     }
+    let anchor = views::conversation_of_session(self.db, st, key)
+    if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
+      self.session_detail_read(st, anchor)
+    }
     self.transcript_touch(st, key)
+    if changed || threads_changed {
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+        t.name == "chat" && topic_text(t, "station") == st
+      })
+    }
   } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
     self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
     self.transcript_touch(st, key)

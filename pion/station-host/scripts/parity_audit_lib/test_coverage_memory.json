@@ -85,26 +85,10 @@
   {
     "ts_file": "station/test/memory-follow.test.ts",
     "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
-        "test": "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones"
-      },
-      {
-        "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
-        "test": "share_memory merge_memory_3way portable_name is_private_mode and ShallowWatchSet"
-      },
-      {
-        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
-        "test": "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode change, and dynamic followed_dirs"
-      }
-    ],
+    "pion_tests": [{"file": "pion/station-host/host_upkeep/src/memory_parity_test.pion", "test": "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones"}, {"file": "pion/station-main/packages/station_replica/src/station_replica_test.pion", "test": "share_memory merge_memory_3way portable_name is_private_mode and ShallowWatchSet"}, {"file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion", "test": "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode change, and dynamic followed_dirs"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part3_test.pion", "test": "parity(memory-follow): followed_dirs watches only memory directories and excludes clones, caches, and built-in skills"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part3_test.pion", "test": "parity(memory-follow): real OS watch handles directory create, write, delete, and dir_identity rotation"}],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "real inotify/kqueue event delivery on directory create/delete",
-      "ENOSPC exponential backoff retry (memory-follow.test.ts:126)"
-    ],
-    "notes": "Phase 3 incremental parity test covers hu_memory_watch fd open/clear/unwatch, dir_identity inode detection, and dynamic followed_dirs filtering; real event delivery and ENOSPC exponential backoff remain."
+    "missing_assertions": ["real inotify/kqueue event delivery on directory create/delete", "ENOSPC exponential backoff retry (memory-follow.test.ts:126)", "FOLLOW_MOST over-cap reporting"],
+    "notes": "Verified followed_dirs narrow directory selection and hu_memory_watch fd open/clear/unwatch + dir_identity rotation; real event delivery, ENOSPC exponential backoff retry (not yet wired in memory_watch.pion), and FOLLOW_MOST over-cap remain."
   },
   {
     "ts_file": "station/test/memory-home-switch.test.ts",

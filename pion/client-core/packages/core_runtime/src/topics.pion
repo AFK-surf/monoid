@@ -71,10 +71,20 @@ fn emit_topic_refresh(
   header_only : Bool = false,
   touched_threads : Option[Map[String, Bool]] = None,
   touched_sessions : Option[Map[String, Bool]] = None,
+  focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
+  unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
 ) -> Unit {
   let include = fn(topic : protocol::Topic) -> Bool {
-    if !only(topic) { return false }
+    if !only(topic) {
+      return false
+    }
+    match focus_targets {
+      Some(targets) => if topic_name == "chat" && !sess.core.chat_topic_matches_focus_targets(topic, targets) {
+        return false
+      }
+      None => ()
+    }
     match touched_sessions {
       None => true
       Some(owners) => {
@@ -108,7 +118,10 @@ fn emit_topic_refresh(
                 continue
               }
             }
-            _ => ()
+            _ => match unresolved_chat_ids {
+              Some(umap) => if umap.get(sub.id).is_none() { continue }
+              None => ()
+            }
           }
         }
         None => ()

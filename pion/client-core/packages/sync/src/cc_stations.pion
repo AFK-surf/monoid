@@ -693,6 +693,7 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
+  self.run_epoch += 1L
   self.resume_station_contacts()
   self.arm_jobs_prune()
   self.arm_pending_made_hook()
@@ -709,6 +710,9 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  self.run_epoch += 1L
+  self.restore_check_seqs.clear()
+  self.status_reset()
   self.client_reports.cancel_station_traces()
   let _ = self.drive_folders.clear()
   self.software_batches_stop()
@@ -733,6 +737,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.chat_pages.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
+  self.rollback_unconfirmed_held_reads_on_stop()
   self.read_recovery.clear()
   self.chat_open_sync.clear()
   self.md_ahead_reset()
@@ -744,12 +749,18 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
+  self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit { () }
+  self.local_outbox.on_restore_done = fn(_st : String, _op_id : Int) -> Unit { () }
+  self.composers.resolve_alias = fn(_st : String, _sess : String) -> Option[(String, String)] { None }
+  self.composers.kept_station_of = fn(_ws : String) -> String { "" }
+  self.composers.on_tell = fn(_keys : Array[String]) -> Unit { () }
+  self.composers.sizes_of = fn(_id : String) -> Option[(Int, Int)] { None }
   self.clear_connection_recorder()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.local_outbox.rollback_staged_pending()
-  // (what the password manager unlocked wiped as the session stops)
-  self.passwords_let_go()
+  // (what the password manager unlocked wiped as the session stops, nothing said)
+  self.passwords_let_go(publish=false)
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
   // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
@@ -757,6 +768,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (every file the composers hold let go of on its host, while its channel still answers: what is going up goes no
   // further, and nothing held keeps this core alive through a host's file)
   self.composer_uploads.clear()
+  self.pills.clear()
+  self.uploaded_here.clear()
+  self.uploaded_here_order.clear()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()

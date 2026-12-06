@@ -214,8 +214,8 @@ fn ComposerManager::drop_state_key(self : ComposerManager, key : String) -> Opti
 
 /// `composer.carry`
 pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to : String) -> Int {
-  let from = self.canonical_key(raw_from)
-  let to = self.canonical_key(raw_to)
+  let from = self.alias_keys(raw_from)[0]
+  let to = self.alias_keys(raw_to)[0]
   let s = self.state_for(from)
   if from == to {
     return s.version
@@ -226,6 +226,8 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     None => was.taken
   }
   let next_to = ComposerState::{
+    edited: was.edited,
+    joined: was.joined,
     text: s.text,
     rev: was.rev + 1,
     quotes: s.quotes,
@@ -239,6 +241,8 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     recall: s.recall,
   }
   let next_from = ComposerState::{
+    edited: s.edited,
+    joined: s.joined,
     text: "",
     rev: s.rev + 1,
     quotes: [],
@@ -253,6 +257,8 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
   }
   self.states.set(to, next_to)
   self.states.set(from, next_from)
+  self.touch_state_lru(from)
+  self.touch_state_lru(to)
   let _ = self.changed(from, next_from, count=true)
   self.changed(to, next_to, count=true)
 }

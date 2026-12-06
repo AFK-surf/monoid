@@ -492,13 +492,19 @@
         {
           "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
           "test": "model_catalog: read_saved_catalog_etag restores persisted ETag from model-catalog.json"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_catalog_test.pion",
+          "test": "domain2(model-catalog): seesImages, facts context/broken, modelMakers overview projection, and historical session_usage repricing"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "seesImages catalog check, facts('broken')=={}, facts('glm-5.3').context, modelMakers overview projection, HTTP If-None-Match 304/502 refresh loop, new-model notification callback, and historical session_usage repricing on startup"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/releases_catalog.pion + overview_admin.pion: implemented catalog_model_makers/catalog_model_makers_from and wired modelMakers into GET /overview (previously hardcoded empty {})"
       ],
-      "notes": "learn_catalog pricing/facts/price_table, tiered Antigravity fallback, exact entry precedence, persisted ETag restore, and live usage_page repricing verified on readops_local and readops_usage."
+      "missing_assertions": [
+        "Startup repricing from disk model-catalog.json without skipping on 304, fetch_model_catalog_once live HTTP 304/502/no-cloud/?v= integration, accounts.newModels notification, and live.usageCounted refresh"
+      ],
+      "notes": "Verified learn_catalog pricing/facts/context/price_table, tiered Antigravity fallback, catalog_sees_images_for, overview modelMakers projection, persisted ETag + query encoding, live usage_page repricing, and historical session_usage repricing via reprice_all_sessions_in; startup disk-catalog reprice, live fetch_model_catalog_once HTTP 304/502/?v=, accounts.newModels, and live.usageCounted remain partial."
     },
     {
       "ts_file": "station/test/model-choice.test.ts",
@@ -511,9 +517,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "candidates(), choose() 2x dominance vs ask tie-break, askWhich() formatting, and few() FEW_MOST=12 shortlist selection"
+        "Production chosenHere / modelsFirst / modelsUsedBy are not yet implemented in Pion station"
       ],
-      "notes": "Model alias normalization verified on station_sessions::model_key; choose/few ranking helpers need dedicated Pion unit tests."
+      "notes": "model_key normalization parity verified; production chosenHere/modelsFirst/modelsUsedBy remain unimplemented."
     },
     {
       "ts_file": "station/test/model-servers.test.ts",

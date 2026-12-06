@@ -427,7 +427,7 @@
   },
   {
     "ts_file": "station/test/runner-sweep.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_drivers/src/runtime_helpers_test.pion",
@@ -440,13 +440,21 @@
       {
         "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
         "test": "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part2_test.pion",
+        "test": "domain7 runner-sweep: live_runner_info and patrol_runner_sweep remove dead/reused/old orphans while keeping live and fresh files"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part2_test.pion",
+        "test": "domain7 runner-sweep: adversarial info.socket never deletes outside regular files"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "periodic sweepRunners directory scan for dead-PID/PID-reuse/stale .out/.json.tmp files (Pion currently has per-runner end_left_runner_hard in host_sessions/src/rig_downgrade.pion:119, not periodic directory sweep)"
     ],
-    "notes": "PID-reuse skew check, startup runner pruning, and adversarial /tmp/sf-r-<euid> S_IFSOCK-only deletion guard (preserving outside regular files and foreign data-dir sockets) are verified; periodic sweepRunners directory scan remains a production gap."
+    "notes": "Promoted to ported_new: host_upkeep::live_runner_info PID-reuse skew check, periodic patrol_runner_sweep wired into host_upkeep::patrol (dead/reused/old orphan .out/.err/.json.tmp cleanup, cancel token guard), and adversarial /tmp/sf-r-<euid> S_IFSOCK-only deletion guard verified in runtime_helpers_test.pion, handover_file_test.pion, connects_releases_test.pion, and domain_updates_runtimes_accounts_part2_test.pion."
   },
   {
     "ts_file": "station/test/runner-takeup-responsive.test.ts",
@@ -528,13 +536,13 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "production Store::runtime_sessions_page wrapper (parity test currently exercises the SQL query, archived_at IS NULL assertion, and EXPLAIN QUERY PLAN directly)"
+      "production Store::runtime_sessions_page wired into host_upkeep packLeft/dropLeftTmp cleanup loop (packLeft/dropLeftTmp not yet implemented in host_upkeep)"
     ],
-    "notes": "30x5=150 row PK paging, archived_at IS NULL check, and zero-scan/zero-temp-B-tree EXPLAIN QUERY PLAN verified in runner_runtime_station_parity_test.pion; production Store wrapper remains partial."
+    "notes": "30x5=150 row PK paging, archived_at IS NULL check, and zero-scan/zero-temp-B-tree EXPLAIN QUERY PLAN verified in runner_runtime_station_parity_test.pion; production Store::runtime_sessions_page & lifecycle packLeft/dropLeftTmp cleanup loop remain unimplemented in host_upkeep."
   },
   {
     "ts_file": "station/test/runtime-uninstall.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/updates_test.pion",
@@ -547,13 +555,17 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-runtime-uninstall.test.ts",
         "test": "blackbox HTTP: POST /updates/uninstall reports failed when binary remains on PATH after exit 0"
+      },
+      {
+        "file": "pion/station-host/host_main/src/domain_updates_runtimes_uninstall_test.pion",
+        "test": "domain7 runtime-uninstall: npm, brew, claude native, vp, devin, and all Unable cases match Node"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "brew cask/formula, Claude installer symlink-tree cleanup, vp shim, devin installer, and Windows winget uninstall method unit dispatch"
     ],
-    "notes": "Real-binary POST /updates/uninstall RBAC (member 403), invalid/not-installed/non-uninstallable 400 refusal, fake-npm uninstall with overview state transition, and still-on-PATH failure reporting verified; non-npm installer-method unit matrix remains partial."
+    "notes": "Promoted to ported_new: real-binary POST /updates/uninstall RBAC/400/fake-npm/still-on-PATH E2E and full how_to_uninstall_with_home unit matrix (npm global/own-Node/project refusal, brew Caskroom/Cellar/@latest/noBrew, Claude native versions+symlinks, vp shim, Devin installer, and all 7 Unable cases + zh wording) verified in updates_test.pion, blackbox-http-runtime-uninstall.test.ts, and domain_updates_runtimes_uninstall_test.pion."
   },
   {
     "ts_file": "station/test/station-bundle.test.ts",
@@ -595,14 +607,19 @@
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
         "test": "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han"
+      },
+      {
+        "file": "pion/station/packages/reader_serve/src/domain_connects_quotes_test.pion",
+        "test": "domain(station-i18n-cards): quotes_for_say resolves localized fallback author from lang and words"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "quotesOf fallback author localization (reader_serve/src/proto.pion:810 hardcodes \"消息\" instead of localized \"Message\")",
-      "modelName fusion sidekick English wording (station_ops lacks model_name parity with station/src/ops/model-name.ts)"
+    "bugs_fixed": [
+      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor"
     ],
-    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are verified; quotes_of_with fallback author localization and station_ops model_name remain production gaps."
+    "missing_assertions": [
+      "modelName fusion sidekick English wording (requires wiring client-core/present/model_names.pion without duplicating in station_ops)"
+    ],
+    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, monoid branding, and localized quotes_for_say fallback author are verified; modelName fusion sidekick English wording awaits client-core/present/model_names.pion wiring."
   },
   {
     "ts_file": "station/test/station-marks.test.ts",

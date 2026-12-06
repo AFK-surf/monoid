@@ -9,6 +9,7 @@ import * as brand from "../brand.ts";
 import type { Topic } from "../protocol.ts";
 import type { Value } from "../store.ts";
 import { arr as arrU, compareKeys, get as getU, toJson } from "../util.ts";
+import { clientMetrics } from "./admin-client-metrics.ts";
 import { hubLoad } from "./admin-hub-load.ts";
 import { relays } from "./admin-relays.ts";
 
@@ -37,6 +38,8 @@ export function sources(view: Topic): Topic[] {
       return [of(view.account, "relays")];
     case "adminHubLoad":
       return [of(view.account, "hub/load")];
+    case "adminClientMetrics":
+      return [of(view.account, "client-metrics")];
   }
   return [];
 }
@@ -1000,6 +1003,11 @@ export function admin(view: Topic, read: (account: string, list: string) => Valu
       if (w === undefined || "err" in w) return w;
       const users = okOr(read(account, "users"));
       return attempt(() => workspace(id, w.ok, users, now));
+    }
+    case "adminClientMetrics": {
+      const v = read(account, "client-metrics");
+      if (v === undefined || "err" in v) return v;
+      return attempt(() => clientMetrics(v.ok, view.range, offsetMin));
     }
     case "adminHubLoad": {
       const v = read(account, "hub/load");

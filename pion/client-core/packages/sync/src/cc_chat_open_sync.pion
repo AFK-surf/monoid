@@ -10,6 +10,11 @@ import "sql"
 import "store"
 import "wire"
 
+struct SlotTurnSeen {
+  id : String
+  since : Option[Int64]
+}
+
 struct ChatOpenSlot {
   slot_id : Int64
   station : String
@@ -34,10 +39,15 @@ struct ChatOpenSlot {
   mut visit_started : Bool
   mut visit_visible : Bool
   mut visit_again : Bool
+  mut visit_made : Bool
+  mut visit_settled_epoch : Option[Int]
   mut visit_top : Int
   mut initial_unread_line : Option[Int]
   said_seqs : Map[Int, Bool]
   live_seqs : Map[Int, Bool]
+  agent_statuses : Map[String, String]
+  agent_turns : Map[String, SlotTurnSeen]
+  started_agents : Map[String, Bool]
 }
 
 fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpenSlot {
@@ -64,10 +74,15 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     visit_started: false,
     visit_visible: true,
     visit_again: false,
+    visit_made: false,
+    visit_settled_epoch: None,
     visit_top: 0,
     initial_unread_line: None,
     said_seqs: Map::new(),
     live_seqs: Map::new(),
+    agent_statuses: Map::new(),
+    agent_turns: Map::new(),
+    started_agents: Map::new(),
   }
 }
 
@@ -92,6 +107,9 @@ fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
   self.backfill_req = 0L
   self.live_seqs.clear()
   self.said_seqs.clear()
+  self.agent_statuses.clear()
+  self.agent_turns.clear()
+  self.started_agents.clear()
   match cancel_cold {
     Some(stop) => stop()
     None => ()
@@ -100,6 +118,7 @@ fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
 
 pub struct ChatOpenSyncState {
   slots : Map[String, ChatOpenSlot]
+  making : Map[String, Bool]
   mut next_slot_id : Int64
   mut next_req_gen : Int64
 }
@@ -107,6 +126,7 @@ pub struct ChatOpenSyncState {
 pub fn ChatOpenSyncState::new() -> ChatOpenSyncState {
   ChatOpenSyncState::{
     slots: Map::new(),
+    making: Map::new(),
     next_slot_id: 1L,
     next_req_gen: 1L,
   }
@@ -121,6 +141,7 @@ pub fn ChatOpenSyncState::clear(self : ChatOpenSyncState) -> Unit {
     }
   }
   self.slots.clear()
+  self.making.clear()
 }
 
 /// Drop open-chat slots ONLY for the given `stations` without disturbing other workspaces' open slots!
@@ -135,6 +156,12 @@ pub fn ChatOpenSyncState::drop_stations(self : ChatOpenSyncState, stations : Arr
           None => ()
         }
         self.slots.remove(sks[j])
+      }
+    }
+    let mks = self.making.keys()
+    for j in 0..<mks.length() {
+      if mks[j].starts_with(pref) {
+        self.making.remove(mks[j])
       }
     }
   }

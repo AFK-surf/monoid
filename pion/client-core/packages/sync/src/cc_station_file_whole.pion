@@ -47,6 +47,7 @@ let FILE_KEPT_PUT : String = "INSERT OR REPLACE INTO file_kept (station, session
 let FILE_KEPT_TOTAL : String = "SELECT coalesce(sum(size), 0) FROM file_kept"
 let FILE_KEPT_OLDEST : String = "SELECT station, session, name, kind, size FROM file_kept ORDER BY used"
 let FILE_KEPT_DROP : String = "DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
+let FILE_KEPT_HAS : String = "SELECT 1 FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind IN ('thumb', 'poster') LIMIT 1"
 
 /// What a chat shows small, as kept here (`kind`: `thumb`, `poster`): its type and bytes (base64), noted as shown now;
 /// None where it is not kept (or the table was never made).
@@ -86,11 +87,15 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
     sql::SqlResult::Err(_) => 0L
   }
   if total <= FILES_KEPT {
+    self.chat_told_again()
     return
   }
   let rows = match self.db.all(FILE_KEPT_OLDEST, []) {
     sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Err(_) => {
+      self.chat_told_again()
+      return
+    }
   }
   for i in 0..<rows.length() {
     if total * FILES_KEPT_TO_DEN <= FILES_KEPT * FILES_KEPT_TO_NUM {
@@ -101,6 +106,7 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
     self.forget_drawn_file(sql::col_text(r, 0), sql::col_text(r, 1), Some(sql::col_text(r, 2)))
     total = total - sql::col_int64(r, 4)
   }
+  self.chat_told_again()
 }
 
 /// A chat's file whole (`requests.ts` `file` through `whole-file.ts` `wholeFile`/`once`): one read for every asker of

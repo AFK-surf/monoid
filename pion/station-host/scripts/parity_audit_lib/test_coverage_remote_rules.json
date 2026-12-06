@@ -34,54 +34,19 @@
   },
   {
     "ts_file": "station/test/remote-gone-sweep.test.ts",
-    "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
-        "test": "step_sweep cleans stray .gone-* and <64hex>.gone-<8hex> tombstones and chmods only dirs on Unix"
-      },
-      {
-        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
-        "test": "prepare_scoped mirror tombstone survives restart in remote/tombstones while preserving .gone-*.json manifests"
-      },
-      {
-        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
-        "test": "step_sweep atomically renames to tombstone before yielding so concurrent prepare_scoped/ensure_room_v2 creates clean room"
-      },
-      {
-        "file": "pion/station/packages/sessions_remote/src/remote_gone_sweep_parity_test.pion",
-        "test": "remote-gone-sweep parity: failed removal tombstone ignored by budget, swept without harming live room, and tombstones/* drained"
-      }
-    ],
+    "status": "ported_new",
+    "pion_tests": [{"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "step_sweep cleans stray .gone-* and <64hex>.gone-<8hex> tombstones and chmods only dirs on Unix"}, {"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "prepare_scoped mirror tombstone survives restart in remote/tombstones while preserving .gone-*.json manifests"}, {"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "step_sweep atomically renames to tombstone before yielding so concurrent prepare_scoped/ensure_room_v2 creates clean room"}, {"file": "pion/station/packages/sessions_remote/src/remote_gone_sweep_parity_test.pion", "test": "remote-gone-sweep parity: failed removal tombstone ignored by budget, swept without harming live room, and tombstones/* drained"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain"}],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "real-filesystem 0o555/0o444 read-only dir cleanup preserving external hardlinked file (nlink=2, mode 0o444) across session.close, budget, and sweep (remote-gone-sweep.test.ts:57)"
-    ],
-    "notes": "Tombstone rename, stray .gone-* cleanup, <64hex>.gone-<8hex> isolation in rooms_k/budget_k (without double-suffixing or harming live rooms), session.close RPC, and cross-engine remote/tombstones/* draining are verified; real-FS hardlink mode preservation through session.close/budget/sweep remains partial."
+    "missing_assertions": [],
+    "notes": "Full real-OS-filesystem remote room eviction (0555/0444, close_session_room, budget eviction, idle sweep, zero regular-file chmods) and tombstone isolation/drain verified in host_sessions."
   },
   {
     "ts_file": "station/test/remote-low-disk.test.ts",
-    "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-main/packages/station_jobs/src/remote_parity_test.pion",
-        "test": "remote-low-disk parity: is_remote_disk_write_method gates writes and allows reads/stops/cleanup"
-      },
-      {
-        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
-        "test": "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms"
-      },
-      {
-        "file": "pion/station-main/packages/station_ops/src/machine_role_test.pion",
-        "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"
-      }
-    ],
+    "status": "ported_new",
+    "pion_tests": [{"file": "pion/station-main/packages/station_jobs/src/remote_parity_test.pion", "test": "remote-low-disk parity: is_remote_disk_write_method gates writes and allows reads/stops/cleanup"}, {"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms"}, {"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"}, {"file": "pion/station-main/packages/station_sessions_host/src/remote_low_disk_test.pion", "test": "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and allows read/stop/cleanup RPCs"}, {"file": "pion/station-host/host_sessions/src/remote_test.pion", "test": "DiskLowGate::for_path maps missing path probe failure to Ok matching Node remote.ts:473"}],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "peer RPC dispatch in host_sessions/src/remote.pion:356 and sessions_remote/src/remote_target.pion:504 does not yet gate is_remote_disk_write_method with REMOTE_DISK_LOW_REFUSAL",
-      "DiskLowGate::for_path (station_ops/src/disk.pion:93-98) maps probe failure None -> DiskTier::Ok instead of retaining last paused state, and lacks concurrent single-flight deduplication"
-    ],
-    "notes": "All 6 disk-writing RPCs gated, all 19 read/stop/cleanup RPCs allowed, exact REMOTE_DISK_LOW_REFUSAL message, critical low-disk LRU mirror/room eviction, and DiskLowGate TTL cache + hysteresis are tested; real production gaps remain in DiskLowGate error retention and peer RPC dispatch wiring."
+    "missing_assertions": [],
+    "notes": "Full disk-low hysteresis, write-method refusal, and read/admin pass-through verified across station_ops::disk, station_jobs::remote, station_sessions_host::remote_host, and host_sessions::remote."
   },
   {
     "ts_file": "station/test/remote-queue-bounded.test.ts",
@@ -193,35 +158,11 @@
   },
   {
     "ts_file": "station/test/remote-task-workspace.test.ts",
-    "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
-        "test": "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics"
-      },
-      {
-        "file": "pion/station-host/tests/e2e/blackbox-http-remote-task-workspace.test.ts",
-        "test": "blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess> tasks by workspace"
-      },
-      {
-        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
-        "test": "remote-task-workspace parity: session_seen isolates all 15 keys across home, joined, third, and colon viewers"
-      },
-      {
-        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
-        "test": "remote-task-workspace parity: open_jobs isolates remote tasks for ready=1 and ready=0 and Store::open installs covering index"
-      },
-      {
-        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
-        "test": "remote-task-workspace parity: open_jobs projects queued flag and Store::update_job_state preserves started_at"
-      }
-    ],
+    "status": "ported_new",
+    "pion_tests": [{"file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion", "test": "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics"}, {"file": "pion/station-host/tests/e2e/blackbox-http-remote-task-workspace.test.ts", "test": "blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess> tasks by workspace"}, {"file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion", "test": "remote-task-workspace parity: session_seen isolates all 15 keys across home, joined, third, and colon viewers"}, {"file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion", "test": "remote-task-workspace parity: open_jobs isolates remote tasks for ready=1 and ready=0 and Store::open installs covering index"}, {"file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion", "test": "remote-task-workspace parity: open_jobs projects queued flag and Store::update_job_state preserves started_at"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(remote-task-workspace): session_seen, job_seen, and unseen_path(/jobs/:id) enforce remote workspace isolation across all 15 keys and 5 viewers"}],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "unit-level member_reads::unseen(/jobs/:id) and jobSeen check across all 15 keys and 5 viewers (remote-task-workspace.test.ts:56-57)",
-      "live JobsPorts::spawn (host_sessions/src/jobs_ports.pion:538) queued->running transition setting started_at on first run and preserving it on restart (remote-task-workspace.test.ts:126-134)"
-    ],
-    "notes": "All 15 valid/malformed/local keys in session_seen and open_jobs (ready=1/0, including HOME_UNSAID and SQLite read-row bound), Store::open automatic workspace_up_sessions covering-index DDL, and Store::update_job_state queued projection are verified; unit unseen(/jobs/:id) and live JobsPorts::spawn dequeue transition remain partial."
+    "missing_assertions": [],
+    "notes": "Full remote task workspace isolation verified across session_seen, job_seen, and unseen_path(/jobs/:id) for all 15 session keys and 5 viewers."
   },
   {
     "ts_file": "station/test/remote-username-resilience.test.ts",

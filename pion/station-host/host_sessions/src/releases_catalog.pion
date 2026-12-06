@@ -541,35 +541,76 @@ fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
   }
 }
 
-fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
+fn catalog_entry_for(models : base_codec::Json, model : String) -> Option[base_codec::Json] {
   let bare = station_sessions::base_model_key(model)
   if bare == "" { return None }
-  match station_sys::read_file_strict(data + "/model-catalog.json") {
-    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
-      Ok(doc) => match base_codec::json_get(doc, "models") {
-        Some(models) => {
-          match base_codec::json_get(models, model) {
-            Some(entry) => return Some(catalog_entry_sees_images(entry))
-            None => ()
-          }
-          match base_codec::json_get(models, bare) {
-            Some(entry) => return Some(catalog_entry_sees_images(entry))
-            None => ()
-          }
-          let (agy_base, agy_tier) = station_sessions::agy_base_model(bare)
-          if agy_tier.is_some() {
-            match base_codec::json_get(models, agy_base) {
-              Some(entry) => return Some(catalog_entry_sees_images(entry))
-              None => ()
-            }
-          }
-          None
-        }
-        None => None
-      }
-      Err(_) => None
+  match base_codec::json_get(models, model) {
+    Some(entry) => return Some(entry)
+    None => ()
+  }
+  match base_codec::json_get(models, bare) {
+    Some(entry) => return Some(entry)
+    None => ()
+  }
+  let (agy_base, agy_tier) = station_sessions::agy_base_model(bare)
+  if agy_tier.is_some() {
+    match base_codec::json_get(models, agy_base) {
+      Some(entry) => return Some(entry)
+      None => ()
     }
-    Err(_) => None
+  }
+  None
+}
+
+fn catalog_model_makers_from(models : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in profiles {
+    match base_codec::json_get(p, "models") {
+      Some(Arr(ms)) => {
+        for item in ms {
+          match item {
+            Str(m) if !seen.contains(m) => {
+              seen.set(m, true)
+              match catalog_entry_for(models, m) {
+                Some(entry) => {
+                  let maker = station_common::json_str_field(entry, "maker").unwrap_or("").trim()
+                  if maker != "" {
+                    let fs : Array[(String, base_codec::Json)] = [("maker", base_codec::json_str(maker))]
+                    let maker_name = station_common::json_str_field(entry, "makerName").unwrap_or("").trim()
+                    if maker_name != "" { fs.push(("makerName", base_codec::json_str(maker_name))) }
+                    let family = station_common::json_str_field(entry, "family").unwrap_or("").trim()
+                    if family != "" { fs.push(("family", base_codec::json_str(family))) }
+                    out.push((m, base_codec::json_obj(fs)))
+                  }
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+fn catalog_model_makers(data : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  match catalog_models_in(data) {
+    Some(models) => catalog_model_makers_from(models, profiles)
+    None => base_codec::json_obj([])
+  }
+}
+
+fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
+  match catalog_models_in(data) {
+    Some(models) => match catalog_entry_for(models, model) {
+      Some(entry) => Some(catalog_entry_sees_images(entry))
+      None => None
+    }
+    None => None
   }
 }
 
@@ -583,8 +624,7 @@ fn compute_row_cost(w : World, data : String, model : String, inp : Double, cr :
   }
 }
 
-fn reprice_all_sessions(w : World, data : String) -> Unit {
-  let _ = w
+fn reprice_all_sessions_in(data : String) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(_) => return
@@ -602,6 +642,11 @@ fn reprice_all_sessions(w : World, data : String) -> Unit {
     })
   }
   db.close()
+}
+
+fn reprice_all_sessions(w : World, data : String) -> Unit {
+  let _ = w
+  reprice_all_sessions_in(data)
 }
 
 fn encode_uri_component(s : String) -> String {

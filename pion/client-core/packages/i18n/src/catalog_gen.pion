@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3245
+pub let CATALOG_COUNT : Int = 3247
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -940,6 +940,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.personal.unheld" => Some(LangEntries::{ zh: CatalogEntry::Plain("你的 station 和 still.fail 都没有给出能核实的受信任设备记录，这台设备不会照着它们来。请点「发送批准请求」，让你的其它受信任设备批准它；如果它们都不在了，选「我的其它设备都不在了」"), zh_tw: CatalogEntry::Plain("你的 station 和 still.fail 都沒有給出能核實的受信任裝置紀錄，這台裝置不會照著它們來。請點「傳送核准請求」，讓你的其他受信任裝置核准它；如果它們都不在了，選「我的其他裝置都不在了」"), en: CatalogEntry::Plain("Neither your stations nor still.fail gave a trusted-devices record that checks out, so this device won’t go by it. Press “Request approval” so another of your trusted devices approves it; if they’re all gone, choose “My other devices are all gone”"), ja: CatalogEntry::Plain("station と still.fail のどちらからも確認できる信頼済みデバイスの記録が得られなかったため、このデバイスはそれに従いません。「承認をリクエスト」を押してほかの信頼済みデバイスで承認してください。どれも手元にない場合は「他のデバイスはすべて手元にない」を選んでください"), ko: CatalogEntry::Plain("station과 still.fail 어디에서도 확인할 수 있는 신뢰할 수 있는 기기 기록을 받지 못해 이 기기는 이를 따르지 않습니다. “승인 요청 보내기”를 눌러 다른 신뢰할 수 있는 기기에서 승인하세요. 모두 없다면 “다른 기기가 모두 없습니다”를 선택하세요") })
     "core-misc.personal.unknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法确认你是否已有受信任设备：请待 station 在线后重试"), zh_tw: CatalogEntry::Plain("暫時無法確認你是否已有受信任裝置：請待 station 上線後重試"), en: CatalogEntry::Plain("Couldn't confirm whether you already have trusted devices: try again once your stations are online"), ja: CatalogEntry::Plain("信頼済みデバイスがすでにあるか確認できませんでした。station がオンラインになってからやり直してください"), ko: CatalogEntry::Plain("이미 신뢰할 수 있는 기기가 있는지 확인할 수 없습니다. station이 온라인 상태가 되면 다시 시도하세요") })
     "core-misc.personal.unreached" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法确认你是否已有受信任设备：{workspaces} 当前未显示，这台设备没有问到它的 station。在设置里打开「同步所有 workspace」后再试"), zh_tw: CatalogEntry::Plain("暫時無法確認你是否已有受信任裝置：{workspaces} 目前未顯示，這台裝置沒有問到它的 station。在設定裡開啟「同步所有 workspace」後再試"), en: CatalogEntry::Plain("Couldn't confirm whether you already have trusted devices: {workspaces} isn't shown right now, so this device didn't ask its stations. Turn on “Sync all workspaces” in Settings, then try again"), ja: CatalogEntry::Plain("信頼済みデバイスがすでにあるか確認できませんでした。{workspaces} は現在表示されていないため、このデバイスはその station に問い合わせていません。設定で「すべてのワークスペースを同期」をオンにしてからやり直してください"), ko: CatalogEntry::Plain("이미 신뢰할 수 있는 기기가 있는지 확인할 수 없습니다. {workspaces}이(가) 지금 표시되지 않아 이 기기가 그 station에 묻지 않았습니다. 설정에서 「모든 워크스페이스 동기화」를 켠 뒤 다시 시도하세요") })
+    "core-misc.pill.back" => Some(LangEntries::{ zh: CatalogEntry::Plain("已连接"), zh_tw: CatalogEntry::Plain("已連線"), en: CatalogEntry::Plain("Connected"), ja: CatalogEntry::Plain("接続済み"), ko: CatalogEntry::Plain("연결됨") })
+    "core-misc.pill.cloud_down" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法连接 {brand} cloud"), zh_tw: CatalogEntry::Plain("無法連線至 {brand} cloud"), en: CatalogEntry::Plain("Can't reach {brand} cloud"), ja: CatalogEntry::Plain("{brand} cloud に接続できません"), ko: CatalogEntry::Plain("{brand} 클라우드에 연결할 수 없음") })
     "core-misc.policy.closed" => Some(LangEntries::{ zh: CatalogEntry::Plain("归档策略草稿已关闭"), zh_tw: CatalogEntry::Plain("封存策略草稿已關閉"), en: CatalogEntry::Plain("The archive policy draft was closed"), ja: CatalogEntry::Plain("アーカイブポリシーの下書きは閉じられました"), ko: CatalogEntry::Plain("보관 정책 초안이 닫혔습니다") })
     "core-misc.policy.noOption" => Some(LangEntries::{ zh: CatalogEntry::Plain("选项不存在"), zh_tw: CatalogEntry::Plain("選項不存在"), en: CatalogEntry::Plain("No such option"), ja: CatalogEntry::Plain("該当する選択肢がありません"), ko: CatalogEntry::Plain("옵션이 존재하지 않습니다") })
     "core-misc.policy.saving" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在保存"), zh_tw: CatalogEntry::Plain("正在儲存"), en: CatalogEntry::Plain("Saving"), ja: CatalogEntry::Plain("保存中"), ko: CatalogEntry::Plain("저장 중") })
@@ -1428,8 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.host.cores" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 核"), zh_tw: CatalogEntry::Plain("{n} 核"), en: CatalogEntry::Plural(Some("1 core"), "{n} cores"), ja: CatalogEntry::Plain("{n} コア"), ko: CatalogEntry::Plain("{n}코어") })
     "core-views.present.host.cpu_idle" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 空闲率"), zh_tw: CatalogEntry::Plain("CPU 閒置率"), en: CatalogEntry::Plain("CPU idle"), ja: CatalogEntry::Plain("CPU アイドル率"), ko: CatalogEntry::Plain("CPU 유휴율") })
     "core-views.present.host.cpu_idle_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 空闲"), zh_tw: CatalogEntry::Plain("CPU 閒置"), en: CatalogEntry::Plain("CPU idle"), ja: CatalogEntry::Plain("CPU アイドル"), ko: CatalogEntry::Plain("CPU 유휴") })
-    "core-views.present.host.cpu_load" => Some(LangEntries::{ zh: CatalogEntry::Plain("CPU 负载"), zh_tw: CatalogEntry::Plain("CPU 負載"), en: CatalogEntry::Plain("CPU load"), ja: CatalogEntry::Plain("CPU 負荷"), ko: CatalogEntry::Plain("CPU 부하") })
-    "core-views.present.host.disk" => Some(LangEntries::{ zh: CatalogEntry::Plain("磁盘"), zh_tw: CatalogEntry::Plain("磁碟"), en: CatalogEntry::Plain("Disk"), ja: CatalogEntry::Plain("ディスク"), ko: CatalogEntry::Plain("디스크") })
     _ => catalog_entries_2(key)
   }
 }

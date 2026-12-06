@@ -94,6 +94,36 @@ fn card_ended_after_in_tx(t : sql_db::Db, thread_j : base_codec::Json, n_j : bas
   }
 }
 
+/// Returns `Some((n, card_json, viewer))` when `(thread, n)` is recorded in `closed_cards`
+/// and has not been superseded by a later person message or card (`store.ts` `closedCard`).
+/// Returns `None` immediately for unclosed posts without scanning later entries.
+fn closed_card_in_db(
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+) -> Result[Option[(Int64, String, String)], sql_db::SqlError] {
+  let tj = sql_db::int64_to_json(thread)
+  let nj = sql_db::int64_to_json(n)
+  let closed_row = match db.first("SELECT viewer FROM closed_cards WHERE thread = ?1 AND n = ?2", [tj, nj])? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let viewer = text_column(closed_row, "viewer")
+  let entry = match db.first("SELECT card, options FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message'", [tj, nj])? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  match db.first(CLOSED_CARD_AFTER_SQL, [tj, nj])? {
+    Some(r) => match sql_db::row_val(r, "ended") {
+      Num(v, _) if v.to_int64() != 0L => return Ok(None)
+      _ => ()
+    }
+    None => ()
+  }
+  let card = text_column(entry, "card")
+  Ok(Some((n, card, viewer)))
+}
+
 // Matches a closing option on an `options` card (station/src/store/card-choice.ts `matchCloseCardOption`):
 // when any closing option carries an `id`, a non-empty `option_id` decides alone (never falling back to label);
 // otherwise `label` decides and returns the card's own label.

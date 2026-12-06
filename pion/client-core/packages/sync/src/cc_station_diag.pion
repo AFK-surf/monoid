@@ -279,6 +279,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     self.refresh_link_surface_subs(st)
     self.push_station_rates(st)
   }
+  self.pill_link_changed(st)
   self.machine_logins_link_moved(st)
   self.jobs_link_moved(st)
   // (its use followed only while it is up)
@@ -287,8 +288,10 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   if came_back {
     self.search_station_attached(st)
     self.composer_station_back(st)
+    self.cards_station_back(st)
     // (and what was to go to it while it was not, taken for down, goes now: `viewCalls.stationBack`)
     self.local_outbox.flush_station_offline(self.rt, st)
+    self.check_restores(st)
   }
 }
 

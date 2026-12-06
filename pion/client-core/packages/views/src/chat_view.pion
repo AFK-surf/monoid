@@ -465,6 +465,7 @@ pub fn project_chat(
   notices : Option[NoticeContext] = None,
   reads : ChatReads = ChatReads::none(),
   given : Option[Array[(Int, base_codec::Json)]] = None,
+  out_thread_read : Option[Array[Option[Int]]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let notice_ctx = match notices {
     Some(c) => c
@@ -502,11 +503,29 @@ pub fn project_chat(
     }
   }
 
+  let (changing_id_m, changing_th_m) = collect_changing_overlays(changing_rows)
+  let early_chat_doc = match chat_meta {
+    Some(cm) => cm
+    None => base_codec::json_null()
+  }
+  let mut chat_row_ov = empty_change_overlay()
+  match j_opt_str(early_chat_doc, "id") {
+    Some(cid) => match changing_id_m.get(cid) { Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }; None => () }
+    None => ()
+  }
+  match j_opt_str(early_chat_doc, "session") {
+    Some(csess) => match changing_id_m.get(csess) { Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }; None => () }
+    None => ()
+  }
+  match changing_th_m.get(thread) {
+    Some(x) => { chat_row_ov = merge_overlays(chat_row_ov, x) }
+    None => ()
+  }
   // Parse local optimistic overlays from `changing` for this thread.
   let edit_overlays : Map[Int, MessageEditOverlay] = Map::new()
   let card_overlays : Map[Int, CardAnswerOverlay] = Map::new()
   // (a classification asked from here, `chat.classify`: what its `row` says over the station's, `local.ts` `asChanging`)
-  let mut classify_overlay : Array[(String, base_codec::Json)] = []
+  let mut classify_overlay : Array[(String, base_codec::Json)] = chat_row_ov.classify
   for i in 0..<changing_rows.length() {
     let cj = parse_json_or_null(changing_rows[i].json)
     let c_thread = match j_opt_int(cj, "thread") {
@@ -517,8 +536,7 @@ pub fn project_chat(
       continue
     }
     let kind = j_str(cj, "kind")
-    if kind == "classify" {
-      classify_overlay = classify_over(classify_overlay, base_codec::json_get(cj, "row"))
+    if kind == "classify" || is_changing_row_kind(kind) {
       continue
     }
     let target_seq = match j_opt_int(cj, "seq") {
@@ -556,6 +574,7 @@ pub fn project_chat(
 
   // Fold entry-level edits, deletes, and card answers from the loaded raw_entries stream.
   let entry_edits : Map[Int, Array[base_codec::Json]] = Map::new()
+  let entry_card_edits : Map[Int, Bool] = Map::new()
   let merged : Map[Int, EditedMessage] = Map::new()
   let entry_deletes : Map[Int, Bool] = Map::new()
   let entry_card_answers : Map[Int, CardAnswerOverlay] = Map::new()
@@ -579,9 +598,15 @@ pub fn project_chat(
     let kind = j_str(raw, "kind")
     if kind == "edit" {
       match j_opt_int(raw, "target") {
-        Some(t) if t < n => match entry_edits.get(t) {
-          Some(steps) => steps.push(raw)
-          None => entry_edits.set(t,[raw])
+        Some(t) if t < n => {
+          match base_codec::json_get(raw, "card") {
+            Some(base_codec::Json::Obj(_)) => entry_card_edits.set(t, true)
+            _ => ()
+          }
+          match entry_edits.get(t) {
+            Some(steps) => steps.push(raw)
+            None => entry_edits.set(t, [raw])
+          }
         }
         _ => ()
       }
@@ -708,7 +733,7 @@ pub fn project_chat(
         person_reply_after.set(last_card_seq, (who, j_str(raw, "text")))
       }
     }
-    if kind == "message" && base_codec::json_get(raw, "card").is_some() {
+    if kind == "message" && (base_codec::json_get(raw, "card").is_some() || entry_card_edits.get(n).is_some()) {
       last_card_seq = n
     }
   }
@@ -1045,7 +1070,41 @@ pub fn project_chat(
     Some(cm) => cm
     None => base_codec::json_null()
   }
-  let chat_agents_raw = j_arr(chat_doc, "agents")
+  let chat_agents_raw : Array[base_codec::Json] = []
+  for r in j_arr(chat_doc, "agents") {
+    chat_agents_raw.push(r)
+  }
+  if chat_agents_raw.length() == 0 {
+    match thread_rec {
+      Some(tr) => {
+        let tj = parse_json_or_null(tr.json)
+        let seen_ak : Array[String] = []
+        for s_item in j_arr(tj, "sessions") {
+          let sk = match j_opt_str(s_item, "session") {
+            Some(s) => s
+            None => j_str(s_item, "key")
+          }
+          if sk.length() > 0 && !seen_ak.contains(sk) {
+            seen_ak.push(sk)
+            match raw_agent_from_session_tables(db, station, sk) {
+              Some(ra) => chat_agents_raw.push(ra)
+              None => ()
+            }
+          }
+        }
+        if seen_ak.length() == 0 {
+          match j_opt_str(tj, "session") {
+            Some(sk) if sk.length() > 0 => match raw_agent_from_session_tables(db, station, sk) {
+              Some(ra) => chat_agents_raw.push(ra)
+              None => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
   let chat_agents_out : Array[base_codec::Json] = []
   let row_connect = j_opt_str_any(chat_doc, "connect")
   for ai in 0..<chat_agents_raw.length() {
@@ -1067,23 +1126,30 @@ pub fn project_chat(
   let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, false), now_ms, utc_offset_min, lang)
   let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms)
   let chat_people_out = j_arr(chat_doc, "people")
-  let title = match j_opt_str(chat_doc, "title") {
-    Some(t) => t
-    None => match thread_rec {
-      Some(tr) => {
-        let tj = parse_json_or_null(tr.json)
-        match j_opt_str(tj, "title") {
-          Some(t) => t
-          None => i18n::tr(lang, "core-views.new_chat")
+  let title = match chat_row_ov.rename_title {
+    Some(rt_title) => if rt_title.length() > 0 { rt_title } else { i18n::tr(lang, "core-views.new_chat") }
+    None => match j_opt_str(chat_doc, "title") {
+      Some(t) => t
+      None => match thread_rec {
+        Some(tr) => {
+          let tj = parse_json_or_null(tr.json)
+          match j_opt_str(tj, "title") {
+            Some(t) => t
+            None => i18n::tr(lang, "core-views.new_chat")
+          }
         }
+        None => i18n::tr(lang, "core-views.new_chat")
       }
-      None => i18n::tr(lang, "core-views.new_chat")
     }
   }
 
+  let eff_archived_bool = match chat_row_ov.archive_override {
+    Some(ab) => ab
+    None => j_bool(chat_doc, "archived")
+  }
   let _ = tool_groups
   let out : Array[(String, base_codec::Json)] = [
-    ("archived", base_codec::json_bool(j_bool(chat_doc, "archived"))),
+    ("archived", base_codec::json_bool(eff_archived_bool)),
     ("me", base_codec::json_obj([("email", base_codec::json_str(viewer_email))])),
     ("title", base_codec::json_str(title)),
     ("cc", base_codec::json_arr([])),
@@ -1107,10 +1173,13 @@ pub fn project_chat(
     let note = i18n::tr(lang, "core-views.station.offline", [("name", sname)])
     out.push(("offlineNote", base_codec::json_str(note)))
   }
-  match base_codec::json_get(chat_doc, "pinned") {
-    Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Bool(true)) => out.push(("pinned", base_codec::json_bool(true)))
-    Some(base_codec::Json::Bool(false)) => out.push(("pinned", base_codec::json_bool(false)))
-    _ => ()
+  match chat_row_ov.pin_override {
+    Some(pb) => out.push(("pinned", base_codec::json_bool(pb)))
+    None => match base_codec::json_get(chat_doc, "pinned") {
+      Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Bool(true)) => out.push(("pinned", base_codec::json_bool(true)))
+      Some(base_codec::Json::Bool(false)) => out.push(("pinned", base_codec::json_bool(false)))
+      _ => ()
+    }
   }
   // Its classification as its row has it (the row follows the station; the thread is as the page last read it), what
   // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
@@ -1135,6 +1204,13 @@ pub fn project_chat(
     }
     None => ()
   }
+  match out_thread_read {
+    Some(cell) => {
+      cell.clear()
+      cell.push(match thread_rec { Some(tr) => tr.read; None => None })
+    }
+    None => ()
+  }
   match thread_rec {
     Some(tr) => {
       let unread_cnt = match tr.unread {
@@ -1155,266 +1231,4 @@ pub fn project_chat(
   }
   let built = base_codec::json_obj(out)
   sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
-}
-
-fn rewrite_thread_id_as_here(chat_val : base_codec::Json, here_thread : Int, there_thread : Int) -> base_codec::Json {
-  if here_thread == there_thread {
-    return chat_val
-  }
-  match chat_val {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fields.length() {
-        let (k, v) = fields[i]
-        if k == "thread" {
-          match v {
-            base_codec::Json::Obj(tf) => {
-              let next_tf : Array[(String, base_codec::Json)] = []
-              for ti in 0..<tf.length() {
-                let (tk, tv) = tf[ti]
-                if tk == "id" {
-                  next_tf.push(("id", base_codec::json_int(here_thread)))
-                } else {
-                  next_tf.push((tk, tv))
-                }
-              }
-              out.push((k, base_codec::json_obj(next_tf)))
-            }
-            _ => out.push((k, v))
-          }
-        } else {
-          out.push((k, v))
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => chat_val
-  }
-}
-
-/// Project `chat` topic from `{ station, thread?, session?, compact? }` params with
-/// transparent multi-hop `moved` resolution (`store::resolve_chat_now` / `resolve_chat_now_by_thread`,
-/// with cycle detection) and `compact` mode (`output.ts compactChat`).
-/// Keeps 0 SQL writes on cold open.
-pub fn project_chat_by_params(
-  db : sql::Sql,
-  station : String,
-  thread : Option[Int],
-  session : Option[String],
-  compact : Bool,
-  viewer_email : String,
-  now_ms : Int64,
-  rows : Int = 30,
-  page_entries : Option[Array[(Int, base_codec::Json)]] = None,
-  message_memo : Option[ChatMessages] = None,
-  settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
-  newer : Bool = false,
-  at : Option[Int] = None,
-  at_offset : Option[Double] = None,
-  utc_offset_min : Int = 0,
-  lang : String = "zh",
-  online : Bool = true,
-  station_name : String = "",
-  chat_meta : Option[base_codec::Json] = None,
-  notices : Option[NoticeContext] = None,
-  reads : ChatReads = ChatReads::none(),
-  md_store_for : Option[(String) -> store::MdStore] = None,
-) -> sql::SqlResult[base_codec::Json] {
-  let mut eff_station = station
-  let mut eff_thread = thread
-  let mut here_thread : Option[Int] = None
-  let mut resolved_session = session
-
-  match thread {
-    Some(th) => {
-      match store::resolve_chat_now_by_thread(db, station, th) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(loc)) => {
-          eff_station = loc.station
-          resolved_session = Some(loc.session)
-          match loc.thread {
-            Some(there_th) => {
-              here_thread = Some(th)
-              eff_thread = Some(there_th)
-            }
-            None => ()
-          }
-        }
-        sql::SqlResult::Ok(None) => ()
-      }
-    }
-    None => {
-      match session {
-        Some(sess) => {
-          if sess.length() > 0 && !sess.starts_with("new:") {
-            match store::resolve_chat_now(db, station, sess) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(Some(loc)) => {
-                match store::get_moved(db, station, sess) {
-                  sql::SqlResult::Ok(Some(orig_m)) => {
-                    here_thread = orig_m.thread
-                  }
-                  _ => ()
-                }
-                eff_station = loc.station
-                eff_thread = loc.thread
-              }
-              sql::SqlResult::Ok(None) => ()
-            }
-          }
-        }
-        None => ()
-      }
-    }
-  }
-
-  let mut eff_meta = chat_meta
-  if eff_thread.is_none() {
-    match resolved_session {
-      Some(sess) => {
-        if sess.length() > 0 {
-          match store::get_chat_by_session(db, eff_station, sess) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(Some(rec)) => {
-              let rec_j = parse_json_or_null(rec.json)
-              if eff_meta.is_none() {
-                eff_meta = Some(rec_j)
-              }
-              eff_thread = j_opt_int(rec_j, "thread")
-            }
-            sql::SqlResult::Ok(None) => ()
-          }
-        }
-      }
-      None => ()
-    }
-  } else if eff_meta.is_none() {
-    match eff_thread {
-      Some(th) => {
-        match store::get_chat_by_thread(db, eff_station, th) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(rec)) => {
-            eff_meta = Some(parse_json_or_null(rec.json))
-          }
-          sql::SqlResult::Ok(None) => ()
-        }
-      }
-      None => ()
-    }
-  }
-
-  match eff_thread {
-    Some(th) => {
-      let md = match md_store_for {
-        Some(f) => f(eff_station)
-        None => store::MdStore::new(db, eff_station)
-      }
-      let res = match project_chat(
-        db,
-        md,
-        eff_station,
-        th,
-        viewer_email,
-        now_ms,
-        rows=rows, page_entries=page_entries, message_memo=message_memo, settle=settle, newer=newer,
-        at=at,
-        at_offset=at_offset,
-        utc_offset_min=utc_offset_min,
-        lang=lang,
-        online=online,
-        station_name=station_name,
-        chat_meta=eff_meta,
-        compact=compact,
-        notices=notices,
-        reads=reads,
-      ) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(v) => v
-      }
-      match here_thread {
-        Some(ht) => sql::SqlResult::Ok(rewrite_thread_id_as_here(res, ht, th))
-        None => sql::SqlResult::Ok(res)
-      }
-    }
-    None => {
-      // Unchatted / pending session with no thread yet: project a valid empty ChatView.
-      let chat_doc = match eff_meta {
-        Some(cm) => cm
-        None => base_codec::json_null()
-      }
-      let chat_agents_raw = j_arr(chat_doc, "agents")
-      let chat_agents_out : Array[base_codec::Json] = []
-      let row_connect = j_opt_str_any(chat_doc, "connect")
-      for ai in 0..<chat_agents_raw.length() {
-        chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang))
-      }
-      let title = match j_opt_str(chat_doc, "title") {
-        Some(t) => t
-        None => i18n::tr(lang, "core-views.new_chat")
-      }
-      let out : Array[(String, base_codec::Json)] = [
-        ("archived", base_codec::json_bool(j_bool(chat_doc, "archived"))),
-        ("me", base_codec::json_obj([("email", base_codec::json_str(viewer_email))])),
-        ("title", base_codec::json_str(title)),
-        ("cc", base_codec::json_arr([])),
-        ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
-        ("agents", base_codec::json_arr(chat_agents_out)),
-        ("messages", base_codec::json_arr([])),
-        ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
-        ("outbox", base_codec::json_arr([])),
-        ("screens", base_codec::json_arr([])),
-        ("asks", base_codec::json_arr([])),
-        ("openers", base_codec::json_arr([])),
-        ("opened", base_codec::json_arr([])),
-        ("more", base_codec::json_bool(false)),
-        ("newer", base_codec::json_bool(false)),
-        ("offline", base_codec::json_bool(!online)),
-        ("pending", base_codec::json_bool(match resolved_session { Some(s) => s.starts_with("new:"); None => false })),
-        ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
-      ]
-      let built = base_codec::json_obj(out)
-      sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
-    }
-  }
-}
-
-/// A chat's classification on its page (`views.ts` `ChatView`): `project` where a string and `tags` where some are words,
-/// each as a classification asked from here says it where it says it (`overlay`), else as `classified` (its row, or its
-/// thread where no row is held) says; `projectLocked` where either says it is.
-fn push_chat_classified(out : Array[(String, base_codec::Json)], classified : base_codec::Json, overlay : Array[(String, base_codec::Json)]) -> Unit {
-  let field = fn(k : String) -> Option[base_codec::Json] {
-    match base_codec::json_obj_get(overlay, k) {
-      Some(v) => Some(v)
-      None => base_codec::json_get(classified, k)
-    }
-  }
-  match field("project") {
-    Some(base_codec::Json::Str(p)) => out.push(("project", base_codec::json_str(p)))
-    _ => ()
-  }
-  let locked = match base_codec::json_obj_get(overlay, "projectLocked") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => match base_codec::json_get(classified, "projectLocked") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
-  }
-  if locked {
-    out.push(("projectLocked", base_codec::json_bool(true)))
-  }
-  match field("tags") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let tags : Array[base_codec::Json] = []
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(t) => if t.length() > 0 { tags.push(base_codec::json_str(t)) }
-          _ => ()
-        }
-      }
-      if tags.length() > 0 {
-        out.push(("tags", base_codec::json_arr(tags)))
-      }
-    }
-    _ => ()
-  }
 }
