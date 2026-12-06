@@ -13,7 +13,7 @@ Every channel ships it: the betas, the previews and stable (`stable.yml`, each a
 - `.github/actions/pion-ui` gives a release job pionc at `TOOLCHAIN`, the lockfiles' checkouts and its own CAS slot.
 - The platforms' scripts (`scripts/{mac-app,ios,linux,win,android,web-app}.sh`) build this app with the bundle ids and identities the MoonBit app had, so installed apps update to it in place. A system library the UI's C needs goes in its package's `pion.toml` (`[link]`, `[link.<os>]`, `[link.<target>]`), never in a link script, which says only each platform's own way of linking.
 - A `STILLFAIL_CORE=pion` app carries no Hermes (`pion/app/scripts/check-zero-hermes.sh`, fail-closed), is built into directories of its own (`*-pion`) and is never published: `beta.sh` keeps it apart, and `scripts/release.sh` refuses any `STILLFAIL_CORE` but `ts`.
-- A release web build goes through binaryen's `wasm-opt` and esbuild; `build-stillfail.sh web` refuses one without `wasm-opt` (`PION_NO_WASM_OPT=1` on purpose only), and the web beta refuses a wasm over 20 MiB. A cold wasm32 build's memory growing back toward the runner's limit is a compiler bug to fix upstream, never a reason to drop the job.
+- A release web build goes through binaryen's `wasm-opt` and esbuild; `build-stillfail.sh web` refuses one without `wasm-opt` (`PION_NO_WASM_OPT=1` on purpose only), and the web beta refuses a wasm over 20 MiB. esbuild minifies the JS file by file, never bundling: `app.js` stays a classic script. A cold wasm32 build's memory growing back toward the runner's limit is a compiler bug to fix upstream, never a reason to drop the job.
 
 ## Pinned baselines
 
@@ -34,6 +34,7 @@ Every channel ships it: the betas, the previews and stable (`stable.yml`, each a
 - A window that is the app whole is a shell (`packages/sfbase/src/window_shell.pion`): app state a window keeps apart (its stack, the workspace in view, the wide frame's, a switch waiting) is registered with `sfbase::shell_kept`/`shell_kept_ref`, never swapped by hand nor read through `ui::current_window_id()` in a binding (bindings run synchronously while another window is in place). A process-wide loop goes through `sfapp`'s `host_reacts` or `sfbase::process_host_is`, so a second window never runs it twice; only an unpinned shell writes the prefs' `workspace`. A source's answers come in the shell that asked them (`sfbase::shell_answers`). A browser tab anchors the workspace it shows (`sfbase::tab_workspace_shown`), so another tab's `prefs.workspace` never moves it; native hosts keep following the prefs.
 - Never use `debug_assert(` in `pion/app/` or `pion/ui/` (CI runs `pionc test --release`, which strips it; enforced by `pion/app/scripts/check-hygiene.sh`).
 - Android watched-chat live notifications (`packages/sfbase/src/live_watch.pion`) subscribe only to the core's `chatWatch {station, session}` topic (`unseen: true` in `client/core-ts/src/topic-policy.ts`), and sync localized texts only via `sfbase::live_watch_sync_texts()` after `sf::set_words(sfbase::fill)`, never during package init.
+- Android: the app's Java reads host state only through `dev.invar.*`'s public accessors (`Host.activity()`, `Host.isResumed()`, `Host.mainHandler()`, `MainActivity.hiddenAt()`, `NativeViews.setDirect`), never invar's package-private fields; each host activity keeps its old name by an exported `<activity-alias android:name="dev.mbui.<name>">` with its intent filters, so installed apps update in place. Pion's runtime allocates with mimalloc only for what it owns: never override `malloc`, and the library exports no allocator (`link-stillfail.sh android` fails one that does).
 - The Android delta's deflater (`pion/app/android/jzlib`, `Delta.java`'s settings) is part of the release format: never change it (`.github/AGENTS.md`).
 - Verify with:
   - `sh pion/app/scripts/check-hygiene.sh`
@@ -42,4 +43,5 @@ Every channel ships it: the betas, the previews and stable (`stable.yml`, each a
   - `pionc fmt --check pion/app`
   - `pionc check --json pion/app`
   - `pionc test --release --json pion/app`
+  - `sh pion/app/scripts/check-native-host.sh <android|windows>` and `python3 pion/app/scripts/check-android-java.py` after touching native host or Android code; `pion/app/scripts/ci_run_sharded_tests.py` for the full UI sweeps CI does not run
   - `sh scripts/build-stillfail.sh web` and `node scripts/test-stillfail-web.mjs` (from `pion/app`) after touching the web host

@@ -23,7 +23,7 @@ for (const file of tracked) {
 
 const AGENTS_MOST = 16_384;
 const OVER: Record<string, number> = {
-  ".github/AGENTS.md": 18_314,
+  ".github/AGENTS.md": 18_347,
   "pion/station/AGENTS.md": 26_809,
   "pion/station-host/host_mesh/AGENTS.md": 16_914,
   "pion/station-main/AGENTS.md": 19_035,
@@ -37,9 +37,12 @@ const missing: string[] = [];
 for (const file of tracked.filter((f) => f === "AGENTS.md" || f.endsWith("/AGENTS.md"))) {
   const dir = dirname(file);
   const text = readFileSync(join(root, file), "utf8");
-  const most = OVER[file] ?? AGENTS_MOST;
+  const listed = Object.hasOwn(OVER, file);
+  const most = listed ? OVER[file]! : AGENTS_MOST;
   const bytes = Buffer.byteLength(text);
   if (bytes > most) missing.push(`${file}: ${bytes} bytes, over its ${most}: keep only the rules (what a source does is said in its own comments)`);
+  else if (listed && bytes <= AGENTS_MOST) missing.push(`${file}: ${bytes} bytes, within ${AGENTS_MOST}: take it out of OVER in scripts/agents-paths.ts`);
+  else if (listed && bytes < most) missing.push(`${file}: ${bytes} bytes: lower its OVER in scripts/agents-paths.ts to ${bytes}`);
   const lines = text.split("\n");
   lines.forEach((line, i) => {
     for (const match of line.matchAll(/`([^`\n]+)`/g)) {
@@ -53,6 +56,9 @@ for (const file of tracked.filter((f) => f === "AGENTS.md" || f.endsWith("/AGENT
       if (!from.some((p) => there.has(p))) missing.push(`${file}:${i + 1}: \`${word}\` is not in the repository`);
     }
   });
+}
+for (const file of Object.keys(OVER)) {
+  if (!tracked.includes(file)) missing.push(`${file}: not in the repository: take it out of OVER in scripts/agents-paths.ts`);
 }
 if (missing.length > 0) {
   console.log(missing.join("\n"));

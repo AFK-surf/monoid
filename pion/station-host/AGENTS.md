@@ -34,6 +34,7 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
 - Nothing is looked at on a timer when the system can tell it: files and directories are followed by watches (inotify,
   kqueue, a reactor), stations by their events and the roster. A timer is for a deadline, a backoff, a heartbeat or a
   machine sample.
+- Words said to people come from the config's language and the plane's brand where they are said (`Words`), never station_ops' process-wide cells, which other threads cannot read.
 - A stalled actor is said in the log and the process ends once, told to stop, it has not stopped in time
   (`actor_watch.pion`), so the next station takes over at once.
 
@@ -92,6 +93,8 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares
   itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none of them, and the link fails). The platform is
   `os_name() == "win32"`; paths may be drive-letter absolute.
+- On Windows, read the environment and PATH with the wide API throughout: under code page 1252 the C runtime's `getenv` turns Chinese directory names into `?` (`host_upkeep/native/command_win_test.c`).
+- A serverless station sleeps as hub-sleep.ts says: a managed station requests sleep only with `--launcher-sleep`; after `sleep.ok` it shuts down through its launcher, or exits with status 42 after a standalone shutdown.
 - The station's listeners and its launcher's channel are kept from every process it starts
   (`host_runtime::keep_from_children`).
 
@@ -129,5 +132,5 @@ runs it (`pipeline.yml`'s `ui-windows` on x64, `station-win-arm64` on ARM64).
 The native stream contract uses small socket buffers, real OS threads and a child process group. Run it with
 assertions enabled. Set `STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when running the station
 tests. `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with
-their assertions unchanged; never weaken one to make this host pass: skip it by name until the host does it. Which CI
+their assertions unchanged. Node's reader is given in the release's `main.js`, never as `STILLFAIL_PION_READER`, which the launcher takes for a front's. Never weaken one to make this host pass: skip it by name until the host does it. Which CI
 job and shard runs which suite is `.github/workflows/pion-station-main.yml`'s and `pipeline.yml`'s.
