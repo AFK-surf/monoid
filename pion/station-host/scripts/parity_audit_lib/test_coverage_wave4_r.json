@@ -423,13 +423,11 @@
     },
     {
       "ts_file": "station/test/ways-presence.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: each record told to still.fail's cloud once a socket, and members told as it changes"}
-      ],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: each record told to still.fail's cloud once a socket, and members told as it changes"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(ways-presence): Comma presence socket and rig-only memberships never send ways.put while Stillfail deduplicates and resends on reconnect"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Comma presence socket ways isolation and CLI presence startup integration"],
-      "notes": "Cloud presence socket ways.put deduplication covered in ways_relays_test; Comma presence variant deferred."
+      "missing_assertions": [],
+      "notes": "Cloud presence ways.put deduplication, reconnect resend, Comma presence socket exclusion, and rig-only membership exclusion verified in host_mesh."
     },
     {
       "ts_file": "station/test/ways-relays.test.ts",
@@ -576,13 +574,11 @@
     },
     {
       "ts_file": "station/test/xshare-expiry-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/wave4_r_store_parity_test.pion", "test": "parity(xshare-expiry-bounded): chat_shares, lapse_chat_shares, and lapsed_share_workspaces handle 40+ long-lapsed, due, and live shares"}
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": ["Bounded index scan avoiding long-lapsed rows (0 old rows visited across 40 vs 400): production station_store/src/chat_shares.pion (chat_shares, lapse_chat_shares, lapsed_share_workspaces) currently runs full-table SELECT * FROM chat_shares ORDER BY rowid and filters in Pion"],
-      "notes": "Exact live/due/lapsed semantics and next-expiry calculation verified on real SQLite; production indexed lookup replacing full-table scan on chat_shares remains a known gap."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/wave4_r_store_parity_test.pion", "test": "parity(xshare-expiry-bounded): chat_shares, lapse_chat_shares, and lapsed_share_workspaces handle 40+ long-lapsed, due, and live shares"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(xshare-expiry-bounded): chat_shares, lapse_chat_shares, and lapsed_share_workspaces use chat_share_targets without scanning 40 or 400 old lapsed rows"}],
+      "bugs_fixed": ["station_store/src/chat_shares.pion: switched chat_shares, lapse_chat_shares, and lapsed_share_workspaces to read chat_share_targets index inside read_snapshot_err when chat_share_index_meta is ready (version=1, phase=1, dirty<=64), falling back to full scan otherwise"],
+      "missing_assertions": [],
+      "notes": "Indexed O(1) lookup across 40 vs 400 old lapsed rows with zero full scans and safe fallback when chat_share_index_meta is incomplete verified in host_sessions."
     },
     {
       "ts_file": "station/test/xshare-hub.test.ts",

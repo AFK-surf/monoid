@@ -14,6 +14,7 @@ import "station_store"
 // sessions (including waits whose deadline elapsed while stopped, clamped to 0 ms), strictly checking `outcome`.
 
 let WATCH_WAIT_SECONDS : Int64 = 60L
+let RECOVER_WAITS_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND t.declared = 'waiting'"
 
 struct WaitingTimer {
   due_mono_ms : Int64
@@ -161,7 +162,24 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let left_ms = if ms > 0L { ms } else { 0L }
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left_ms, seconds: eff_secs })
   }
-  let rows = match db.all("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND t.declared = 'waiting'", []) {
+  let rows = match db.read_snapshot_err(fn(e) { e.message }, fn() -> Result[Array[Map[String, base_codec::Json]], String] {
+    let indexed = match db.first("SELECT complete FROM session_recover_wait_meta WHERE id=1", []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "complete") {
+        Num(n, _) => n.to_int64() == 1L
+        _ => false
+      }
+      _ => false
+    }
+    let sql = if indexed {
+      RECOVER_WAITS_INDEXED_SQL
+    } else {
+      "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND t.declared = 'waiting'"
+    }
+    match db.all(sql, []) {
+      Ok(xs) => Ok(xs)
+      Err(e) => Err(e.message)
+    }
+  }) {
     Ok(xs) => xs
     Err(_) => return
   }

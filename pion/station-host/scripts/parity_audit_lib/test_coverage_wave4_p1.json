@@ -211,18 +211,11 @@
     },
     {
       "ts_file": "station/test/person-lock.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
-          "test": "lock-bind parity: carried unbound member self-binds with real Ed25519 proof; invalid proofs refused; rival bindings resolved"
-        }
-      ],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion", "test": "lock-bind parity: carried unbound member self-binds with real Ed25519 proof; invalid proofs refused; rival bindings resolved"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): only a member's own device binds them to a lock"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): chain holds only as signed by a device on it"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): device admitted on bound personal lock alone, longest-heard wins, and fork rejected"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): sign_key delegation, web device expiry/remove, and ws commitments"}, {"file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion", "test": "person_sync: malicious cloud refused on unpinned genesis, forgery, rollback, fork/aside, and vault takeover"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "web device expiry and workspace-signing key delegation matrix on personal lock"
-      ],
-      "notes": "Member self-bind Ed25519 proof and rival binding resolution verified in host_mesh."
+      "missing_assertions": [],
+      "notes": "All 5 Node person-lock test groups (binding rules, chain signers/tampering, admit vs admit_person, production person_sync rollback/fork rejection via apply_text_frame, sign_key delegation, web/web.remove/ws bounds) verified in station_cloud."
     },
     {
       "ts_file": "station/test/person-presence-sync.test.ts",

@@ -318,6 +318,17 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
 // before anything is read, written or answered from what a key kept. One not here at all is none for them too. A write
 // to a chat handed from here to another station of their workspace is told where it went (`went`: 409, `moved`).
 fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer, method : String, path : String) -> Option[host_http::Reply] {
+  unseen_path(db, viewer, method, path, fn() -> String { host_upkeep::config_lang(w, data).tr("station.move.movedThere", []) })
+}
+
+fn job_seen(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
+  match db.first("SELECT session_key FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => session_seen(db, viewer, text_column(r, "session_key"))
+    _ => false
+  }
+}
+
+fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, path : String, moved_text : () -> String) -> Option[host_http::Reply] {
   let parts = path.split("/")
   if parts.length() < 3 { return None }
   let id = http::url_decode(parts[2].replace("+", "%2B"))
@@ -337,10 +348,8 @@ fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer,
       (keys, "no such thread in this workspace")
     }
     "jobs" => {
-      match db.first("SELECT session_key FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
-        Ok(Some(r)) if session_seen(db, viewer, text_column(r, "session_key")) => return None
-        _ => return Some(said(404, "no job " + id))
-      }
+      if job_seen(db, viewer, id) { return None }
+      return Some(said(404, "no job " + id))
     }
     _ => return None
   }
@@ -349,7 +358,7 @@ fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer,
     match db.first("SELECT h.station,h.ws,h.thread,h.there FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'", [base_codec::json_str(key)]) {
       Ok(Some(h)) if sees_ws(viewer, sql_db::row_val(h, "ws")) => {
         let moved = base_codec::json_obj([("session", base_codec::json_str(key)), ("station", sql_db::row_val(h, "station")), ("thread", sql_db::row_val(h, "thread")), ("there", sql_db::row_val(h, "there"))])
-        return Some(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(host_upkeep::config_lang(w, data).tr("station.move.movedThere", []))), ("moved", moved)]))))
+        return Some(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(moved_text())), ("moved", moved)]))))
       }
       _ => ()
     }
