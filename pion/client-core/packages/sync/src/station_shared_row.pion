@@ -492,6 +492,7 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
     return
   }
   self.lang = lang
+  self.queue_view_refresh(fn(_t) { true })
   self.profiles_overview.clear()
   self.search_stamps.clear()
   self.link_cards.clear_shown()

@@ -104,6 +104,7 @@ export type AdbEnv = {
   runner: Runner;
   store: Store;
   mesh: () => Effect.Effect<Mesh, CoreError>;
+  hubRouted?: (station: StationAddr) => boolean;
   credentials: (workspace: string) => CredentialSource;
   /// The relays a workspace has of its own, the ways it turned off (`Mesh.link`).
   relays: (workspace: string) => string[];
@@ -1234,18 +1235,23 @@ export class Adb {
     const effectiveCap = this.#stationGrants.capabilityFor(station, capOrGen, expectedSub);
     if (effectiveCap === null || !effectiveCap.isValid()) return;
     this.#retold.told(station, "adb-grant", d, effectiveCap.wsAuthGen);
+    const hadGrant = this.hasActiveGrant(station);
     if (!this.#stationGrants.putGrant(effectiveCap, station, d)) return;
+    if (!hadGrant && this.hasActiveGrant(station) && effectiveCap.sub !== null &&
+      this.#env.hubRouted?.(StationAddr.parse(station)) === true) this.#readPersonal(effectiveCap.sub, station);
     this.#keep();
     this.#sync();
   }
 
   /// A station's grants read whole, as it is reached (one from before grants answers with none).
-  readGrants(station: string): Effect.Effect<void, CoreError> {
-    return Effect.suspend(() => {
+  readGrants(station: string, background = false): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
       const cap = this.#stationGrants.capability(station);
       if (cap !== null && cap.sub !== null) this.#readPersonal(cap.sub, station);
+      // Hub streams already carry grant changes. A held grant still needs the iroh snapshot and revocation check.
+      if (background && !this.hasActiveGrant(station) && this.#env.hubRouted?.(StationAddr.parse(station)) === true) return;
       const read = this.#retold.asked();
-      return Effect.map(Effect.orElseSucceed(this.#legacy.askAt(station, { op: "grants" }), () => null), (r) => {
+      yield* Effect.map(Effect.orElseSucceed(this.#legacy.askAt(station, { op: "grants" }), () => null), (r) => {
         if (cap === null || cap.sub === null || !cap.isValid()) return;
         const list = Array.isArray((r as J)?.grants) ? ((r as J).grants as J[]) : null;
         if (list === null) return;
@@ -1261,6 +1267,14 @@ export class Adb {
         this.#sync();
       }).pipe(Effect.ensuring(Effect.sync(() => this.#retold.over(read))));
     });
+  }
+
+  hasActiveGrant(station: string): boolean {
+    const now = this.#env.host.nowMs() / 1000;
+    for (const grant of this.#grantsOf(station)?.values() ?? []) {
+      if (!this.#revoked.has(grant.id) && (grant.status === "pending" || (grant.status === "granted" && (grant.exp ?? 0) > now))) return true;
+    }
+    return false;
   }
 
   /// The grants live now and the requests waiting, every station's: `{station, id, chat, reason, status, scope, exp}`.

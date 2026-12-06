@@ -29,6 +29,7 @@ fn refuse_stopping(req : Request) -> Unit {
     HoldStopped(_,ch) => { let _ = ch.send(false) }
     LeasePath(_,ch) => { let _ = ch.send(false) }
     RunningSessions(ch) => { let _ = ch.send("") }
+    EvictAllIdle(ch) => { let _ = ch.send(0) }
     IsSessionRunning(_,ch) => { let _ = ch.send(false) }
     Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
     // (a local events stream waiting to be opened: told none, so its thread ends and the door's scope with it)

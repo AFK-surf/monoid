@@ -360,6 +360,10 @@ pub struct Link {
   opened_at : Int64
   // the endpoint it was dialled from (the main one, or a pinned way's own: `Link.endpoint`)
   pub endpoint : base_codec::Json
+  // its request and duplex streams open now, and whom it tells as they move (its mesh's leases, `lease.pion`; in a
+  // cell its mesh empties as it closes, so no link holds its mesh)
+  mut streams : Int
+  streamed : Array[Option[(Link) -> Unit]]
 }
 
 pub fn Link::admitted_k(self : Link, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -419,6 +423,9 @@ pub struct Reply {
   /// Whether the frames the other end sends as datagrams under the token it was opened with are taken among its body
   /// (`duplex_k`'s `media`).
   pub datagrams : Bool
+  // its stream counted on its link until both halves end (or cancelled/broken); unary requests start with write_done = [true]
+  write_done : Array[Bool]
+  end_stream : () -> Unit
 }
 
 pub fn Reply::header(self : Reply, name : String) -> Option[String] {
@@ -432,8 +439,11 @@ pub fn Reply::header(self : Reply, name : String) -> Option[String] {
 }
 
 fn Reply::let_go(self : Reply, broke : Bool) -> Unit {
+  self.write_done[0] = true
   self.done = true
   self.gone = true
+  let end = self.end_stream
+  end()
   self.carry = None
   let _ = self.went.succeed(broke)
   self.stream.reset()
@@ -467,7 +477,13 @@ fn Reply::taken_k(self : Reply, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Un
       effect::Exit::Succeeded(chunk) => {
         match chunk {
           Some(b) => self.link.came += b.length()
-          None => self.done = true
+          None => {
+            self.done = true
+            if self.write_done[0] {
+              let end = self.end_stream
+              end()
+            }
+          }
         }
         k(effect::Exit::Succeeded(chunk))
       }
@@ -605,6 +621,7 @@ pub fn Reply::tap_as_k(self : Reply, call : Int64, cursor : Bool, k : (effect::E
 pub struct Out {
   stream : Stream
   let_go_fn : () -> Unit
+  finish_write_fn : () -> Unit
   is_gone_fn : () -> Bool
   went : effect::Deferred[Bool]
   is_read_fn : () -> Bool
@@ -647,8 +664,17 @@ pub fn Out::finish_k(self : Out, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.finished = true
   self.stream.finish_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
-      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(_) => {
+        let fw = self.finish_write_fn
+        fw()
+        k(effect::Exit::Succeeded(()))
+      }
+      effect::Exit::Interrupted => {
+        self.finished = false
+        let lg = self.let_go_fn
+        lg()
+        k(effect::Exit::Interrupted)
+      }
       effect::Exit::Failed(e) => {
         self.finished = false
         k(effect::Exit::Failed(cut(e)))
@@ -738,6 +764,7 @@ fn inbound_of(stream : Stream, carry : Option[Bytes]) -> Inbound {
       let _ = went.succeed(true)
       stream.reset()
     },
+    finish_write_fn: fn() -> Unit { () },
     is_gone_fn: fn() -> Bool { st.gone },
     went: went,
     is_read_fn: fn() -> Bool { st.done },
@@ -991,16 +1018,24 @@ fn Link::sent_k(
     }
     None => ()
   }
+  let ended = self.stream_began()
   open_on_k(self.sh, self.conn, self.fibers, self.gone, fn(sex : effect::Exit[Stream]) -> Unit {
     match sex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => {
+        ended()
+        k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Failed(e) => {
+        ended()
+        k(effect::Exit::Failed(e))
+      }
       effect::Exit::Succeeded(stream) => {
         let taking : Array[Bool] = [false]
         let on_fail = fn(ex : effect::Exit[Reply]) -> Unit {
           match ex {
             effect::Exit::Succeeded(r) => k(effect::Exit::Succeeded(r))
             other => {
+              ended()
               stream.reset()
               k(other)
             }
@@ -1042,6 +1077,8 @@ fn Link::sent_k(
                                 went: effect::Deferred::new(),
                                 on_piece: None,
                                 datagrams: taking[0],
+                                write_done: [finish],
+                                end_stream: ended,
                               },
                             ),
                           )
@@ -1109,6 +1146,28 @@ fn Link::sent_k(
       }
     }
   })
+}
+
+/// A request or duplex stream opened on it, counted until what it gives back is called (once): its mesh told as the
+/// count moves (`lease.pion`). The control stream's pings and renewals are never counted.
+fn Link::stream_began(self : Link) -> () -> Unit {
+  self.streams += 1
+  self.tell_streams()
+  let ended = [false]
+  fn() -> Unit {
+    if !ended[0] {
+      ended[0] = true
+      self.streams -= 1
+      self.tell_streams()
+    }
+  }
+}
+
+fn Link::tell_streams(self : Link) -> Unit {
+  match self.streamed[0] {
+    Some(f) => f(self)
+    None => ()
+  }
 }
 
 fn Link::begin_k(
@@ -1192,6 +1251,13 @@ pub fn Link::duplex_k(
               let out = Out::{
                 stream: reply.stream,
                 let_go_fn: fn() -> Unit { reply.let_go(true) },
+                finish_write_fn: fn() -> Unit {
+                  reply.write_done[0] = true
+                  if reply.done {
+                    let end = reply.end_stream
+                    end()
+                  }
+                },
                 is_gone_fn: fn() -> Bool { reply.gone },
                 went: reply.went,
                 is_read_fn: fn() -> Bool { reply.done },

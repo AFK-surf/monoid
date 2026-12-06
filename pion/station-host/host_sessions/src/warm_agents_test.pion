@@ -378,7 +378,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   let owner = TurnOwner::{
-    signin_values: Map::new(), memory: None, mcp: None, opener: None, remote_live: None,
+    signin_values: Map::new(), memory: None, moves: None, mcp: None, opener: None, remote_live: None,
     cmft: CmftState::new(), tiers: TierWaits::new(), told: None, site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(),

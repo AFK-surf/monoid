@@ -129,7 +129,7 @@ fn ClientCore::wire_station_hooks(
         }
         // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
         // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
-        if !self.lock_station_read_stands(station) {
+        if !self.lock_station_read_stands(station) && self.workspace_lock_read_wanted(target_ws, station) {
           sync.schedule_lock_refresh(rt)
         }
         local_outbox.flush_station_offline(rt, station)
@@ -150,7 +150,9 @@ fn ClientCore::wire_station_hooks(
         events.heard_list_read("chats", heard_epoch, false)
         events.heard_list_read("marks", heard_epoch, false)
       }
-      sync.schedule_lock_refresh(rt)
+      if self.workspace_lock_read_wanted(target_ws, station) {
+        sync.schedule_lock_refresh(rt)
+      }
       local_outbox.flush_station_offline(rt, station)
       self.retry_failed_chat_peeks_for_station(station)
       self.station_stream_opened(station)
@@ -180,7 +182,9 @@ fn ClientCore::wire_station_hooks(
     self.read_shared_list(sync, heard_epoch)
     // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)
     self.schedule_marks_read(station, sync, [], [], true, at_once=true)
-    sync.schedule_lock_refresh(rt)
+    if self.workspace_lock_read_wanted(target_ws, station) {
+      sync.schedule_lock_refresh(rt)
+    }
     // (its stream missed what changed: read afresh, its lists and its history as a stream opening reads them)
     self.history_stream_opened(station)
   })
@@ -404,7 +408,7 @@ fn ClientCore::wire_station_hooks(
       self.software_batch_updates(st, batch_updates)
     }
     self.arm_station_updates_stale_wake()
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    let include = fn(t : protocol::Topic) -> Bool {
       if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
         let tst = topic_text(t, "station")
         (if tst.length() > 0 { tst } else { self.station }) == st
@@ -415,7 +419,9 @@ fn ClientCore::wire_station_hooks(
       } else {
         false
       }
-    })
+    }
+    self.queue_view_refresh(include)
+    self.push_subs_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   })
 }
 
@@ -765,12 +771,7 @@ pub fn ClientCore::put_station_workload(
 }
 
 fn ClientCore::emit_usage_workload_deltas(self : ClientCore) -> Unit {
-  let refreshed = self.router.refresh_topic_with_topics("usageWorkload")
-  for i in 0..<refreshed.length() {
-    let (t, sev) = refreshed[i]
-    let (j, b) = self.encode_sub_event(t, sev)
-    self.emit_wire_out(j, bytes=b)
-  }
+  self.queue_view_refresh(fn(t) { t.name == "usageWorkload" })
 }
 
 fn ClientCore::fetch_station_workload(

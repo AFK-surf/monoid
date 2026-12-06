@@ -137,6 +137,63 @@ const body = (over: Record<string, unknown> = {}) => ({ station: STATION, reques
 const grantOf = (signed: unknown) => ({ id: "p1", session: "sess", chat: "chat", scope: "hour", status: "granted", exp: 2_000_000_000, at: 1, signed });
 const NOW = 1_800_000_000;
 
+test("Hub bootstrap ignores an empty Cloud hint and an explicit read still asks the stations", async () => {
+  const c = cloud();
+  const requests: (string | undefined)[] = [];
+  const client = device(c, "a", undefined, {
+    stations: {
+      backgroundRead: () => Effect.succeed([]),
+      usesHub: () => true,
+      freshAnswered: () => true,
+      reachedAnswered: () => true,
+      read: (_sub, at) => Effect.sync(() => {
+        requests.push(at);
+        return [];
+      }),
+      bring: () => Effect.succeed(null),
+    },
+  });
+  try {
+    assert.equal(await client.runner.run(client.lock.refresh(SUB, undefined, undefined, true)), null);
+    assert.equal(c.say.asked, 1);
+    assert.deepEqual(requests, []);
+    assert.equal(client.lock.heardNone(SUB), false);
+    assert.equal(client.lock.standing(SUB), "none");
+    const asked = await client.runner.run(client.lock.refresh(SUB));
+    assert.deepEqual(requests, [undefined]);
+    assert.equal(asked?.keptNone, true);
+  } finally {
+    client.runner.shutdown();
+  }
+});
+
+test("a positive Cloud hint invites a complete station read for an unpinned Hub device", async () => {
+  const c = cloud();
+  const owner = device(c, "a");
+  const requests: (string | undefined)[] = [];
+  const joining = device(c, "b", undefined, {
+    stations: {
+      backgroundRead: () => Effect.succeed([]),
+      usesHub: () => true,
+      read: (_sub, at) => Effect.sync(() => {
+        requests.push(at);
+        return [c.kept.entries];
+      }),
+      bring: () => Effect.succeed(null),
+    },
+  });
+  try {
+    await owner.runner.run(owner.lock.signGrant(SUB, body(), "why"));
+    await joining.runner.run(joining.lock.refresh(SUB, STATION, undefined, true));
+    assert.deepEqual(requests, [undefined]);
+    assert.equal(joining.lock.standing(SUB), "outside");
+    assert.deepEqual(joining.lock.approvers(SUB).map((d) => d.id), [owner.id]);
+  } finally {
+    owner.runner.shutdown();
+    joining.runner.shutdown();
+  }
+});
+
 test("the first signature begins the lock; it asks the person and signs what holds on a device on it", async () => {
   const c = cloud();
   const a = device(c, "a");

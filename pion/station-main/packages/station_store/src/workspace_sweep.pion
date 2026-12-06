@@ -31,6 +31,18 @@ pub let RUNNING_JOBS_AT_LEAST_SQL : String =
 pub let RUNNING_JOBS_AT_LEAST_BEFORE_UPGRADE_SQL : String =
 "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' LIMIT ?2"
 
+pub let RUNNING_WAIT_JOBS_SQL : String =
+"SELECT j.id FROM (SELECT job FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 UNION ALL SELECT job FROM active_other_jobs WHERE session = ?1) active CROSS JOIN jobs j ON j.id = active.job WHERE j.watch <> 0 OR j.port IS NULL ORDER BY j.started_at DESC, (j.watch = 0), j.id"
+
+pub let RUNNING_WAIT_JOBS_BEFORE_UPGRADE_SQL : String =
+"SELECT id FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' AND (watch <> 0 OR port IS NULL) ORDER BY started_at DESC, (watch = 0), id"
+
+pub let UP_JOBS_OF_SESSION_SQL : String =
+"SELECT id FROM (SELECT j.id, j.started_at, (j.watch = 0) AS sort_kind, j.id AS sort_id, NULL AS sort_port, j.rowid AS sort_rowid FROM (SELECT job FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 UNION ALL SELECT job FROM active_other_jobs WHERE session = ?1) active CROSS JOIN jobs j ON j.id = active.job UNION ALL SELECT id, started_at, 2 AS sort_kind, NULL AS sort_id, port AS sort_port, rowid AS sort_rowid FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port IS NOT NULL AND session_key = ?1) ORDER BY started_at DESC, sort_kind, sort_id, sort_port, sort_rowid"
+
+pub let UP_JOBS_BEFORE_UPGRADE_SQL : String =
+"SELECT id FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND (state = 'running' OR (state = 'exited' AND port IS NOT NULL)) ORDER BY started_at DESC, CASE WHEN state = 'running' THEN (watch = 0) ELSE 2 END, CASE WHEN state = 'running' THEN id END, CASE WHEN state = 'exited' THEN port END, rowid"
+
 fn is_missing_active_jobs_table(e : sql_db::SqlError) -> Bool {
   e.message.contains("no such table: active_watch_jobs") ||
   e.message.contains("no such table: active_other_jobs")
@@ -78,6 +90,44 @@ pub fn running_jobs_at_least(
     Err(e) => return Err(e)
   }
   Ok(rows.length() >= count)
+}
+
+/// Running watches and commands of `session` (leaving services running), with pre-upgrade fallback.
+pub fn running_wait_job_ids(
+  db : sql_db::Db,
+  session : String,
+) -> Result[Array[String], sql_db::SqlError] {
+  let args = [base_codec::json_str(session)]
+  let rows = match db.all(RUNNING_WAIT_JOBS_SQL, args) {
+    Ok(rs) => rs
+    Err(e) if is_missing_active_jobs_table(e) => db.all(RUNNING_WAIT_JOBS_BEFORE_UPGRADE_SQL, args)?
+    Err(e) => return Err(e)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    let id = row_str(r, "id", "")
+    if id != "" { out.push(id) }
+  }
+  Ok(out)
+}
+
+/// Running jobs and restarting services of `session` without scanning completed commands, with pre-upgrade fallback.
+pub fn up_job_ids(
+  db : sql_db::Db,
+  session : String,
+) -> Result[Array[String], sql_db::SqlError] {
+  let args = [base_codec::json_str(session)]
+  let rows = match db.all(UP_JOBS_OF_SESSION_SQL, args) {
+    Ok(rs) => rs
+    Err(e) if is_missing_active_jobs_table(e) => db.all(UP_JOBS_BEFORE_UPGRADE_SQL, args)?
+    Err(e) => return Err(e)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    let id = row_str(r, "id", "")
+    if id != "" { out.push(id) }
+  }
+  Ok(out)
 }
 
 /// Recheck whether one session's workspace is still at work (not archived, and running turn / process / job / waiting turn).

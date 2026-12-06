@@ -1,0 +1,24 @@
+// Parity tests for `station/test/slack-subscription.test.ts` (manifest upgrade transform)
+// against production `slack_subscription.pion` (`with_stop_event`, wired in `connects_calls.pion`).
+
+import "base_codec"
+
+test "parity(slack-subscription): with_stop_event adds agent_session_stopped and agent_view while preserving custom events and display name" {
+  let mut manifest = without_key(slack_manifest("old", None), "features")
+  manifest = with_at(manifest, ["features"], fn(_ : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("bot_user", base_codec::json_obj([("display_name", base_codec::json_str("old"))]))])
+  })
+  manifest = with_at(manifest, ["settings", "event_subscriptions"], fn(s : base_codec::Json) -> base_codec::Json {
+    with_key(s, "bot_events", slack_apps_strs(["app_mention", "custom_event"]))
+  })
+  let upgraded = match with_stop_event(manifest) {
+    Some(m) => m
+    None => panic("expected manifest upgrade")
+  }
+  let evs = string_items(at_path(upgraded, ["settings", "event_subscriptions", "bot_events"]))
+  debug_assert(evs == ["app_mention", "custom_event", "agent_session_stopped"], "bot_events preserved + stop added")
+  debug_assert(is_obj(at_path(upgraded, ["features", "agent_view"])), "agent_view enabled")
+  debug_assert(jtext(at_path(upgraded, ["display_information", "name"])) == "old", "display name preserved")
+  // Already upgraded manifest returns None (idempotent).
+  debug_assert(with_stop_event(upgraded).is_none(), "second pass is a no-op")
+}

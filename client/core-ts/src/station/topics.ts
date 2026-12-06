@@ -2,7 +2,7 @@
 // a thread's or a transcript's items, and what a link holds beyond them (its state, the sessions at work, host samples,
 // jobs' logs). A topic subscribed makes what it shows more urgent in the sync; it never asks for anything itself. A
 // thread's window and a transcript's page are the topic's own state: where the reader is.
-import { Deferred, Effect, type Fiber } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import type { Inner } from "../core.ts";
 import { membersOf } from "../db/account.ts";
 import { CoreError } from "../error.ts";
@@ -119,7 +119,7 @@ export class StationTopics implements Owner {
   /// Stations whose single-station detail or diagnostics view is currently open, and those for which a P2P warm-up
   /// has already been kicked off once Hub confirmed the station online during this open session.
   readonly #p2pWarmWanted = new Set<string>();
-  readonly #p2pWarmTried = new Set<string>();
+  readonly #p2pWarmFibers = new Map<string, Fiber.Fiber<void>>();
 
   constructor(core: Inner, sync: StationsSync) {
     this.#core = core;
@@ -1264,7 +1264,9 @@ export class StationTopics implements Owner {
   p2pWarmWanted(station: string, wanted: boolean): void {
     if (!wanted) {
       this.#p2pWarmWanted.delete(station);
-      this.#p2pWarmTried.delete(station);
+      const fiber = this.#p2pWarmFibers.get(station);
+      this.#p2pWarmFibers.delete(station);
+      if (fiber !== undefined) this.#core.runner.fork(Fiber.interrupt(fiber));
       return;
     }
     this.#p2pWarmWanted.add(station);
@@ -1275,15 +1277,15 @@ export class StationTopics implements Owner {
   /// has confirmed this station online. Checked on view open and on every `way`/`net` sample tick so both arrival
   /// orders (detail-before-Hub and Hub-before-detail) warm reliably without dialing repeatedly on failure.
   #tryWarmP2p(station: string): void {
-    if (!this.#p2pWarmWanted.has(station) || this.#p2pWarmTried.has(station)) return;
+    if (!this.#p2pWarmWanted.has(station) || this.#p2pWarmFibers.has(station)) return;
     const warmP2p = this.#sync.wire.warmP2p;
     if (!warmP2p) return;
     const link = this.#sync.link(station);
     if (!link) return;
     const path = this.#sync.wire.way ? (this.#sync.wire.way(link.addr)?.path ?? null) : (this.#sync.wire.net?.(link.addr)?.path ?? null);
     if (path !== "hub") return;
-    this.#p2pWarmTried.add(station);
-    this.#core.runner.fork(Effect.ignore(warmP2p.call(this.#sync.wire, link.addr)));
+    const hold = Effect.scoped(Effect.andThen(Effect.ignore(warmP2p.call(this.#sync.wire, link.addr)), Effect.never));
+    this.#p2pWarmFibers.set(station, this.#core.runner.fork(hold));
   }
 
   #sampleNet(station: string, by: string): void {
@@ -1351,7 +1353,7 @@ export class StationTopics implements Owner {
             p2pSent += typeof get(s, "p2pSent") === "number" ? (get(s, "p2pSent") as number) : 0;
             p2pLost += typeof get(s, "p2pLost") === "number" ? (get(s, "p2pLost") as number) : 0;
           }
-          p2p = { path: reading.p2p.path, relay: reading.p2p.relay, rttMs: reading.p2p.rttMs, sent: p2pSent, lost: p2pLost };
+          p2p = { path: reading.p2p.path, relay: reading.p2p.relay, rttMs: reading.p2p.rttMs, sent: p2pSent, lost: p2pLost, ...(reading.p2p.standby ? { standby: true } : {}) };
         }
         value = { path: reading.path, relay: reading.relay, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples: [...samples], measured, todayRxBytes: reading.today?.[0] ?? null, todayTxBytes: reading.today?.[1] ?? null, lan: reading.lan ?? [], ...(p2p !== undefined ? { p2p } : {}) };
         last = [now, reading];

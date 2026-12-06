@@ -63,6 +63,29 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
     let counter = UsageCounter::new()
+    let traces_cfg = match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
+      Ok(doc) => match base_codec::json_get(doc, "telemetry") {
+        Some(t) => base_codec::json_get(t, "traces")
+        None => None
+      }
+      Err(_) => None
+    }
+    let traces_enabled = !(traces_cfg is Some(Bool(false)))
+    let traces_tail = !(traces_cfg is Some(Bool(true)))
+    let traces = host_mesh::Traces::new(
+      traces_enabled,
+      tail_only=traces_tail,
+      wall_ms=fn() -> Int64 { clock_now_ms(w) },
+      on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
+    )
+    let trace_tx = TraceExportQueue::new(4)
+    if traces.enabled {
+      traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
+        let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
+        if trace_tx.try_push(spans_json, clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
+      })
+    }
+    let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16)
     let previews = PreviewPool::new(32)
@@ -120,6 +143,29 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
       connects_door.start_registrar(w,s)
+      if traces.enabled {
+        spawn(s, fn() -> Unit {
+          while true {
+            match trace_tx.recv() {
+              None => break
+              Some((spans_json, ts_ms)) => {
+                if host_runtime::cancelled(stop) { continue }
+                match host_mesh::post_cloud_traces_json(data, spans_json, "", ts_ms) {
+                  Ok(_) => ()
+                  Err(e) => {
+                    if !e.contains("answered 4") && !host_runtime::cancelled(stop) {
+                      match host_mesh::post_cloud_traces_json(data, spans_json, "", clock_now_ms(w)) {
+                        Ok(_) => ()
+                        Err(e2) => io_eprintln(w, "WARN telemetry: traces export failed: " + e2)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        })
+      }
       spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
       let _ = comma_bridge.index_kept.fetch_add(1)
@@ -271,6 +317,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if store_watch.legacy_said { enqueue_legacy_said() }
         }
         engine.tr.drain()
+        drain_mcp_traces(traces, mcp_trace_done)
+        let _ = traces.flush_if_due()
         remoting.fire(remote_now())
         if profile_logins.tick(remote_now()) {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
@@ -374,6 +422,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let wait_timer_ms = waiting_delay_ms(owner,clock_monotonic_us()/1000L)
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
+        let trace_ms = traces.next_flush_delay_ms()
+        if trace_ms >= 0L && (wait_ms < 0L || trace_ms < wait_ms) { wait_ms = trace_ms }
         watch.at(STEP_WAITING)
         let ev = engine.wait(wait_ms)
         watch.at(match ev {
@@ -436,21 +486,27 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
               match member_refused(w,owner.data,db,ask,app=app) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
               if ask.method == "POST" && path_of(ask) == "/batch" {
-                match remoting.batch_open(w, owner.names, ask) { Some(r) => ask.answer(r.status,"application/json",r.body); None => () }
+                match remoting.batch_open(w, owner.names, ask) {
+                  Some(raw) => {
+                    let r = runtime_compatible_reply(ask.path, ask.headers, ask.body, raw)
+                    ask.answer(r.status,"application/json",r.body)
+                  }
+                  None => ()
+                }
                 continue
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
-              let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
+              let ask = match owner.once.take(ask, path_of(ask), project=Some(once_compat_project)) { Some(a) => a; None => continue }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { continue }
               if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask,profiles.pending_overviews)) { continue }
               if answered_now(ask,machine.route(w,owner,waits,ask)) { continue }
-              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => continue }
+              let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
               drain_archived(w,db,owner,remoting,passwords,connects)
-              ask.answer(r.status,"application/json",r.body)
-              if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
+              if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             }
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
@@ -601,7 +657,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
               let r = match command {
                 Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
-                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app) { Some(r) => r; None => continue }
+                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done)) { Some(r) => r; None => continue }
                 JobUpkeep => {
                   let result = jobs.upkeep(clock_now_ms(w))
                   reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -826,6 +882,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               for k in owner.active.keys() { keys.push(k) }
               let _ = ch.send(keys.join("\n"))
             }
+            Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)) }
             Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
             Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
             Some(WorkspaceActivityReady) => {
@@ -942,6 +999,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       counter.cache_wake.ch.close()
       awake.release(w)
       jobs.detach_all_for_handover()
+      drain_mcp_traces(traces, mcp_trace_done)
+      traces.flush()
+      traces.close()
+      trace_tx.close()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)

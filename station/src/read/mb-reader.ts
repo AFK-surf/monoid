@@ -192,6 +192,14 @@ export interface ReaderLike {
 /// What a program says on its stdout: a line of JSON at a time, each told whole as it ends; a line that says `bytes` has
 /// that many bytes after it, its body, told with it as `body` as they are (the reader's answer: stillfail-pion `say_answer`),
 /// never decoded or unescaped here. A line is ended by its `\n` alone (readline also took U+2028 and U+2029 for ends).
+export type SaidOptions = {
+  /// Strict JSON-line mode: never interpret `{ bytes: N }` as a binary-body frame header, reject empty or
+  /// non-JSON lines, and optionally cap line length via `maxLineBytes` (calling `onMalformed` instead of skipping).
+  jsonLinesOnly?: boolean;
+  maxLineBytes?: number;
+  onMalformed?: (error: Error) => void;
+};
+
 export class Said {
   #carry: Buffer[] = [];
   #size = 0;
@@ -199,9 +207,28 @@ export class Said {
   #head: Record<string, unknown> | null = null;
   #wanted = 0;
   readonly #tell: (said: unknown) => void;
-  constructor(tell: (said: unknown) => void) { this.#tell = tell; }
+  readonly #jsonLinesOnly: boolean;
+  readonly #maxLineBytes: number;
+  readonly #onMalformed: ((error: Error) => void) | undefined;
+  #broken = false;
+  constructor(tell: (said: unknown) => void, options: SaidOptions = {}) {
+    this.#tell = tell;
+    this.#jsonLinesOnly = options.jsonLinesOnly === true;
+    this.#maxLineBytes = options.maxLineBytes ?? Infinity;
+    this.#onMalformed = options.onMalformed;
+  }
+
+  #failMalformed(message: string) {
+    this.#broken = true;
+    this.#carry = [];
+    this.#size = 0;
+    this.#head = null;
+    this.#wanted = 0;
+    this.#onMalformed?.(new Error(message));
+  }
 
   push(bytes: Buffer) {
+    if (this.#broken) return;
     let at = 0;
     while (at < bytes.length) {
       if (this.#head !== null) {
@@ -220,8 +247,18 @@ export class Said {
       }
       const end = bytes.indexOf(10, at);
       if (end < 0) {
+        const chunkLen = bytes.length - at;
+        if (this.#jsonLinesOnly && this.#size + chunkLen > this.#maxLineBytes) {
+          this.#failMalformed(`a reader program emitted a line exceeding ${this.#maxLineBytes} bytes`);
+          return;
+        }
         this.#carry.push(bytes.subarray(at));
-        this.#size += bytes.length - at;
+        this.#size += chunkLen;
+        return;
+      }
+      const partLen = end - at;
+      if (this.#jsonLinesOnly && this.#size + partLen > this.#maxLineBytes) {
+        this.#failMalformed(`the measure's program emitted a line exceeding ${this.#maxLineBytes} bytes`);
         return;
       }
       this.#carry.push(bytes.subarray(at, end));
@@ -229,23 +266,35 @@ export class Said {
       this.#carry = [];
       this.#size = 0;
       at = end + 1;
-      if (line === "") continue;
+      if (line === "") {
+        if (this.#jsonLinesOnly) {
+          this.#failMalformed("a reader program returned an empty line");
+          return;
+        }
+        continue;
+      }
       let head: unknown;
       try { head = JSON.parse(line); }
       catch {
         log.warn("readers", "a reader program said what is not JSON", { line: line.slice(0, 200) });
-        continue;
-      }
-      const wanted = (head as { bytes?: unknown } | null)?.bytes;
-      if (typeof wanted === "number" && Number.isInteger(wanted) && wanted >= 0) {
-        const { bytes: _, ...rest } = head as Record<string, unknown>;
-        this.#head = rest;
-        this.#wanted = wanted;
-        if (wanted === 0) {
-          this.#head = null;
-          this.#tell({ ...rest, body: Buffer.alloc(0) });
+        if (this.#jsonLinesOnly) {
+          this.#failMalformed("a reader program returned non-JSON output");
+          return;
         }
         continue;
+      }
+      if (!this.#jsonLinesOnly) {
+        const wanted = (head as { bytes?: unknown } | null)?.bytes;
+        if (typeof wanted === "number" && Number.isInteger(wanted) && wanted >= 0) {
+          const { bytes: _, ...rest } = head as Record<string, unknown>;
+          this.#head = rest;
+          this.#wanted = wanted;
+          if (wanted === 0) {
+            this.#head = null;
+            this.#tell({ ...rest, body: Buffer.alloc(0) });
+          }
+          continue;
+        }
       }
       this.#tell(head);
     }
@@ -326,8 +375,14 @@ export class MbProcess extends EventEmitter {
   }
 
   /// `options.background`: whether it runs as the system's background work (mbSpawned), else as its args say;
-  /// `stdinMost`: STDIN_MOST but in tests; `engine`/`mode`: explicit telemetry identity when known at spawn.
-  constructor(binary: string, args: string[], options: { background?: boolean; stdinMost?: number; engine?: TelemetryEngine; mode?: string } = {}) {
+  /// `stdinMost`: STDIN_MOST but in tests; `engine`/`mode`: explicit telemetry identity when known at spawn;
+  /// `jsonLinesOnly`/`maxLineBytes`: strict bounded JSON-line mode emitting `"malformed"` instead of skipping bad lines
+  /// or interpreting `{ bytes: N }` as a binary-body frame header.
+  constructor(
+    binary: string,
+    args: string[],
+    options: { background?: boolean; stdinMost?: number; engine?: TelemetryEngine; mode?: string; jsonLinesOnly?: boolean; maxLineBytes?: number } = {},
+  ) {
     super();
     const identity = classifyProgram(binary, args);
     this.engine = options.engine ?? identity.engine;
@@ -385,7 +440,12 @@ export class MbProcess extends EventEmitter {
       }
     });
     if (this.#child.pid !== undefined) MbProcess.#live.set(this, { pid: this.#child.pid, binary, args, background, startedAt: wall.now(), engine: this.engine, mode: this.mode });
-    const said = new Said((answer) => this.emit("message", answer));
+    const said = new Said(
+      (answer) => this.emit("message", answer),
+      options.jsonLinesOnly
+        ? { jsonLinesOnly: true, maxLineBytes: options.maxLineBytes, onMalformed: (err) => this.emit("malformed", err) }
+        : undefined,
+    );
     this.#child.stdout?.on("data", (bytes: Buffer) => {
       if (bytes.length > 0 && !this.#sawStdout) {
         this.#sawStdout = true;

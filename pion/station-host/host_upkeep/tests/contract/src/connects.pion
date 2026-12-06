@@ -431,6 +431,38 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
   // (none of the directory says a secret)
   let file = match fs_read(w,b + "/connects-directory.json") { Ok(t) => t; Err(e) => return Err(e) }
   debug_assert(!file.contains("\"sec\"") && !file.contains("appSecret"),"no secret in the directory")
+
+  // (split-brain simultaneous takeover tiebreak under partition: B and C both take over f1@A at the same epoch;
+  // after exchanging directories, the larger claimHash wins deterministically on both and the loser yields)
+  let sb_b = b + "-split-b"
+  let sb_c = c + "-split-c"
+  station_dir(w,sb_b,false)?
+  station_dir(w,sb_c,false)?
+  let base_claim = match base_codec::json_parse(CONNECT) {
+    Ok(e) => host_upkeep::claim_of_entry(e,"f1","A","w1","A",1L)
+    Err(e) => return Err(e)
+  }
+  let _ = host_upkeep::directory_merge(w,sb_b,[base_claim])?
+  let _ = host_upkeep::directory_merge(w,sb_c,[base_claim])?
+  let (claim_b,_) = match host_upkeep::connect_takeover(w,sb_b,"B","w1","w1",ask("cli_a",false),by,down) { Ok(v) => v; Err((n,e)) => return Err("split B: " + n.to_string() + " " + e) }
+  let (claim_c,_) = match host_upkeep::connect_takeover(w,sb_c,"C","w1","w1",ask("cli_a",false),by,down) { Ok(v) => v; Err((n,e)) => return Err("split C: " + n.to_string() + " " + e) }
+  debug_assert(epoch_said(claim_b) == "2" && epoch_said(claim_c) == "2","both took over at epoch 2")
+  let (_,b_yields) = host_upkeep::directory_merge_from(w,sb_b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,sb_c,"w1")),"",full)?
+  let (_,c_yields) = host_upkeep::directory_merge_from(w,sb_c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,sb_b,"w1")),"",full)?
+  let winner = if host_upkeep::compare_claims(claim_b,claim_c) > 0 { "B" } else { "C" }
+  debug_assert(dir_epoch(w,sb_b,"w1") == "f1@A " + winner + " 2" && dir_epoch(w,sb_c,"w1") == "f1@A " + winner + " 2","both converged on larger claimHash winner " + winner)
+  if winner == "C" {
+    debug_assert(b_yields.length() == 1 && c_yields.length() == 0,"loser B yields, winner C keeps")
+    debug_assert(host_upkeep::connect_yield(w,sb_b,"f1@A",b_yields[0].1)? && !connects_of(w,sb_b).contains("f1@A"),"B yielded after split-brain")
+  } else {
+    debug_assert(c_yields.length() == 1 && b_yields.length() == 0,"loser C yields, winner B keeps")
+    debug_assert(host_upkeep::connect_yield(w,sb_c,"f1@A",c_yields[0].1)? && !connects_of(w,sb_c).contains("f1@A"),"C yielded after split-brain")
+  }
+  // (connect_busy 409 guard: true while a move record exists in replica/connects-moving/)
+  let mv_dir = sb_b + "/replica/connects-moving"
+  if !fs_mkdir_p(w,mv_dir) { return Err("mkdir connects-moving") }
+  fs_write(w,mv_dir + "/m1.json","{\"id\":\"f1@A\",\"to\":\"C\",\"ws\":\"w1\",\"localsTo\":\"C\",\"transferId\":\"t1\",\"epoch\":2}")?
+  debug_assert(host_upkeep::connect_busy(w,sb_b,"f1@A") && !host_upkeep::connect_busy(w,sb_b,"other"),"connect_busy detects in-flight move")
   Ok(())
 }
 

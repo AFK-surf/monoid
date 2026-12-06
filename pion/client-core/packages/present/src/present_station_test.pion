@@ -210,6 +210,7 @@ fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_cod
       link_state: if online { "online" } else { "offline" },
       link_last: None,
       link_message: None,
+      legacy_lock_wait: false,
       link_retrying: false,
       link_old: None,
       link_cause: None,

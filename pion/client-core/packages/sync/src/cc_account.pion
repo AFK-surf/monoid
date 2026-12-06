@@ -28,6 +28,8 @@ pub fn ClientCore::switch_workspace(self : ClientCore, ws : String) -> Unit {
     })
   }
   self.workspace = ws
+  self.queue_view_refresh(fn(t) { protocol::topic_workspace(t).is_none() })
+  self.archive_topics_moved(protocol::Topic::{ name: "archive", params: [] })
   match self.membership.role_of(ws) {
     Some(r) => { self.viewer_role = r }
     None => if self.db_account_sub.is_some() { self.viewer_role = "member" }
@@ -99,6 +101,11 @@ pub fn ClientCore::set_db_account_sub(
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  self.view_refresh.clear()
+  self.choose.records_by_topic.clear()
+  self.choose.record_refreshes.clear()
+  self.archive_forget_where(fn(_st : String) -> Bool { true })
+  self.archives_unconfirmed.clear()
   // (what waited behind the workspace in view was the account's)
   self.in_view_waits_let_go()
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
@@ -386,6 +393,7 @@ pub fn ClientCore::switch_account_db(
   self.extra_sync.clear()
 
   // Atomically switch every DB holder to `new_db`.
+  self.adb_save_pending_grants()
   self.db = new_db
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_db)
@@ -470,6 +478,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.extra_events.clear()
   self.extra_sync.clear()
 
+  self.adb_save_pending_grants()
   self.db = new_mem_db
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_mem_db)

@@ -286,17 +286,16 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
   if kind == "service" {
     let svc = field(access, "service")
     if svc == "colab" {
-      if fs_exists(w, home + "/colab-auth.json") {
-        return check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
-      }
-      return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
+      let urls = colab_urls_for(w)
+      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
     }
     return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
   }
 
   if kind == "opencode-go" {
     let base = opencode_origin(w)
-    let hdrs = [("authorization", "Bearer " + raw_key)]
+    let use_key = if is_login { maybe_renew_console_before_check(w, stop, data, field(profile, "id"), home, raw_key) } else { raw_key }
+    let hdrs = [("authorization", "Bearer " + use_key)]
     match host_connects::http_request_cancel(w, stop, "GET", base + "/v1/usage", hdrs, "", 15000) {
       Ok((st, _, _)) if is_login && (st == 401 || st == 403) => return check_result(w, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
       Ok((st, _, _)) if st < 200 || st >= 300 => return check_result(w, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)

@@ -265,7 +265,7 @@ pub fn McpServer::listed(
         out.push(say(fit_res.declared[i]))
       }
       if fit_res.indirect.length() > 0 {
-        out.push(say(indirect_tool(fit_res.indirect)))
+        out.push(say(indirect_tool(fit_res.indirect, room=fit_res.room)))
       }
       out
     }

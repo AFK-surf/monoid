@@ -11,8 +11,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { Duration, Effect } from "effect";
+import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { type Entry, Signer, entryHash, signedBytes } from "../src/lock.ts";
+import { DEVICE_KEY } from "../src/mesh.ts";
 import { PersonalLock, checkChain, grantHolds } from "../src/personal-lock.ts";
 import { device as prefsDevice } from "../src/prefs.ts";
 import type { HttpRequest } from "../src/host.ts";
@@ -20,7 +22,7 @@ import { Runner } from "../src/runtime.ts";
 import { HostWire } from "../src/station/wire.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { answers, call, subscribe } from "./helpers.ts";
-import { Status, base, started, stationLater, stationReplies, status } from "./station-fixture.ts";
+import { Status, base, started, stationHost, stationLater, stationReplies, status } from "./station-fixture.ts";
 import {
   TAG_TOFU_BASE,
   TAG_TOFU_KEY,
@@ -39,7 +41,7 @@ import {
 } from "../src/tofu.ts";
 import { hex } from "../src/util.ts";
 import { TAG, type BoxCert, type Item, type Vault, boxPublic, fromWords, keyContext, openSeal, recoveryPair, sealWith, sign as signVaultRecord, signedOk, toWords } from "../src/vault/crypto.ts";
-import { Vaults, clearAccountPreReg, lastBoxAtAs, readStation, spread as spreadVault, vaultsView } from "../src/views/vault.ts";
+import { PREREG_RENEW_SECS, Vaults, clearAccountPreReg, currentPreRegs, lastBoxAtAs, readStation, spread as spreadVault, vaultsView } from "../src/views/vault.ts";
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const ALICE = "sub-alice";
@@ -726,6 +728,8 @@ test("multi-key same-id offline revocation queues all sibling removals persisten
 
 test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipients) -> B vaultsView & acceptTofu (1 prompt) -> B opens secret", async () => {
   // Shared non-safe-mode station with real TOFU pre-reg verification, personal lock chains, and encrypted vault storage.
+  let putAttempts = 0;
+  let revokedOnce = false;
   const preReg = new Map<string, ReturnType<typeof verifyPreRegClient> & object>();
   const personChains = new Map<string, Entry[]>();
   const boxes = new Map<string, BoxCert>();
@@ -772,6 +776,11 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
       case "GET /lock/device-keys":
         return personChains.size > 0 ? { devices: [] } : { devices: [...preReg.values()] };
       case "PUT /lock/device-keys": {
+        putAttempts++;
+        if (revokedOnce) {
+          revokedOnce = false;
+          return status(409, { error: "prereg_revoked", code: "prereg_revoked" });
+        }
         if (personChains.size > 0) return status(409, { error: "personal lock already exists" });
         const raw = JSON.parse(new TextDecoder().decode(req.body!));
         const verified = verifyPreRegClient(raw, { ws: "ws", sub: "s1", nowSecs: hostNowSecs() });
@@ -913,6 +922,70 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
     assert.equal(devB.prompts.length, 0, "B pre-registration must not prompt");
     assert.equal(preReg.has(meshB.deviceId()), true, "station must hold B's verified pre-registration record");
 
+    const sentKey = `vault-prereg-sent-${hex(new TextEncoder().encode("s1"))}`;
+    const sent = () => JSON.parse(new TextDecoder().decode(devB.host.storage.get(sentKey))) as Record<string, { fp: string; at: number }>;
+    const firstSent = sent()["ws/st"]!;
+    assert.ok(firstSent.fp.includes(meshB.deviceId()));
+    assert.equal((await devB.core.inner.runner.run(currentPreRegs(devB.core.inner, "s1"))).has("ws/st"), true);
+    const putBeforeRenewal = putAttempts;
+    await devB.core.inner.runner.run(new Vaults(devB.core.inner, "ws", null).preRegSetUp());
+    assert.equal(putAttempts, putBeforeRenewal, "a new Vaults instance takes the persisted successful PUT");
+    devB.host.store(sentKey, { "ws/st": { fp: firstSent.fp, at: firstSent.at - PREREG_RENEW_SECS } });
+    assert.equal((await devB.core.inner.runner.run(currentPreRegs(devB.core.inner, "s1"))).has("ws/st"), false);
+    revokedOnce = true;
+    await devB.core.inner.runner.run(new Vaults(devB.core.inner, "ws", null).preRegSetUp());
+    assert.equal(putAttempts, putBeforeRenewal + 1);
+    assert.equal(devB.host.storage.has(sentKey), false, "prereg_revoked clears the persisted station entry");
+    await devB.core.inner.runner.run(new Vaults(devB.core.inner, "ws", null).preRegSetUp());
+    assert.equal(putAttempts, putBeforeRenewal + 2, "invalidated registration is sent on the next opportunity");
+    assert.ok(sent()["ws/st"]!.at > firstSent.at - PREREG_RENEW_SECS);
+
+    const cold = stationHost(base());
+    cold.host.appKeys = true;
+    cold.host.advance(devB.host.nowMs() - cold.host.nowMs());
+    for (const [key, bytes] of devB.host.storage) cold.host.store(key, bytes.slice());
+    for (const [key, row] of devB.host.secure) cold.host.secure.set(key, { ...row, value: row.value.slice() });
+    cold.host.store(DEVICE_KEY, new Uint8Array(32).fill(202));
+    let personReads = 0;
+    let workspaceLockReads = 0;
+    stationReplies(cold.host, (req) => {
+      if (req.method === "GET" && /\/lock\/person(?:\?|$)/.test(req.url)) personReads++;
+      if (req.method === "GET" && /\/lock(?:\?|$)/.test(req.url)) workspaceLockReads++;
+      return dynamicReply(meshB, () => Math.floor(cold.host.nowMs() / 1000))(req);
+    });
+    const coldCore = await Core.create(cold.host, {
+      clock: cold.host.time.clock,
+      wire: (inner) => {
+        prefsDevice(inner.data, { app: "desktop", machine: "iPad B" });
+        return Object.assign(new HostWire(cold.host), {
+          hubConfigured: () => true,
+          hubRouted: () => true,
+          hubOnline: () => Effect.succeed(true),
+        });
+      },
+    });
+    try {
+      await cold.host.time.pass(500);
+      // Real Cloud workspace payload explicitly carries `lock: null`: unlocked Hub workspace must not dial GET /lock.
+      coldCore.inner.data.update({ topic: "workspace", workspace: "ws" }, (w) => ({
+        ...((w as Record<string, unknown> | null) ?? { id: "ws", name: "W", role: "owner", stations: [{ id: "st" }] }),
+        lock: null,
+      }));
+      await cold.host.time.pass(200);
+      assert.equal((await coldCore.inner.runner.run(currentPreRegs(coldCore.inner, "s1"))).has("ws/st"), true);
+      assert.equal(workspaceLockReads, 0, "unlocked Hub workspace with Cloud lock:null must trigger 0 GET /lock calls");
+      assert.equal(personReads, 0, "initial account and Hub stream refreshes skip a station with a current registration");
+      assert.equal(coldCore.inner.meshNow(), null, "cold refresh leaves the endpoint uninitialized");
+      const personal = coldCore.inner.adb.personal();
+      assert.equal(personal.heardNone("s1"), false);
+      assert.equal(personal.heardNone("s1", true), false);
+      assert.equal(personal.standing("s1"), "none");
+      await coldCore.inner.runner.run(personal.refresh("s1"));
+      assert.equal(personReads, 1, "an explicit refresh asks the station");
+    } finally {
+      coldCore.close();
+    }
+
     // 2. Device A previews TOFU devices -> sees B ready & defaultChecked=true with 16-char code.
     const prev1 = (await devA.ask("vault.setupPreview", {})) as {
       snapshotId: string;
@@ -1025,6 +1098,7 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
       await devC.host.time.pass(200);
       assert.equal(devC.core.inner.adb.personal().preRegMeta("s1"), null, "local unclaimed pre-reg slot cleared");
       assert.equal(preReg.has(meshC.deviceId()), false, "background DELETE removed station record after in-flight PUT settled");
+      assert.equal(devC.host.storage.has(sentKey), false, "late PUT cannot restore a registration after sign-out");
     } finally {
       devC.core.close();
     }

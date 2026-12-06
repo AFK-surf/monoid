@@ -208,12 +208,7 @@ pub fn ClientCore::attach_mesh_station_transport(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     streams=Some(ctrl.streams()),
     event_stream=Some(ctrl.event_stream()),
-    mesh_lock_retry_at=Some(fn() -> Option[Int64] {
-      match ctrl.ordinary_lock_refusal {
-        Some(refusal) => refusal.retry_at
-        None => None
-      }
-    }),
+    mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match ctrl.mesh_inst {
         Some(m) => m.health_change_k(ctrl.config.peer_id, was, k, link_scope=ctrl.config.link_scope)
@@ -635,12 +630,14 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)
   self.station_searches.drop_station(station)
+  self.archive_forget(station)
   self.station_host.drop_stations([station])
   self.discard_observations(fn(rec : StationObservation) -> Bool { rec.station == station }, true)
   self.chat_page_reads.drop_stations([station])
   self.station_cards.drop_stations([station])
   self.station_cards.net_readers.remove(station)
   self.station_cards.diag_readers.remove(station)
+  self.station_cards.let_p2p_go(station)
   self.station_cards.p2p_warmers.remove(station)
   self.station_measurers.remove(station)
   self.station_host.way_readers.remove(station)
@@ -716,7 +713,9 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
+  self.view_refresh.clear()
   self.live = false
+  self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L
   self.restore_check_seqs.clear()
   self.status_reset()
@@ -755,6 +754,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.in_view_waits_let_go()
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
+  self.local_outbox.on_archive_changed = fn(_st : String) -> Unit { () }
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
   self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit { () }
   self.local_outbox.on_restore_done = fn(_st : String, _op_id : Int) -> Unit { () }

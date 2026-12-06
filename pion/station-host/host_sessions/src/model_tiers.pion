@@ -151,10 +151,19 @@ struct InboundRun {
 /// The account its connect keeps to, else one of its runtime; an automatic run's `medium` where it has one (`picked`:
 /// the actor's pick of it, `tier_pick`, made before the store's transaction).
 fn inbound_run(data : String, ev : host_connects::ConnectInboundEvent, hub_bind : base_codec::Json, auto : Option[AutoRun], picked : Option[InboundRun] = None) -> InboundRun {
-  match (picked, auto) {
-    (Some(r), _) => r
-    (None, Some(a)) => tier_run(data, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
-    (None, None) => {
+  match picked {
+    Some(r) => return r
+    None => ()
+  }
+  if ev.explicit_runtime != "" || ev.explicit_model != "" {
+    let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
+    let (resolved_rt, prof, model_opt) = resolve_connect_profile(data, rt, "")
+    let model = if ev.explicit_model != "" { Some(ev.explicit_model) } else { model_opt }
+    return InboundRun::{ runtime: resolved_rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() }
+  }
+  match auto {
+    Some(a) => tier_run(data, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
+    None => {
       let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, ev.bind_profile)
       let model = match optional(field(hub_bind, "model")) { Some(m) => Some(m); None => model_opt }
       InboundRun::{ runtime: rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: prop(hub_bind, "effort") }

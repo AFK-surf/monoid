@@ -55,32 +55,118 @@ fn drop_pending(db : sql_db::Db, key : String, at : Int64) -> Result[Bool,sql_db
   Ok(n > 0)
 }
 
+fn stop_waiting_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, key : String, now_ms : Int64) -> Result[Array[String], String] {
+  let ids = match station_store::running_wait_job_ids(db, key) {
+    Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  let stopped : Array[String] = []
+  for jid in ids {
+    match jobs.stop(jid, now_ms) {
+      Ok(_) => stopped.push(jid)
+      Err(e) => {
+        if !e.starts_with("unknown job:") {
+          return Err(e)
+        }
+      }
+    }
+  }
+  Ok(stopped)
+}
+
+fn is_waiting_in_db(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
+  match db.first("SELECT 1 FROM turns WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap'))", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
 // taken is let go, said in the chat where something was.
-fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,(Int,String)] {
-  match db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+fn stop_session_at(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  jobs : station_jobs::JobManager,
+  now_ms : Int64,
+  post_notice : () -> Result[Unit, (Int, String)],
+) -> Result[Unit, (Int, String)] {
+  match db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => ()
-    Ok(None) => return Err((404,"unknown session " + key))
-    Err(e) => return Err((500,e.message))
+    Ok(None) => return Err((404, "unknown session " + key))
+    Err(e) => return Err((500, e.message))
   }
-  let stopped_wait = stop_waiting_session(db,owner,key)
-  let dropped = match drop_pending(db,key,clock_now_ms(w)) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
-  let _ = owner.failed_input.remove(key)
-  let _ = owner.nudging.remove(key)
   match owner.active.get(key) {
     Some(run) => {
+      let _ = stop_waiting_session(db, owner, key)
+      let _ = match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+      let _ = owner.failed_input.remove(key)
+      let _ = owner.nudging.remove(key)
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
-      owner.stopping.set(key,run.turn)
+      owner.stopping.set(key, run.turn)
       host_runtime::cancel(run.stop)
       // (asked again: its process ended now, not after STOP_GRACE_MS: own-process.ts `abort`)
       if again { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
-      // (a wait stopped lets its process go too: the actor's `stop_waiting`, its agent disposed)
-      if stopped_wait { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
-      if dropped || stopped_wait {
-        match post_session_notice(w,db,owner.data,key,"station.notice.stopped") { Err(e) => return Err((500,e.message)); Ok(_) => () }
+      // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
+      let waiting = owner.waiting.contains(key) || (match is_waiting_in_db(db, key) {
+        Ok(b) => b
+        Err(e) => return Err((500, e.message))
+      })
+      if waiting {
+        match stop_waiting_jobs(db, jobs, key, now_ms) {
+          Ok(_) => ()
+          Err(e) => return Err((500, e))
+        }
       }
+      let stopped_wait = stop_waiting_session(db, owner, key)
+      let dropped = match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+      let _ = owner.failed_input.remove(key)
+      let _ = owner.nudging.remove(key)
+      // (a wait stopped lets its process go too: the actor's `stop_waiting`, its agent disposed)
+      if stopped_wait {
+        match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+      }
+      if dropped || stopped_wait {
+        post_notice()?
+      }
+    }
+  }
+  Ok(())
+}
+
+fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, jobs : station_jobs::JobManager) -> Result[Unit, (Int, String)] {
+  stop_session_at(db, owner, key, jobs, clock_now_ms(w), fn() -> Result[Unit, (Int, String)] {
+    match post_session_notice(w, db, owner.data, key, "station.notice.stopped") {
+      Err(e) => Err((500, e.message))
+      Ok(_) => Ok(())
+    }
+  })
+}
+
+fn stop_remote_connect_sessions(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  jobs : station_jobs::JobManager,
+  local : String,
+  channel : String,
+  thread : String,
+  workspace : String,
+  now_ms : Int64,
+  post_notice : (String) -> Result[Unit, (Int, String)],
+) -> Result[Unit, (Bool, String)] {
+  let args = [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread), base_codec::json_str(workspace)]
+  let rows = match db.all("SELECT m.session FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(s.ws,?4)=?4 AND m.left_at IS NULL LIMIT 200", args) {
+    Ok(rs) => rs
+    Err(e) => return Err((sql_db::is_busy(e), e.message))
+  }
+  for row in rows {
+    let key = text_column(row, "session")
+    match stop_session_at(db, owner, key, jobs, now_ms, fn() -> Result[Unit, (Int, String)] { post_notice(key) }) {
+      Ok(()) => ()
+      Err((_, msg)) => return Err((false, msg))
     }
   }
   Ok(())
@@ -118,6 +204,16 @@ fn evict_idle(owner : TurnOwner, key : String) -> Unit {
 fn evict_idle_runner(owner : TurnOwner, key : String) -> Unit {
   if owner.active.contains(key) { return }
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
+}
+
+pub fn ask_evict_all_idle(box : host_runtime::Mailbox[Request]) -> Int {
+  let ch : Channel[Int] = Channel::new(1)
+  if !box.send(Request::EvictAllIdle(ch)) { return 0 }
+  wake()
+  match ch.recv_timeout(5000L) {
+    Ok(Some(n)) => n
+    _ => 0
+  }
 }
 
 // The retry a failed turn's notice stands for (its `about`: thread and entry), let go while it still waits (hub.ts

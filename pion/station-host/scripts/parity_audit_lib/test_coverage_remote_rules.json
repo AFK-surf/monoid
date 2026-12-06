@@ -35,7 +35,32 @@
   {
     "ts_file": "station/test/remote-gone-sweep.test.ts",
     "status": "ported_new",
-    "pion_tests": [{"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "step_sweep cleans stray .gone-* and <64hex>.gone-<8hex> tombstones and chmods only dirs on Unix"}, {"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "prepare_scoped mirror tombstone survives restart in remote/tombstones while preserving .gone-*.json manifests"}, {"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "step_sweep atomically renames to tombstone before yielding so concurrent prepare_scoped/ensure_room_v2 creates clean room"}, {"file": "pion/station/packages/sessions_remote/src/remote_gone_sweep_parity_test.pion", "test": "remote-gone-sweep parity: failed removal tombstone ignored by budget, swept without harming live room, and tombstones/* drained"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain"}],
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "step_sweep cleans stray .gone-* and <64hex>.gone-<8hex> tombstones and chmods only dirs on Unix"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "prepare_scoped mirror tombstone survives restart in remote/tombstones while preserving .gone-*.json manifests"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "step_sweep atomically renames to tombstone before yielding so concurrent prepare_scoped/ensure_room_v2 creates clean room"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_gone_sweep_parity_test.pion",
+        "test": "remote-gone-sweep parity: failed removal tombstone ignored by budget, swept without harming live room, and tombstones/* drained"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion",
+        "test": "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion",
+        "test": "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [],
     "notes": "Full real-OS-filesystem remote room eviction (0555/0444, close_session_room, budget eviction, idle sweep, zero regular-file chmods) and tombstone isolation/drain verified in host_sessions."
@@ -43,7 +68,28 @@
   {
     "ts_file": "station/test/remote-low-disk.test.ts",
     "status": "ported_new",
-    "pion_tests": [{"file": "pion/station-main/packages/station_jobs/src/remote_parity_test.pion", "test": "remote-low-disk parity: is_remote_disk_write_method gates writes and allows reads/stops/cleanup"}, {"file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion", "test": "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms"}, {"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"}, {"file": "pion/station-main/packages/station_sessions_host/src/remote_low_disk_test.pion", "test": "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and allows read/stop/cleanup RPCs"}, {"file": "pion/station-host/host_sessions/src/remote_test.pion", "test": "DiskLowGate::for_path maps missing path probe failure to Ok matching Node remote.ts:473"}],
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_jobs/src/remote_parity_test.pion",
+        "test": "remote-low-disk parity: is_remote_disk_write_method gates writes and allows reads/stops/cleanup"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms"
+      },
+      {
+        "file": "pion/station-main/packages/station_ops/src/machine_role_test.pion",
+        "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"
+      },
+      {
+        "file": "pion/station-main/packages/station_sessions_host/src/remote_low_disk_test.pion",
+        "test": "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and allows read/stop/cleanup RPCs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_test.pion",
+        "test": "DiskLowGate::for_path maps missing path probe failure to Ok matching Node remote.ts:473"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [],
     "notes": "Full disk-low hysteresis, write-method refusal, and read/admin pass-through verified across station_ops::disk, station_jobs::remote, station_sessions_host::remote_host, and host_sessions::remote."
@@ -159,7 +205,32 @@
   {
     "ts_file": "station/test/remote-task-workspace.test.ts",
     "status": "ported_new",
-    "pion_tests": [{"file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion", "test": "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics"}, {"file": "pion/station-host/tests/e2e/blackbox-http-remote-task-workspace.test.ts", "test": "blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess> tasks by workspace"}, {"file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion", "test": "remote-task-workspace parity: session_seen isolates all 15 keys across home, joined, third, and colon viewers"}, {"file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion", "test": "remote-task-workspace parity: open_jobs isolates remote tasks for ready=1 and ready=0 and Store::open installs covering index"}, {"file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion", "test": "remote-task-workspace parity: open_jobs projects queued flag and Store::update_job_state preserves started_at"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(remote-task-workspace): session_seen, job_seen, and unseen_path(/jobs/:id) enforce remote workspace isolation across all 15 keys and 5 viewers"}],
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
+        "test": "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-remote-task-workspace.test.ts",
+        "test": "blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess> tasks by workspace"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
+        "test": "remote-task-workspace parity: session_seen isolates all 15 keys across home, joined, third, and colon viewers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
+        "test": "remote-task-workspace parity: open_jobs isolates remote tasks for ready=1 and ready=0 and Store::open installs covering index"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
+        "test": "remote-task-workspace parity: open_jobs projects queued flag and Store::update_job_state preserves started_at"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion",
+        "test": "parity(remote-task-workspace): session_seen, job_seen, and unseen_path(/jobs/:id) enforce remote workspace isolation across all 15 keys and 5 viewers"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [],
     "notes": "Full remote task workspace isolation verified across session_seen, job_seen, and unseen_path(/jobs/:id) for all 15 session keys and 5 viewers."
@@ -178,12 +249,13 @@
       }
     ],
     "bugs_fixed": [
-      "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices"
+      "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices",
+      "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names"
     ],
     "missing_assertions": [
-      "live plane wiring off the sessions actor (WaitPool async userName lookup) and full formatInbound person/agent+bot from formatting in pending_turns.pion"
+      "live WaitPool async userName plane lookup off sessions actor (station/test/remote-username-resilience.test.ts:127-155)"
     ],
-    "notes": "RemoteMetaSurface NameBook zero-RPC hits, PeerGone degradation without negative caching, case-insensitive userOf cache, non-negative-cached flaky channelName recovery, and choices author ID fallback are verified; live WaitPool plane lookup and formatInbound person/agent+bot from formatting remain partial."
+    "notes": "RemoteMetaSurface NameBook zero-RPC hits, PeerGone degradation without negative caching, case-insensitive userOf cache, non-negative-cached flaky channelName recovery, card-choice fallback, and InputBatch::add_delivery person/agent+bot from formatting all verified."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",
@@ -307,13 +379,17 @@
       {
         "file": "pion/rules/packages/lock/lock_test.pion",
         "test": "person_fold keeps sign_key and sign_keys and state4 names app by sign_key"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-seed randomized person-fork differential world against TS lock-roster4-model.ts (rules-fork-person-a.test.ts)"
+      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 1-32 (station/test/rules-fork-person-a.test.ts:13-19)"
     ],
-    "notes": "Core fork choice and person_fold semantics covered by fork_test.pion and lock_test.pion; multi-seed differential fuzzing against TS model remains partial."
+    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-fork-person-b.test.ts",
@@ -326,13 +402,17 @@
       {
         "file": "pion/rules/packages/lock/lock_test.pion",
         "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-seed randomized person-fork scenario B differential world against TS lock-roster4-model.ts (rules-fork-person-b.test.ts)"
+      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 33-64 (station/test/rules-fork-person-b.test.ts:13-19)"
     ],
-    "notes": "Core carried/bind/rootOut and fork step semantics covered; multi-seed differential fuzzing against TS model remains partial."
+    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-fork-person-c.test.ts",
@@ -345,13 +425,17 @@
       {
         "file": "pion/rules/packages/lock/lock_test.pion",
         "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-seed randomized person-fork scenario C differential world against TS lock-roster4-model.ts (rules-fork-person-c.test.ts)"
+      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 65-96 (station/test/rules-fork-person-c.test.ts:13-19)"
     ],
-    "notes": "Core fork choice and D6/D7 semantics covered; multi-seed differential fuzzing against TS model remains partial."
+    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-fork.test.ts",
@@ -372,13 +456,17 @@
       {
         "file": "pion/rules/packages/lock/rules_fork_lock_parity_test.pion",
         "test": "rules-fork parity: multi-seed lock_chain fork choice is order-independent and refuses forgeries"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-seed randomized roster fork differential world against TS lock-fork-choice-model.ts (rules-fork.test.ts)"
+      "cross-runtime differential comparison against TS lock-fork-choice-model.ts (station/test/rules-fork.test.ts:38,48,108)"
     ],
-    "notes": "Deterministic fork ahead/step, order-independent winner selection (Flat/Roles) with forgery refusal, and full person_fold/state4/signer sign_key parity covered in Pion; cross-runtime TS model differential fuzz remains in Node CI."
+    "notes": "Deterministic fork ahead/step, multi-seed lock_chain fork-choice simulation across Flat/Roles with revocations/forgeries/order permutations, and full person_fold/state4/signer sign_key parity verified in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-lock.test.ts",

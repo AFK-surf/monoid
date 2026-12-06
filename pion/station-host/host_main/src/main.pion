@@ -91,12 +91,56 @@ pub fn main(w : World) -> Int {
       let _ = host_local_mode()
       let env = collect_full_env()
       let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
+      let app = opt(args, "--app").unwrap_or(".")
+      let reports = host_upkeep::ErrorReports::new(
+        host_upkeep::built_key_for_app(app),
+        fn() -> Bool {
+          match station_sys::read_file_strict(data + "/config.json") {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "telemetry") {
+                Some(t) => base_codec::json_get(t, "errors") is Some(Bool(true))
+                None => false
+              }
+              Err(_) => false
+            }
+            Err(_) => false
+          }
+        },
+        fn() -> Option[String] {
+          match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "station") {
+                Some(Str(id)) if id != "" => Some(id)
+                _ => None
+              }
+              Err(_) => None
+            }
+            Err(_) => None
+          }
+        },
+        env.get("HOME").unwrap_or(""),
+        fn() -> Int64 { clock_now_ms(w) },
+        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+      )
       let dir = data + "/run"
-      if !fs_mkdir_p(w, dir) { return error(w, "cannot create run directory") }
-      match run(w, args, data, dir) {
-        Ok(code) => code
-        Err(e) => error(w, e)
+      if !fs_mkdir_p(w, dir) {
+        reports.report("cannot create run directory", None)
+        reports.shutdown()
+        return error(w, "cannot create run directory")
       }
+      let code = match run(w, args, data, dir) {
+        Ok(c) => c
+        Err(e) => {
+          record_node_crash(
+            data,
+            NodeCrash::{ origin: "stationExit", error: e, version: version(w, args), pid: None, at: None },
+          )
+          reports.report("station run failed", Some(e))
+          error(w, e)
+        }
+      }
+      reports.shutdown()
+      code
     }
     Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {
@@ -159,6 +203,12 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
     let lock = acquire(w,dir,ver,channel,signals,watch)
     match lock {
       Ok(fd) if fd >= 0 => {
+        let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
+          io_eprintln(w, "launcher[" + level + "] " + kind + " " + base_codec::json_stringify(fields))
+        })
+        let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
+          io_eprintln(w, "station[error] previous process ended with fatal error " + base_codec::json_stringify(fields))
+        })
         let path = dir + "/status.sock"
         let status = host_status_listener(path.as_cstr())
         let status_id = if status >= 0 { file_id(path) } else { -1L }
@@ -418,6 +468,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
       spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig) })
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
+      spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
@@ -438,7 +489,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
-              register_host_routes(w,routes,data,local_admin,parts,resources,plane)
+              register_host_routes(w,s,routes,data,local_admin,parts,resources,plane)
               register_updates_check(routes,app,admin_pool,local_admin,updates)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
               register_copilot_door(routes,data,share)

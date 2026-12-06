@@ -80,7 +80,7 @@ fn pt_cloud_keys(k : PtKeys) -> form::Json {
 
 /// The genesis of `ws`: alice the owner with two app devices, bob a member with one, carol a member with none (made
 /// one since, the lock knowing her), one station; signed by alice's first device.
-fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, String)]) -> form::Json {
+fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, String)], named_station : Bool = true) -> form::Json {
   let dev = fn(base : Bytes, sub : String, label : String, sign : Bytes) -> form::Json {
     form::Json::Obj([
       ("id", lw_s(lw_pub_hex(base))),
@@ -110,7 +110,7 @@ fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, St
       dev(k.b_base, "u-bob", "Bob Mac", k.b_sign),
     ])),
     ("passkeys", form::Json::Arr([])),
-    ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(PT_ST)), ("name", lw_s("Station One"))])])),
+    ("stations", form::Json::Arr(if named_station { [form::Json::Obj([("key", lw_s(PT_ST)), ("name", lw_s("Station One"))])] } else { [] })),
     ("gateways", form::Json::Arr([])),
   ]))
 }

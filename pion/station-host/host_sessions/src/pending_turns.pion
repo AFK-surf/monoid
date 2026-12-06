@@ -163,7 +163,17 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
     Some(b) if b != "" => " before=\"" + b + "\""
     _ => ""
   }
-  self.messages.push("<message thread=\""+address+"\""+ts_attr+before_attr+">\n"+body+"\n</message>")
+  let author_kind = text_column(row,"incoming_kind")
+  let raw_author = text_column(row,"incoming_author")
+  let from_attr = if author_kind == "person" && raw_author != "" {
+    " from=\"" + raw_author.replace("\"", "&quot;") + "\""
+  } else if author_kind == "agent" {
+    let who = if raw_author != "" { raw_author.replace("\"", "&quot;") } else { "another agent" }
+    " from=\"" + who + "\" bot"
+  } else {
+    ""
+  }
+  self.messages.push("<message thread=\""+address+"\""+from_attr+ts_attr+before_attr+">\n"+body+"\n</message>")
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {

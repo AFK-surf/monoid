@@ -99,6 +99,8 @@ fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
   let _ = h.rt.run_ready()
   b6b1b2_cloud_must(h.dial_count[0] == 1, "one ordinary admission dial is expected")
   for retry in 1..<6 {
+    b6b1b2_cloud_must(transport.ordinary_lock_retry_at() == Some(h.rt.now() + 3000L * retry.to_int64()),
+      "the transport must report its pending admission retry deadline")
     h.rt.advance(3000 * retry - 1)
     b6b1b2_cloud_must(h.dial_count[0] == retry, "ordinary catch-up dial happened before its backoff on try " + retry.to_string() + ": " + h.dial_count[0].to_string())
     h.rt.advance(1)
@@ -106,6 +108,7 @@ fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
   }
   h.rt.advance(60000)
   b6b1b2_cloud_must(h.dial_count[0] == 6 && transport.is_admission_blocked_by_lock(), "the unchanged lock must stop new dials after five retries")
+  b6b1b2_cloud_must(transport.ordinary_lock_retry_at().is_none(), "an exhausted admission retry has no deadline")
   h.reject_code[0] = ""
   if personal {
     let seed = lw_seed(95)

@@ -19,7 +19,8 @@ export type { LinkNet, PeerDiag, RequestHead, SocketOut };
 /// timeout, the network). None on a wire with no connection of its own.
 /// `drop`: the way it came on taken for gone (its stream went silent), what else is open to the station kept where it
 /// answers (`reset` takes the way requests go on now). None on a wire with no connection of its own.
-export type WireReply = { status: number; headers: [string, string][]; body: Pull<Uint8Array>; via: string | null; relay?: string | null; ended?: () => string | null; drop?: () => void };
+/// `preferred`: a preferred transport became available. An events reader can resume there from its cursor.
+export type WireReply = { status: number; headers: [string, string][]; body: Pull<Uint8Array>; via: string | null; relay?: string | null; ended?: () => string | null; drop?: () => void; preferred?: Effect.Effect<void> };
 
 export function replyHeader(reply: { headers: [string, string][] }, name: string): string | undefined {
   return reply.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
@@ -88,7 +89,10 @@ export interface StationWire {
   /// Measures the ways to the station now.
   measure?(station: StationAddr): Effect.Effect<void, CoreError>;
   /// Warms a P2P (iroh) link to a Hub-routed station on demand (e.g. while its detail page is open) so P2P latency is visible.
-  warmP2p?(station: StationAddr): Effect.Effect<void, CoreError>;
+  warmP2p?(station: StationAddr): Effect.Effect<void, CoreError, Scope.Scope>;
+  hubConfigured?(workspace: string): boolean;
+  hubRouted?(station: StationAddr): boolean;
+  hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// A preview page's WebSocket. Only the mesh carries one.
   socket?(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, Scope.Scope>;
   /// A view of one of the station's screens: the head line carries `screen`, and the stream
