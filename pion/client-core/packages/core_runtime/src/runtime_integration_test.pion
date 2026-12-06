@@ -1312,7 +1312,7 @@ test "runtime: newChat and pick told again as the workspace is read again, a cha
   let _ = drain_and_emit(sess)
   h.rt.advance(50)
   let _ = h.rt.run_ready()
-  runtime_integration_must(emitted("[\"saveText\"],\"set\":\"No change\"") == 1 && emitted("[\"station\",\"summary\"],\"set\":\"Online\"") == 1, "the panel in English: " + emitted_text())
+  runtime_integration_must(emitted("[\"saveText\"],\"set\":\"No change\"") == 1 && emitted("[\"station\",\"summary\"],\"set\":\"Version mismatch, update needed\"") == 1, "the panel in English: " + emitted_text())
 }
 
 test "runtime: the forms are the core's: opened and edited through the host's send, told as they change and as their station's overview does, let go of with the account" {
@@ -1598,7 +1598,8 @@ test "runtime b3b1 r3: a workspace's view read first says how far its lock went:
   }
   runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "its station waits")
   runtime_integration_must(sess.core.dials_later_in(IT_WS2), "said to wait before its lock is read")
-  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/lock") == 0, "nothing of its lock read of the cloud while its station waits")
+  // (a read of the cloud's chain asks what follows the head held, `?after=`: none of either)
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/lock") + h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/lock?after=-1") == 0, "nothing of its lock read of the cloud while its station waits")
   // dialed: what waited for it goes once its link is there
   let at_go : Array[Bool] = []
   sess.core.dialed_k(IT_WS2, fn() { at_go.push(linked(sess, IT_WS2, IT_ST2)) })

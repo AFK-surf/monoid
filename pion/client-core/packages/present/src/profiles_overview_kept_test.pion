@@ -64,10 +64,57 @@ test "profiles overview keeps sibling pools across repeated station pace updates
   let changed = ov_test_item("c", "claude", "w/one", 80)
   let next = cj_arr(memo.project("w", [changed, codex], pace, now + 20000L, 480), "pools")
   if physical_equal(next[0], reused[0]) || !physical_equal(next[1], reused[1]) { panic("quota changed a sibling pool") }
+  // (a minute alone makes nothing again: `views.ts` `profilesOverview` reads the clock as it is made, again as an input
+  // changes or at each quarter hour, `#againIn`)
   let minute = cj_arr(memo.project("w", [changed, codex], pace, now + 60000L, 480), "pools")
+  if !physical_equal(minute[0], next[0]) || !physical_equal(minute[1], next[1]) {
+    panic("a bare minute made the pools again")
+  }
   let offset = cj_arr(memo.project("w", [changed, codex], pace, now + 60000L, 0), "pools")
-  if physical_equal(minute[0], next[0]) || physical_equal(minute[1], next[1]) ||
-  physical_equal(offset[0], minute[0]) || physical_equal(offset[1], minute[1]) {
-    panic("stale minute or offset")
+  if physical_equal(offset[0], minute[0]) || physical_equal(offset[1], minute[1]) {
+    panic("stale offset")
+  }
+  // (the next quarter hour: made again of its clock)
+  let quarter = (now / 900000L + 1L) * 900000L
+  let later = memo.project("w", [changed, codex], pace, quarter, 0)
+  if !base_codec::json_eq(later, profiles_overview([changed, codex], pace, quarter, 0)) {
+    panic("the next quarter hour not made of its clock")
+  }
+}
+
+test "profiles overview: a minute alone keeps what was made of the minute before, an input changed is made of now" {
+  let now = 1800001200000L
+  let memo = ProfilesOverviewMemo::new()
+  let claude = ov_test_item("c", "claude", "w/one", 40)
+  let stations : Map[String, base_codec::Json] = Map::new()
+  stations.set("w/one", ov_test_pace("c", "0.4"))
+  let pace = fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }
+  let first = memo.project("w", [claude], pace, now, 480)
+  let minute = memo.project("w", [claude], pace, now + 60000L, 480)
+  if !base_codec::json_eq(first, minute) {
+    panic("a bare minute moved the pools on")
+  }
+  let changed = ov_test_item("c", "claude", "w/one", 80)
+  let after = memo.project("w", [changed], pace, now + 120000L, 480)
+  if !base_codec::json_eq(after, profiles_overview([changed], pace, now + 120000L, 480)) {
+    panic("an input changed: not made of now")
+  }
+}
+
+test "profiles overview: the workspace's stations said again make it again, of now" {
+  let now = 1800001200000L
+  let memo = ProfilesOverviewMemo::new()
+  let claude = ov_test_item("c", "claude", "w/one", 40)
+  let stations : Map[String, base_codec::Json] = Map::new()
+  stations.set("w/one", ov_test_pace("c", "0.4"))
+  let pace = fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }
+  let _ = memo.project("w", [claude], pace, now, 480, said="{\"rev\":1}")
+  let same = memo.project("w", [claude], pace, now + 120000L, 480, said="{\"rev\":1}")
+  if !base_codec::json_eq(same, profiles_overview([claude], pace, now, 480)) {
+    panic("the same stations: kept as made")
+  }
+  let again = memo.project("w", [claude], pace, now + 120000L, 480, said="{\"rev\":2}")
+  if !base_codec::json_eq(again, profiles_overview([claude], pace, now + 120000L, 480)) {
+    panic("the stations said again: made of now")
   }
 }

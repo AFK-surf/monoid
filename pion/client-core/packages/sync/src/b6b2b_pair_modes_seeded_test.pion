@@ -242,7 +242,7 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
       } else if method == "GET" && path == PERSONAL_LOCK_PATH {
         called_cloud.reply(200, lw_chain_json(if own.length() > 0 { own } else { own_created }))
       } else {
-        lw_must(method == "GET" && path == workspace_lock_path(LW_WS), context + ": unexpected cloud " + method + " " + path)
+        lw_must(method == "GET" && (path == workspace_lock_path(LW_WS) || path.starts_with(workspace_lock_path(LW_WS) + "?after=")), context + ": unexpected cloud " + method + " " + path)
         called_cloud.reply(200, lw_chain_json(workspace))
       }
       pt_settle(rt)

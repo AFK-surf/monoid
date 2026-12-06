@@ -343,6 +343,7 @@ fn build_listed_chat(
   archive_hint : String = "done",
   lang : String = "zh",
 ) -> (base_codec::Json, Option[Int64], Int64, Bool, Option[String]) {
+  let members = marks.members
   let session = match j_opt_str(raw, "session") {
     Some(s) => s
     None => row_id
@@ -479,28 +480,6 @@ fn build_listed_chat(
     listed_agents.push(present_listed_agent(raw_agents[ai], lang=lang))
   }
 
-  // Compute state & tone (most urgent first: alert -> wait -> busy -> done)
-  let state_opt = match j_opt_str(raw, "state") {
-    Some(s) => Some(s)
-    None => row_state(raw_agents)
-  }
-  let me_json = base_codec::json_obj([("email", base_codec::json_str(marks.me))])
-  let tone_opt = match j_opt_str(raw, "tone") {
-    Some(t) => Some(t)
-    None => {
-      if decision_for_viewer(cards, me_json).is_some() {
-        Some("wait")
-      } else {
-        match state_opt {
-          Some("failed") => Some("alert")
-          Some("block") => Some("wait")
-          Some("run") => Some("busy")
-          _ => if unread { Some("done") } else { None }
-        }
-      }
-    }
-  }
-
   // Project `last` into conformed `RowMessage` (`seq`, `by: { mine }`, `preview`)
   let last_out : Option[base_codec::Json] = match base_codec::json_get(raw, "last") {
     Some(last_obj) => match last_obj {
@@ -540,131 +519,19 @@ fn build_listed_chat(
     None => None
   }
 
-  // Conform `people` (`RowPerson[]`) and `creator` (`RowCreator`)
-  let people_out : Option[base_codec::Json] = match base_codec::json_get(raw, "people") {
-    Some(base_codec::Json::Arr(ps)) => {
-      let arr_out : Array[base_codec::Json] = []
-      for pi in 0..<ps.length() {
-        let p = ps[pi]
-        let pid = j_str(p, "id")
-        let pemail = j_opt_str(p, "email")
-        let shown_obj = match base_codec::json_get(p, "shown") {
-          Some(so) => match so {
-            base_codec::Json::Obj(_) => {
-              let sf : Array[(String, base_codec::Json)] = [
-                ("name", base_codec::json_str(j_str(so, "name"))),
-                ("mine", base_codec::json_bool(j_bool(so, "mine"))),
-              ]
-              push_opt_str(sf, "picture", j_opt_str(so, "picture"))
-              base_codec::json_obj(sf)
-            }
-            _ => {
-              let nm = match j_opt_str(p, "name") {
-                Some(n) => n
-                None => match pemail {
-                  Some(e) => e
-                  None => pid
-                }
-              }
-              let sf : Array[(String, base_codec::Json)] = [
-                ("name", base_codec::json_str(nm)),
-                ("mine", base_codec::json_bool(is_viewer_person(p, marks))),
-              ]
-              push_opt_str(sf, "picture", j_opt_str(p, "picture"))
-              base_codec::json_obj(sf)
-            }
-          }
-          None => {
-            let nm = match j_opt_str(p, "name") {
-              Some(n) => n
-              None => match pemail {
-                Some(e) => e
-                None => pid
-              }
-            }
-            let sf : Array[(String, base_codec::Json)] = [
-              ("name", base_codec::json_str(nm)),
-              ("mine", base_codec::json_bool(is_viewer_person(p, marks))),
-            ]
-            push_opt_str(sf, "picture", j_opt_str(p, "picture"))
-            base_codec::json_obj(sf)
-          }
-        }
-        let pf : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(pid)),
-          ("shown", shown_obj),
-        ]
-        push_opt_str(pf, "email", pemail)
-        arr_out.push(base_codec::json_obj(pf))
-      }
-      Some(base_codec::json_arr(arr_out))
-    }
-    _ => None
+  // Where it stands, worked out of its record as a whole row's is (`#listRow`: `presentRow`, `archivingOf`,
+  // `stateLineOf(lineForViewer(rowStateLine))`, `stageFields`)
+  let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
+  let stood = listed_row_stood(cards, thread, unread, is_pinned, me_json, members, archive_hint, lang)
+  // Its people as its pictures draw them (`RowPerson`, `RowCreator`: `present.ts` `rowPeople`)
+  let slack_users = marks.slack_by_station.get(station_brief.address).unwrap_or([])
+  let (people_out, people_text, creator_out) : (Option[base_codec::Json], Option[String], Option[base_codec::Json]) = match row_people(raw, me_json, slack_users, members, lang) {
+    Some((ps, text, creator)) => (Some(ps), Some(text), creator)
+    None => (None, None, None)
   }
-  let creator_out : Option[base_codec::Json] = match base_codec::json_get(raw, "creator") {
-    Some(c) => match j_opt_str(c, "id") {
-      Some(cid) => Some(base_codec::json_obj([("id", base_codec::json_str(cid))]))
-      None => match j_opt_str(c, "email") {
-        Some(em) => Some(base_codec::json_obj([("id", base_codec::json_str(em))]))
-        None => None
-      }
-    }
-    None => None
-  }
-
   let last_active = match j_opt_int64(raw, "lastActiveAt") {
     Some(v) => if v > db_last_active { v } else { db_last_active }
     None => db_last_active
-  }
-
-  // Compute state line & archive hint (`present.rowStateLine` + `views.ts archivingOf`)
-  let mut state_text_out = j_opt_str(raw, "stateText")
-  let mut state_lead_out = j_opt_str(raw, "stateLead")
-  let mut state_lead_text_out = j_opt_str(raw, "stateLeadText")
-  let mut state_rest_out = j_opt_str(raw, "stateRest")
-  let settled_out = archive_hint != "off" && archivable_row(cards, unread=Some(unread), pinned=Some(is_pinned)) &&
-  (archive_hint != "reviewed" || (j_bool(raw, "archiveReviewed") && j_bool(raw, "archiveRecommended")))
-  if state_text_out.is_none() && state_lead_out.is_none() {
-    match decision_for_viewer(cards, me_json) {
-      Some(pending) => {
-        let word = i18n::tr(lang, "core-logic.decisions.line.empty")
-        let line = decision_line(j_str(base_codec::json_get(pending, "message").unwrap_or(base_codec::json_null()), "text"), lang)
-        state_text_out = Some(line)
-        state_lead_out = Some("decision")
-        state_lead_text_out = Some(word)
-        state_rest_out = Some(if line.starts_with(word) { line.slice(word.length(), line.length()) } else { "" })
-      }
-      None => {
-        let dismissed = match asked_of_row(cards) { Some(ask) => j_bool(ask, "dismissed"); None => false }
-        if state_opt == Some("block") && !dismissed {
-          for agent in raw_agents {
-            if shown_status(agent) == "block" {
-              let (line, lead, rest) = agent_status(agent, lang)
-              state_text_out = Some(line)
-              state_lead_out = lead
-              state_rest_out = Some(rest)
-              break
-            }
-          }
-        } else if state_opt != Some("run") && state_opt != Some("block") {
-          for agent in raw_agents {
-            let status = shown_status(agent)
-            if status == "failed" || status == "unexpected" || status == "aborted" {
-              let (line, lead, rest) = agent_status(agent, lang)
-              state_text_out = Some(line)
-              state_lead_out = lead
-              state_rest_out = Some(rest)
-              break
-            }
-          }
-        }
-        if state_text_out.is_none() && state_opt.is_none() && ended_row(cards) {
-          state_text_out = Some(i18n::tr(lang, "core-views.present.done"))
-          state_lead_out = Some("done")
-          state_rest_out = Some("")
-        }
-      }
-    }
   }
 
   // Build strictly conformed ListedChat fields (`shapes/chat.ts LISTED_CHAT`)
@@ -685,26 +552,21 @@ fn build_listed_chat(
     push_opt_str(out, "stationIcon", station_brief.icon)
   }
   push_opt_bool(out, "hidden", hidden)
-  if settled_out {
+  if stood.settled {
     out.push(("settled", base_codec::json_bool(true)))
   }
-  push_opt_str(out, "tone", tone_opt)
-  push_opt_str(out, "state", state_opt)
+  push_opt_str(out, "tone", stood.tone)
+  push_opt_str(out, "state", stood.state)
   push_opt_str(out, "connect", j_opt_str(raw, "connect"))
   let (origin_kind, origin_text) = listed_chat_origin(raw, lang)
   push_opt_str(out, "originKind", origin_kind)
   push_opt_str(out, "originText", origin_text)
   push_opt_json(out, "opener", base_codec::json_get(raw, "opener"))
-  push_opt_str(out, "stateText", state_text_out)
-  push_opt_str(out, "stateLead", state_lead_out)
-  push_opt_str(out, "stateLeadText", state_lead_text_out)
-  push_opt_str(out, "stateRest", state_rest_out)
-  push_opt_int(out, "stateAbout", j_opt_int(raw, "stateAbout"))
   push_opt_bool(out, "unsent", j_opt_bool(raw, "unsent"))
   push_opt_json(out, "last", last_out)
   push_opt_json(out, "people", people_out)
   push_opt_json(out, "creator", creator_out)
-  push_opt_str(out, "peopleText", j_opt_str(raw, "peopleText"))
+  push_opt_str(out, "peopleText", people_text)
   if is_pinned {
     out.push(("pinned", base_codec::json_bool(true)))
   } else if raw_has_pinned {
@@ -713,9 +575,7 @@ fn build_listed_chat(
   let _ = has_draft
   let _ = quoted
   if !j_bool(raw,"pending") { out.push(("swipeArchive", base_codec::json_bool(true))) }
-  push_opt_str(out, "stage", j_opt_str(raw, "stage"))
-  push_opt_str(out, "subchats", j_opt_str(raw, "subchats"))
-  push_opt_bool(out, "archiveRead", j_opt_bool(raw, "archiveRead"))
+  for field in stood.fields { out.push(field) }
   push_classified(out, raw, overlay.classify)
 
   (base_codec::json_obj(out), pinned_at, last_active, is_archived, client_key)
@@ -813,7 +673,7 @@ pub fn project_chats(
     station_map.set(st.address, st)
   }
 
-  let whole_sig = workspace + "|" + marks.me + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint
+  let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
   let list = memo.list_for(body_key)
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)

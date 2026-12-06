@@ -127,6 +127,7 @@ pub fn chat_agent_overview_parts(
   connect : Option[String],
   c : PresentClock,
   profile_by_id : Option[(String) -> base_codec::Json] = None,
+  attention_now : Option[Int64] = None,
 ) -> Array[(String, base_codec::Json)] {
   let session = match connect {
     Some(k) => cj_with(raw, "connect", base_codec::json_str(k))
@@ -180,7 +181,9 @@ pub fn chat_agent_overview_parts(
   out.push(("connect", pa_shaped("AgentConnect", connect_shown, c)))
   out.push(("profile", pa_shaped("AgentProfile", profile, c)))
   out.push(("account", pa_shaped("RunnableProfile", account, c)))
-  let attention = agent_attention(part, session, c)
+  // (what is worth a look, its refill's words of the time it was made: `views.ts` `agent` reads `host.nowMs()` as it is
+  // made, never the minute's signal)
+  let attention = agent_attention(part, session, match attention_now { Some(now) => PresentClock::{ ..c, now, }; None => c })
   match conform_ty(SchTy::Vec(SchTy::Named("Attention")), present_times(base_codec::json_arr(attention), c)) {
     Some(a) => out.push(("attention", a))
     None => out.push(("attention", base_codec::json_arr([])))

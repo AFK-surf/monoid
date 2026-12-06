@@ -31,6 +31,8 @@ struct VtStation {
   bodies : Array[String]
   mut down : Bool
   mut no_vaults : Bool
+  // (one from before the plain library: `GET /vault/plain` answers 404)
+  mut plain_gone : Bool
   mut unknown_member : String
   held : Array[() -> Unit]
   mut hold : Bool
@@ -75,6 +77,7 @@ fn VtStation::new() -> VtStation {
     bodies: [],
     down: false,
     no_vaults: false,
+    plain_gone: false,
     unknown_member: "",
     held: [],
     hold: false,
@@ -159,6 +162,7 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     base_codec::json_arr(out)
   }
   match (m, path) {
+    ("GET", "/vault/plain") if self.plain_gone => vt_reply(404, base_codec::json_obj([("error", base_codec::json_str("no route GET /vault/plain"))]))
     ("GET", "/vault/plain") => {
       let rows : Array[base_codec::Json] = []
       for k in self.plain.keys() {
@@ -1160,4 +1164,34 @@ fn vt_prereg_sent(h : VtHost) -> Map[String, (String, Int64)] {
     }
   }
   out
+}
+
+test "vault: the plain library's uses are read only of a station that keeps one, before each vault's" {
+  for gone in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = VtStation::new()
+    st.plain_gone = gone
+    let h = VtHost::new()
+    let core = vt_core(rt, "vt-plain-uses-" + gone.to_string(), st, h)
+    let _ = vt_topic(core, 1, "vaults", "")
+    let _ = rt.run_ready()
+    let id = vt_made(core, st)
+    st.seen.clear()
+    core.station_memory_told(vt_addr(), "vault", base_codec::json_obj([]))
+    let _ = vt_topic(core, 2, "vaults", "")
+    let _ = rt.run_ready()
+    let at = fn(what : String) -> Int {
+      for i in 0..<st.seen.length() {
+        if st.seen[i] == what { return i }
+      }
+      -1
+    }
+    let plain_at = at("GET /vault/uses?vault=plain")
+    let vault_at = at("GET /vault/uses?vault=" + id)
+    if gone {
+      vt_must(plain_at < 0 && vault_at >= 0, "none of a station from before it: " + st.seen.join(" | "))
+    } else {
+      vt_must(plain_at >= 0 && vault_at > plain_at, "the plain library's first: " + st.seen.join(" | "))
+    }
+  }
 }

@@ -86,6 +86,33 @@ test "runtime: a station's machine said as its stream says it, its page and its 
   rhc_must(emitted("\"id\":84,\"value\"") == 0 && emitted("studio") == 0, "taken away: " + emitted_text())
 }
 
+test "runtime: a new chat's page says its station's machine again as its stream says it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(station, rsp_overview(1, 10))
+  // (its link up: a new chat starts only on a station reached)
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Connected))
+  let _ = drain_and_emit(sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rhc_must(emitted("\"id\":81,\"value\":{") == 1 && emitted("\"station\":\"" + station + "\"") >= 1 && emitted("Apple M4 Max") == 0,
+    "a new chat's page on its station, no machine said: " + emitted_text())
+  // its stream tells its machine: the page's stations say it as the runtime drains (`choose.ts` `newChat`'s
+  // `stations`, of `views.ts` `#stationsOf`)
+  pion_rt_test_emitted_clear()
+  sess.core.station_memory_told(station, "host", rhc_reading("Apple M4 Max"))
+  let _ = drain_and_emit(sess)
+  // (a heavy view, told once its burst settles: `sync` `VIEW_COALESCE_MS`)
+  h.rt.advance(50)
+  let _ = drain_and_emit(sess)
+  rhc_must(emitted("\"id\":81,") >= 1 && emitted("Apple M4 Max") >= 1, "the new chat's page told the station's machine: " + emitted_text())
+}
+
 test "runtime: agentCard of a chat's agent as its row lists it, told again as its row and its station's overview change" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -95,7 +122,7 @@ test "runtime: agentCard of a chat's agent as its row lists it, told again as it
   sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
   let station = IT_WS1 + "/" + IT_ST1
   h.overviews.set(station, rsp_overview(0, 10))
-  let by_key = "SELECT station, archived, id, json FROM chat WHERE station = ? AND archived = ? AND id = ?"
+  let by_key = "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?"
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + station + "\",\"key\":\"k\"}}")
   rhc_must(emitted("\"id\":90,\"value\"") == 0, "no chat lists it yet: waiting: " + emitted_text())

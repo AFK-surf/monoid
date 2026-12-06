@@ -3344,26 +3344,14 @@ test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + f
     for (let k = rng.int(0, 30); k > 0; k--) s += rng.pick(BITS);
     await askInk(s, rng.pick(LANGS));
   }
-  // the Markdown tree, read as its words
-  const words = (node, src) => {
-    if (typeof node === "string") return node;
-    if (typeof node[0] === "number") return src.slice(node[0], node[1]);
-    const [kind, first, second] = node;
-    const attrs = (a) => Object.fromEntries(Object.entries(a).filter(([k]) => k !== "drawing").map(([k, v]) => [k, Array.isArray(v) && typeof v[0] === "number" ? src.slice(v[0], v[1]) : v]));
-    const kids = (xs) => {
-      const out = [];
-      for (const x of xs.map((c) => words(c, src))) {
-        if (typeof x === "string" && typeof out[out.length - 1] === "string") out[out.length - 1] += x;
-        else if (x !== "") out.push(x);
-      }
-      return out;
-    };
-    if (first === undefined) return [kind];
-    if (Array.isArray(first)) return second !== undefined ? [kind, kids(first), attrs(second)] : [kind, kids(first)];
-    return [kind, attrs(first)];
-  };
+  // the Markdown tree, as it is: a run of the text where markdown.ts finds it (`[start, end]`), else the words
   const askMd = async (text) => {
-    const ts = markdownTs.parse(text).map((node) => words(node, text));
+    const strip = (node) => {
+      if (Array.isArray(node)) return node.map(strip);
+      if (node === null || typeof node !== "object") return node;
+      return Object.fromEntries(Object.entries(node).filter(([k]) => k !== "drawing").map(([k, v]) => [k, strip(v)]));
+    };
+    const ts = strip(JSON.parse(JSON.stringify(markdownTs.parse(text))));
     const undrawn = (node) => {
       if (Array.isArray(node)) return node.map(undrawn);
       if (node === null || typeof node !== "object") return node;

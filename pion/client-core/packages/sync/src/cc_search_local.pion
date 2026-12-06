@@ -601,21 +601,26 @@ fn ClientCore::with_local_search_messages(
   }
   let messages : Array[base_codec::Json] = []
   let clock = self.station_clock()
+  let hint = store::device_archive_hint(self.db)
   for hit in hits {
     if messages.length() >= limit {
       break
     }
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
-    let chat = views::search_message_chat(
-      brief, briefs.length() > 1, hit.chat_id, hit.thread, search_decode(hit.chat_json), hit.last_active,
-      self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
-    )
+    let doc = search_decode(hit.chat_json)
+    let chat = match self.search_listed_whole(briefs, hit.station, 0, hit.chat_id, views::with_search_thread(doc, hit.thread), hit.pinned_at, hit.last_active, hit.unread, hint) {
+      Some(whole) => present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true)
+      None => views::search_message_chat(
+        brief, briefs.length() > 1, hit.chat_id, hit.thread, doc, hit.last_active,
+        self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
+      )
+    }
     let fields = search_marked(hit.text, words)
     fields.push(("station", base_codec::json_str(hit.station)))
     fields.push(("thread", base_codec::json_int(hit.thread)))
     fields.push(("seq", base_codec::json_int(hit.seq)))
     fields.push(("chat", chat))
-    fields.push(("by", base_codec::json_str(self.search_message_author(search_decode(hit.entry_json), chat, hit.station, true))))
+    fields.push(("by", base_codec::json_str(self.search_message_author(search_decode(hit.entry_json), doc, hit.station, true))))
     match hit.at {
       Some(at) => fields.push(("createdAt", base_codec::json_int64(at)))
       None => ()

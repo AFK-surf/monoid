@@ -1096,12 +1096,21 @@ fn ClientCore::schedule_chat_open_range(
     }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
+        let held_before = self.entry_window_numbers(st, th, from, to, false).length()
         let applied = match self.station_events(st) {
           Some(ev) => match ev.apply_thread_entries(th, body, quiet=true) {
             sql::SqlResult::Ok(_) => true
             sql::SqlResult::Err(_) => false
           }
           None => false
+        }
+        // An answer that brought none of the range changed nothing: the chat is not made again for it, so the same
+        // range is not asked again at once (`channels.ts` `range` fails it as `incompleteReply`; `topics.ts` `chat`
+        // brings it again only once its entries change). Asked again it would answer the same.
+        if applied && self.entry_window_numbers(st, th, from, to, false).length() == held_before {
+          cur.cancel_retry()
+          cur.retry_attempt = 0
+          return
         }
         if applied {
           match base_codec::json_get(body, "last") {

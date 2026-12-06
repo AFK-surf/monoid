@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "shell"
 import "sql"
@@ -959,7 +960,8 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
   }
   let station = "ws/st-1"
   let thread = 42
-  let now = 1700000000000.to_int64()
+  // (a moment after its messages: a message said after the chat opened gets no unread line, `attend.ts` `unreadLine`)
+  let now = 1700000000000L
   fake.threads.set(station + ":42", FakeThreadRow::{
     id: 42,
     last: Some(10),
@@ -989,10 +991,9 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
   // Outbox: ck-1 (already confirmed in entry n=6 -> MUST NOT duplicate!) + ck-2 (still sending -> stays in outbox)
   fake.outbox.set(station + ":42", "[{\"id\":\"ob-1\",\"clientKey\":\"ck-1\",\"text\":\"Confirmed msg\",\"state\":\"sending\"},{\"id\":\"ob-2\",\"clientKey\":\"ck-2\",\"text\":\"Pending msg\",\"state\":\"sending\"}]")
 
-  // Changing: edit n=6, delete n=7, answer card at n=5
+  // Changing: edit n=6, delete n=7
   fake.changing.push((station, 1, "{\"kind\":\"message_edit\",\"thread\":42,\"seq\":6,\"text\":\"Confirmed msg (edited)\"}"))
   fake.changing.push((station, 2, "{\"kind\":\"message_delete\",\"thread\":42,\"seq\":7}"))
-  fake.changing.push((station, 3, "{\"kind\":\"card_answer\",\"thread\":42,\"seq\":5,\"answer\":\"Best\",\"answeredBy\":\"alice@example.com\"}"))
 
   let md_store = store::MdStore::new(db, station)
   let before_ops = fake.ran.length()
@@ -1007,7 +1008,8 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
   let msgs = j_arr(view, "messages")
   assert_eq(msgs.length(), 5)
 
-  // Card at n=5: recommended option sorted LAST, decision resolved via changing overlay, image bytes STRIPPED
+  // Card at n=5: recommended option sorted LAST, resolved by the viewer's next message (it quotes no card: replied,
+  // nothing chosen, `decisions.ts` `inMessages`), image bytes STRIPPED
   let m5 = msgs[2]
   assert_opt_eq(j_opt_int(m5, "seq"), Some(5))
   let opts = j_arr(m5, "options")
@@ -1017,9 +1019,9 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
   assert(j_bool(opts[1], "recommended"))
   let dec5 = match base_codec::json_get(m5, "decision") { Some(d) => d; None => panic("missing decision") }
   assert(j_bool(dec5, "resolved"))
-  assert(j_str(dec5, "text").contains("alice@example.com"))
+  assert_eq(j_str(dec5, "text"), i18n::tr("zh", "core-logic.decisions.replied", [("name", i18n::tr("zh", "core-logic.decisions.you"))]))
   assert(base_codec::json_get(dec5, "answeredBy").is_none())
-  assert_eq(j_str(dec5, "chosen"), "Best")
+  assert(base_codec::json_get(dec5, "chosen").is_none())
 
   let att0 = j_arr(m5, "attachments")[0]
   assert_eq(j_str(att0, "token"), "tok-img-1")
@@ -1155,7 +1157,8 @@ test "project_chat: a message from before cards, with top-level options only, as
   assert_eq(base_codec::json_stringify(base_codec::json_arr(j_arr(m, "options"))), base_codec::json_stringify(base_codec::json_arr(shown)))
   let dec = match base_codec::json_get(m, "decision") { Some(d) => d; None => panic("a decision") }
   assert(!j_bool(dec, "resolved"))
-  assert(j_bool(m, "asked"))
+  // (what is asked is the chat's row's to say, `views.ts` `#chat`'s `asks`: no row, nothing marked asked)
+  assert(!j_bool(m, "asked"))
 }
 
 test "RowsMemo::row_told skips invalidating lists for led sub-chats and non-watched chats on watching lists" {
