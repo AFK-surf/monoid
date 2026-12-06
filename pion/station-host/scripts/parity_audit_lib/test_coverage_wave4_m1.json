@@ -20,13 +20,22 @@
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/checkpoint_actions_parity_test.pion",
+          "test": "parity(actions-run): actions_run_of URL parsing, run_group classification, job_line step priority and iso_ms"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
+          "test": "links say which kind of preview they are"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "GitHub Actions run/attempt URL parsing (actionsRunOf), multi-page job step aggregation prioritizing failed before running, and ended-attempt fallback when jobs API fails"
+        "End-to-end multi-page actions_run() aggregation and jobs-API failure fallback with stubbed gh/GitHub API responses"
       ],
-      "notes": "GitHub Actions run link preview helper (station/src/links/actions-run.ts) not yet ported as standalone unit-tested module in Pion."
+      "notes": "actions_run_of URL parsing, run_group classification, job_line step/anchor formatting, and iso_ms elapsed math verified in host_sessions."
     },
     {
       "ts_file": "station/test/actor-afresh-source.test.ts",
@@ -40,23 +49,33 @@
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/actor_card_state_parity_test.pion",
+          "test": "parity(actor-card-state-reader): ended/pending/closed/legacy-options/invalid cards, zero merged SQL, missing ts, and real Reader"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Delivery card state formatting through real Readers pool, single-snapshot ended/current card read, legacy edit non-merge, and handover reader cancellation sharing"
+        "Concurrent writer interleaving during single-snapshot read and handover reader cancellation sharing"
       ],
-      "notes": "Requires multi-reader pool + LegacyEditsBuild + Actor delivery integration."
+      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts empty-string preservation, and real reader_data::Reader deliveryCardState dispatch verified."
     },
     {
       "ts_file": "station/test/admin-cli.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_cli/src/admin_cli_parity_test.pion",
+          "test": "parity(admin-cli): whoami, email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, and FB-n resolution"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Admin CLI whoami, email-to-sub resolution, relays rename, workspaces delete --yes guard, FB-n resolution, and E2E vault Proxy runWith(mode: proxy) without key leak"
+        "E2E vault Proxy + runWith(mode: proxy) HTTPS CONNECT test without plaintext key leak"
       ],
-      "notes": "station_cli/src/admin_cli.pion exists; full E2E CLI + vault proxy HTTP harness not yet ported."
+      "notes": "whoami --json, users beta email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, FB-42 resolution, missing key error, and NO_PROXY/HTTPS_PROXY resolution verified against station_cli::run_admin_cli."
     },
     {
       "ts_file": "station/test/admit.test.ts",
@@ -118,23 +137,26 @@
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",
-      "status": "deferred_gap",
+      "status": "node_only",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Main-thread non-blocking file I/O invariants for agent-home skill linking, preset CRUD/concurrency, and handover snapshot reads"
-      ],
-      "notes": "Node main-thread sync-fs prohibition harness; Pion host runs blocking I/O on WaitPool/dedicated actor threads."
+      "missing_assertions": [],
+      "notes": "Node single-threaded JS event-loop sync-FS call budget test via timeFiles(); Pion host runs blocking file I/O on WaitPool/dedicated OS actor threads."
     },
     {
       "ts_file": "station/test/agent-start-errors.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/agent_start_errors_parity_test.pion",
+          "test": "parity(agent-start-errors): transient failure classification, missing-session model error, and refusal detection"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Agent launch failure classification, retry notice formatting, and store failure persistence across runtime start errors"
+        "Full sessions actor launch-failure retry notice formatting, conversation preservation on transient resume failure, steering into self-started turn, and store failure persistence"
       ],
-      "notes": "Requires fake runtime launch failure injection through sessions actor."
+      "notes": "Transient failure classification (network/auth/rate_limit/overloaded), missing-session model error classification, and refusal detection verified against station_drivers and parse_claude."
     },
     {
       "ts_file": "station/test/agents-door.test.ts",
@@ -142,29 +164,63 @@
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "AgentsDoor HTTP bearer auth, MCP tool dispatch, /peer proxy rejection of browser origins, and session-scoped tool budget enforcement"
+        "AgentsDoor HTTP /mcp, /jobs/notify, /health routing, client disconnect cancellation, and graceful 503 + Connection: close drain on door.close"
       ],
-      "notes": "station_tools::AgentsDoor and host_mesh/src/peer_door.pion exist; black-box HTTP test suite not yet ported."
+      "notes": "station_tools::AgentsDoor and host_mesh/src/peer_door.pion exist; black-box HTTP drain/cancellation test suite not yet ported."
     },
     {
       "ts_file": "station/test/android-screen.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "Android discovery shows only ready, explicitly connected devices"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "Android display discovery reports override size and each rounded panel"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "Android emulator age ignores unrelated processes with the same port"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "Android capture size and bitrate use screen geometry and preserve preview power"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "Android input carries touch, wheel, key and clipboard packets"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "Android volume reads media session output and ignores invalid levels"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Android screen capture stream framing, ADB tunnel forwarding, and input event dispatch"
+        "Live scrcpy server stream forwarding and ADB tunnel E2E integration"
       ],
-      "notes": "Requires mock ADB screen stream and mesh tunnel harness."
+      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, and volume parsing covered in host_connects/src/android_screens_test.pion."
     },
     {
       "ts_file": "station/test/android-tv.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
+          "test": "parity(android-tv): protobuf varint/nested framing, ADB smartsocket guard, mDNS query, and HTTP error status mapping"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/android_adb_test.pion",
+          "test": "Android TV uses adb.exe and a loopback server with the win32 platform name"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Android TV discovery scan, HTTP control multiplexing, isolated ADB pairing/revocation, and device_control actions"
+        "Mock TLS :6467/:6466 Remote v2 pairing/control, RSA-2048 X.509 cert generation, and single-port 4-byte HTTP+ADB demux E2E"
       ],
-      "notes": "host_devices android_tv_*.pion exists; full mock Android TV HTTP/ADB test suite not yet ported."
+      "notes": "Protobuf Remote v2 framing, ADB smartsocket serial guard, mDNS 3-service query, HTTP error status mapping, and Windows adb.exe loopback server covered in host_devices."
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
@@ -183,13 +239,18 @@
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/builders_core/src/backfill_priority_parity_test.pion",
+          "test": "parity(backfill-priority): Permit queues mode requests while waiting, respects foreground yield, and releases cleanly"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Foreground write priority flag over background backfill permit, MinuteReader read-only coverage check during handover, and previousExited wait"
+        "Node SharedArrayBuffer/Atomics foreground write flag and MinuteReader handover coverage check"
       ],
-      "notes": "Uses Node SharedArrayBuffer/Atomics backfill permit and MinuteReader; Pion uses single-writer sessions actor + builders_core Permit."
+      "notes": "builders_core::Permit acquisition, deferred FIFO mode-request queuing while waiting, give_with/release_implicit, and EOF abort verified."
     },
     {
       "ts_file": "station/test/background-work-read.test.ts",
@@ -199,7 +260,7 @@
       "missing_assertions": [
         "awake working() avoiding deliveries/letter_deliveries table reads, lastTurnsOf tie ordering, Hub.recover, and autoArchive bounded pending check (examined == 1 across 2000 rows)"
       ],
-      "notes": "Requires SQLite authorizer/proxy instrumentation over Store.lastTurnsOf + Hub.recover + autoArchive."
+      "notes": "Requires production working()/Hub.recover/autoArchive integration harness. (Defensive `, rowid DESC` alignment added to readops_chats::last_turn_of to match TS store.ts:5512.)"
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",
@@ -273,23 +334,31 @@
     },
     {
       "ts_file": "station/test/carry-walk-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/carry_walk_parity_test.pion",
+          "test": "parity(carry-walk-bounded): pyvenv_said and rebuilt_of_any_name skip ordinary directories without disk looks"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "stillfail-pion --builder replica-carry disk-look counting (fs.stat/fs.read/fs.hash/fs.lstat/fs.readdir) and exact parity with carry-reference.ts across Xcode/Cargo/Python/MoonBit/Elixir rebuildables"
+        "Full stillfail-pion --builder replica-carry counted-look tree fixture (fs.stat/fs.read/fs.hash/fs.lstat/fs.readdir) and parity diff against carry-reference.ts"
       ],
-      "notes": "Node test invokes real stillfail-pion binary via carry.ts inProgram; builders_replica has unit tests but not the full counted-look tree fixture."
+      "notes": "builders_replica::pyvenv_said and Files::rebuilt_of_any_name zero-look fast-path skip for ordinary and bare pyvenv.cfg directories verified."
     },
     {
       "ts_file": "station/test/checkpoint.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Main connection leaving 1500 WAL pages uncheckpointed (wal_autocheckpoint=0) and Readers checkpoint op flushing all pages into main DB file"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/checkpoint_actions_parity_test.pion",
+          "test": "parity(checkpoint): main connection leaves 1500 WAL pages uncheckpointed and Reader::checkpoint flushes all pages into main DB"
+        }
       ],
-      "notes": "reader_data implements checkpoint(PASSIVE|TRUNCATE); end-to-end 1500-page WAL file-size growth assertion not yet ported."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Full checkpoint.test.ts parity verified on real SQLite WAL via station_store::init_schema (sets wal_autocheckpoint=0), 1500x4000B rows, Reader::checkpoint busy==0, log>=1500, checkpointed==log, DB file growth >=1500 pages, and main connection still reading 1500 rows."
     },
     {
       "ts_file": "station/test/claude-reset.test.ts",
@@ -405,13 +474,18 @@
     },
     {
       "ts_file": "station/test/clone.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/clone_parity_test.pion",
+          "test": "parity(clone): clone_file 128 KiB independence, excl EEXIST with zero .clone-* leftovers, small excl, and clone_tree"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "True CoW cloneFile on >=64 KiB file, 8-way concurrent excl: true race (exactly 1 succeeds, 7 EEXIST, zero .clone-* leftovers), small file excl, and cloneTree independence"
+        "8-way concurrent OS-thread excl: true race and FIEMAP/F_LOG2PHYS physical extent offset sharing assertion"
       ],
-      "notes": "Rust client/shell/src/station_fs_tests.rs covers sts_clone_file/sts_clone_tree; Pion-level concurrency race test not yet ported."
+      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl) and clone_tree verified."
     },
     {
       "ts_file": "station/test/clones.test.ts",
