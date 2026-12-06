@@ -545,6 +545,26 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
   }
 }
 
+fn job_is_over(j : station_jobs::JobRecord) -> Bool {
+  match j.state {
+    Stopped | Failed => true
+    Exited => j.port.is_none()
+    _ => false
+  }
+}
+
+fn validate_forward_job(jobs : station_jobs::JobManager, session : String, args : base_codec::Json) -> Result[Option[String], String] {
+  let job = field(args, "job").trim()
+  if job == "" { return Ok(None) }
+  match jobs.get(job) {
+    Some(j) if j.session == session => {
+      if job_is_over(j) { return Err("job " + job + " has ended") }
+      Ok(Some(job))
+    }
+    _ => Err("no job " + job + " of this session: job_list names them")
+  }
+}
+
 // peer_forward (tools/forward.ts): its text, as the tool answers.
 fn Remoting::forward(self : Remoting, session : String, workspace : Option[String], args : base_codec::Json, done : (Result[String,String]) -> Unit) -> Unit {
   let plane = match self.plane { Some(p) => p; None => { done(Err("this station is not on the mesh yet; try again shortly")); return } }
@@ -554,6 +574,11 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
   for k in ["station","port","close","local_port"] { match base_codec::json_get(args,k) { Some(v) => fields.push((k,v)); None => () } }
   for k in ["port","close","local_port"] {
     match base_codec::json_get(args,k) { Some(Num(n,_)) if n<1.0 || n>65535.0 || n!=n.to_int().to_double() => { done(Err(k+": a port, 1 to 65535")); return }; Some(Null) | None | Some(Num(_,_)) => (); _ => { done(Err(k+": a port, 1 to 65535")); return } }
+  }
+  match validate_forward_job(self.jobs, session, args) {
+    Err(e) => { done(Err(e)); return }
+    Ok(Some(job)) => fields.push(("job", base_codec::json_str(job)))
+    Ok(None) => ()
   }
   let _ = plane.forward_to(base_codec::json_obj(fields),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match r {

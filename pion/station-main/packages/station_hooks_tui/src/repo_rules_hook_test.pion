@@ -377,6 +377,27 @@ test "large rules paginate under 10,000 UTF-16 chars in order across subsequent 
     str_contains(spoke[2], "# Lib"),
     "call 2 finishes app and appends lib",
   )
+  // Every rule line of all 3 files reached the session once, whole, in exact file order (repo-rules-hook.test.ts:107-108).
+  let got_lines : Array[String] = []
+  for chunk in spoke {
+    for line in chunk.split("\n") {
+      if line.starts_with("- ROOT rule") || line.starts_with("- APP rule") || line.starts_with("- LIB rule") {
+        got_lines.push(line)
+      }
+    }
+  }
+  let want_lines : Array[String] = []
+  for src in [root_rules, app_rules, lib_rules] {
+    for line in src.split("\n") {
+      if line.starts_with("- ") {
+        want_lines.push(line)
+      }
+    }
+  }
+  assert(got_lines.length() == want_lines.length(), "exact paginated rule line count")
+  for i in 0..<want_lines.length() {
+    assert(got_lines[i] == want_lines[i], "paginated line " + i.to_string() + " matches in order")
+  }
 }
 
 test "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; STILLFAIL_REPO_RULES=0 disables" {
@@ -434,6 +455,39 @@ test "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; 
       "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostInvocation\"}",
     ) == "{}",
     "empty after injection",
+  )
+
+  // Touching the same directory via AGY read_file does not re-queue or re-inject.
+  assert(
+    eval_repo_rules_hook(
+      env,
+      "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostToolUse\",\"toolCall\":{\"id\":\"c83d6f75-1036-4b66-a955-971098364e70\",\"name\":\"read_file\",\"args\":{\"Path\":\"/root/workspace/cc-only/web/src/page.tsx\"}}}",
+    ) == "{}",
+    "agy read_file PostToolUse returns {}",
+  )
+  assert(
+    eval_repo_rules_hook(
+      env,
+      "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostInvocation\"}",
+    ) == "{}",
+    "agy read_file in same directory does not re-inject",
+  )
+
+  // Editing the rules file itself via AGY edit_file does not echo it back to the session that edited it.
+  fs.write("/root/workspace/cc-only/web/CLAUDE.md", "web rule PEREGRINE", 2000.0)
+  assert(
+    eval_repo_rules_hook(
+      env,
+      "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostToolUse\",\"toolCall\":{\"id\":\"f91a2201-4411-4091-b20a-881122334455\",\"name\":\"edit_file\",\"args\":{\"Path\":\"/root/workspace/cc-only/web/CLAUDE.md\",\"Target\":\"web rule SWIFT\",\"Replacement\":\"web rule PEREGRINE\"}}}",
+    ) == "{}",
+    "agy edit_file on rules file returns {}",
+  )
+  assert(
+    eval_repo_rules_hook(
+      env,
+      "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostInvocation\"}",
+    ) == "{}",
+    "agy edit_file on rules file does not echo back",
   )
 }
 

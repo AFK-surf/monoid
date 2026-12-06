@@ -37,8 +37,8 @@ pub enum MoveAsk {
   RetireTool(String,String,String,String,host_http::Pending)
   // POST /move/stop: workspace and who asked.
   Stop(String,String,host_http::Pending)
-  // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer.
-  ConfirmWhole(String,String,String,String,String)
+  // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer, wait.
+  ConfirmWhole(String,String,String,String,String,Bool)
 }
 
 pub enum MoveTurn {
@@ -165,8 +165,8 @@ pub fn MoveHandle::start_later(self : MoveHandle, ws : String, back : Bool, body
   if !self.asks.send(Start(back,ws,body,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }
 
-fn MoveHandle::confirm_whole_later(self : MoveHandle, ws : String, to_id : String, to_name : String, session : String, by : String) -> Result[Unit, String] {
-  if self.asks.send(MoveAsk::ConfirmWhole(ws, to_id, to_name, session, by)) { Ok(()) } else { Err("station is stopping") }
+fn MoveHandle::confirm_whole_later(self : MoveHandle, ws : String, to_id : String, to_name : String, session : String, by : String, wait_busy : Bool = true) -> Result[Unit, String] {
+  if self.asks.send(MoveAsk::ConfirmWhole(ws, to_id, to_name, session, by, wait_busy)) { Ok(()) } else { Err("station is stopping") }
 }
 
 fn MoveHandle::tool_later(self : MoveHandle, args : String, session : String, ws : String, rid : String, done : host_http::Pending) -> Unit {
@@ -363,8 +363,8 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
         let eff_ws = if ws == "" { home } else { ws }
         let _ = done.send(self.stop_reply(lang,eff_ws,by))
       }
-      Some(MoveAsk::ConfirmWhole(ws,to_id,to_name,session,by)) => {
-        let body = base_codec::json_stringify(base_codec::json_obj([("to",base_codec::json_str(to_id)),("all",base_codec::json_bool(true))]))
+      Some(MoveAsk::ConfirmWhole(ws,to_id,to_name,session,by,wait_busy)) => {
+        let body = base_codec::json_stringify(base_codec::json_obj([("to",base_codec::json_str(to_id)),("all",base_codec::json_bool(true)),("wait",base_codec::json_bool(wait_busy))]))
         let rep = self.begin(w,data,lang,plane,ws,false,body,by)
         let msg = if rep.status >= 200 && rep.status < 300 {
           by + " confirmed moving everything to " + to_name + "."
@@ -456,15 +456,17 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
         Some((id, _)) if id == here => return Err("that is this station: name another")
         Some(p) => p
       }
+      let wait_busy = !(base_codec::json_get(args,"wait") is Some(Bool(false)))
       let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let item_count = chats_in(db, home, eff_ws).length()
       let posted = ask_move_all_card(data, lang, session, eff_ws, tid, tname, item_count, fn(s : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
         post_mcp_card(w, db, s, text, card)
-      })
+      }, wait_busy=wait_busy)
       db.close()
       return match posted { Ok(v) => Ok(base_codec::json_stringify(v)); Err(e) => Err(e) }
     }
-    let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false))),("arriveStopped",base_codec::json_get(args,"arriveStopped").unwrap_or(base_codec::json_bool(false))),("askHistory",base_codec::json_bool(true))]
+    let wait_busy = !(base_codec::json_get(args,"wait") is Some(Bool(false)))
+    let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false))),("arriveStopped",base_codec::json_get(args,"arriveStopped").unwrap_or(base_codec::json_bool(false))),("wait",base_codec::json_bool(wait_busy)),("askHistory",base_codec::json_bool(true))]
     let hist = field(args,"history").trim()
     if hist == "with" || hist == "without" { fields.push(("history",base_codec::json_str(hist))) }
     let done_ch : Option[Channel[String]] = if wait_outcome { Some(Channel::new(1)) } else { None }
@@ -543,6 +545,24 @@ fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, 
 }
 
 // A turn asked by a person (routes.ts `start`): checked, begun, answered 202 at once.
+fn busy_chat_in_turn(db : sql_db::Db, home_ws : String, target_ws : String, all : Bool, item : String) -> Option[String] {
+  let row = if all {
+    match db.first("SELECT s.key, COALESCE(NULLIF(TRIM(s.title), ''), s.key) AS label FROM turns t JOIN sessions s ON s.key=t.session_key WHERE t.ended_at IS NULL AND s.archived_at IS NULL AND COALESCE(NULLIF(s.ws, ''), ?1)=?2 AND NOT EXISTS(SELECT 1 FROM handed_over h WHERE h.session=s.key) LIMIT 1", [base_codec::json_str(home_ws), base_codec::json_str(target_ws)]) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  } else {
+    match db.first("SELECT s.key, COALESCE(NULLIF(TRIM(s.title), ''), s.key) AS label FROM turns t JOIN sessions s ON s.key=t.session_key WHERE t.ended_at IS NULL AND s.archived_at IS NULL AND COALESCE(NULLIF(s.ws, ''), ?1)=?2 AND s.key=?3 AND NOT EXISTS(SELECT 1 FROM handed_over h WHERE h.session=s.key) LIMIT 1", [base_codec::json_str(home_ws), base_codec::json_str(target_ws), base_codec::json_str(item)]) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  match row {
+    Some(r) => Some(text_column(r, "label"))
+    None => None
+  }
+}
+
 fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, asked : String, back : Bool, body : String, by : String, wait_done : Option[Channel[String]] = None) -> host_http::Reply {
   let b = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return move_error(400,"the body is JSON: {to, module, item} (POST /move/back: {from, …})") }
   let (here,home0) = here_of(plane)
@@ -578,8 +598,26 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
     }
   }
   let with_needs = match base_codec::json_get(b,"withNeeds") { Some(Bool(true)) => true; _ => false }
+  let wait_busy = !(base_codec::json_get(b,"wait") is Some(Bool(false)))
   let ask_history = match base_codec::json_get(b,"askHistory") { Some(Bool(true)) => true; _ => false }
   let history = match field(b,"history").trim() { "with" => "with"; "without" => "without"; _ => "" }
+  if !back && !wait_busy && (all || module == "chats") {
+    match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(db) => {
+        let busy = busy_chat_in_turn(db, home0, home, all, item)
+        db.close()
+        match busy {
+          Some(label) => {
+            let why = move_words(lang, "station.move.why.inTurn", [("chat", label)])
+            if !all { self.record_turn_refusal(w, data, home, "move", to, by, module, item, why) }
+            return move_error(409, why)
+          }
+          None => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
   if !self.take(home) { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
   let sent = if back { self.turns.send(Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history)) } else {
     // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)

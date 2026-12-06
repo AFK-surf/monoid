@@ -92,7 +92,12 @@ fn sim_mask(path : String) -> Option[SimMask] {
     let corners : Array[Double] = []
     for i in 2..<6 { corners.push(ptr_read_i32(out,i.to_int64()*4L).to_double()/10000.0) }
     Some(SimMask::{size,corners:corners.to_imm()})
-  } else { None }
+  } else {
+    match station_sys::read_file_strict_capped(path, SIM_MASK_MAX_PDF_BYTES.to_int64()) {
+      Ok(raw) => sim_mask_panel_of(raw)
+      Err(_) => None
+    }
+  }
   ptr_free(out)
   result
 }

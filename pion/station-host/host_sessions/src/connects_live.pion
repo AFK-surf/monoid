@@ -92,6 +92,67 @@ fn find_workspace_thread_in_tx(
   Ok((None, create_surf))
 }
 
+/// Restores a session and its entire conversation (plus home threads) within the same workspace
+/// when woken by a mention or auto-archive wake (`station/src/sessions/hub.ts` `acceptInTurn`).
+fn restore_session_conversation_in_tx(
+  t : sql_db::Db,
+  key : String,
+  target_ws : String,
+  home_ws : String,
+  now : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  let at = sql_db::int64_to_json(now)
+  let kj = base_codec::json_str(key)
+  let hws = base_codec::json_str(home_ws)
+  let verified_ws = if target_ws != "" {
+    target_ws
+  } else {
+    match t.first("SELECT COALESCE(ws, ?2) AS ws FROM sessions WHERE key=?1 LIMIT 1", [kj, hws])? {
+      Some(r) => match sql_db::row_val(r, "ws") { Str(s) => s; _ => "" }
+      None => ""
+    }
+  }
+  if verified_ws == "" {
+    // Cannot determine workspace ownership: restore only the target session itself, never siblings by conv.
+    let _ = t.run(
+      "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE key=?2",
+      [at, kj],
+    )?
+    let _ = t.run(
+      "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home=?2",
+      [at, kj],
+    )?
+    return Ok(())
+  }
+  let vws = base_codec::json_str(verified_ws)
+  let _ = t.run(
+    "UPDATE sessions SET archived_at=NULL, archived_by=NULL, shown_at=?1 WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2)))",
+    [at, kj, vws, hws],
+  )?
+  let _ = t.run(
+    "UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE home IN (SELECT key FROM sessions WHERE COALESCE(ws, ?4)=?3 AND (key=?2 OR (conv IS NOT NULL AND conv=(SELECT COALESCE(conv, ?2) FROM sessions WHERE key=?2))))",
+    [at, kj, vws, hws],
+  )?
+  Ok(())
+}
+
+/// Checks if `message_ts` already exists on `thread_id`; returns `Some((n, at))` if present.
+fn existing_entry_ts_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  message_ts : String,
+) -> Result[Option[(Int64, Int64)], sql_db::SqlError] {
+  if message_ts == "" { return Ok(None) }
+  match t.first("SELECT n, at FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(message_ts)])? {
+    Some(r) => {
+      let n = station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)
+      let at = station_store::json_i64(sql_db::row_val(r, "at")).unwrap_or(0L)
+      Ok(Some((n, at)))
+    }
+    None => Ok(None)
+  }
+}
+
 // Handles an inbound Slack or Feishu message event on the sessions actor thread.
 // Returns true if a new deliverable message was inserted so the actor runs deliver_pending.
 fn handle_connect_inbound_in_db(
@@ -157,12 +218,19 @@ fn handle_connect_inbound_in_db(
     )?
     let mut tid = 0L
     let mut target_key = key
+    let mut record_only = false
     let ensure_session_in_tx = fn() -> Result[Bool, sql_db::SqlError] {
-      match t.first("SELECT archived_by, connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws_str)])? {
+      match t.first("SELECT archived_by, archived_at, connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws_str)])? {
         Some(sr) => {
-          if text_column(sr, "archived_by") == "manual" { return Ok(false) }
           if text_column(sr, "connect") != ev.connect_id || (target_ws_str != "" && text_column(sr, "eff_ws") != target_ws_str) {
             return Ok(false)
+          }
+          let arch_by = text_column(sr, "archived_by")
+          if arch_by == "manual" {
+            if !ev.is_mention { return Ok(false) }
+            restore_session_conversation_in_tx(t, key, target_ws_str, home_ws_str, now)?
+          } else if !matches_null(sql_db::row_val(sr, "archived_at")) {
+            restore_session_conversation_in_tx(t, key, target_ws_str, home_ws_str, now)?
           }
           Ok(true)
         }
@@ -201,7 +269,6 @@ fn handle_connect_inbound_in_db(
     }
     match existing_opt {
       Some((found_tid, hidden_by)) => {
-        if hidden_by == "manual" { return Ok(false) }
         tid = found_tid
         // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
         // so inbound messages never cross connects or workspaces.
@@ -217,15 +284,55 @@ fn handle_connect_inbound_in_db(
         match joined {
           Some(jrow) => {
             target_key = text_column(jrow, "session")
-            if text_column(jrow, "archived_by") == "manual" { return Ok(false) }
-            if !matches_null(sql_db::row_val(jrow, "left_at")) {
-              if !ev.is_mention { return Ok(false) }
-              let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+            let arch_by = text_column(jrow, "archived_by")
+            let arch_at_opt = station_store::json_i64(sql_db::row_val(jrow, "archived_at"))
+            let is_archived = !matches_null(sql_db::row_val(jrow, "archived_at"))
+            let prev_entry = existing_entry_ts_in_tx(t, tid, ev.message_ts)?
+            if arch_by == "manual" {
+              if !ev.is_mention {
+                record_only = true
+              } else {
+                // A mention from before the archive re-sent by the platform does not restore it.
+                match (prev_entry, arch_at_opt) {
+                  (Some((_, prev_at)), Some(arch_at)) if prev_at <= arch_at => return Ok(false)
+                  _ => ()
+                }
+                restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
+                if hidden_by == "manual" {
+                  let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
+                }
+                if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                  let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+                }
+              }
+            } else if hidden_by == "manual" {
+              if !ev.is_mention {
+                record_only = true
+              } else {
+                let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
+                if is_archived {
+                  restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
+                }
+                if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                  let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+                }
+              }
+            } else {
+              if is_archived {
+                restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
+              }
+              if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                if !ev.is_mention { return Ok(false) }
+                let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+              }
             }
           }
           None => {
             if !ev.is_mention { return Ok(false) }
             if !ensure_session_in_tx()? { return Ok(false) }
+            if hidden_by == "manual" {
+              let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
+            }
             let _ = t.run(
               "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
               [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(ev.connect_id), sql_db::int64_to_json(now)],
@@ -298,7 +405,19 @@ fn handle_connect_inbound_in_db(
       proposal: None,
       at: now,
     }
-    let (entry_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=[target_key])?
+    let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
+    let (entry_n, _) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
+      Some((existing_n, _)) => {
+        if !record_only {
+          let _ = t.run(
+            "INSERT OR IGNORE INTO deliveries(thread,n,session) VALUES(?1,?2,?3)",
+            [sql_db::int64_to_json(tid), sql_db::int64_to_json(existing_n), base_codec::json_str(target_key)],
+          )?
+        }
+        (existing_n, false)
+      }
+      None => station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?
+    }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
       insert_weixin_deferred_files_in_tx(t, tid, entry_n, ev.connect_id, binding_id, deferred_items)?
@@ -323,7 +442,7 @@ fn handle_connect_inbound_in_db(
         _ => ()
       }
     }
-    Ok(true)
+    Ok(!record_only)
   })
   match res {
     Ok(v) => Ok(v)
@@ -706,12 +825,26 @@ fn persist_weixin_partial_outbound(
   }
 }
 
+fn resolve_feishu_reply_target(data : String, connect_id : String, thread_ts : Option[String], explicit_reply : Option[String]) -> (Option[String], Bool, String) {
+  let card_ts = thread_ts.unwrap_or("")
+  match explicit_reply {
+    Some(rt) if rt != "" => (Some(rt), true, card_ts)
+    _ => match thread_ts {
+      Some(ts) if ts != "" => match host_connects::feishu_threads_topic_root(data, connect_id, ts) {
+        Some(root) if root != "" => (Some(root), true, card_ts)
+        _ => (Some(ts), false, card_ts)
+      }
+      _ => (None, false, "")
+    }
+  }
+}
+
 fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
     let mut posted_attachments : Option[String] = None
-    let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session)
+    let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to)
     let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
       group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
     } else if job.is_comma {
@@ -739,7 +872,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
         None => None
       }
-      host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.reply_ts_opt, job.text, job.files.to_array(), card_opt)
+      let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
+      host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, job.files.to_array(), card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
     }
     match post_res {
       Err(e) => text_result(e, true)
@@ -856,6 +990,32 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
 // Returns:
 //   None -> normal `chat` surface (caller should handle with `guarded_post`).
 //   Some(Some(res)) -> immediate synchronous error/reply.
+fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_codec::Json]], args : base_codec::Json) -> Result[Option[String], String] {
+  let reply_to = field(args, "reply_to").trim()
+  if reply_to == "" { return Ok(None) }
+  match existing {
+    None => Err("reply_to is for an existing Feishu conversation: the ts of a message in it")
+    Some(row) => {
+      let surf = text_column(row, "surface")
+      if surf != "feishu" && !surf.starts_with("feishu:") {
+        return Err("reply_to is for an existing Feishu conversation: the ts of a message in it")
+      }
+      let tid = sql_db::row_val(row, "id")
+      let found = match db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' LIMIT 1", [tid, base_codec::json_str(reply_to)]) {
+        Ok(Some(_)) => true
+        _ => false
+      }
+      if !found {
+        return Err("reply_to must be the ts of a message in " + text_column(row, "channel") + "/" + text_column(row, "thread_ts") + ", got " + reply_to)
+      }
+      if reply_to.starts_with("card-") {
+        return Err("reply_to cannot be a card's answer, which Feishu keeps as no message of its own: give the ts of the message with the card")
+      }
+      Ok(Some(reply_to))
+    }
+  }
+}
+
 //   Some(None) -> dispatched asynchronously on `connect_pool` (will answer `done`).
 fn try_post_connect_async(
   w : World,
@@ -911,6 +1071,10 @@ fn try_post_connect_async(
   }
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
+  }
+  let explicit_reply_to = match validate_feishu_reply_to(db, existing, args) {
+    Ok(v) => v
+    Err(e) => return Some(Some(text_result(e, true)))
   }
   // (a card goes with the words that ask it: conversations.ts)
   if text.trim() == "" { return Some(Some(text_result(if prop(args, "card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" }, true))) }
@@ -978,6 +1142,7 @@ fn try_post_connect_async(
     session_workspace: session_workspace,
     channel: channel,
     reply_ts_opt: reply_ts_opt,
+    explicit_reply_to: explicit_reply_to,
     edit_ts_opt: edit_ts_opt,
     existing_tid: existing_tid,
     to: to,

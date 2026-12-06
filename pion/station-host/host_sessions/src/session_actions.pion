@@ -200,6 +200,16 @@ fn evict_idle(owner : TurnOwner, key : String) -> Unit {
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
+pub fn ask_evict_all_idle(box : host_runtime::Mailbox[Request]) -> Int {
+  let ch : Channel[Int] = Channel::new(1)
+  if !box.send(Request::EvictAllIdle(ch)) { return 0 }
+  wake()
+  match ch.recv_timeout(5000L) {
+    Ok(Some(n)) => n
+    _ => 0
+  }
+}
+
 // The retry a failed turn's notice stands for (its `about`: thread and entry), let go while it still waits (hub.ts
 // `cancelRetry`, the actor's `cancelRetry`): said so in its chat. A stale notice, or a turn under way, changes nothing.
 fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, body : String) -> Result[Unit,(Int,String)] {

@@ -100,6 +100,19 @@ fn trim_warm_runners(w : World, owner : TurnOwner, now : Int64) -> Int64 {
   next_due
 }
 
+fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
+  let mut evicted = 0
+  for key in owner.warm.keys() {
+    let r = owner.warm[key]
+    if r.idle_at >= 0L && !host_runtime::cancelled(r.stop) {
+      host_runtime::cancel(r.stop)
+      evicted = evicted + 1
+    }
+  }
+  for _ in 0..<evicted { io_eprintln(w,"evicting idle session process") }
+  evicted
+}
+
 fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent, told : Channel[String]) -> (Result[Unit,String], Bool) {
   let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let wait = match reactor { Ok(r) => r; Err(err) => { let _ = (agent.close)(false); let exited = link.close(w); return (Err(err), exited) } }

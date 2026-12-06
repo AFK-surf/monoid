@@ -102,7 +102,7 @@ import { buildWorkspaceActivity } from "./workspace-activity-builder.ts";
 import { buildConversationBackfill } from "./conversation-backfill.ts";
 import { buildSessionCounts } from "./session-count-builder.ts";
 import { PostBlockBuilder } from "./post-block-builder.ts";
-import { roomOfSoon } from "./footprint.ts";
+import { closeFootprintProgram, peekFootprintProgram, roomOfSoon } from "./footprint.ts";
 import { InternalChat } from "./internal.ts";
 import { ARCHIVE_UPKEEP_STARTUP_GRACE_MS, expireArchived, nextArchiveUpkeepAt, relieveLowDiskFull, runArchiveUpkeepIfDue, startAutoArchiveTimer } from "./lifecycle.ts";
 import { fromPeer, sharedTitle, sender } from "./messages.ts";
@@ -961,8 +961,13 @@ export const AgentsLive = (control: Control) =>
       // The program that puts transcripts and workspaces away (sessions/packed-mb.ts), when one was made: let go under the
       // machine's pressure while nothing is asked of it, and ended with the agents (an ask under way failed, as at a
       // handover: the next process does it again).
-      readers.onTrim(() => packed.trimIdle() + (peekPackedProgram()?.trimIdle() ?? 0));
-      yield* Effect.addFinalizer(() => Effect.promise(() => peekPackedProgram()?.close() ?? Promise.resolve()));
+      readers.onTrim(() => packed.trimIdle() + (peekPackedProgram()?.trimIdle() ?? 0) + (peekFootprintProgram()?.trimIdle() ?? 0));
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        await Promise.all([
+          peekPackedProgram()?.close() ?? Promise.resolve(),
+          closeFootprintProgram(),
+        ]);
+      }));
       // Not asked of them before the process before has handed over: what it carries says where each reading stands.
       hub.live.handover = previous;
       // Where each checklist was read to, for the next process to read on from (not back, at each update), and where each

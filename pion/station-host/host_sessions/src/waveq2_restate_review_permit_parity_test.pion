@@ -272,7 +272,7 @@ test "parity(restate-card-live-repair): survives removed native entries_edits in
   lrm_rm_dir(dir2)
 }
 
-test "parity(review-pending-card-reader): dec_pending_card and dec_build_thread_evidence return edited pendingCard payload" {
+test "parity(review-pending-card-reader): dec_pending_card, dec_build_thread_evidence, decision_request_json, and parse_decision_response carry edited pendingCard" {
   let db = lrm_open_mem()
   let tid = lwg_open_thread(db, "rev-1")
   lwg_run(
@@ -289,14 +289,45 @@ test "parity(review-pending-card-reader): dec_pending_card and dec_build_thread_
     Ok(Some((ts, text))) => debug_assert(ts == "9000.0001" && text == "edited request", "dec_pending_card: " + ts + " / " + text)
     other => panic("unexpected dec_pending_card")
   }
-  match dec_build_thread_evidence(db, tid) {
-    Ok((_, conv)) => {
-      let pc = prop(conv, "pendingCard")
+  let conv = match dec_build_thread_evidence(db, tid) {
+    Ok((_, c)) => {
+      let pc = prop(c, "pendingCard")
       debug_assert(field(pc, "ts") == "9000.0001" && field(pc, "text") == "edited request", "evidence pendingCard mismatch")
+      c
     }
     Err(e) => panic("dec_build_thread_evidence failed: " + e)
   }
   db.close()
+
+  // Verify the exact serialized review model request carries edited pendingCard and response parsing selects "answered".
+  let state = base_codec::json_obj([("conversations", base_codec::json_arr([conv]))])
+  let cfg = DecisionConfig::{
+    provider: "jev",
+    endpoint: "http://127.0.0.1:18080/v1/decisions",
+    model: "test-jev",
+    api_key: "profile-test-key",
+    session_header: false,
+    threshold: 0.85,
+  }
+  let q = completion_question()
+  let req_json = match decision_request_json(cfg, q, state) { Ok(j) => j; Err(e) => panic("decision_request_json: " + e) }
+  let parsed_state = match base_codec::json_parse(field(req_json, "state")) { Ok(j) => j; Err(e) => panic("parse state: " + e) }
+  let convs = match prop(parsed_state, "conversations") { Arr(xs) => xs; _ => panic("missing conversations") }
+  debug_assert(convs.length() == 1, "1 conversation sent")
+  let sent_pc = prop(convs[0], "pendingCard")
+  debug_assert(field(sent_pc, "ts") == "9000.0001" && field(sent_pc, "text") == "edited request", "request body carried edited pendingCard")
+
+  let resp_json = match base_codec::json_parse("{\"model\":\"test-jev\",\"answers\":{\"decision\":{\"type\":\"choice\",\"probabilities\":{\"complete\":0.96,\"agent_work\":0.01,\"human_needed\":0.02,\"uncertain\":0.01}}}}") {
+    Ok(j) => j
+    Err(e) => panic("parse resp: " + e)
+  }
+  match parse_decision_response(cfg, q, resp_json) {
+    Ok(res) => {
+      debug_assert(res.selected == "complete", "selected complete, got " + res.selected)
+      debug_assert(res.model == "test-jev", "model preserved")
+    }
+    Err(e) => panic("parse_decision_response failed: " + e)
+  }
 }
 
 test "parity(requested-builder-permit): Permit take_with/give_with/release_implicit and deferred FIFO request preservation" {
