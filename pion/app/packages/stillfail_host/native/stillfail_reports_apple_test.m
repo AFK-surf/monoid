@@ -147,7 +147,8 @@ static void test_state_machine_crash_before_snapshot(void) {
   // so next launch still reports `memory_runaway` and falls back to `detected_on_launch` in reports.pion.
   NSMutableDictionary *disk = [NSMutableDictionary dictionary];
   SFMemRunawayTracker *run1 = [SFMemRunawayTracker new];
-  sf_mem_runaway_begin(run1, disk, YES);
+  sf_mem_runaway_consume_launch(run1, disk);
+  sf_mem_runaway_begin(run1, disk);
   check([disk[@"memory_runaway_pending"] boolValue], "begin persists pending before snapshot");
   check(disk[@"memory_runaway_detail"] == nil, "begin leaves no stale detail");
 
@@ -161,7 +162,8 @@ static void test_state_machine_crash_before_snapshot(void) {
 static void test_state_machine_trigger_crash_and_single_shot(void) {
   NSMutableDictionary *disk = [NSMutableDictionary dictionary];
   SFMemRunawayTracker *run1 = [SFMemRunawayTracker new];
-  sf_mem_runaway_begin(run1, disk, YES);
+  sf_mem_runaway_consume_launch(run1, disk);
+  sf_mem_runaway_begin(run1, disk);
   sf_mem_runaway_save_trigger(run1, disk, @"id=1111; fp=1600MB (trigger)");
 
   // Killed during 15s window -> next launch consumes trigger detail exactly once.
@@ -175,7 +177,8 @@ static void test_state_machine_trigger_crash_and_single_shot(void) {
 static void test_state_machine_live_and_deferred_clear(void) {
   NSMutableDictionary *disk = [NSMutableDictionary dictionary];
   SFMemRunawayTracker *run1 = [SFMemRunawayTracker new];
-  sf_mem_runaway_begin(run1, disk, YES);
+  sf_mem_runaway_consume_launch(run1, disk);
+  sf_mem_runaway_begin(run1, disk);
   sf_mem_runaway_save_trigger(run1, disk, @"id=2222; fp=1600MB (trigger)");
   sf_mem_runaway_save_full(run1, disk, @"id=2222; fp=1600->1850MB (+1000MB/m, 15s)");
 
@@ -205,7 +208,7 @@ static void test_state_machine_late_signin_isolation(void) {
   // Case 1: Late sign-in with NO previous-run crash. Current process triggers runaway before `crash_pending` runs.
   NSMutableDictionary *disk = [NSMutableDictionary dictionary];
   SFMemRunawayTracker *run1 = [SFMemRunawayTracker new];
-  sf_mem_runaway_begin(run1, disk, NO);
+  sf_mem_runaway_begin(run1, disk);
   sf_mem_runaway_save_trigger(run1, disk, @"id=3333; fp=1600MB (trigger)");
   check(!sf_mem_runaway_consume_launch(run1, disk), "late sign-in does not misreport current run as launch crash");
   check(sf_mem_runaway_take_launch_detail(run1) == nil, "late sign-in leaves launch detail nil");
@@ -224,7 +227,7 @@ static void test_state_machine_late_signin_isolation(void) {
     @"memory_runaway_detail" : @"id=prev; fp=1700MB (trigger)",
   }];
   SFMemRunawayTracker *run2 = [SFMemRunawayTracker new];
-  sf_mem_runaway_begin(run2, disk2, NO);
+  sf_mem_runaway_begin(run2, disk2);
   sf_mem_runaway_save_trigger(run2, disk2, @"id=curr; fp=1650MB (trigger)");
   check(sf_mem_runaway_consume_launch(run2, disk2), "late sign-in still reports preserved previous-run crash");
   check_eq(sf_mem_runaway_take_launch_detail(run2), @"id=prev; fp=1700MB (trigger)",

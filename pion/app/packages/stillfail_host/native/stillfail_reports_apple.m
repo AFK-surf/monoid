@@ -725,8 +725,12 @@ __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
 
 /// Pure Foundation state machine for persisting and delivering macOS MemoryRunaway Cloud Trace details across both
 /// in-process live delivery and next-launch crash_pending delivery. Callers hold `state_lock`.
+/// Delivery is at-least-once (deduplicated downstream by `id=<hex>` in the summary): exiting within the 10s deferred
+/// clear window may emit both live and next-launch spans with the same `id`, and an un-signed-in run holds a previous
+/// run's preserved detail in memory only (single-slot disk state).
 @interface SFMemRunawayTracker : NSObject {
  @public
+  BOOL launchConsumed;
   BOOL triggeredThisRun;
   BOOL prevRunSaved;
   BOOL prevRunPending;
@@ -740,11 +744,11 @@ __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
 @end
 
 /// Marks `memory_runaway_pending` immediately upon crossing `SF_MEM_LIMIT` (before the Mach VM walk). If
-/// `crashPendingAlreadyRead` is NO (late sign-in after this run triggered), preserves any previous run's pending state
-/// in memory so it is neither overwritten nor confused with this run's trigger snapshot.
+/// `launchConsumed` is NO (late sign-in or concurrent launch scan), preserves any previous run's pending state in
+/// memory under `state_lock` so it is neither overwritten nor confused with this run's trigger snapshot.
 __attribute__((unused)) static void sf_mem_runaway_begin(
-    SFMemRunawayTracker *t, NSMutableDictionary *state, BOOL crashPendingAlreadyRead) {
-  if (!crashPendingAlreadyRead && !t->triggeredThisRun) {
+    SFMemRunawayTracker *t, NSMutableDictionary *state) {
+  if (!t->launchConsumed && !t->triggeredThisRun) {
     t->prevRunPending = [state[@"memory_runaway_pending"] boolValue];
     t->prevRunDetail = t->prevRunPending ? sf_string(state[@"memory_runaway_detail"]) : nil;
     t->prevRunSaved = YES;
@@ -773,9 +777,12 @@ __attribute__((unused)) static void sf_mem_runaway_save_full(
 }
 
 /// Consumes any previous run's pending MemoryRunaway marker for `crash_pending`. When this run has already triggered
-/// (late sign-in), reads only the preserved previous-run state without touching this run's persisted marker.
+/// (late sign-in or concurrent launch scan), reads only the preserved previous-run state without touching this run's
+/// persisted marker.
 __attribute__((unused)) static BOOL sf_mem_runaway_consume_launch(
     SFMemRunawayTracker *t, NSMutableDictionary *state) {
+  if (t->launchConsumed) return NO;
+  t->launchConsumed = YES;
   if (t->triggeredThisRun) {
     if (!t->prevRunSaved || !t->prevRunPending) return NO;
     t->launchDetail = t->prevRunDetail;
@@ -1451,8 +1458,8 @@ static NSObject *state_lock;
 static SFMemRunawayTracker *mem_tracker;
 static _Atomic int sf_crash_pending_read = 0;
 /// Delay before clearing persisted `memory_runaway_pending` after live Cloud Trace pop: longer than core-ts's
-/// `TRACE_EXPORT_MS` (3s) so an OOM kill during export still falls back to next-launch reporting, while surviving
-/// processes clear the marker off-thread and do not double-report on normal restart.
+/// `TRACE_EXPORT_MS` (3s) so delivery stays at-least-once (exiting within 10s may emit both live and next-launch spans
+/// carrying the same `id=<hex>` for downstream dedup; processes surviving past 10s clear the marker off-thread).
 static const int64_t SF_MEM_LIVE_CLEAR_DELAY_SEC = 10;
 
 static NSMutableDictionary *state_read(void) {
@@ -1819,9 +1826,8 @@ static void sf_mem_watch_start(void) {
     // Persist `memory_runaway_pending` immediately before walking Mach VM regions / malloc zones so an OOM kill
     // mid-snapshot still leaves the launch marker on disk, while preserving any un-reported previous-run state.
     NSString *runId = [[NSUUID.UUID.UUIDString.lowercaseString substringToIndex:8] copy];
-    BOOL alreadyRead = atomic_load(&sf_crash_pending_read) != 0;
     state_change(^(NSMutableDictionary *state) {
-      sf_mem_runaway_begin(mem_tracker, state, alreadyRead);
+      sf_mem_runaway_begin(mem_tracker, state);
     });
     NSDictionary *nativeBefore = sf_native_mem_snapshot();
     NSString *triggerDetail = sf_memory_runaway_trace_summary(
@@ -1984,22 +1990,17 @@ static int32_t sf_scan_crash_pending_mask(void) {
     else if ([kind isEqual:@"memory_runaway"]) mask |= 4;
     else if ([kind isEqual:@"hang"]) mask |= 8;
   }
-  BOOL triggered = NO;
-  BOOL hadPending = NO;
+  __block BOOL hadPending = NO;
   @synchronized(state_lock) {
-    triggered = mem_tracker->triggeredThisRun;
-    if (triggered) {
+    if (mem_tracker->triggeredThisRun) {
       hadPending = sf_mem_runaway_consume_launch(mem_tracker, nil);
+    } else if ([state_read()[@"memory_runaway_pending"] boolValue]) {
+      state_change(^(NSMutableDictionary *state) {
+        hadPending = sf_mem_runaway_consume_launch(mem_tracker, state);
+      });
     } else {
-      hadPending = [state_read()[@"memory_runaway_pending"] boolValue];
+      mem_tracker->launchConsumed = YES;
     }
-  }
-  if (!triggered && hadPending) {
-    __block BOOL consumed = NO;
-    state_change(^(NSMutableDictionary *state) {
-      consumed = sf_mem_runaway_consume_launch(mem_tracker, state);
-    });
-    hadPending = consumed;
   }
   if (hadPending) mask |= 4;
   return mask;
