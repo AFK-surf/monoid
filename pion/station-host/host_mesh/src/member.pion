@@ -337,6 +337,11 @@ struct Members {
 
 fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
 
+fn Plane::conn_via(self : Plane, conn : Int64) -> String {
+  let raw = self.conn_value(conn,"via")
+  if raw == "" { "direct" } else { raw }
+}
+
 fn hello_trace_id(line : base_codec::Json) -> String {
   match station_common::json_str_field(line,"traceparent") {
     Some(tp) => match parse_parent(tp) { Some(p) => p.trace; None => "" }
@@ -535,8 +540,9 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
       let fields = [("ok",base_codec::json_bool(true)),("expires_at",base_codec::json_int64(exp))]
       if first {
         let trace = hello_trace_id(asked)
+        let via = self.conn_via(door.conn)
         self.members.door_meta.set(door.conn,(trace,clock_now_ms_host()))
-        self.said.push("client connected device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }))
+        self.said.push("client connected device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }) + " via=" + via)
         if self.leaf_available() {
           fields.push(("meshLeaf",base_codec::json_bool(true)))
         }

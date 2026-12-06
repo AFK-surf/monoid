@@ -737,6 +737,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--wave7" {
+    match test_wave7_slack_subscription_apps_and_routes(w, base) {
+      Ok(_) => { io_println(w, "PASS: wave7_slack_subscription_apps_and_routes"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -834,6 +840,10 @@ pub fn main(w : World) -> Int {
   }
   match test_jobs_actor_e2e(w, base) {
     Ok(_) => io_println(w, "PASS: jobs_actor_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave7_slack_subscription_apps_and_routes(w, base) {
+    Ok(_) => io_println(w, "PASS: wave7_slack_subscription_apps_and_routes")
     Err(e) => return fail(w, e)
   }
   0

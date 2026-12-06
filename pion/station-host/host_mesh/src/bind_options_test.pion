@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_native"
+import "host_runtime"
 
 fn hex_list(names : Array[String]) -> String {
   let out : Array[base_codec::Json] = []
@@ -41,6 +43,40 @@ test "a DSCP the environment names wrong refuses the bind, as Node's does" {
     let env = BindEnv::of(None, None, None, Some(good))
     debug_assert(env.dscp_refused == "" && env.dscp.is_some(), good)
   }
+}
+
+test "parity(mesh-dscp): live ws.open rejects bad DSCP, marks TCP fd with DSCP 43, times out stalled TLS handshake, and cancels cleanly" {
+  let (stalled_lid, stalled_port) = match host_native::sock_listen_local() {
+    Ok(p) => p
+    Err(e) => panic("sock_listen_local: " + e)
+  }
+  // 1) Shell rejects out-of-range DSCP 0 and 64 before connecting.
+  for bad in [0, 64] {
+    let args = "{\"url\":\"ws://127.0.0.1:" + stalled_port.to_string() + "/v1/hub/ws\",\"dscp\":" + bad.to_string() + "}"
+    match host_native::shell_run("ws.open", args, None, -1, 500) {
+      Ok(_) => panic("expected ws.open to reject dscp=" + bad.to_string())
+      Err(e) => debug_assert(e.contains("1 to 63"), "expected 1 to 63 error, got: " + e)
+    }
+  }
+  // 2) Stalled TLS handshake over DSCP=43 marked TCP socket times out cleanly within budget.
+  let t0 = clock_monotonic_us() / 1000L
+  let tls_args = "{\"url\":\"wss://127.0.0.1:" + stalled_port.to_string() + "/v1/hub/ws\",\"dscp\":43}"
+  let tls_res = host_native::shell_run("ws.open", tls_args, None, -1, 150)
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  debug_assert(tls_res.is_err(), "stalled TLS handshake over DSCP-marked TCP fd must fail/timeout")
+  debug_assert(elapsed < 2500L, "stalled TLS handshake timeout bounded, elapsed=" + elapsed.to_string())
+
+  // 3) Cancelled mid-dial via signalled CancelToken wake fd aborts immediately without leaking handle.
+  let tok = host_runtime::CancelToken::new()
+  let wake_fd = host_runtime::subscribe(tok)
+  host_runtime::cancel(tok)
+  let t1 = clock_monotonic_us() / 1000L
+  let cancel_args = "{\"url\":\"ws://127.0.0.1:" + stalled_port.to_string() + "/v1/hub/ws\",\"dscp\":43}"
+  let cancel_res = host_native::shell_run("ws.open", cancel_args, None, wake_fd, 5000)
+  let cancel_elapsed = clock_monotonic_us() / 1000L - t1
+  host_native::sock_listen_close(stalled_lid)
+  debug_assert(cancel_res.is_err(), "cancelled mid-dial ws.open returns error")
+  debug_assert(cancel_elapsed < 1000L, "cancelled mid-dial returns immediately, elapsed=" + cancel_elapsed.to_string())
 }
 
 test "the congestion controller as config.json's network says it" {

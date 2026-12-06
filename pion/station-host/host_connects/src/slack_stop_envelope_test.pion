@@ -36,3 +36,15 @@ test "parity(slack-stop): agent_session_stopped envelope parses and gates ACK on
   debug_assert(parse_slack_stop_envelope(no_thread, "cl", "ws1", "T1", "claude", "cc", dummy).is_none(), "missing thread_ts ignored")
   debug_assert(parse_slack_stop_envelope(bad_ts, "cl", "ws1", "T1", "claude", "cc", dummy).is_none(), "non-numeric event_ts ignored")
 }
+
+test "parity(slack-stop): HTTP Date header records clock offset and maps event_ts to localAt" {
+  // 2023-11-14T22:13:20Z == 1700000000000ms.
+  debug_assert(parse_http_date_ms("Tue, 14 Nov 2023 22:13:20 GMT") == Some(1700000000000L), "RFC7231 IMF-fixdate epoch")
+  debug_assert(parse_http_date_ms("not a date").is_none(), "invalid date returns None")
+  // Before any Date header, localAt is None.
+  debug_assert(slack_stop_local_at_ms("cl-nodate", "1700000001.000000").is_none(), "no Date header -> None")
+  // Station clock is 600s ahead of Slack (1_700_000_600_000 vs 1_700_000_000_000).
+  let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nDate: Tue, 14 Nov 2023 22:13:20 GMT\r\n"
+  debug_assert(slack_record_http_date("cl-ahead", head, 1700000600000L) == Some(600000L), "recorded +600s offset")
+  debug_assert(slack_stop_local_at_ms("cl-ahead", "1700000001.000000") == Some(1700000601000L), "event_ts mapped via Date offset")
+}

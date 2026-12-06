@@ -440,9 +440,13 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => { req.answer(Err(e)); return }
       }
       if surface.starts_with("slack:") {
+        let remote_local_at : Option[Int64] = match base_codec::json_get(ev, "localAt") {
+          Some(Num(v, _)) if v > 0.0 => Some(v.to_int64())
+          _ => None
+        }
         match handle_remote_slack_stop_reply(self.db, owner, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws, fn(sk : String) -> Bool {
           stop_session(w, self.db, owner, sk, self.jobs).is_ok()
-        }) {
+        }, local_at_override=remote_local_at) {
           Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans, None)))
           Err(e) => req.answer(Err(e))
         }

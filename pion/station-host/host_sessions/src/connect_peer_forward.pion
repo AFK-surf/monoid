@@ -266,12 +266,20 @@ fn build_forward_connect_event(
       ("text", base_codec::json_str(ev.text)),
     ])
   } else if ev.kind == "group-stop" || ev.kind == "slack-stop" {
+    let local_at_json = if ev.kind == "slack-stop" {
+      match host_connects::slack_stop_local_at_ms(ev.connect_id, ev.message_ts) {
+        Some(ms) => base_codec::json_int64(ms)
+        None => base_codec::json_null()
+      }
+    } else {
+      base_codec::json_null()
+    }
     base_codec::json_obj([
       ("type", base_codec::json_str("stop")),
       ("channel", base_codec::json_str(ev.channel)),
       ("threadTs", base_codec::json_str(ev.thread_ts)),
       ("ts", base_codec::json_str(ev.message_ts)),
-      ("localAt", base_codec::json_null()),
+      ("localAt", local_at_json),
     ])
   } else if ev.kind == "slack-login-code" {
     base_codec::json_obj([
