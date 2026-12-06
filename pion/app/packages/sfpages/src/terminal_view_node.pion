@@ -1092,28 +1092,26 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       let linked = if bar_pads is Some(_) { Some(sf::bar_keys_link) } else { None }
       hd.box(fn(bar) {
         match bar_pads {
-          Some(pads) => {
-            let wid = ui::current_window_id()
-            bar
-            .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1216:13-1217:27@stillfail")
-            .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:1216:13-1218:26@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1216:13-1219:40@stillfail")
-            .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1220:51@stillfail")
-            .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1221:71@stillfail")
-            // Keep left inset balanced with the bar's normal icon margin without mirroring window_keys_room to the left.
-            .padding(.By(fn() {
-              let s = (pads.start)()
-              let e = (pads.end)()
-              let normal_end = if ui::window_keys_own_now() {
-                sf::dmax(12.0, e - sf::window_keys_room(roots=ui::tree_corner_roots_now(), wid=wid))
-              } else {
-                e
-              }
-              (sf::dmax(s, normal_end + terminal_key_icon_in), (pads.over)(), e, 1.0)
-            }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1232:16@stillfail")
-            .moves_window(.By(ui::window_inset_now))
-            |> ignore
-          }
+          Some(pads) =>
+          bar
+          .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1216:13-1217:27@stillfail")
+          .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:1216:13-1218:26@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1216:13-1219:40@stillfail")
+          .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1220:51@stillfail")
+          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1221:71@stillfail")
+          // Keep left inset balanced with the bar's normal icon margin without mirroring window_keys_room to the left.
+          .padding(.By(fn() {
+            let s = (pads.start)()
+            let e = (pads.end)()
+            let normal_end = if ui::window_keys_own_now() {
+              sf::dmax(12.0, e - sf::window_keys_room(roots=ui::tree_corner_roots_now()))
+            } else {
+              e
+            }
+            (sf::dmax(s, normal_end + terminal_key_icon_in), (pads.over)(), e, 1.0)
+          }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1232:16@stillfail")
+          .moves_window(.By(ui::window_inset_now))
+          |> ignore
           Option::None => {
             sf::style_node(bar, fn() { terminal_tab_bar_look }, loc="src/sfpages/terminal_view_node.mbt:1236:13-1236:64@stillfail")
             bar.height(.Is(Some(terminal_tab_bar_h)), loc="src/sfpages/terminal_view_node.mbt:1237:13-1237:53@stillfail") |> ignore
@@ -1572,7 +1570,6 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }, loc="src/sfpages/terminal_view_node.mbt:1737:7-1844:8@stillfail")
     // Floating exit-fullscreen button in the top-right corner when full screen is on
     k.show(fn() { full.get() }, fn(f) {
-      let wid = ui::current_window_id()
       f
       .over(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1847:9-1848:24@stillfail")
       .padding(.By(fn() {
@@ -1583,7 +1580,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         }
         let pr = match bar_pads {
           Some(pads) if own => sf::dmax(16.0, (pads.end)())
-          _ => if own { sf::window_end_in(16.0, roots=ui::tree_corner_roots_now(), wid=wid) } else { 16.0 }
+          _ => if own { sf::window_end_in(16.0, roots=ui::tree_corner_roots_now()) } else { 16.0 }
         }
         (16.0, pt, pr, 16.0)
       }), loc="src/sfpages/terminal_view_node.mbt:1847:9-1862:10@stillfail")

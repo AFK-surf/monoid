@@ -7659,7 +7659,14 @@ let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
 
-// Whether each window (keyed by window id) has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`):
-// keyed by wid rather than ui::window_kept_ref so cross-window reactive evaluations (e.g. a secondary window's bar
-// recomputing during window 0's tick) always read that window's own pill width (window_keys_w).
-let window_keys_docked_by_wid : collections::OrderedMap[Int, signals::Signal[Bool]] = mbt_compat::ordered_map_new()
+// Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
+// each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating
+// while window 0 is active) always read the owning window's docked signal (`window_keys_w`).
+let window_keys_docked : signals::Ref[signals::Signal[Bool]] = mbt_compat::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
+
+let window_keys_docked_enter_cache : signals::Ref[Option[(signals::Signal[Bool], () -> (() -> Unit))]] = mbt_compat::ref_new(Option::None)
+
+let __mbt_init_window_keys_docked : Unit = {
+  ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+  signals::register_reactive_context(window_keys_docked_capture)
+}

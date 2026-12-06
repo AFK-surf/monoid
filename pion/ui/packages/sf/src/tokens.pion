@@ -2160,13 +2160,13 @@ pub fn keys_row(size? : Double) -> ui::Style {
 /// In a panel of the tape (laid out Medium) whose corners are `k` (tape_corners', worked out from `roots`): at its end
 /// as far in as makes the last concentric with the panel's top right corner (capsule_fit), else clear of it; `side` the
 /// last's height (a round button's 32: line_end_in; a capsule's of words, its own).
-pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoots, alone : Double, side? : Double, wid? : Int) -> Double {
+pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoots, alone : Double, side? : Double) -> Double {
   let side = match side { Some(__mbt_v) => __mbt_v, None => bar_key_side }
 
   // (the panel at the window's right edge, the window's own buttons over its top right corner where they are the
   // app's: its bar's last before them, alone: window_keys)
   if k[1] == tape_edge && ui::window_keys_own_now() {
-    return window_keys_room_tape(roots=roots, wid?=wid) - window_in + alone
+    return window_keys_room_tape(roots=roots) - window_in + alone
   }
   line_end_in(k[1].radius(roots), alone, side=side)
 }
@@ -2200,12 +2200,12 @@ pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
 /// the bar's buttons can follow the window's corner (bar_keys_link: a Mac's 16), as far as from the bar's top, so
 /// concentric with it; else past the arc where needed. `roots`: what the window's corner is worked out from (the old
 /// views', as they ask it; a node's, followed: @ui.tree_corner_roots_now).
-pub fn window_end_in(alone : Double, roots? : paint::CornerRoots, wid? : Int) -> Double {
+pub fn window_end_in(alone : Double, roots? : paint::CornerRoots) -> Double {
   let roots = match roots { Some(__mbt_v) => __mbt_v, None => ui::corner_roots() }
 
   // (the window's own buttons there where the app draws them: the bar's last before them, alone: window_keys)
   if ui::window_keys_own_now() {
-    return window_keys_room(roots=roots, wid?=wid) + alone
+    return window_keys_room(roots=roots) + alone
   }
   match bar_keys_link() {
     Some(_) => window_key_in(alone, roots=roots)

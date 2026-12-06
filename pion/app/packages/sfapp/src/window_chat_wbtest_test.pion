@@ -393,7 +393,7 @@ test "大屏 on Windows: a chat's window has one 移回主窗口, first of the w
 }
 
 ///|
-test "大屏 on Windows: standalone chat toolbar keeps full clearance from [移回主窗口 | − | □ | ×] across window 0 ticks and narrow resizes (960/580/420)" {
+test "大屏 on Windows: standalone chat toolbar keeps full clearance from [移回主窗口 | − | □ | ×] across window 0 ticks and core chat updates (960/580/420)" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat", w=1440.0, h=900.0, platform=3, window_inset=true, window_corner=8.0, windows_beside=true)
   t.set_window_beside_size(1, 960.0, 780.0)
@@ -403,22 +403,23 @@ test "大屏 on Windows: standalone chat toolbar keeps full clearance from [移�
   let wid = t.windows_beside()[0].0
   t.set_window_inset_of(wid, true)
   t.run_for(ui::move_most_ms)
-  // Trigger window 0 frame ticks & resizes so cross-window reactive closures re-evaluate while window 0 is active
-  t.resize(1380.0, 880.0)
-  t.run_for(1200.0)
-  t.resize(1440.0, 900.0)
-  t.run_for(300.0)
   for pair in [(960.0, 780.0), (580.0, 560.0), (420.0, 560.0)] {
     let (ww, wh) = pair
     t.set_window_beside_size(wid, ww, wh)
     t.run_for(300.0)
-    // Another window 0 tick after secondary resize
-    t.resize(1420.0, 900.0)
+    // Trigger a Core chat topic update while window 0 is active (reproduces the ~1s working-status tick that caused
+    // window 1's bar_room_node to re-evaluate with window 0's window_keys_docked=false and collide with window-dock).
+    sffixture::fix_now(fn() {
+      let fc = sffixture::fix_chat("s-c1")
+      fc.working = if fc.working < 0.0 { 1.0 } else { fc.working + 1000.0 }
+    })
     t.run_for(200.0)
-    let w0 = sf::window_keys_w(wid=0)
-    let w1 = sf::window_keys_w(wid=wid)
-    if (w0 - 104.0).abs() > 0.5 { panic("w=\{ww}: window 0 keys width expected 104, got \{w0}") }
-    if (w1 - 138.0).abs() > 0.5 { panic("w=\{ww}: window \{wid} keys width expected 138 (4 keys), got \{w1}") }
+    let w0 = mbt_compat::ref_new(0.0)
+    let w1 = mbt_compat::ref_new(0.0)
+    t.in_window(0, fn() { w0.v = sf::window_keys_w() })
+    t.in_window(wid, fn() { w1.v = sf::window_keys_w() })
+    if (w0.v - 104.0).abs() > 0.5 { panic("w=\{ww}: window 0 keys width expected 104, got \{w0.v}") }
+    if (w1.v - 138.0).abs() > 0.5 { panic("w=\{ww}: window \{wid} keys width expected 138 (4 keys), got \{w1.v}") }
     let err : signals::Ref[String] = mbt_compat::ref_new("")
     t.in_window(wid, fn() {
       let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))

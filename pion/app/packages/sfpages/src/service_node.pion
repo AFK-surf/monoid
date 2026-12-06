@@ -213,7 +213,6 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
     Option::None => parent
     Some(_) =>
     parent.box(fn(w) {
-      let wid = ui::current_window_id()
       w
       .row(view::Live::Is(true), loc="src/sfpages/service_node.mbt:220:9-221:23@stillfail")
       .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/sfpages/service_node.mbt:220:9-222:36@stillfail")
@@ -227,7 +226,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
         // it; before the window's own buttons where they are the app's)
         let roots = ui::tree_corner_roots_now()
         let end = if ui::window_keys_own_now() {
-          sf::window_keys_room(roots=roots, wid=wid) + window_bar_in
+          sf::window_keys_room(roots=roots) + window_bar_in
         } else {
           sf::window_corner_past(window_bar_in, roots=roots)
         }

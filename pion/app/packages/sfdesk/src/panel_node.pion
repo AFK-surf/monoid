@@ -887,7 +887,6 @@ fn side_bar_clip_node(parent : view::View, src : sfbase::Source, at : () -> Doub
     return
   }
   parent.box(fn(c) {
-    let wid = ui::current_window_id()
     let sliding_win = fn() { ui::window_keys_own_now() && at() < side_whole(src, c) - 0.5 }
     c
     .shrink(.Is(0.0), loc="src/sfdesk/panel_node.mbt:975:5-976:21@stillfail")
@@ -895,7 +894,7 @@ fn side_bar_clip_node(parent : view::View, src : sfbase::Source, at : () -> Doub
     .bounds_input(.By(sliding_win), loc="src/sfdesk/panel_node.mbt:975:5-978:35@stillfail")
     .width(.By(fn() {
       if sliding_win() {
-        Some(sf::dmax(0.0, at() - sf::window_keys_room(roots=ui::tree_corner_roots_now(), wid=wid)))
+        Some(sf::dmax(0.0, at() - sf::window_keys_room(roots=ui::tree_corner_roots_now())))
       } else {
         Option::None
       }
