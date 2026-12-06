@@ -13,11 +13,19 @@ struct SearchStamp {
 
 struct SearchItemTime {
   index : Int
-  at : Int64
+  at : Double
+  field : String
+  full : Bool
+}
+
+struct SearchTimeList {
+  name : String
+  group : Option[Int]
+  deadlines : Map[Int64, Array[SearchItemTime]]
 }
 
 struct SearchStamps {
-  items : Map[Int64, Map[Int64, Array[SearchItemTime]]]
+  items : Map[Int64, Array[SearchTimeList]]
   times : Map[Int64, SearchStamp]
   profiles : Map[String, Bool]
   mut offset : Int
@@ -49,7 +57,7 @@ fn topic_has_minute_words(t : protocol::Topic) -> Bool {
   t.name == "linkPreview" || t.name == "filePeek"
 }
 
-/// Update words about time while a page shows them. These reads are local to SQLite.
+/// Update words about time while a page shows them.
 fn ClientCore::topic_clock_follow(self : ClientCore, showing : Bool = false) -> Unit {
   if !showing {
     let gone : Array[Int64] = []
@@ -179,53 +187,113 @@ fn ClientCore::search_time_edits(self : ClientCore, id : Int64, topic : protocol
     _ => return None
   }
   let value = match kept.value { Some(v) => v; None => return None }
-  let timed = match stamps.items.get(id) { Some(v) => v; None => return None }
-  let items = present::cj_arr(value, "items")
-  let mut changed : Option[Array[base_codec::Json]] = None
-  let due : Array[Int64] = []
-  for until in timed.keys() {
-    if until <= c.now { due.push(until) }
+  let lists = match stamps.items.get(id) { Some(v) => v; None => return None }
+  let mut updated = value
+  let mut changed = false
+  let mut groups : Option[Array[base_codec::Json]] = None
+  for list in lists {
+    let all_groups = present::cj_arr(value, "groups")
+    let owner = match list.group {
+      Some(i) if i < all_groups.length() => all_groups[i]
+      Some(_) => return None
+      None => value
+    }
+    match self.search_time_list_edits(present::cj_arr(owner, list.name), list.deadlines, c) {
+      Err(_) => return None
+      Ok(None) => ()
+      Ok(Some(rows)) => {
+        changed = true
+        let next = present::cj_with(owner, list.name, base_codec::json_arr(rows))
+        match list.group {
+          Some(i) => {
+            let copy = match groups {
+              Some(existing) => existing
+              None => all_groups.copy()
+            }
+            copy[i] = next
+            groups = Some(copy)
+          }
+          None => updated = present::cj_with(updated, list.name, base_codec::json_arr(rows))
+        }
+      }
+    }
   }
-  for until in due {
+  match groups {
+    Some(next) => updated = present::cj_with(updated, "groups", base_codec::json_arr(next))
+    None => ()
+  }
+  stamps.note_clock(c)
+  if changed { Some(Some(updated)) } else { Some(None) }
+}
+
+fn ClientCore::search_time_list_edits(
+  self : ClientCore, items : Array[base_codec::Json], timed : Map[Int64, Array[SearchItemTime]], c : present::PresentClock,
+) -> Result[Option[Array[base_codec::Json]], Unit] {
+  let mut changed : Option[Array[base_codec::Json]] = None
+  for until in timed.keys() {
+    if until > c.now { continue }
     let entries = timed.get(until).unwrap_or([])
     timed.remove(until)
     for slot in entries {
-      if slot.index >= items.length() { return None }
-      let item = items[slot.index]
+      if slot.index >= items.length() { return Err(()) }
+      let item = match changed { Some(next) => next[slot.index]; None => items[slot.index] }
       let st = present::cj_string(item, "station").unwrap_or("")
-      if !self.can_read_station_key(st, "chats:" + st) { return None }
-      let stamp = stamps.at(slot.at, c)
-      if changed.is_none() { changed = Some(items.copy()) }
-      match changed {
-        Some(next) => next[slot.index] = with_search_stamp(item, stamp)
-        None => ()
+      if st.length() > 0 && !self.can_read_station_key(st, "chats:" + st) { return Err(()) }
+      let at = slot.at.floor().to_int64()
+      let words = if slot.full { present::present_stamp(slot.at, c) } else { self.search_stamps.at(at, c).words }
+      let times = present::cj_at(item, "time")
+      if !protocol::json_equal(present::cj_at(times, slot.field), words) {
+        let next = match changed { Some(xs) => xs; None => items.copy() }
+        next[slot.index] = present::cj_with(item, "time", present::cj_with(times, slot.field, words))
+        changed = Some(next)
       }
-      schedule_search_time(timed, stamp.until, slot)
+      schedule_search_time(timed, stamp_words_until(at, c), slot)
     }
   }
-  stamps.note_clock(c)
-  Some(match changed {
-    Some(next) => Some(present::cj_with(value, "items", base_codec::json_arr(next)))
-    None => None
-  })
+  Ok(changed)
 }
 
 fn with_search_stamp(item : base_codec::Json, stamp : SearchStamp) -> base_codec::Json {
   present::cj_with(item, "time", base_codec::json_obj([("lastActiveAt", stamp.words)]))
 }
 
-// Search merges and ranks station results after local projection. Schedule time updates at the final indexes.
-fn ClientCore::search_track_times(self : ClientCore, id : Int64, value : base_codec::Json, active : Map[String, Int64]) -> Unit {
-  let c = self.station_clock()
+fn track_search_list(
+  lists : Array[SearchTimeList], owner : base_codec::Json, name : String, group : Option[Int],
+  active : Map[String, Int64], c : present::PresentClock,
+) -> Unit {
   let timed : Map[Int64, Array[SearchItemTime]] = Map::new()
-  let items = present::cj_arr(value, "items")
-  for i in 0..<items.length() {
-    match active.get(search_chat_key(items[i])) {
-      Some(at) => schedule_search_time(timed, self.search_stamps.at(at, c).until, SearchItemTime::{ index: i, at })
-      None => ()
+  let rows = present::cj_arr(owner, name)
+  for i in 0..<rows.length() {
+    let item = rows[i]
+    for pair in present::cj_fields(present::cj_at(item, "time")) {
+      let field = pair.0
+      if field != "createdAt" && field != "lastActiveAt" { continue }
+      let full_at = present::cj_num(pair.1, "at")
+      let at = match full_at {
+        Some(t) => t
+        None if field == "lastActiveAt" => active.get(search_chat_key(item)).unwrap_or(0L).to_double()
+        None => 0.0
+      }
+      if at > 0.0 {
+        schedule_search_time(timed, stamp_words_until(at.floor().to_int64(), c),
+          SearchItemTime::{ index: i, at, field, full: full_at.is_some() })
+      }
     }
   }
-  self.search_stamps.items.set(id, timed)
+  if timed.length() > 0 { lists.push(SearchTimeList::{ name, group, deadlines: timed }) }
+}
+
+// Station results are merged and ranked before we register the final positions of their times.
+fn ClientCore::search_track_times(self : ClientCore, id : Int64, value : base_codec::Json, active : Map[String, Int64]) -> Unit {
+  let c = self.station_clock()
+  let lists : Array[SearchTimeList] = []
+  track_search_list(lists, value, "items", None, active, c)
+  track_search_list(lists, value, "messages", None, active, c)
+  let groups = present::cj_arr(value, "groups")
+  for i in 0..<groups.length() {
+    track_search_list(lists, groups[i], "items", Some(i), active, c)
+  }
+  self.search_stamps.items.set(id, lists)
 }
 
 fn ClientCore::search_chat_output(self : ClientCore, active : Map[String, Int64]) -> (store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json {
