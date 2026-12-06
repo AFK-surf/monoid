@@ -80,6 +80,8 @@ pub enum Request {
   Notice(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
+  TellFixed
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
   RunningSessions(Channel[String])
   // Per-key live in-memory running check on the actor (avoids copying active map per room recheck).
