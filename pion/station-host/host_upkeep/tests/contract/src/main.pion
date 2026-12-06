@@ -171,6 +171,9 @@ pub fn main(w : World) -> Int {
   if args.length() == 3 && args[1] == "mcp-stdio-epipe" {
     match mcp_stdio_epipe_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && args[1] == "mcp-sse" {
+    match mcp_sse_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 3 && args[1] == "config-durable" {
     match config_durable_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }

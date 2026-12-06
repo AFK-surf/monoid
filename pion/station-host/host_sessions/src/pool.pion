@@ -413,7 +413,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MemberHost(job)) => job.run(w)
           Some(ProfileCreate(job)) => job.run(w)
           Some(MemberMachineProfile(job)) => job.run(w)
-          Some(CmftMcp(job)) => job.run(w)
+          Some(CmftMcp(job)) => job.run(w, s)
           Some(CopiesAsked(job)) => job.run(w)
           Some(MachineAsked(job)) => job.run(w)
           Some(MemberScreens(job)) => job.run(w)
