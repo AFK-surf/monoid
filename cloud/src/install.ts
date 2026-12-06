@@ -369,14 +369,11 @@ dl_chunk() {
   dc_hdr="$dc_dir/hdr.$dc_idx"
   dc_rc="$dc_dir/rc.$dc_idx"
   dc_want=$((dc_end - dc_start + 1))
-  dc_tries=0
   dc_stalls=0
   while :; do
     dc_have=$(dl_size "$dc_part")
     if [ "$dc_have" -eq "$dc_want" ]; then echo 0 > "$dc_rc"; return 0; fi
     if [ "$dc_have" -gt "$dc_want" ]; then echo 18 > "$dc_rc"; return 1; fi
-    dc_tries=$((dc_tries + 1))
-    if [ "$dc_tries" -gt 256 ]; then echo 18 > "$dc_rc"; return 1; fi
     dc_from=$((dc_start + dc_have))
     dc_rem=$((dc_want - dc_have))
     rm -f "$dc_seg" "$dc_hdr"
@@ -423,13 +420,11 @@ dl_single() {
   ds_pauses="\${STILLFAIL_DOWNLOAD_PAUSES-1 2 4 4 8 8 10 10}"
   ds_hdr="$tmp/dl-single.$$.hdr"
   ds_seg="$tmp/dl-single.$$.seg"
-  ds_tries=0
   ds_stalls=0
   ds_restarts=0
   ds_can_resume=""
   [ -z "$ds_etag" ] || ds_can_resume=yes
   while :; do
-    ds_tries=$((ds_tries + 1))
     ds_have=$(dl_size "$ds_out")
     if [ -n "$ds_total" ] && [ "$ds_have" -eq "$ds_total" ]; then rm -f "$ds_hdr" "$ds_seg"; return 0; fi
     rm -f "$ds_hdr" "$ds_seg"
@@ -456,7 +451,7 @@ dl_single() {
         if [ "$ds_gained" -gt 0 ]; then cat "$ds_seg" >> "$ds_out"; fi
         rm -f "$ds_seg" "$ds_hdr"
         if [ "$ds_status" -eq 0 ]; then return 0; fi
-        if [ "$ds_gained" -gt 0 ] && [ "$ds_tries" -lt 512 ]; then
+        if [ "$ds_gained" -gt 0 ]; then
           ds_stalls=0
           echo "${say("cloud.install.downloadAgain", { seconds: "1" })}" >&2
           sleep 1
@@ -486,7 +481,7 @@ dl_single() {
         ds_gained=0
         ds_etag=""
       fi
-      if [ "$ds_gained" -gt 0 ] && dl_retryable "$ds_status" "$ds_code" && [ "$ds_tries" -lt 512 ]; then
+      if [ "$ds_gained" -gt 0 ] && dl_retryable "$ds_status" "$ds_code"; then
         ds_stalls=0
         echo "${say("cloud.install.downloadAgain", { seconds: "1" })}" >&2
         sleep 1
@@ -505,7 +500,7 @@ dl_single() {
       ds_n=$((ds_n + 1))
       if [ "$ds_n" -eq "$ds_stalls" ]; then ds_wait=$ds_p; break; fi
     done
-    if [ -z "$ds_wait" ] || [ "$ds_tries" -ge 512 ]; then
+    if [ -z "$ds_wait" ]; then
       rm -f "$ds_out"
       return "$ds_status"
     fi

@@ -139,13 +139,27 @@ if [ "${1:-}" = promote ]; then
             else
               rm -f "$RELEASE_DIR/stillfail-station-$platform.tar.xz"
             fi
-          elif (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/beta/stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --remote >/dev/null 2>&1); then
+          elif (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/beta/stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --remote >/dev/null 2>"$out/copy-xz.err"); then
             r2 put "stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --content-type application/x-xz
-            rm -f "$out/copy-xz"
+            rm -f "$out/copy-xz" "$out/copy-xz.err"
             echo "copied beta/stillfail-station-$platform.tar.xz to stillfail-station-$platform.tar.xz"
           else
             rm -f "$out/copy-xz"
-            (cd "$root/cloud" && pnpm exec wrangler r2 object delete "stillfail-releases/stillfail-station-$platform.tar.xz" --remote >/dev/null 2>&1) || true
+            if grep -qiE 'specified key does not exist|NoSuchKey|404|not found' "$out/copy-xz.err"; then
+              rm -f "$out/copy-xz.err"
+              if ! (cd "$root/cloud" && pnpm exec wrangler r2 object delete "stillfail-releases/stillfail-station-$platform.tar.xz" --remote >/dev/null 2>"$out/del-xz.err"); then
+                if ! grep -qiE 'specified key does not exist|NoSuchKey|404|not found' "$out/del-xz.err"; then
+                  cat "$out/del-xz.err" >&2
+                  rm -f "$out/del-xz.err"
+                  exit 1
+                fi
+              fi
+              rm -f "$out/del-xz.err"
+            else
+              cat "$out/copy-xz.err" >&2
+              rm -f "$out/copy-xz.err"
+              exit 1
+            fi
           fi
         done
         for platform in win32-x64 win32-arm64; do copy "beta/stillfail-station-$platform.zip" "stillfail-station-$platform.zip" application/zip; done

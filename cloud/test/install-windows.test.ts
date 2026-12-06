@@ -444,12 +444,13 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   assert.equal(sha(readFileSync(out1)), sha(payloadV1));
   assert.ok(seenRanges.some((x) => x.startsWith('bytes=20480-32767|"win-v1"')), seenRanges.join(", "));
 
-  // 2. Single-stream mid-body 200 disconnect (JOBS=1) retries cleanly.
+  // 2. Single-stream mid-body 200 disconnect (JOBS=1) resumes from byte 8192 with If-Range.
   active = payloadV1; etag = '"win-v1"'; dropAt = new Set([-1]); flipAt = 0; reqs = 0; seenRanges.length = 0;
   const out2 = join(dir, "out2.bin");
   const r2 = await runPs(out2, { STILLFAIL_DOWNLOAD_JOBS: "1" });
   assert.equal(r2.code, 0, r2.out);
   assert.equal(sha(readFileSync(out2)), sha(payloadV1));
+  assert.ok(seenRanges.some((x) => x.startsWith('bytes=8192-|"win-v1"')), `expected JOBS=1 resume at 8192: ${seenRanges.join(", ")}`);
 
   // 3. No ETag never splices byte 0 of v1 with bytes 1..N of v2.
   active = payloadV1; etag = null; dropAt = new Set(); flipAt = 2; reqs = 0; seenRanges.length = 0;
@@ -457,6 +458,14 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   const r3 = await runPs(out3, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
   assert.equal(r3.code, 0, r3.out);
   assert.equal(sha(readFileSync(out3)), sha(payloadV2));
+
+  // 4. Version switch from short v1 (8192) to longer v2 (65536) with disconnect at 8192 resumes v2 instead of returning truncated file.
+  active = Buffer.alloc(8192, 0x41); etag = '"win-short"'; dropAt = new Set([-1]); flipAt = 2; reqs = 0; seenRanges.length = 0;
+  const out4 = join(dir, "out4.bin");
+  const r4 = await runPs(out4, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "999999" });
+  assert.equal(r4.code, 0, r4.out);
+  assert.equal(sha(readFileSync(out4)), sha(payloadV2));
+  assert.ok(seenRanges.some((x) => x.startsWith('bytes=8192-|"win-v2"')), `expected v2 resume at 8192: ${seenRanges.join(", ")}`);
 });
 
 test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node: no download, no node.exe, the old ones' cache taken away", () => {
