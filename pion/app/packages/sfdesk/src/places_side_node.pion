@@ -50,30 +50,30 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let rigs = settings::rigs_listed(core, here())
       if listed.length() > 0 || rigs.length() > 0 {
         // (a card as the stations' are: 6 above the first of them, a run of its own, with the room of its one line kept)
-        out.push(PlaceLine::{ key: "ov", data: Option::None, more: listed.length() > 0 })
+        out.push(PlaceLine::{ key: "ov", data: Option::None })
       }
       // (the workspace's Monoid Hub on a row of its own while it has one: its round trip said here once, never on each
       // station's row)
       match if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None } {
-        h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h, more: false })
+        h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h })
         _ => ()
       }
-      for i, st in listed {
+      for st in listed {
         let prefix = if settings::is_this_machine(Some(st)) { "m/" } else { "s/" }
-        out.push(PlaceLine::{ key: prefix + settings::text(Some(st), "station"), data: Some(st), more: i + 1 < listed.length() })
+        out.push(PlaceLine::{ key: prefix + settings::text(Some(st), "station"), data: Some(st) })
       }
       if rigs.length() > 0 {
-        out.push(PlaceLine::{ key: "rh", data: Option::None, more: false })
+        out.push(PlaceLine::{ key: "rh", data: Option::None })
       }
-      for j, r in rigs {
-        out.push(PlaceLine::{ key: "r/" + w.id + "/" + settings::text(Some(r), "id"), data: Some(r), more: j + 1 < rigs.length() })
+      for r in rigs {
+        out.push(PlaceLine::{ key: "r/" + w.id + "/" + settings::text(Some(r), "id"), data: Some(r) })
       }
       let devices = settings::devices_listed(core, here())
       if devices.length() > 0 {
-        out.push(PlaceLine::{ key: "dh", data: Option::None, more: false })
+        out.push(PlaceLine::{ key: "dh", data: Option::None })
       }
       for d in devices {
-        out.push(PlaceLine::{ key: "d/" + settings::text(Some(d), "station") + "/" + settings::text(Some(d), "id"), data: Some(d), more: false })
+        out.push(PlaceLine::{ key: "d/" + settings::text(Some(d), "station") + "/" + settings::text(Some(d), "id"), data: Some(d) })
       }
       out
     }
@@ -88,11 +88,8 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     }, loc="src/sfdesk/places_side_node.mbt:71:18-77:7@stillfail")
     let lit = q.selected(fn() { chosen.get() })
-    place_list_node(q, list_at, lines, stations_line_shape, fn(line, key, now) {
+    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
-      // (told on only as it comes out otherwise: its line changed tells its room under it nothing)
-      let more_c = signals::computed(fn(_) { collections::opt_map(now(), fn(p) { p.more }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.mbt:82:20-82:93@stillfail")
-      let more = fn() { more_c.get() }
       // (a station's or a rig's address as its key now says it)
       let address = fn() {
         let k = key()
@@ -151,21 +148,41 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           }, loc="src/sfdesk/places_side_node.mbt:178:13-180:15@stillfail")
         }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(codec::Json::False) }, loc="src/sfdesk/places_side_node.mbt:182:19-182:125@stillfail") }, lines=fn(ls) {
           sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, fn() { settings::device_said(data()) }, loc="src/sfdesk/places_side_node.mbt:184:48-184:108@stillfail") }, loc="src/sfdesk/places_side_node.mbt:184:13-184:111@stillfail")
-        }, keep_lines=1, loc="src/sfdesk/places_side_node.mbt:168:9-187:10@stillfail")
+        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.mbt:168:9-187:10@stillfail")
       }
     })
   })
 }
 
 ///|
-/// A line of a place's sidebar list (place_side_node's): its key (what it is), what it shows, whether another row of
-/// its run is under it.
+/// A line of a place's sidebar list (place_side_node's): its key (what it is) and what it shows. Whether another row
+/// of its run is under it is place_list_node's to work out from the lines' order, never each list's to say.
 
 #derive(Eq)
 struct PlaceLine {
   key : String
   data : Option[codec::Json]
+}
+
+///|
+/// A line as place_list_node holds it: the line and whether the room of another row is kept under it (`more`).
+
+#derive(Eq)
+struct PlaceRow {
+  line : PlaceLine
   more : Bool
+}
+
+///|
+/// Each of `lines` with whether the room of another row is kept under it: where another line follows that does not
+/// keep its own room above (`heads`: a heading, a rule), never under the last. A line that keeps no room under itself
+/// (a heading) is given it too and takes none.
+fn place_rows(lines : Array[PlaceLine], heads : (String) -> Bool) -> Array[PlaceRow] {
+  let out : Array[PlaceRow] = []
+  for i, l in lines {
+    out.push(PlaceRow::{ line: l, more: i + 1 < lines.length() && !heads(lines[i + 1].key) })
+  }
+  out
 }
 
 ///|
@@ -297,34 +314,33 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let all = list()
       let manages = manages()
       if all.length() > 0 {
-        out.push(PlaceLine::{ key: "ov", data: Option::None, more: manages })
+        out.push(PlaceLine::{ key: "ov", data: Option::None })
         if manages {
-          out.push(PlaceLine::{ key: "sh", data: Option::None, more: false })
+          out.push(PlaceLine::{ key: "sh", data: Option::None })
         }
       }
       if action() is Some(_) {
-        out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { codec::Json::True } else { codec::Json::False })), more: false })
+        out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { codec::Json::True } else { codec::Json::False })) })
       }
       let mut group = ""
-      for i, e in all {
+      for e in all {
         let g = settings::text(Some(e), "group")
         if g != group {
           group = g
-          out.push(PlaceLine::{ key: "h/" + g, data: Some(codec::Json::String(settings::text(Some(e), "groupTitle"))), more: false })
+          out.push(PlaceLine::{ key: "h/" + g, data: Some(codec::Json::String(settings::text(Some(e), "groupTitle"))) })
         }
-        let more = i + 1 < all.length() && settings::text(Some(all[i + 1]), "group") == g
         let prefix = if g == "key" { "pk/" } else { "p/" }
-        out.push(PlaceLine::{ key: prefix + settings::text(Some(e), "key"), data: Some(e), more: more })
+        out.push(PlaceLine::{ key: prefix + settings::text(Some(e), "key"), data: Some(e) })
       }
       for o in offered() {
         let station = settings::text(Some(o.0), "station")
         if o.1.length() == 0 {
           continue
         }
-        out.push(PlaceLine::{ key: "mh/" + station, data: Some(codec::Json::String(settings::text(Some(o.0), "name"))), more: false })
-        for j, l in o.1 {
+        out.push(PlaceLine::{ key: "mh/" + station, data: Some(codec::Json::String(settings::text(Some(o.0), "name"))) })
+        for l in o.1 {
           let row : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("login", l)]; collections::ordered_map_from_array(pairs) }))
-          out.push(PlaceLine::{ key: "m/" + station + "/" + settings::text(Some(l), "runtime"), data: Some(row), more: j + 1 < o.1.length() })
+          out.push(PlaceLine::{ key: "m/" + station + "/" + settings::text(Some(l), "runtime"), data: Some(row) })
         }
       }
       out
@@ -341,11 +357,8 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     }, loc="src/sfdesk/places_side_node.mbt:375:18-382:7@stillfail")
     let lit = q.selected(fn() { chosen.get() })
-    place_list_node(q, list_at, lines, profiles_line_shape, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), fn(line, key, now) {
+    place_list_node(q, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
-      // (told on only as it comes out otherwise: its line changed tells its room under it nothing)
-      let more_c = signals::computed(fn(_) { collections::opt_map(now(), fn(p) { p.more }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.mbt:387:20-387:93@stillfail")
-      let more = fn() { more_c.get() }
       // (its make, which never changes for a block: profiles_line_shape's)
       let made_as = profiles_line_shape(signals::untracked(key))
       if made_as == 0 {
@@ -383,7 +396,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             Some(go) => go(.Node(btn))
             Option::None => ()
           }
-        }, fn(m) { sf::icon_node(m, "plus", sf::nav_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.mbt:452:19-452:96@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.settings.profiles.add") }, loc="src/sfdesk/places_side_node.mbt:453:19-453:91@stillfail") }, loc="src/sfdesk/places_side_node.mbt:441:9-454:10@stillfail")
+        }, fn(m) { sf::icon_node(m, "plus", sf::nav_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.mbt:452:19-452:96@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.settings.profiles.add") }, loc="src/sfdesk/places_side_node.mbt:453:19-453:91@stillfail") }, more=more, loc="src/sfdesk/places_side_node.mbt:441:9-454:10@stillfail")
       } else if made_as == 7 {
         sf::list_heading_with_ends_node(line, fn() { heading_words(data()) }, list_at, fn(e) {
           e.show(at_once=true, can_sort_keys, fn(b) {
@@ -446,6 +459,20 @@ fn stations_line_shape(key : String) -> Int {
   } else {
     3
   }
+}
+
+///|
+/// Whether a line of the stations' sidebar keeps its own room above it (place_rows' `heads`): the headings of those
+/// that only run tasks and of the devices.
+fn stations_line_heads(key : String) -> Bool {
+  key == "rh" || key == "dh"
+}
+
+///|
+/// Whether a line of the accounts' sidebar keeps its own room above it (place_rows' `heads`): the headings, and 添加
+/// with the rule over it.
+fn profiles_line_heads(key : String) -> Bool {
+  key == "add" || key.starts_with("h/") || key.starts_with("mh/")
 }
 
 ///|
@@ -909,18 +936,21 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// A place's sidebar's list in `l` (place_side_node's): a block a line of `lines()` by its key, made only while it
 /// shows (View::scrolls_window), each in from the sidebar's edge as its rows are (the theme's side_list) and back over
 /// the rail's empty side the list reaches into; `make` makes the line of a key in its block, given what says its key
-/// and what that line is now (told on only as it comes out otherwise: a line changed tells the others nothing), a block
-/// taken by the next line of its make (`shape`, by its key) to show as it no more does, its key that one's
-/// (View::scrolls_reused); the room under its last.
-fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, est? : Double, make : (view::View, () -> String, () -> Option[PlaceLine]) -> Unit) -> Unit {
+/// and what that line is now (told on only as it comes out otherwise: a line changed tells the others nothing), and
+/// whether the room of another row is kept under it (place_rows', by `heads`: told on only as that comes out
+/// otherwise, so a line changed or one put in tells only the line above it), a block taken by the next line of its
+/// make (`shape`, by its key) to show as it no more does, its key that one's (View::scrolls_reused); the room under its
+/// last.
+fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
-  let held = l.keyed_by(lines, fn(p) { p.key })
+  let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
   let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.mbt:1132:14-1132:61@stillfail")
   l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) }, fn(b, k) {
     b.box(fn(back) {
       back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.mbt:1145:9-1145:58@stillfail") |> ignore
       sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.mbt:1146:9-1146:94@stillfail")
-      make(back, k, fn() { held.get(k()) })
+      let more_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.more }).unwrap_or(false) })
+      make(back, k, fn() { collections::opt_map(held.get(k()), fn(p) { p.line }) }, fn() { more_c.get() })
     }, loc="src/sfdesk/places_side_node.mbt:1144:7-1148:9@stillfail")
     |> ignore
   })
