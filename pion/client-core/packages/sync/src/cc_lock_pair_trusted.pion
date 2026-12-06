@@ -155,9 +155,14 @@ fn pair_rules(
 fn ClientCore::pair_locks_to_read(self : ClientCore, hello : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   let c = native_lock_crypto()
-  let ws_list = match base_codec::json_get(hello, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
+  let ws_list : Array[base_codec::Json] = []
+  match base_codec::json_get(hello, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push(xs[i]) } }
+    _ => ()
+  }
+  match base_codec::json_get(hello, "fallbackWorkspaces") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push(xs[i]) } }
+    _ => ()
   }
   for i in 0..<ws_list.length() {
     let ws = match pair_jstr(ws_list[i], "ws") {
@@ -417,7 +422,7 @@ fn ClientCore::pair_served(self : ClientCore, s : PairServe, m : Option[base_cod
 }
 
 /// The new device's `hello`: what it asks checked; its code shown, or why not.
-fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[base_codec::Json], began_checked : Option[Bool] = None) -> Unit {
+fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[base_codec::Json], refreshed : Option[PairHelloRefreshed] = None) -> Unit {
   let hello = match m {
     Some(h) => if pair_jstr(h, "t") == Some("hello") { h } else {
       self.pair_serve_over(s)
@@ -463,29 +468,36 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     None
   }
   let stale = if adopt.is_some() { [] } else { self.pair_locks_to_read(hello) }
-  let (all_places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
-  let begins_personal = adopt.is_none() && personal.is_some() && self.personal_asked(hello).is_some() && self.personal_begins_for()
+  let keys_loading_now = self.pair.keys_loading && self.device_sign_key.is_none()
+  let (all_places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else if keys_loading_now { ([], None, []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
+  let begins_personal = adopt.is_none() && !keys_loading_now && personal.is_some() && self.personal_asked(hello).is_some() && self.personal_begins_for()
   let sub = self.membership.effective_sub()
   let places : Array[PairPlace] = []
   let mut read_begin = begins_personal
   for p in all_places {
-    if p.moved && self.personal_begins_here(p.ws) {
+    if p.moved && self.personal_root().is_none() && self.personal_begins_here(p.ws) {
       read_begin = true
-      if began_checked != Some(false) {
-        places.push(p)
+      match refreshed {
+        Some(rf) => if rf.began_verified { places.push(p) }
+        None => places.push(p)
       }
     } else {
       places.push(p)
     }
   }
-  if read_begin && began_checked.is_none() {
-    self.pair_read_beginning_approver(s, hello, sub)
-    return
+  if adopt.is_none() && !keys_loading_now && refreshed.is_none() {
+    let need_lock = places.length() == 0 && self.personal_asked(hello).is_none()
+    let extra = if need_lock { self.pair_moved_refresh_plan(hello, s.peer, s.me) } else { PairMovedRefreshPlan::empty() }
+    if read_begin || (need_lock && (stale.length() > 0 || extra.has_any())) {
+      self.pair_refresh_for_hello(s, hello, sub, read_begin, stale)
+      return
+    }
   }
   // Into the person's own lock, where this device is on it: beside the workspaces that let it in where it asks into
   // both, only for the person those are asked for, so that one code never lets in two people's devices.
   // (a root's confirmation takes nothing else of its hello: no person's own lock beside it, `rawPersonal`)
-  let asked_personal = match if adopt.is_some() || (begins_personal && began_checked == Some(false)) { None } else { self.personal_asked(hello) } {
+  let began_blocked = begins_personal && (match refreshed { Some(rf) => !rf.began_verified; None => false })
+  let asked_personal = match if adopt.is_some() || keys_loading_now || began_blocked { None } else { self.personal_asked(hello) } {
     Some((p, pw)) => match who {
       Some(w) => if places.length() == 0 || p.subs.contains(w.sub) { Some((p, pw)) } else { None }
       None => Some((p, pw))
@@ -499,21 +511,51 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   let w = match person {
     Some(w) => w
     None => {
-      // A newer lock not read yet, or one read here turned off (safe mode turned on again elsewhere, this device
-      // behind): read again, and the new device dials again (`retry`); off where nothing newer is known.
-      let sub = self.membership.effective_sub()
+      let refreshed_locks = match refreshed { Some(rf) => rf.refreshed_locks; None => [] }
+      let failed_locks = match refreshed { Some(rf) => rf.failed_locks; None => [] }
+      let failed_views = match refreshed { Some(rf) => rf.failed_views; None => [] }
+      let failed_personal = match refreshed { Some(rf) => rf.failed_personal; None => false }
+      // A newer lock still unheld (`stale`), or an `off` workspace not yet refreshed, is reread in the background.
       for i in 0..<stale.length() {
-        self.pair_read_lock_k(sub, stale[i], fn() -> Unit { () })
+        if !refreshed_locks.contains(stale[i]) {
+          self.pair_read_lock_k(sub, stale[i], fn() -> Unit { () })
+        }
       }
       for i in 0..<off.length() {
-        if !stale.contains(off[i]) {
+        if !stale.contains(off[i]) && !refreshed_locks.contains(off[i]) {
           self.pair_read_lock_k(sub, off[i], fn() -> Unit { () })
         }
       }
-      // (where its chain moved, what may simply be behind here read again: the new device dials again, `movedRefreshNeeded`)
-      let moved_asked = asked_personal.is_none() && adopt.is_none() && self.pair_moved_refresh(hello, s.peer, s.me, began_checked.is_some())
+      let mut off_unconfirmed = false
+      for i in 0..<off.length() {
+        if failed_locks.contains(off[i]) || failed_personal {
+          off_unconfirmed = true
+        }
+      }
+      let mut other_failed = false
+      for i in 0..<failed_locks.length() {
+        if !off.contains(failed_locks[i]) {
+          other_failed = true
+        }
+      }
+      for i in 0..<failed_views.length() {
+        if !off.contains(failed_views[i]) {
+          other_failed = true
+        }
+      }
+      if failed_personal {
+        let hw = pair_hello_workspace_ids(hello)
+        for i in 0..<hw.length() {
+          if !off.contains(hw[i]) && self.can_read_workspace(hw[i]) && self.membership.role_of(hw[i]).is_some() {
+            other_failed = true
+          }
+        }
+        if personal.is_some() && hw.length() == 0 {
+          other_failed = true
+        }
+      }
       // (its keys not read yet as the app starts: it may well approve it in a moment, `signerLoading`)
-      if (read_begin && began_checked == Some(false)) || stale.length() > 0 || moved_asked || (self.pair.keys_loading && self.device_sign_key.is_none()) {
+      if keys_loading_now || stale.length() > 0 || off_unconfirmed || other_failed {
         self.pair_serve_say(s, pair_no("retry", []))
       } else if off.length() > 0 {
         self.pair_serve_say(s, pair_no("off", []))
@@ -765,6 +807,68 @@ fn ClientCore::pair_served_code(self : ClientCore, s : PairServe, m : Option[bas
   ]))
 }
 
+/// Nothing signed only because the person here did not get through the system's prompt (`user_cancelled` / `not_in_front`):
+/// the code stays good and that try is not counted, so the same code typed again once they are back signs it in.
+fn ClientCore::pair_serve_retry_or(
+  self : ClientCore,
+  s : PairServe,
+  a : PairAsking,
+  wait_ask : Bool,
+  done_len : Int,
+  failed : Array[(String, protocol::CoreError)],
+  pre_box : Option[Bytes] = None,
+) -> Bool {
+  let mut retryable = wait_ask && done_len == 0 && failed.length() > 0
+  let mut away = false
+  for i in 0..<failed.length() {
+    let code = failed[i].1.code
+    if code != "user_cancelled" && code != "not_in_front" {
+      retryable = false
+    }
+    if code == "not_in_front" {
+      away = true
+    }
+  }
+  if !retryable {
+    return false
+  }
+  vault_zero_opt(pre_box)
+  s.beat += 1
+  s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
+  s.expect = None
+  let error = if away {
+    i18n::tr_branded(self.lang, "core-misc.lock.pairRetryAway", self.cloud_origin)
+  } else {
+    i18n::tr_branded(self.lang, "core-misc.lock.pairRetryCancelled", self.cloud_origin)
+  }
+  self.pair_serve_say(s, base_codec::json_obj([
+    ("t", base_codec::json_str("retry")),
+    ("left", base_codec::json_int(pair::pair_tries() - s.tries)),
+    ("error", base_codec::json_str(error)),
+  ]))
+  s.phase = 1
+  // (turned away, or too old, meanwhile: so it ends now; else what came meanwhile, in order)
+  if s.away {
+    self.pair_serve_say(s, pair_no("denied", []))
+    self.pair_serve_over(s)
+    return true
+  }
+  if self.rt.now() >= a.until {
+    self.pair_serve_say(s, pair_no("late", []))
+    self.pair_serve_over(s)
+    return true
+  }
+  let held : Array[Option[base_codec::Json]] = []
+  for i in 0..<s.held.length() {
+    held.push(s.held[i])
+  }
+  s.held.clear()
+  for i in 0..<held.length() {
+    self.pair_served(s, held[i])
+  }
+  true
+}
+
 /// The code proved: the new device signed in where it asked (`approve`), told as it goes that its person is asked
 /// here (`waitAsk`, `asking` every PAIR_ASK_BEAT_MS), then what came of it.
 fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAsking, wait_ask : Bool) -> Unit {
@@ -777,13 +881,40 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
   }
   // (a root's confirmation: nothing signed anywhere, the head held said, `approve`'s root branch)
   if a.adopt_root.is_some() {
-    self.adopt_approve_k(a, s.me, fn(answer : base_codec::Json) -> Unit {
-      s.beat += 1
+    self.adopt_approve_k(a, s.me, fn(res : Result[(String, base_codec::Json), Option[(String, protocol::CoreError)]]) -> Unit {
       if s.phase == 3 {
+        s.beat += 1
         return
       }
-      self.pair_serve_say(s, answer)
-      self.pair_serve_over(s)
+      match res {
+        Ok((ws, roots_j)) => {
+          s.beat += 1
+          self.pair_serve_say(s, base_codec::json_obj([
+            ("t", base_codec::json_str("approved")),
+            ("workspaces", base_codec::json_arr([base_codec::json_str(ws)])),
+            ("failed", base_codec::json_arr([])),
+            ("wsRoots", roots_j),
+          ]))
+          self.pair_serve_over(s)
+        }
+        Err(Some((ws, err))) => {
+          if self.pair_serve_retry_or(s, a, wait_ask, 0, [(ws, err)]) {
+            return
+          }
+          s.beat += 1
+          self.pair_serve_say(s, base_codec::json_obj([
+            ("t", base_codec::json_str("approved")),
+            ("workspaces", base_codec::json_arr([])),
+            ("failed", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(ws)), ("error", base_codec::json_str(err.message))])])),
+          ]))
+          self.pair_serve_over(s)
+        }
+        Err(None) => {
+          s.beat += 1
+          self.pair_serve_say(s, base_codec::json_obj([("t", base_codec::json_str("approved")), ("workspaces", base_codec::json_arr([])), ("failed", base_codec::json_arr([]))]))
+          self.pair_serve_over(s)
+        }
+      }
     })
     return
   }
@@ -794,54 +925,7 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
         s.beat += 1
         return
       }
-      // Nothing signed only because the person here did not get through the system's prompt: the code stays good and
-      // that try is not counted, so the same code typed again once they are back signs it in.
-      let mut retryable = wait_ask && done.length() == 0 && failed.length() > 0
-      let mut away = false
-      for i in 0..<failed.length() {
-        let code = failed[i].1.code
-        if code != "user_cancelled" && code != "not_in_front" {
-          retryable = false
-        }
-        if code == "not_in_front" {
-          away = true
-        }
-      }
-      if retryable {
-        vault_zero_opt(pre_box)
-        s.beat += 1
-        s.tries = if s.tries > 0 { s.tries - 1 } else { 0 }
-        s.expect = None
-        let error = if away {
-          i18n::tr_branded(self.lang, "core-misc.lock.pairRetryAway", self.cloud_origin)
-        } else {
-          i18n::tr_branded(self.lang, "core-misc.lock.pairRetryCancelled", self.cloud_origin)
-        }
-        self.pair_serve_say(s, base_codec::json_obj([
-          ("t", base_codec::json_str("retry")),
-          ("left", base_codec::json_int(pair::pair_tries() - s.tries)),
-          ("error", base_codec::json_str(error)),
-        ]))
-        s.phase = 1
-        // (turned away, or too old, meanwhile: so it ends now; else what came meanwhile, in order)
-        if s.away {
-          self.pair_serve_say(s, pair_no("denied", []))
-          self.pair_serve_over(s)
-          return
-        }
-        if self.rt.now() >= a.until {
-          self.pair_serve_say(s, pair_no("late", []))
-          self.pair_serve_over(s)
-          return
-        }
-        let held : Array[Option[base_codec::Json]] = []
-        for i in 0..<s.held.length() {
-          held.push(s.held[i])
-        }
-        s.held.clear()
-        for i in 0..<held.length() {
-          self.pair_served(s, held[i])
-        }
+      if self.pair_serve_retry_or(s, a, wait_ask, done.length(), failed, pre_box=pre_box) {
         return
       }
       // (`asking` told on while the vaults are handed over, the person maybe asked again: the new device keeps waiting)
@@ -1009,10 +1093,13 @@ fn pair_pending_of(email : String) -> Option[String] {
 /// letting this device approve them, the name held for their email and this device's own role there. One the lock has
 /// heard of since is not signed over; a name held for them taken out meanwhile is left taken out.
 fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking, sub : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  match self.held_lock_state(fence.ws) {
-    Some(st) => if st.members.contains(sub) {
-      k(Ok(()))
-      return
+  let init_st = match self.held_lock_state(fence.ws) {
+    Some(st) => {
+      if st.members.contains(sub) {
+        k(Ok(()))
+        return
+      }
+      st
     }
     None => {
       k(Err(lock_err("lock_none", "the workspace has no lock")))
@@ -1021,11 +1108,37 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
   }
   let email = a.email
   let name = pair_pending_of(email)
+  let init_chain_pending = match name {
+    Some(n) => init_st.members.contains(n)
+    None => false
+  }
+  let init_added : Option[(String, String)] = if init_chain_pending {
+    None
+  } else {
+    match name {
+      Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
+        Ok(found) => found
+        Err(msg) => {
+          k(Err(lock_err("storage", msg)))
+          return
+        }
+      }
+      None => None
+    }
+  }
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", email)]) }
   // (the name taken out after it, where the role it held was given: as the body signed last said)
   let gave : Array[Option[String]] = [None]
+  let used_added_id : Array[Option[String]] = [None]
+  let already_in = [false]
   self.lock_append_k(fence, "member", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     gave[0] = None
+    used_added_id[0] = None
+    already_in[0] = false
+    if now_st.members.contains(sub) {
+      already_in[0] = true
+      return Err(changed)
+    }
     let key = match self.device_sign_key {
       Some(k) => k
       None => return Err(changed)
@@ -1038,38 +1151,73 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
       Some(n) => now_st.members.get(n)
       None => None
     }
+    let now_added : Option[(String, String)] = if pending.is_some() {
+      None
+    } else {
+      match name {
+        Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
+          Ok(found) => found
+          Err(msg) => return Err(lock_err("storage", msg))
+        }
+        None => None
+      }
+    }
+    match init_added {
+      Some((id0, r0)) => match (pending, now_added) {
+        (Some(m), _) => if m.role != r0 { return Err(changed) }
+        (None, Some((id1, r1))) => if id1 != id0 || r1 != r0 { return Err(changed) }
+        (None, None) => return Err(changed)
+      }
+      None => if !init_chain_pending && now_added.is_some() {
+        return Err(changed)
+      }
+    }
+    let added_role = match now_added {
+      Some((_, r)) => Some(r)
+      None => None
+    }
     let role = match pending {
       Some(m) => m.role
-      None => "member"
+      None => added_role.unwrap_or("member")
     }
-    let gives = pending.is_some() && (role != "owner" || self.signer_role_in(now_st, fence.sub) == Some("owner"))
-    if gives {
+    let gives = (pending.is_some() || added_role.is_some()) && (role != "owner" || self.signer_role_in(now_st, fence.sub) == Some("owner"))
+    if gives && pending.is_some() {
       gave[0] = name
+    } else if gives {
+      used_added_id[0] = match now_added {
+        Some((aid, _)) => Some(aid)
+        None => None
+      }
     }
     Ok(member_body(sub, email, if gives { role } else { "member" }))
   }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
-      Err(e) => k(Err(e))
-      Ok(_) =>
-      match gave[0] {
-        Some(n) => {
-          // (taken out meanwhile: said by this body alone, never by an answer's code)
-          let gone = [false]
-          self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-            gone[0] = !now_st.members.contains(n)
-            if gone[0] {
-              Err(changed)
-            } else {
-              Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
-            }
-          }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-            match r2 {
-              Ok(_) => k(Ok(()))
-              Err(e) => if gone[0] { k(Ok(())) } else { k(Err(e)) }
-            }
-          })
+      Err(e) => if already_in[0] { k(Ok(())) } else { k(Err(e)) }
+      Ok(_) => {
+        match used_added_id[0] {
+          Some(aid) => self.drop_lock_pending_by_id(fence.ws, aid)
+          None => ()
         }
-        None => k(Ok(()))
+        match gave[0] {
+          Some(n) => {
+            // (taken out meanwhile: said by this body alone, never by an answer's code)
+            let gone = [false]
+            self.lock_append_k(fence, "member.remove", fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+              gone[0] = !now_st.members.contains(n)
+              if gone[0] {
+                Err(changed)
+              } else {
+                Ok(form::Json::Obj([("sub", form::Json::Str(n))]))
+              }
+            }, [], fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              match r2 {
+                Ok(_) => k(Ok(()))
+                Err(e) => if gone[0] { k(Ok(())) } else { k(Err(e)) }
+              }
+            })
+          }
+          None => k(Ok(()))
+        }
       }
     }
   })

@@ -22,7 +22,7 @@ struct LockTurn {
 /// What writes to locks need beside the lock held: the cloud's requests, the host's signing, the person asked before
 /// what only they may do, each workspace's turn, and the person's own lock read again from the cloud.
 struct LockWrites {
-  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, () -> Unit, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
   mut sign : Option[(Bytes) -> Option[Bytes]]
   mut ask_person : Option[(String, (Result[Unit, String]) -> Unit) -> Unit]
   turns : Map[String, LockTurn]
@@ -81,6 +81,9 @@ struct LockWrites {
   // more after) and the tries done, by what they were of (`ownTried`)
   owning : Map[String, Bool]
   own_tried : Map[String, Bool]
+  // whether what is pending in each workspace's lock is being brought to its stations now (`deliver`), by run token, and asked again meanwhile
+  delivering : Map[String, (Int64, Bool)]
+  mut deliver_seq : Int64
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -119,6 +122,8 @@ fn LockWrites::new() -> LockWrites {
     seen_of: Map::new(),
     owning: Map::new(),
     own_tried: Map::new(),
+    delivering: Map::new(),
+    deliver_seq: 0L,
   }
 }
 
@@ -150,6 +155,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.said_read.clear()
   self.said_again.clear()
   self.moving.clear()
+  self.delivering.clear()
   self.binding.clear()
   self.keeping.clear()
   self.bound_by.clear()
@@ -435,30 +441,61 @@ fn ClientCore::lock_what_of(self : ClientCore, ws : String, e : form::Json) -> S
       _ => ""
     }
   }
-  let state = match self.held_lock_state(ws) {
-    Some(st) => Some(st)
-    None => None
-  }
+  let state = self.lock_state_now(ws)
   let about = match lock_subject_of(e) {
     Some(s) => s
     None => ""
   }
   if about.starts_with("device ") {
     let id = field("id")
-    let (kind, label) = match state {
+    let (kind, label, older) = match state {
       Some(st) => match st.devices.get(id) {
-        Some(d) => (d.kind, d.label)
-        None => (field("kind"), field("label"))
+        Some(d) => (d.kind, d.label, match d.endpoints { Some(xs) => xs.length() > 0; None => false })
+        None => {
+          let endpoints = match form::json_field(body, "endpoints") {
+            Some(form::Json::Arr(xs)) => xs.length() > 0
+            _ => false
+          }
+          (field("kind"), field("label"), endpoints)
+        }
       }
-      None => (field("kind"), field("label"))
+      None => {
+        let endpoints = match form::json_field(body, "endpoints") {
+          Some(form::Json::Arr(xs)) => xs.length() > 0
+          _ => false
+        }
+        (field("kind"), field("label"), endpoints)
+      }
     }
-    if label.length() > 0 {
-      return label
-    }
-    return if kind == "web" { i18n::tr(self.lang, "web-pages.security.webDevice") } else { i18n::tr(self.lang, "web-pages.security.appDevice") }
+    return self.lock_device_text(if kind == "web" { "web" } else { "app" }, label, older)
   }
   if about.starts_with("member ") {
     let sub = field("sub")
+    if sub.starts_with("pending:") {
+      return sub.slice(8, sub.length())
+    }
+    match self.vault_ws_view(ws) {
+      Some(v) => {
+        match base_codec::json_get(v, "members") {
+          Some(base_codec::Json::Arr(ms)) => {
+            for i in 0..<ms.length() {
+              if lp_str_or(ms[i], "sub") == sub {
+                let nm = lp_str_or(ms[i], "name")
+                if nm.length() > 0 {
+                  return nm
+                }
+                let em = lp_str_or(ms[i], "email")
+                if em.length() > 0 {
+                  return em
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
     match state {
       Some(st) => match st.members.get(sub) {
         Some(m) => if m.email.length() > 0 { return m.email }
@@ -467,7 +504,7 @@ fn ClientCore::lock_what_of(self : ClientCore, ws : String, e : form::Json) -> S
       None => ()
     }
     let email = field("email")
-    return if email.length() > 0 { email } else { sub }
+    return if email.length() > 0 { email } else { i18n::tr(self.lang, "web-pages.security.members") }
   }
   if about.starts_with("station ") {
     let key = field("key")
@@ -477,13 +514,20 @@ fn ClientCore::lock_what_of(self : ClientCore, ws : String, e : form::Json) -> S
         return listed[i].name
       }
     }
+    match state {
+      Some(st) => match st.stations.get(key) {
+        Some(s) => if s.name.length() > 0 { return s.name }
+        None => ()
+      }
+      None => ()
+    }
     let name = field("name")
     if name.length() > 0 {
       return name
     }
     return if key.length() > 8 { key.slice(0, 8) } else { key }
   }
-  ws
+  self.personal_workspace_name(ws)
 }
 
 /// An entry not signed again, the lock having changed meanwhile (`#changed`).
@@ -755,8 +799,10 @@ fn ClientCore::lock_signed_k(
         }
       }
       LockCommit::Committed => {
-        // Committed at the cloud: held here, and answered only where the entry is on the chain held (a branch that
-        // lost to another device's at the same place is kept aside, never said to have taken effect).
+        // Committed at the cloud: held here and known shown (`Lock.#taken` -> `carry`), and answered only where the entry
+        // is on the chain held (a branch that lost to another device's at the same place is kept aside, never said to
+        // have taken effect).
+        self.lock_read_part(ws).shown.set(lock_entry_hash(entry, c), true)
         let why = match self.apply_lock_chain_for_workspace(ws, chain, genesis, emit_rejected=false) {
           Ok(_) => ""
           Err(w) => w

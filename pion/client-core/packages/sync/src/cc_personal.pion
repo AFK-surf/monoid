@@ -1310,14 +1310,29 @@ fn form_str(j : form::Json, key : String) -> Option[String] {
 }
 
 /// Whether the page of a workspace whose state in force is `effective` offers to say this device's signer on its
-/// person's own lock (`views/lock.ts` `confirmSigner`'s `boundOwn`): a moved workspace whose state binds this person to
-/// the lock pinned here (`onBoundPerson`), that lock not saying the signer this device keeps (`signerUnsaid`).
+/// person's own lock (`views/lock.ts` `confirmSigner`'s `boundOwn`): a workspace in safe mode whose state binds this
+/// person to the lock pinned here (`onBoundPerson`), this device not already signing on an unmoved chain (`!signs`),
+/// and that personal lock not saying the signer this device keeps (`signerUnsaid`).
 fn ClientCore::personal_signer_unsaid_in(self : ClientCore, effective : Option[views::EffectiveLockState]) -> Bool {
-  self.personal_bound_in(effective) && self.personal_signer_unsaid()
+  if !self.personal_bound_in(effective) || self.personal_standing() != "member" || !self.personal_signer_unsaid() {
+    return false
+  }
+  match effective {
+    Some(ef) => if !ef.moved {
+      match ef.state.devices.get(self.device_id) {
+        Some(d) => if d.sub == self.membership.effective_sub() && d.sign_key.is_some() && d.sign_key == self.device_sign_key {
+          return false
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  true
 }
 
 /// Whether a workspace whose state in force is `effective` binds this person to the lock pinned here (`onBoundPerson`:
-/// a moved workspace in safe mode naming that lock as theirs).
+/// a workspace in safe mode naming that lock as theirs).
 fn ClientCore::personal_bound_in(self : ClientCore, effective : Option[views::EffectiveLockState]) -> Bool {
   let ef = match effective {
     Some(e) => e
@@ -1327,7 +1342,7 @@ fn ClientCore::personal_bound_in(self : ClientCore, effective : Option[views::Ef
     Some(r) => r
     None => return false
   }
-  if !ef.moved || !ef.safe_mode {
+  if !ef.safe_mode {
     return false
   }
   match ef.state.persons.get(self.membership.effective_sub()) {

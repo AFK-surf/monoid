@@ -1,6 +1,7 @@
 // Station transports: attach/detach, admission and confirmation refreshes, start/stop.
 
 import "base_codec"
+import "mesh"
 import "effect"
 import "protocol"
 import "views"
@@ -189,6 +190,7 @@ pub fn ClientCore::attach_mesh_station_transport(
   })
   self.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
   self.set_station_net_reader(station, fn() -> Option[base_codec::Json] { ctrl.net() })
+  self.set_station_diag_reader(station, fn() -> Option[mesh::PeerDiag] { ctrl.diag() })
   self.set_station_measurer(station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.measure_k(k) })
   self.attach_station_transport(
     station,
@@ -196,6 +198,7 @@ pub fn ClientCore::attach_mesh_station_transport(
     workspace=workspace,
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
+    streams=Some(ctrl.streams()),
     event_stream=Some(ctrl.event_stream()),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match ctrl.mesh_inst {
@@ -622,6 +625,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.chat_page_reads.drop_stations([station])
   self.station_cards.drop_stations([station])
   self.station_cards.net_readers.remove(station)
+  self.station_cards.diag_readers.remove(station)
   self.station_cards.p2p_warmers.remove(station)
   self.station_measurers.remove(station)
   self.station_host.way_readers.remove(station)

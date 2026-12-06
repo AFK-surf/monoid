@@ -1,0 +1,189 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn eab_pad3(n : Int) -> String {
+  let s = n.to_string()
+  if s.length() == 1 {
+    "00" + s
+  } else if s.length() == 2 {
+    "0" + s
+  } else {
+    s
+  }
+}
+
+fn eab_rm_rf(path : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(path)
+}
+
+test "archived_workspace_days_from_cfg defaults to 7, disables on <=0, and respects positive values" {
+  let missing = base_codec::json_obj([])
+  debug_assert(archived_workspace_days_from_cfg(missing) == 7.0, "missing archivedWorkspaceDays defaults to 7")
+
+  let non_num = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_str("invalid"))])
+  debug_assert(archived_workspace_days_from_cfg(non_num) == 7.0, "non-number archivedWorkspaceDays defaults to 7")
+
+  let zero = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(0.0))])
+  debug_assert(archived_workspace_days_from_cfg(zero) == 0.0, "0 disables workspace expiry")
+
+  let neg = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(-5.0))])
+  debug_assert(archived_workspace_days_from_cfg(neg) == 0.0, "negative disables workspace expiry")
+
+  let pos = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(14.0))])
+  debug_assert(archived_workspace_days_from_cfg(pos) == 14.0, "positive archivedWorkspaceDays respected")
+}
+
+test "next_expire_archived_at reschedules None at +1h and clamps >1h Some to +1h" {
+  let now : Int64 = 1000000L
+  debug_assert(
+    next_expire_archived_at(now, None) == now + 3600000L,
+    "None reschedules at now + 1h instead of stopping permanently",
+  )
+  debug_assert(
+    next_expire_archived_at(now, Some(now + 10000L)) == now + 10000L,
+    "Some within 1h kept as-is",
+  )
+  debug_assert(
+    next_expire_archived_at(now, Some(now + 86400000L)) == now + 3600000L,
+    "Some > 1h clamped to now + 1h",
+  )
+  debug_assert(
+    next_expire_archived_at(now, Some(now)) == now,
+    "immediate continuation Some(now) preserved",
+  )
+}
+
+test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due" {
+  let base = station_sys::tmpdir() + "/sf-eab-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  let db_path = data + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+
+  let day : Int64 = 86400000L
+  let owner = wt_test_owner(data)
+  let jobs = station_jobs::JobManager::new(
+    data,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // Seed 70 due archived sessions blocked by held room leases (#000..#069),
+  // followed by 5 due unblocked archived sessions (#070..#074) past the 64-row page boundary,
+  // plus 20 future archived sessions at 20 * DAY.
+  let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<75 {
+      let key = "old-" + eab_pad3(i)
+      let room = data + "/sessions/chat/" + key
+      let ws = room + "/workspace"
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,runtime,profile,workspace,token,scope,created_at,last_active_at,archived_at) VALUES(?1,'cl','claude','cc',?2,?1,'home',?3,?3,?3)",
+        [base_codec::json_str(key), base_codec::json_str(ws), sql_db::int64_to_json(day)],
+      )?
+    }
+    for i in 0..<20 {
+      let key = "future-" + eab_pad3(i)
+      let ws = data + "/sessions/chat/" + key + "/workspace"
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,runtime,profile,workspace,token,scope,created_at,last_active_at,archived_at) VALUES(?1,'cl','claude','cc',?2,?1,'home',?3,?3,?3)",
+        [base_codec::json_str(key), base_codec::json_str(ws), sql_db::int64_to_json(20L * day)],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(seed_res.is_ok(), "seed archived sessions")
+
+  // Hold leases on the first 70 sessions so lease_room skips them without stalling pagination.
+  for i in 0..<70 {
+    let key = "old-" + eab_pad3(i)
+    debug_assert(owner.rooms.start(key, true), "hold room " + key)
+  }
+
+  // Create real workspace files & workspace.tar.zst for due unblocked sessions #070..#074.
+  for i in 70..<75 {
+    let key = "old-" + eab_pad3(i)
+    let room = data + "/sessions/chat/" + key
+    let ws = room + "/workspace"
+    debug_assert(station_sys::mkdir_p(ws), "mkdir ws " + key)
+    debug_assert(station_sys::write_file_mode(ws + "/artifact.txt", "stale".to_bytes(), 384, false), "write artifact")
+    debug_assert(station_sys::write_file_mode(room + "/workspace.tar.zst", "zst".to_bytes(), 384, false), "write archive")
+  }
+
+  let page_sizes : Array[Int] = []
+  let emptied : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if sql.contains("SELECT key, workspace, archived_at FROM sessions") {
+      page_sizes.push(rows)
+    }
+  }))
+
+  let cursor = ExpireArchivedCursor::new()
+  let empty_cb = fn(room : String, ws : String) -> Unit {
+    emptied.push(room)
+    let ws_dir = room + "/workspace"
+    match station_sys::read_dir(ws_dir) {
+      Some(entries) => {
+        for entry in entries {
+          let _ = host_upkeep::remove_tree_under_root(data, ws_dir + "/" + entry)
+        }
+      }
+      None => ()
+    }
+    let _ = station_sys::unlink(room + "/workspace.tar.zst")
+    let _ = ws
+  }
+
+  // Step 1: processes at most 1 page (64 rows), keeps cursor active, returns Some(now) to yield actor loop.
+  let step1 = expire_archived_workspaces_step_with_days(db, jobs, owner, data, 7.0, 8L * day, cursor, empty_cb)
+  debug_assert(cursor.active, "cursor remains active after full 64-row page")
+  debug_assert(page_sizes.length() == 1 && page_sizes[0] == 64, "step 1 reads exactly 64 rows")
+  debug_assert(emptied.length() == 0, "first 64 rows are blocked")
+  match step1 {
+    Some(t) => debug_assert(t == 8L * day, "step 1 returns Some(now) for immediate continuation")
+    None => panic("expected Some(now) after full page")
+  }
+
+  // Step 2: resumes from cursor, processes remaining 11 rows (#064..#074), empties #070..#074, resets cursor, returns next_due.
+  let step2 = expire_archived_workspaces_step_with_days(db, jobs, owner, data, 7.0, 8L * day, cursor, empty_cb)
+  db.set_query_observer(None)
+
+  debug_assert(!cursor.active, "cursor reset after final page")
+  debug_assert(page_sizes.length() == 2 && page_sizes[1] == 11, "step 2 reads remaining 11 rows")
+  debug_assert(emptied.length() == 5, "expected 5 emptied rooms past 64 blocked, got " + emptied.length().to_string())
+  for i in 70..<75 {
+    let key = "old-" + eab_pad3(i)
+    let room = data + "/sessions/chat/" + key
+    debug_assert(station_sys::stat_raw(room + "/workspace/artifact.txt").is_none(), "artifact removed for " + key)
+    debug_assert(station_sys::stat_raw(room + "/workspace.tar.zst").is_none(), "archive removed for " + key)
+  }
+  match step2 {
+    Some(t) => debug_assert(t == 27L * day, "expected next_due 27*DAY, got " + t.to_string())
+    None => panic("expected Some(27*DAY)")
+  }
+
+  // Disabled (days <= 0) resets cursor and returns None without querying.
+  let off_due = expire_archived_workspaces_step_with_days(db, jobs, owner, data, 0.0, 8L * day, cursor, fn(_r : String, _w : String) -> Unit {})
+  debug_assert(off_due.is_none() && !cursor.active, "days=0 returns None")
+
+  // When all archived sessions are due (no future sessions), sweep completes and returns None.
+  let mut final_due : Option[Int64] = Some(0L)
+  for _ in 0..<5 {
+    final_due = expire_archived_workspaces_step_with_days(db, jobs, owner, data, 7.0, 30L * day, cursor, fn(_r : String, _w : String) -> Unit {})
+    if !cursor.active { break }
+  }
+  debug_assert(final_due.is_none() && !cursor.active, "no future archived sessions -> None")
+
+  db.close()
+  eab_rm_rf(data)
+}

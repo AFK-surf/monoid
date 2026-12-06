@@ -15,22 +15,29 @@ import "station_store"
 // A station notice coded `key` (actor.ts `postNotice`: its words in the station's language, its code beside them) in the
 // session's chat: the thread of its last turn, else its own chat. False where it has none.
 fn post_session_notice(w : World, db : sql_db::Db, data : String, key : String, words_key : String, failed~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
+  let said = host_upkeep::config_lang(w,data).tr(words_key,[])
+  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    post_session_notice_in_tx(t,said,key,words_key,failed,clock_now_ms(w))
+  })
+}
+
+fn session_notice_thread(db : sql_db::Db, key : String) -> Result[Option[Int64],sql_db::SqlError] {
   let k = base_codec::json_str(key)
-  let thread = match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",[k])? {
-    Some(row) => row_id(row,"thread")?
+  match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",[k])? {
+    Some(row) => Ok(Some(row_id(row,"thread")?))
     None => match db.first("SELECT id FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1",[k])? {
-      Some(row) => row_id(row,"id")?
-      None => return Ok(false)
+      Some(row) => Ok(Some(row_id(row,"id")?))
+      None => Ok(None)
     }
   }
-  let said = host_upkeep::config_lang(w,data).tr(words_key,[])
+}
+
+fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words_key : String, failed : Bool, at : Int64) -> Result[Bool,sql_db::SqlError] {
+  let thread = match session_notice_thread(db,key)? { Some(id) => id; None => return Ok(false) }
   let text = if failed { "⚠️ " + said } else { said }
   let code = station_ops::notice_code(words_key,failed=failed)
-  let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let _ = station_store::insert_message_in_tx(t,msg,notice=Some(station_store::EntryNotice::coded(code)))?
-    Ok(())
-  })?
+  let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
+  let _ = station_store::insert_message_in_tx(db,msg,notice=Some(station_store::EntryNotice::coded(code)))?
   Ok(true)
 }
 

@@ -478,3 +478,75 @@ test "ways: stale inflight failure triggers immediate resync of newer ways while
   p.drain_ways_sync_replies(2002L, WR_SECS)
   debug_assert(p.ways_sync.pending.length() == 0 && p.ways_sync.retries.contains(k), "current version failure keeps backoff")
 }
+
+test "peer-relays parity: multi-workspace dial_addr applies per-workspace disabled relays and bind_relays keeps union of active relays" {
+  let joined_w2 = ",\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"name\":\"alpha\",\"peers\":[{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]},{\"id\":\"st-c\",\"name\":\"gamma\",\"ips\":[]}],\"revocations\":[],\"grant_keys\":{\"keys\":[]}}]"
+  let p = wr_plane(wr_cloud(joined_w2))
+  // Turn off R1 and R2 in w1 and add WR_OWN; leave w2 with default R1 & R2 enabled.
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", WR_R1, false, 1001L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", WR_R2, false, 1002L) { Ok(_) => (); Err(e) => panic(e) }
+
+  // Dialing st-b in w1 uses only WR_OWN and disables both R1 and R2.
+  let a_w1 = p.dial_addr("w1", "st-b", WR_SECS)
+  debug_assert(a_w1.relays == [WR_OWN], "w1 dials via own relay only")
+  debug_assert(a_w1.disabled_relays.contains(WR_R1) && a_w1.disabled_relays.contains(WR_R2), "w1 disables both still.fail relays")
+
+  // Dialing st-c in w2 keeps R1 & R2 enabled and disables none.
+  let a_w2 = p.dial_addr("w2", "st-c", WR_SECS)
+  debug_assert(a_w2.relays.contains(WR_R1) && a_w2.relays.contains(WR_R2), "w2 dials via still.fail relays")
+  debug_assert(a_w2.disabled_relays.length() == 0, "w2 disables no relays")
+
+  // Endpoint bind_relays keeps union of relays active in at least one workspace (R1, R2 from w2 + WR_OWN from w1).
+  let bound = p.bind_relays(WR_SECS)
+  debug_assert(bound.contains(WR_R1) && bound.contains(WR_R2) && bound.contains(WR_OWN), "endpoint binds union of enabled relays")
+
+  // When w2 also disables R1, R1 drops out of both w2 dial_addr and endpoint bind_relays.
+  match p.ways.set_way("w2", WR_R1, false, 1003L) { Ok(_) => (); Err(e) => panic(e) }
+  let a_w2_after = p.dial_addr("w2", "st-both", WR_SECS)
+  debug_assert(a_w2_after.disabled_relays == [WR_R1] && a_w2_after.relays == [WR_R2], "w2 disables R1 after change")
+  let bound_after = p.bind_relays(WR_SECS)
+  debug_assert(!bound_after.contains(WR_R1) && bound_after.contains(WR_R2) && bound_after.contains(WR_OWN), "R1 removed from bind_relays once off in all workspaces")
+}
+
+test "ways: sync_ways_cloud_relays tracks cloud mesh_relays for per-node mesh:<node> toggles and URL edits" {
+  let node = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let way = "mesh:" + node
+  let p = wr_plane(wr_cloud(""))
+  // 1. Before cloud announces mesh_relays, toggling mesh:<node> is refused.
+  match p.ways.set_way("w1", way, false, 1000L) {
+    Ok(_) => panic("unlisted mesh:<node> must be refused before sync_ways_cloud_relays")
+    Err(e) => debug_assert(e.contains("no such way"), "expected no such way, got: " + e)
+  }
+  // 2. Cloud announces mesh_relays and sync_ways_cloud_relays refreshes WaysStore.
+  let mesh_json = "[{\"node\":\"" + node + "\",\"name\":\"mesh-one\",\"generation\":1,\"revision\":1,\"address\":{\"id\":\"" + node + "\",\"addrs\":[{\"Ip\":\"127.0.0.1:1234\"}]}}]"
+  match p.client.store.state {
+    Some(st) => st.mesh_relays = match base_codec::json_parse(mesh_json) { Ok(v) => Some(v); Err(e) => panic(e) }
+    None => panic("expected cloud state")
+  }
+  p.sync_ways_cloud_relays(WR_SECS)
+  match p.ways.set_way("w1", way, false, 1001L) {
+    Ok(rec) => debug_assert(rec.off.contains(way), "mesh:<node> added to off after sync")
+    Err(e) => panic("expected mesh:<node> disable to succeed: " + e)
+  }
+  // 3. Editing custom URL relays preserves the disabled mesh:<node> entry.
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1002L) {
+    Ok(rec) => debug_assert(rec.off.contains(way), "mesh:<node> off must survive set_relays")
+    Err(e) => panic("set_relays failed: " + e)
+  }
+  // 4. Re-enabling mesh:<node> clears it from off.
+  match p.ways.set_way("w1", way, true, 1003L) {
+    Ok(rec) => debug_assert(!rec.off.contains(way), "mesh:<node> removed from off on enable")
+    Err(e) => panic("expected mesh:<node> enable to succeed: " + e)
+  }
+  // 5. Cloud clears mesh_relays -> sync_ways_cloud_relays revokes it so set_way refuses again.
+  match p.client.store.state {
+    Some(st) => st.mesh_relays = Some(base_codec::json_arr([]))
+    None => panic("expected cloud state")
+  }
+  p.sync_ways_cloud_relays(WR_SECS)
+  match p.ways.set_way("w1", way, false, 1004L) {
+    Ok(_) => panic("removed mesh:<node> must be refused after cloud clears mesh_relays")
+    Err(e) => debug_assert(e.contains("no such way"), "expected no such way after clear, got: " + e)
+  }
+}

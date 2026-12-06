@@ -48,6 +48,8 @@ pub let SCREEN_DGRAM_HEADER : String = "x-screen-dgram"
 /// line's `screen` is `ask_of(opus, datagrams)`: `opus` where what taps the view decodes it, `datagrams` the token its
 /// frames are taken under as datagrams where they are (none for a preview, `peek`), else 0.
 pub struct StationStreams {
+  /// Number of proven fast paths available for the next batch.
+  pub bulk_lanes : () -> Int
   pub read_k : (String, String, Array[(String, String)], Bytes, (Int, Array[(String, String)]) -> Unit, (Bytes) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit
   pub duplex_k : Option[(String, String, Array[(String, String)], Array[(String, base_codec::Json)], (effect::Exit[StationDuplex]) -> Unit) -> Unit]
   pub screen_k : Option[(String, Array[(String, String)], Bool, (Bool, Int64) -> base_codec::Json, (effect::Exit[ScreenSocket]) -> Unit) -> Unit]
@@ -92,6 +94,7 @@ fn header_says(headers : Array[(String, String)], name : String, value : String)
 /// as one piece; no stream both ways.
 pub fn streams_over(tr : StationTransport) -> StationStreams {
   StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       method_name : String,
       path : String,
@@ -150,6 +153,7 @@ fn reply_pieces_k(reply : mesh::Reply, on_piece : (Bytes) -> Unit, k : (effect::
 /// The streamed ways over a mesh link (`mesh-wire.ts`): every route under the member door's `/admin/api`.
 pub fn StationStreams::from_link(link : mesh::Link) -> StationStreams {
   StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       method_name : String,
       path : String,
@@ -247,6 +251,7 @@ pub fn StationStreams::from_link(link : mesh::Link) -> StationStreams {
 /// ways (only the mesh carries one).
 pub fn shell_http_streams(sh : shell::Shell, base_url : String, auth_header : Option[String] = None) -> StationStreams {
   StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       method_name : String,
       path : String,
@@ -257,7 +262,7 @@ pub fn shell_http_streams(sh : shell::Shell, base_url : String, auth_header : Op
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       let url = join_base_url(base_url, path)
-      let req_headers = with_auth_headers(headers, auth_header)
+      let req_headers = with_auth_headers(wire_only_stripped(headers), auth_header)
       let body_opt : Option[Bytes] = if body.length() > 0 { Some(body) } else { None }
       let open_call : Array[Int64] = [0L]
       sh.stream_open_k(
@@ -300,6 +305,7 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
     })
   }
   StationStreams::{
+    bulk_lanes: fn() -> Int { self.bulk_lanes() },
     read_k: fn(
       method_name : String,
       path : String,
@@ -310,6 +316,10 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       self.note_request(method_name, headers)
+      if header_said(headers, BULK_HEADER).is_some() {
+        self.read_bulk_k(method_name, path, headers, body, on_head, on_piece, k)
+        return
+      }
       let sent = wire_only_stripped(headers)
       over(fn(s : StationStreams) -> Unit { (s.read_k)(method_name, path, sent, body, on_head, on_piece, k) }, k)
     },
@@ -378,12 +388,12 @@ fn held_duplex_k(release : () -> Unit, k : (effect::Exit[StationDuplex]) -> Unit
   }
 }
 
-/// How many times a screen's view is asked again on the next link where the one it went on was lost (`mesh-wire.ts`
+/// How many times a request is asked again on the next link where the one it went on was lost (`mesh-wire.ts`
 /// `LOST_TRIES`).
-let SCREEN_LOST_TRIES : Int = 3
+let STATION_LOST_TRIES : Int = 3
 
-/// Whether a screen's ask failed as its link did (the mesh's own error, `mesh-wire.ts`' `failure.code === "mesh"`).
-fn screen_lost(e : effect::EffectError) -> Bool {
+/// Whether a request failed as its link did (the mesh's own error, `mesh-wire.ts`' `failure.code === "mesh"`).
+fn mesh_lost(e : effect::EffectError) -> Bool {
   match mesh::mesh_error_of(e) {
     Some(me) => me.code == "mesh"
     None => false
@@ -393,7 +403,7 @@ fn screen_lost(e : effect::EffectError) -> Bool {
 /// A screen's view's stream opened on the station's current link (`mesh-wire.ts` `screen`): raced against that link's
 /// replacement (its pings went unanswered and another answered beside it), the ask then sent again on the new one
 /// rather than waiting out `SOCKET_OPEN_MS` on the old; one lost with its link asked again on the next, up to
-/// `SCREEN_LOST_TRIES` times while the link it went on was closed; the stream it opened told of its link's replacement
+/// `STATION_LOST_TRIES` times while the link it went on was closed; the stream it opened told of its link's replacement
 /// (`replaced_k`).
 fn MeshStationTransport::screen_open_k(
   self : MeshStationTransport,
@@ -439,7 +449,7 @@ fn MeshStationTransport::screen_open_k(
         match ex {
           effect::Exit::Succeeded(sock) => k(effect::Exit::Succeeded(with_replaced(sock)))
           effect::Exit::Failed(e) =>
-          if screen_lost(e) && link.ended().is_some() && tries < SCREEN_LOST_TRIES {
+          if mesh_lost(e) && link.ended().is_some() && tries < STATION_LOST_TRIES {
             self.screen_open_k(path, headers, peek, ask_of, tries + 1, k)
           } else {
             k(effect::Exit::Failed(e))
@@ -473,7 +483,7 @@ fn MeshStationTransport::screen_open_k(
           // (replaced while it opened, or lost with its link: asked on the next link at once)
           effect::Exit::Succeeded(None) => self.screen_open_k(path, headers, peek, ask_of, 1, k)
           effect::Exit::Failed(e) =>
-          if screen_lost(e) {
+          if mesh_lost(e) {
             self.screen_open_k(path, headers, peek, ask_of, 1, k)
           } else {
             k(effect::Exit::Failed(e))

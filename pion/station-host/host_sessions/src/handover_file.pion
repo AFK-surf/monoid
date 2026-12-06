@@ -394,7 +394,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
   while true {
     match followed_taken(owner, box.receive()) {
       Some(Written(key, turn)) => match owner.active.get(key) {
-        Some(r) if r.turn == turn => match acknowledge(w, db, owner.notices, key, r) { Err(err) => io_eprintln(w, err.message); _ => () }
+        Some(r) if r.turn == turn => match acknowledge(db, owner, key, r, clock_now_ms(w)) { Err(err) => io_eprintln(w, err.message); _ => () }
         _ => ()
       }
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {

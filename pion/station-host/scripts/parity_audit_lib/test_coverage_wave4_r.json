@@ -451,11 +451,15 @@
       "pion_tests": [
         {"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: the cloud's word of a workspace kept nowhere yet is told to its devices and gone by"},
         {"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: a refused change keeps no copy of the cloud's word"},
-        {"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: a local change arriving while ways.put is in flight is not stamped synced and syncs as soon as the put answers"}
+        {"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: a local change arriving while ways.put is in flight is not stamped synced and syncs as soon as the put answers"},
+        {"file": "pion/station-host/host_mesh/src/ways_relays_test.pion", "test": "ways: sync_ways_cloud_relays tracks cloud mesh_relays for per-node mesh:<node> toggles and URL edits"},
+        {"file": "pion/station-host/tests/e2e/blackbox-http-ways.test.ts", "test": "blackbox HTTP: GET/POST /ways enforces validation, viewer RBAC, mesh:<node> persistence across URL edits, and restart reload"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["Global mesh bootstrap restart persistence, per-node disable surviving URL edits, and member HTTP /ways route credential checks"],
-      "notes": "Core ways sync, refusal rollback, and in-flight resync covered in ways_relays_test; bootstrap restart persistence deferred."
+      "bugs_fixed": [
+        "station_mesh/src/ways.pion + host_mesh/src/ways_sync.pion: wired cloud mesh_relays node IDs into WaysStore::set_way so per-node mesh:<node> toggles work over POST /ways and survive URL edits"
+      ],
+      "missing_assertions": ["Agent relayTools probe-before-add refusal and two-station followWays backoff convergence over mock peer transport"],
+      "notes": "Core ways sync, refusal rollback, in-flight resync, member HTTP GET/POST /ways validation/RBAC, per-node mesh:<node> disable surviving URL edits, and restart reload are covered; agent relayTools probe and two-station followWays backoff remain partial."
     },
     {
       "ts_file": "station/test/widget-models-bounded.test.ts",

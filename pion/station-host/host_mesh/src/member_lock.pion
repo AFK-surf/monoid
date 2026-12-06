@@ -49,7 +49,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
   let store = self.client.store
   let ws = if viewer.home { None } else { Some(viewer.workspace) }
   if method == "GET" {
-    let _ = store.reload_lock_if_changed(secs.to_double())
+    if store.reload_lock_if_changed(secs.to_double()) { self.lock_reloaded(now, secs) }
     let after = match query_value(query, "after") { Some(v) => match base_codec::parse_int64_str(v) { Some(n) => n; None => -1L }; None => -1L }
     let head_j = head_of(store, ws)
     let fields : Array[(String, form::Json)] = [("head", head_j), ("entries", form::Json::Arr(store.lock_after(after, ws=ws)))]
@@ -69,12 +69,22 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       }
     }
     fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
-    let serves : Array[form::Json] = [form::Json::Str("person"), form::Json::Str("devices"), form::Json::Str("device-keys"), form::Json::Str("forks"), form::Json::Str("bodies"), form::Json::Str("logs"), form::Json::Str("heads")]
-    match self.members.builds.of_lock_devices(store, ws, secs.to_double()) {
-      Some(bj) => { serves.push(form::Json::Str("builds")); fields.push(("builds", bj)) }
-      None => ()
-    }
+    let serves : Array[form::Json] = [
+      form::Json::Str("person"),
+      form::Json::Str("devices"),
+      form::Json::Str("device-keys"),
+      form::Json::Str("told"),
+      form::Json::Str("forks"),
+      form::Json::Str("bodies"),
+      form::Json::Str("logs"),
+      form::Json::Str("builds"),
+      form::Json::Str("carried"),
+      form::Json::Str("bind"),
+      form::Json::Str("rootout"),
+      form::Json::Str("heads"),
+    ]
     fields.push(("serves", form::Json::Arr(serves)))
+    fields.push(("builds", self.members.builds.of_lock_devices(store, ws, secs.to_double())))
     return lock_said(200, fields)
   }
   if method != "POST" { return lock_said(405, [("error", form::Json::Str("GET or POST"))]) }
@@ -255,6 +265,9 @@ fn Plane::join_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -
     Err(e) => json_error(409, e)
     Ok(joined) => {
       let _ = store.reload_state_if_changed()
+      self.members_changed(secs)
+      self.rosters_changed()
+      self.mark_lock_sync_dirty()
       let fields : Array[(String, base_codec::Json)] = [("joined", base_codec::json_obj([("workspace", base_codec::json_str(joined.workspace)), ("workspaceName", base_codec::json_str(joined.workspace_name)), ("name", base_codec::json_str(joined.name))]))]
       for kv in self.workspaces_view(j.viewer, secs) { fields.push(kv) }
       (200, base_codec::json_stringify(base_codec::json_obj(fields)))

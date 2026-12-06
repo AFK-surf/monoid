@@ -331,10 +331,9 @@ fn DeviceBuilds::of_lock_devices(
   store : station_cloud::CloudStore,
   ws_opt : Option[String],
   now_d : Double,
-) -> Option[form::Json] {
+) -> form::Json {
   let chain_state = match store.chain(ws=ws_opt) { Some(ch) => ch.state; None => None }
   let eff_state = match store.locked(now_d, ws=ws_opt) { Some(eff) => eff.state; None => None }
-  if chain_state is None && eff_state is None { return None }
   let allowed : Map[String, Bool] = Map::new()
   match chain_state {
     Some(s) => {
@@ -350,7 +349,7 @@ fn DeviceBuilds::of_lock_devices(
     }
     None => ()
   }
-  Some(self.of_ids(store, allowed, now_d.to_int64()))
+  self.of_ids(store, allowed, now_d.to_int64())
 }
 
 fn person_device_ids(store : station_cloud::CloudStore, sub : String) -> Map[String, Bool] {

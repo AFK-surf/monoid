@@ -37,13 +37,14 @@ fn ClientCore::personal_begin_with_k(
   reason : String,
   decided_on : Int,
   k : (Result[Int, protocol::CoreError]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   self.personal_begin_with_extra_k(fence, reason, decided_on, [], fn(r : Result[(Int, Array[Option[Bytes]]), protocol::CoreError]) -> Unit {
     match r {
       Ok((h, _)) => k(Ok(h))
       Err(e) => k(Err(e))
     }
-  })
+  }, still=still)
 }
 
 /// Like `personal_begin_with_k`, also reading `extra` sealed keys (e.g. `VAULT_BOX_KEY`) in the very same biometric
@@ -55,6 +56,7 @@ fn ClientCore::personal_begin_with_extra_k(
   decided_on : Int,
   extra : Array[String],
   k : (Result[(Int, Array[Option[Bytes]]), protocol::CoreError]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
@@ -64,6 +66,10 @@ fn ClientCore::personal_begin_with_extra_k(
       k(Err(self.personal_no_key_err()))
       return
     }
+  }
+  if !still() {
+    k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+    return
   }
   // (a begin on a read begins none over a lock seen: this device asks to join it)
   if st.seen.length() > 0 && self.personal_root().is_none() {
@@ -91,9 +97,17 @@ fn ClientCore::personal_begin_with_extra_k(
       fail(self.personal_fence_err(fence))
       return
     }
+    if !still() {
+      fail(lock_err("pair_ended", pair_ended_text(self.lang, [])))
+      return
+    }
     let go = fn(sign_key : Option[String], base_sig : Option[String]) -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         fail(self.personal_fence_err(fence))
+        return
+      }
+      if !still() {
+        fail(lock_err("pair_ended", pair_ended_text(self.lang, [])))
         return
       }
       let device : Array[(String, form::Json)] = [
@@ -126,7 +140,7 @@ fn ClientCore::personal_begin_with_extra_k(
             k(Ok((handle, xs)))
           }
         }
-      }, decided_on=Some(decided_on))
+      }, decided_on=Some(decided_on), still=still)
     }
     let with_signer = fn(sk : Option[String]) -> Unit {
       match sk {
@@ -154,6 +168,14 @@ fn ClientCore::personal_begin_with_extra_k(
         _ => ()
       }
       k(Err(self.personal_fence_err(fence)))
+      return
+    }
+    if !still() {
+      match made {
+        Ok((_, Some(h))) => (host.release)(h)
+        _ => ()
+      }
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
       return
     }
     match made {

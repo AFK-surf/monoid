@@ -140,18 +140,27 @@ export function usageNow(s: SessionCalls, key: string): SessionUsage | null {
     if (last.context !== null) out.contextTokens = last.context;
     out.lastCallAt = last.at;
     // A read keeps it for as long again as it was written for: as the latest write asked.
-    const wrote = calls.findLast((c) => c.cacheWrite + c.cacheWriteLong > 0);
+    let wrote: ContextCall | undefined;
+    for (let i = calls.length - 1; i >= 0; i--) {
+      const c = calls[i]!;
+      // Older compact tails did not record runtime. A call can still vouch for its own write.
+      if (c !== last && (last.runtime === undefined || c.runtime !== last.runtime || c.model !== last.model || c.profile !== last.profile)) break;
+      if (c.cacheWrite + c.cacheWriteLong > 0) {
+        wrote = c;
+        break;
+      }
+    }
     if (wrote !== undefined) {
       const long = wrote.cacheWriteLong > 0;
       out.cacheMs = long ? CACHE_LONG_MS : CACHE_SHORT_MS;
       const p = last.model === null ? null : price(last.model);
-      if (p !== null && last.context !== null) out.rereadCost = ((last.context * p.input * (long ? 2.0 : 1.25)) / 1e6) * (last.fast ? 2.0 : 1.0);
+      if (p !== null && last.context !== null) out.rereadCost = ((last.context * (long ? p.input * 2.0 : cacheWritePrice(p))) / 1e6) * (last.fast ? 2.0 : 1.0);
     }
-    if (wrote === undefined && s.getSession?.(key)?.runtime === "agy") {
+    if (wrote === undefined && last.runtime === "agy" && s.getSession?.(key)?.runtime === last.runtime) {
       // Read again at the input's own price: Gemini writes no cache of its own to pay for.
       out.cacheMs = AGY_CACHE_MS;
       const p = last.model === null ? null : price(last.model);
-      if (p !== null && last.context !== null) out.rereadCost = (last.context * p.input) / 1e6;
+      if (p !== null && last.context !== null) out.rereadCost = ((last.context * p.input) / 1e6) * (last.fast ? 2.0 : 1.0);
       else delete out.rereadCost;
     }
   }

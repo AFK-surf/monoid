@@ -400,6 +400,29 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   }
 }
 
+// The catalog watcher replaces the file atomically. Reuse the parsed snapshot until its file identity changes.
+let COLD_CATALOG : Mutex[Array[(String,String,Option[base_codec::Json])]] = Mutex::new([])
+
+fn cold_catalog_models(data : String) -> Option[base_codec::Json] {
+  let stamp = match station_sys::stat_raw(data + "/model-catalog.json") { Some(s) => s; None => return None }
+  let saved = COLD_CATALOG.lock()
+  for entry in saved {
+    if entry.0 == data && entry.1 == stamp {
+      let models = entry.2
+      COLD_CATALOG.unlock()
+      return models
+    }
+  }
+  COLD_CATALOG.unlock()
+  let models = catalog_models_in(data)
+  let next = COLD_CATALOG.lock()
+  // Keep the identity read before the file: a replacement during the read will invalidate it next time.
+  next.clear()
+  next.push((data,stamp,models))
+  COLD_CATALOG.unlock()
+  models
+}
+
 /// `catalog_price4_for` of a catalog read once (`catalog_models_of`): the catalog's price of the model's key (model-key.ts
 /// `key`) less its context in brackets, else of that less an Antigravity tier (catalog.ts `facts`); else the built-in
 /// list's of its key, of it less an Antigravity tier, the context kept (usage.ts `price`).
@@ -454,7 +477,10 @@ fn catalog_cost_of(ms : base_codec::Json, n : String) -> Option[(Double, Double,
         let cr = match base_codec::json_get(cost, "cacheRead") { Some(Num(v, _)) => Some(v); _ => None }
         let cw = match base_codec::json_get(cost, "cacheWrite") { Some(Num(v, _)) if v >= 0.0 => Some(v); _ => None }
         match (inp, outp) {
-          (Some(i), Some(o)) => Some((i, o, cr.unwrap_or(i), cw.unwrap_or(i * 1.25)))
+          (Some(i), Some(o)) => {
+            let p = readops_local::Price::{input:i, output:o, cache_read:cr.unwrap_or(i), cache_write:cw}
+            Some((p.input, p.output, p.cache_read, readops_local::cache_write_price(p)))
+          }
           _ => None
         }
       }
@@ -493,7 +519,8 @@ fn builtin_price4(model : String) -> Option[(Double, Double, Double, Double)] {
   ]
   for row in built_in {
     if model == row.0 || model.starts_with(row.0 + "[") {
-      return Some((row.1, row.2, row.3, row.1 * 1.25))
+      let p = readops_local::Price::{input:row.1, output:row.2, cache_read:row.3, cache_write:None}
+      return Some((p.input, p.output, p.cache_read, readops_local::cache_write_price(p)))
     }
   }
   None

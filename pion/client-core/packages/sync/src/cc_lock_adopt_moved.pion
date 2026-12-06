@@ -209,6 +209,25 @@ fn ClientCore::adopt_moved_hints_k(
         out.push(id)
       }
     }
+    let p = self.lock_read_part(ws)
+    for i in 0..<probed.length() {
+      match probed[i] {
+        AdoptProbe::Head(id, h, None, _) => if h.genesis == expected {
+          match p.refusals.get(id) {
+            Some(ref_s) => match ref_s.approvers {
+              Some(ids) => {
+                for j in 0..<ids.length() {
+                  add(ids[j])
+                }
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
     if admitting.length() > 0 {
       let own = self.personal_pinned()
       let start : Array[(String, Array[form::Json])] = if own.length() > 0 { [(lock_entry_hash(own[0], c), own)] } else { [] }
@@ -242,7 +261,7 @@ fn ClientCore::adopt_moved_hints_k(
     }
     match lock::fold(cloud_entries, None, c) {
       Ok(st) => {
-        let ds = st.devices.values()
+        let ds = adopt_all_devices(st)
         for i in 0..<ds.length() {
           if ds[i].kind == "app" && ds[i].sign_key.is_some() {
             add(ds[i].id)
@@ -333,7 +352,7 @@ fn ClientCore::adopt_moved_mine(self : ClientCore, ws : String, me : String, req
     }
     None => return false
   }
-  match eff.state.devices.get(me) {
+  match moved_device_for(eff.state, account, me) {
     Some(d) => if d.kind != "app" || d.sub != account || !pair_live(d, self.pair_now_secs()) { return false }
     None => return false
   }

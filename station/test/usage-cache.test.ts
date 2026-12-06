@@ -310,6 +310,34 @@ test("a catalog's cache write price is what a five-minute write costs; without o
   } finally { learn({}); }
 });
 
+test("transcript cache cost honors catalog writes, long writes, and AGY fast input", async () => {
+  const { learn } = await import("../src/accounts/catalog.ts");
+  const { usageNow } = await import("../src/read/usage.ts");
+  learn({
+    "test-write-three": { cost: { input: 4, output: 20, cacheWrite: 3 } },
+    "test-write-free": { cost: { input: 4, output: 20, cacheWrite: 0 } },
+    "test-write-default": { cost: { input: 4, output: 20 } },
+  });
+  try {
+    for (const [model, short] of [["test-write-three", 3], ["test-write-free", 0], ["test-write-default", 5]] as const) {
+      for (const fast of [false, true]) {
+        for (const mode of ["short", "long", "agy"] as const) {
+          const runtime = mode === "agy" ? "agy" : "claude";
+          const cacheWrite = mode === "short" ? 100_000 : 0;
+          const cacheWriteLong = mode === "long" ? 100_000 : 0;
+          const call = { turn: null, profile: "example", model, runtime, context: 100_000, window: null, at: 10, fast, cacheWrite, cacheWriteLong };
+          const group = { ...call, day: "", session: "s", thread: null, person: null, calls: 1, input: mode === "agy" ? 100_000 : 0, cacheRead: 0, output: 0 };
+          const result = usageNow({
+            usageOfSession: () => [group], lastContexts: () => [call], conversationSince: () => 0, getSession: () => ({ runtime }),
+          }, "s")!;
+          const expected = (mode === "agy" ? 4 : mode === "long" ? 8 : short) * 100_000 / 1e6 * (fast ? 2 : 1);
+          assert.deepEqual([result.cost, result.rereadCost, result.cacheMs], [expected, expected, mode === "short" ? 300_000 : 3_600_000], `${model}/${mode}/${fast}`);
+        }
+      }
+    }
+  } finally { learn({}); }
+});
+
 test("the Pion station makes the statistic of the same statements (scripts/gen-usage-cache-pion.ts)", async () => {
   const { readFileSync } = await import("node:fs");
   const { PION_FILE, pionSource } = await import("../../scripts/gen-usage-cache-pion.ts");

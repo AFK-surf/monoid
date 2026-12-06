@@ -13,6 +13,8 @@ import "shell"
 pub struct StationMesh {
   sh : shell::Shell
   store : mesh::Store
+  recorder : mesh::Recorder
+  traffic : mesh::InboundRecord
   // the protocols its endpoint takes besides dialling stations (an app's: a new device met face to face, `takes`)
   takes : Array[String]
   // told each mesh as it comes up (the device's id known, the pairing streams taken on it)
@@ -38,10 +40,12 @@ pub struct StationMesh {
   shown_cell : Array[Option[(String) -> Bool]]
 }
 
-pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = []) -> StationMesh {
+pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = [], recorder : mesh::Recorder = mesh::Recorder::none()) -> StationMesh {
   StationMesh::{
     sh: sh,
     store: store,
+    recorder,
+    traffic: mesh::InboundRecord::new(recorder, fn() -> Int64 { sh.rt.now() }),
     takes: takes,
     on_made: None,
     mesh_inst: None,
@@ -57,6 +61,10 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[St
     activity: StationActivity::new(),
     shown_cell: [None],
   }
+}
+
+pub fn StationMesh::inbound(self : StationMesh) -> mesh::InboundRecord {
+  self.traffic
 }
 
 /// The leaf links of its mesh (`mesh-leaf.ts` `LeafLinks`): their build said as every request's.
@@ -195,8 +203,8 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       relay_hand_on=relay_hand_on_context(),
       // (the station's word as the link's error: each station's transport reads its own, never another's)
       refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
-      prepare=Some(fn(address : String, endpoint : base_codec::Json, pk : (effect::Exit[Option[String]]) -> Unit) -> Unit {
-        leaf.prepare_k(address, endpoint, pk)
+      prepare=Some(fn(address : String, endpoint : base_codec::Json, trace : Option[mesh::PrepareTrace], pk : (effect::Exit[Option[String]]) -> Unit) -> Unit {
+        leaf.prepare_k(address, endpoint, pk, trace=trace)
       }),
       linked=Some(fn(address : String, link : mesh::Link, endpoint : base_codec::Json, answer : base_codec::Json, lk : (effect::Exit[Unit]) -> Unit) -> Unit {
         leaf.linked_k(address, link, endpoint, answer, lk)
@@ -215,6 +223,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       },
       binding=mesh::Binding::{ lookup: true, takes: self.takes, entries: entries },
       addresses=station_mesh_addresses_key(),
+      recorder=self.recorder,
     )
   })
   d

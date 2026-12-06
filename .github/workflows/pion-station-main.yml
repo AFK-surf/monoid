@@ -762,7 +762,7 @@ jobs:
           grep -Fx '# pass 1' "$RUNNER_TEMP/items.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
-          grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"
+          grep -Fx '# pass 6' "$RUNNER_TEMP/warm.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
           for i in "${!stall_cases[@]}"; do
             grep -Fx '# pass 1' "$RUNNER_TEMP/stall-$i.tap"

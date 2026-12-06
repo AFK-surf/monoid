@@ -623,6 +623,34 @@ void pion_core_log_warn(const char *msg, int64_t len) {
     }
 }
 
+#ifdef __APPLE__
+extern int mb_perf_on(void) __attribute__((weak_import));
+extern void mb_perf_note(const char *text) __attribute__((weak_import));
+#endif
+
+int32_t pion_core_perf_on(void) {
+#ifdef __APPLE__
+    return mb_perf_on != NULL && mb_perf_note != NULL && mb_perf_on();
+#else
+    return 0;
+#endif
+}
+
+void pion_core_perf_note(const char *line, int64_t len) {
+#ifdef __APPLE__
+    char text[4096];
+    if (line == NULL || len <= 0 || len >= (int64_t)sizeof(text) || !pion_core_perf_on()) {
+        return;
+    }
+    memcpy(text, line, (size_t)len);
+    text[len] = '\0';
+    mb_perf_note(text);
+#else
+    (void)line;
+    (void)len;
+#endif
+}
+
 int64_t pion_core_wall_now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {

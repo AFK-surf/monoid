@@ -85,6 +85,7 @@ test "4H-24 request cut short: cancel interrupts its task once, answers Interrup
 /// `pieces_at` (ms after the head), then its end; an interruption counted in `cut`.
 fn rq_streams(head_at : Int, pieces_at : Array[Int], cut : Array[Int]) -> StationStreams {
   StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       _m : String,
       _p : String,
@@ -289,6 +290,7 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   // once though its body would go on for good)
   let cut = [0]
   let plain = StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       on_head(200, [("stillfail-build", "0.1.7100")])
       on_piece("secret".to_bytes())

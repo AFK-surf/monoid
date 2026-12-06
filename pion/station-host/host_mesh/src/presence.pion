@@ -606,6 +606,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
   p.hub_on_change(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+  p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
   p.rescue_trust_changed(0L)
   p.front_start()
   p.gate_start()
@@ -630,7 +631,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       p.next=now
     }
     let relocked=store.reload_lock_if_changed(secs.to_double())
-    if relocked { p.members_changed(secs); p.mark_lock_sync_dirty(); p.hub_on_change(now,secs) }
+    if relocked { p.lock_reloaded(now,secs) }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
     p.sync_persons_tick(now,secs)

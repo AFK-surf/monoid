@@ -320,7 +320,10 @@ pub fn PasswordsService::pending(
         ("decidedAt", base_codec::json_int64(now_sec)),
       ])
       match commit_pending_decision(db, id, "expired", expired, now_ms=now_ms) {
-        Ok(true) => self.keeper.drop_box(id)
+        Ok(true) => {
+          self.keeper.drop_box(id)
+          self.emit(expired)
+        }
         _ => ()
       }
       continue

@@ -626,3 +626,62 @@ test "what keeps the stations level by itself never takes a station's ordinary s
   debug_assert(!net.below_capacity("peer",Some(false)) && !net.below_capacity("peer",Some(false),background=true),"both budgets full")
   debug_assert(net.below_capacity("peer",Some(true)),"a notification still goes")
 }
+
+test "peer-bytes-source parity: truncated source file mid-stream fails with source error instead of no answer and cleans up" {
+  let root = spool_scratch("src-trunc")
+  let peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let plane = stream_test_plane(root, peer_id, true)
+
+  // Create a 512 KiB file (2 pieces of FILE_PIECE=256 KiB), open RO handle recording size=524288.
+  let src_path = root + "/shrinking.bin"
+  let payload = Bytes::new(524288)
+  for i in 0..<payload.length() { payload[i] = 1.to_byte() }
+  debug_assert(station_sys::write_file_atomic(src_path, payload), "write 512 KiB source")
+  let f = match station_sys::file_open_ro(src_path) { Ok(h) => h; Err(_) => panic("open shrinking.bin") }
+
+  let rep_q = ReplyQueue::new(1)
+  let q = exchange_for(
+    peer_id,
+    "w1",
+    "{\"workspace\":\"w1\",\"request\":{\"method\":\"handover.put\",\"name\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"bytes\":true}\n".to_bytes(),
+    None,
+    None,
+    Some(Reply::{ queue: rep_q, token: 7L, wake: 0L }),
+    30L,
+    Write,
+    90000L,
+  )
+  q.stream = 300L
+  q.source = Some(f)
+  q.call_id = -301L
+  plane.net.active.set(-301L, q)
+
+  // Complete head write -> starts full-duplex read_call_id + write_call_id for piece 1 (256 KiB).
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -301L, error: "", json: "{}", bytes: None }, 1000L, 1800000000L), "head done")
+  debug_assert(q.source_at == FILE_PIECE && q.read_call_id != 0L && q.write_call_id != 0L, "piece 1 in flight")
+
+  // Truncate the underlying file in place to 64 KiB before piece 2 is read.
+  debug_assert(station_sys::truncate_in_place(src_path, 65536L), "truncate in place")
+
+  // Complete piece 1 write -> send_piece preads at 256 KiB -> gets 0 bytes -> records source_err & resets stream.
+  let wid = q.write_call_id
+  let rid = q.read_call_id
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: wid, error: "", json: "{}", bytes: None }, 1001L, 1800000000L), "piece 1 write done")
+  debug_assert(q.source.is_none(), "source handle closed immediately on truncation")
+  debug_assert(q.source_err.contains("the file got shorter while it was sent"), "source_err recorded: " + q.source_err)
+
+  // Peer's read half ends with EOF / stream reset (bytes: None) -> caller receives source_err (not "no answer").
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: rid, error: "", json: "{}", bytes: None }, 1002L, 1800000000L), "read EOF handled")
+  match rep_q.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      match r.result {
+        Err(e) => debug_assert(e.contains("the file got shorter while it was sent"), "propagated exact source error: " + e)
+        Ok(_) => panic("expected Err on truncated source")
+      }
+    }
+    _ => panic("expected PeerReply on truncated source")
+  }
+  debug_assert(plane.net.active.length() == 0, "no leaked active exchanges")
+  debug_assert(station_sys::unlink(src_path), "cleanup shrinking.bin")
+  debug_assert(station_sys::rmdir(root), "cleanup src-trunc root")
+}

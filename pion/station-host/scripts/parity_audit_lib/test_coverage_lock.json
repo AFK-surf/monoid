@@ -342,13 +342,17 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
         "test": "phase3 lock-root-out: lost-twice, mutual/circle removal, on/off precedence, order independence, 426 floor, own_person_chains"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_events_test.pion",
+        "test": "GET /lock and GET /lock/person serves 1:1 parity with Node (including rootout, told, unconditional builds) and Plane MemberQueue push"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "GET /lock serves includes 'rootout' (lock-root-out.test.ts:191; pending independent lock-events.ts + serves capability PR)"
+      "station/test/lock-root-out.test.ts:265-309 existing open connection stays open with updated build floor after root removal"
     ],
-    "notes": "Phase 3 parity test covers lost-twice rebind, mutual/circle removal, on/off precedence, arrival-order independence, 426 floor, and own_person_chains; GET /lock serves 'rootout' intentionally deferred to separate lock-events.ts + serves PR."
+    "notes": "~root removal/rebind, lost-twice, mutual/circle removal, on/off precedence, arrival-order independence, 426 floor, own_person_chains, and GET /lock serves 'rootout' (lock-root-out.test.ts:191) are ported; existing open connection staying open with updated build floor after root removal (:265-309) remains."
   },
   {
     "ts_file": "station/test/lock-roster.test.ts",

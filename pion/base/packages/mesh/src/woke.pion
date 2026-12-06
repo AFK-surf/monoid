@@ -331,6 +331,7 @@ fn Mesh::dial_hedged_k(
   grace_ms : Int,
   k : (effect::Exit[Link]) -> Unit,
   traceparent : String = "",
+  round : Option[DialRound] = None,
 ) -> Unit {
   let gen = self.woke.gen
   let network_gen = self.network_generation
@@ -375,7 +376,7 @@ fn Mesh::dial_hedged_k(
         }
         fk(effect::Exit::Succeeded(()))
       },
-      traceparent=traceparent, dial_started=Some(ready),
+      traceparent=traceparent, round=round, dial_started=Some(ready),
     )
   })
   st.fibers.push(main)
@@ -442,7 +443,7 @@ fn Mesh::dial_hedged_k(
                       effect::Exit::Failed(_) => dk(effect::Exit::Succeeded(None))
                     }
                   },
-                  traceparent=traceparent,
+                  traceparent=traceparent, round=round,
                 )
               },
               fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {

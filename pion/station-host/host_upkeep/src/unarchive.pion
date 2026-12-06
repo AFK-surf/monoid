@@ -95,8 +95,8 @@ pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String
     if stat(live).kind == 1 { overlay(w,t,live,stage,refused)? }
   }
   if stat(old).kind != 0 { remove_tree_under_root_cancellable(w,t,trusted,old,600000)? }
-  if stat(ws).kind != 0 && !station_sys::rename(ws,old) { return Err("cannot move the workspace aside for its restore") }
-  if !station_sys::rename(stage,ws) { return Err("cannot put the restored workspace in place") }
+  if stat(ws).kind != 0 && !rename_workspace_retrying(w,t,ws,old) { return Err("cannot move the workspace aside for its restore") }
+  if !rename_workspace_retrying(w,t,stage,ws) { return Err("cannot put the restored workspace in place") }
   // (the links refused on the way, at their final path now: a link, or a copy standing in; a dangling one is not
   // restored)
   for path in refused.keys() {

@@ -5,7 +5,7 @@
 import "base_codec"
 import "sql_db"
 
-pub let LAST_CONTEXTS_SQL : String = "SELECT u.turn, u.profile, u.model, u.context, u.context_window, u.at, u.fast, u.cache_write, u.cache_write_long FROM usage_main_calls m JOIN usage u ON u.id = m.id WHERE m.session = ?1 ORDER BY m.at DESC, m.id DESC LIMIT ?2"
+pub let LAST_CONTEXTS_SQL : String = "SELECT u.turn, u.profile, u.runtime, u.model, u.context, u.context_window, u.at, u.fast, u.cache_write, u.cache_write_long FROM usage_main_calls m JOIN usage u ON u.id = m.id WHERE m.session = ?1 ORDER BY m.at DESC, m.id DESC LIMIT ?2"
 
 pub let USAGE_MAIN_CALLS_NEXT_SQL : String = "SELECT id FROM usage_main_calls WHERE session = ?1 AND (at, id) > (?2, ?3) ORDER BY at, id LIMIT 1"
 
@@ -233,6 +233,7 @@ pub fn last_contexts(db : sql_db::Db, session : String, limit : Int) -> Result[A
       base_codec::json_obj([
         ("turn", sql_db::row_val(r, "turn")),
         ("profile", sql_db::row_val(r, "profile")),
+        ("runtime", sql_db::row_val(r, "runtime")),
         ("model", sql_db::row_val(r, "model")),
         ("context", sql_db::row_val(r, "context")),
         ("window", sql_db::row_val(r, "context_window")),

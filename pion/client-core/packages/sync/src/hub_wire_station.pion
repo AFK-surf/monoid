@@ -420,6 +420,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
 
 pub fn HubWrappedStation::streams(self : HubWrappedStation) -> StationStreams {
   StationStreams::{
+    bulk_lanes: self.mesh_streams.bulk_lanes,
     read_k: fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
       on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.route_k(self.request_of(method_name, path, headers, body, false), fn(s : Int, hs : Array[(String, String)]) -> Bool {

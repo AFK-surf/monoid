@@ -78,6 +78,25 @@ fn ways_file_path(data : String) -> String { data + "/mesh/ways.json" }
 
 fn ways_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
 
+fn mesh_relay_ways(cloud : station_cloud::CloudStore) -> Array[String] {
+  let out : Array[String] = []
+  match cloud.state {
+    Some(s) => match s.mesh_relays {
+      Some(base_codec::Json::Arr(items)) => {
+        for item in items {
+          match station_common::json_str_field(item, "node") {
+            Some(node) if node != "" => out.push("mesh:" + node)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
+
 fn load_ways_store(
   data : String,
   station_id : String,
@@ -87,6 +106,7 @@ fn load_ways_store(
 ) -> station_mesh::WaysStore {
   let insecure = match cloud.state { Some(s) => s.origin.starts_with("http:"); None => false }
   let store = station_mesh::WaysStore::new(station_id, still_fails(cloud, secs), insecure=insecure)
+  store.mesh_relay_nodes = mesh_relay_ways(cloud)
   match (fs.read_text)(ways_file_path(data)) {
     Ok(Some(text)) => match base_codec::json_parse(text) {
       Ok(Obj(kvs)) => {
@@ -124,6 +144,7 @@ fn Plane::save_ways(self : Plane) -> Result[Unit, String] {
 
 fn Plane::sync_ways_cloud_relays(self : Plane, secs : Int64) -> Unit {
   self.ways.stillfail_relays = still_fails(self.client.store, secs)
+  self.ways.mesh_relay_nodes = mesh_relay_ways(self.client.store)
 }
 
 fn Plane::mark_ways_sync_dirty(self : Plane) -> Unit {

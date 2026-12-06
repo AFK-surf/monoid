@@ -63,6 +63,7 @@ struct AcpOpening {
   mut session : String
   // (whether the session asked for is one loaded again: a new one's transcript is opened by its first line)
   mut loading : Bool
+  mut publish_id : Bool
   mut retried : Bool
   mut prompt_id : String
 }
@@ -105,9 +106,10 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
   self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
-  p.opening = false
   p.kept.prompted(self.prompt_id,said)
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
+  p.opening = false
+  if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }
   if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   Ok(())
 }
@@ -121,7 +123,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   let kept = p.kept
   let init = [("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([])),("clientInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("1"))]))]
   match run.meta { Some(m) => init.push(("_meta",m)); None => () }
-  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:input.resume,loading:false,retried:false,prompt_id:""}
+  let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:input.resume,loading:false,publish_id:false,retried:false,prompt_id:""}
   if prompt != "" { p.opening = true }
   if p.session == "" {
     o.send(p.io,o.waiting)?
@@ -210,7 +212,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             if run.keeps { kept.named(o.session,spec.cwd,!o.loading,header=run.header) }
             state.tracker.session_id = o.session
             state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
-            if !input.report(Request::RuntimeId(input.key,input.turn,o.session)) { return Err("station stopped") }
+            o.publish_id = !o.loading
+            if o.loading && !input.report(Request::RuntimeId(input.key,input.turn,o.session)) { return Err("station stopped") }
             o.stage = 3
           } else if o.stage == 3 {
             p.answered(o.waiting)

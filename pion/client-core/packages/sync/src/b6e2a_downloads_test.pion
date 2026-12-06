@@ -182,6 +182,7 @@ test "B6e-2a downloads: a head timeout retries on a live link" {
   let attempts : Array[String] = []
   let cut = [0]
   core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       _method : String,
       path : String,
