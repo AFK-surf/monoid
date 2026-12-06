@@ -175,6 +175,8 @@ pub fn Slice1Router::invalidate_kept_where(self : Slice1Router, pred : (Topic) -
 pub fn Slice1Router::invalidate_sub_cache_by_id(self : Slice1Router, id : Int64) -> Unit {
   match self.subs.get(id) {
     Some(sub) => {
+      self.kept.forget(sub.topic)
+      self.clear_active_kept_tokens(sub.topic)
       sub.last_value = None
       sub.last_error = None
       sub.kept_token = None
@@ -189,6 +191,7 @@ pub fn Slice1Router::invalidate_sub_cache_by_id(self : Slice1Router, id : Int64)
 /// Clear `last_value` and `last_source` on active subscriptions matching `pred` so boundary
 /// re-anchoring emits a full fresh `Value` (or `Waiting`) under the new generation.
 pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Topic) -> Bool) -> Unit {
+  self.kept.invalidate(pred)
   for i in 0..<self.sub_ids.length() {
     match self.subs.get(self.sub_ids[i]) {
       Some(sub) =>
@@ -692,6 +695,8 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : O
       // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
       let (ag, vg) = self.gens(sub.topic)
       if sub.auth_gen != ag || sub.vault_gen != vg {
+        self.kept.forget(sub.topic)
+        self.clear_active_kept_tokens(sub.topic)
         sub.asked = None
         self.note_sent(sub, Some(next_val))
         return Some(CoreEvent::Value(id, next_val, bytes))
@@ -717,10 +722,9 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : O
           if physical_equal(prev_val, kept.value) { return None }
           let ops = sub.walks.changes(prev_val, kept.value, spec)
           sub.last_value = Some(kept.value)
-          sub.kept_token = None
-          if ops.length() == 0 {
-            None
-          } else if sub.keyed && change_is_heavier(ops, kept.value, spec) {
+          if ops.length() == 0 { return None }
+          self.clear_active_kept_tokens(sub.topic)
+          if sub.keyed && change_is_heavier(ops, kept.value, spec) {
             Some(CoreEvent::Value(id, kept.value, bytes))
           } else {
             Some(CoreEvent::Delta(id, ops, None, false))
@@ -743,7 +747,8 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : O
       self.note_sent(sub, None)
       sub.last_error = Some(err)
       sub.asked = None
-      let _ = self.kept.take(sub.topic, None, ag, vg)
+      self.kept.forget(sub.topic)
+      self.clear_active_kept_tokens(sub.topic)
       Some(CoreEvent::Err(id, err))
     }
     _ => None
@@ -798,6 +803,8 @@ pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Optio
     Some(s) => s
     None => return None
   }
+  self.kept.forget(sub.topic)
+  self.clear_active_kept_tokens(sub.topic)
   self.note_sent(sub, None)
   sub.asked = None
   let (value, reads_chats) = self.evaluate_read(id, sub.topic)
@@ -1121,6 +1128,37 @@ fn Slice1Router::handle_stations_list(self : Slice1Router, id : Int64, params : 
   }
 }
 
+/// A new publication retires tokens carried by active subscriptions of this topic.
+pub fn Slice1Router::clear_active_kept_tokens(self : Slice1Router, topic : Topic) -> Unit {
+  let key = topic_key(topic)
+  for id in self.sub_ids {
+    match self.subs.get(id) {
+      Some(other) if other.kept_token.is_some() && topic_key(other.topic) == key => other.kept_token = None
+      _ => ()
+    }
+  }
+}
+
+/// Match a token against the current value held by another active subscription.
+pub fn Slice1Router::active_kept_token(
+  self : Slice1Router, topic : Topic, token : String, ag : Int64, vg : Int64, current : base_codec::Json,
+) -> Bool {
+  let key = topic_key(topic)
+  for id in self.sub_ids {
+    match self.subs.get(id) {
+      Some(other) if other.kept_token == Some(token) && other.auth_gen == ag && other.vault_gen == vg &&
+      topic_key(other.topic) == key => {
+        match other.last_value {
+          Some(v) if physical_equal(v, current) || json_equal(v, current) => return true
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
 /// Take the kept value as the first answer goes. Look up `from` among the current subscriptions.
 fn Slice1Router::first_of(
   self : Slice1Router,
@@ -1129,7 +1167,11 @@ fn Slice1Router::first_of(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Option[CoreEvent] {
-  let had = self.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, current=Some(payload))
+  let (snapshot, active_token) = self.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, payload)
+  let had = match (snapshot, have) {
+    (None, Some(token)) if self.active_kept_token(sub.topic, token, sub.auth_gen, sub.vault_gen, payload) => Some(payload)
+    _ => snapshot
+  }
   let from = match from_id {
     Some(fid) => Some((fid, self.from_base(fid)))
     None => None
@@ -1137,7 +1179,7 @@ fn Slice1Router::first_of(
   let first = first_event(sub.id, sub.topic, sub.keyed, payload, have, had, from, sub.auth_gen, sub.vault_gen)
   match first {
     Some(CoreEvent::Same(_)) => sub.kept_token = have
-    _ => ()
+    _ => sub.kept_token = active_token
   }
   first
 }
@@ -1232,7 +1274,8 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
         }
         CoreEvent::Err(_, err) => {
           sub.last_error = Some(err)
-          let _ = self.kept.take(topic, None, ag, vg)
+          self.kept.forget(topic)
+          self.clear_active_kept_tokens(topic)
           Some(ev)
         }
         other => Some(other)

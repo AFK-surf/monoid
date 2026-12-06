@@ -705,7 +705,8 @@ test "b6c1b moved: a confirmed rename remains in the live chat list until the ne
 test "memory kept: latest contact is saved at the cadence without another response" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
-  let core = ch_core(rt, station)
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(sim))
   let st = ch_st("st1")
   let started = 1700000001000L
   let now = [started]
@@ -724,6 +725,14 @@ test "memory kept: latest contact is saved at the cadence without another respon
   let _ = rt.run_ready()
   let _ = core.drain_frame()
   ch_must(b6b_kept_contact(core, st) == started / 1000L + 5L, "cadence writes the exact latest contact")
+  let after_write = sim.ran.length()
+  let _ = rt.run_ready()
+  rt.advance(4999)
+  let _ = core.drain_frame()
+  ch_must(b6b_contact_sql_since(sim, after_write, "COMMIT") == 0, "the cadence batch waits its full window")
+  rt.advance(1)
+  let _ = core.drain_frame()
+  ch_must(b6b_contact_sql_since(sim, after_write, "COMMIT") == 1, "the cadence batch commits with no further contact")
 }
 
 test "b6d contact: cache.clear settles a pending contact before its own atomic deletes" {

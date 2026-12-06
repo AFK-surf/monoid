@@ -15,9 +15,9 @@ fn emit_form_topics_refresh(sess : RuntimeSession) -> Unit {
 }
 
 /// A chat's pages that show all of it told again (`sync::chat_page_topic_names`).
-fn emit_page_topics_refresh(sess : RuntimeSession) -> Unit {
+fn emit_page_topics_refresh(sess : RuntimeSession, only : (protocol::Topic) -> Bool = fn(_topic) { true }) -> Unit {
   for name in sync::chat_page_topic_names() {
-    emit_topic_refresh(sess, name)
+    emit_topic_refresh(sess, name, only=only)
   }
 }
 
@@ -26,26 +26,17 @@ fn emit_refresh_for(
   sess : RuntimeSession, cause : sync::RefreshCause, workspace : Option[String] = None,
 ) -> Unit {
   let topics = sync::topics_for_refresh(cause)
-  let only = fn(topic : protocol::Topic) -> Bool {
-    match workspace {
-      Some(changed) =>
-      match protocol::topic_scope_of(topic) {
-        protocol::TopicScope::Workspace(ws) | protocol::TopicScope::VaultWorkspace(ws) | protocol::TopicScope::Vault(ws, _) =>
-        ws == changed || ws == "" || ws == "all" ||
-        (topic.param("workspace").is_none() && topic.param("scope").is_none() &&
-          opt_str_param(base_codec::json_obj(topic.params), "station").unwrap_or("").index_of("/") < 0)
-        // Global and device-wide projections can aggregate more than one workspace.
-        _ => true
-      }
-      None => true
-    }
-  }
   for name in topics {
-    // The destination of a chat can be in another workspace. Its source scope cannot limit a refresh.
-    if name == "chat" {
-      emit_topic_refresh(sess, name)
+    if name == "workspace" {
+      // The workspace page reads only its explicit workspace. Other topics can read across workspaces.
+      emit_topic_refresh(sess, name, only=fn(topic) {
+        match (workspace, topic.param("workspace")) {
+          (Some(changed), Some(base_codec::Json::Str(ws))) => ws == changed
+          _ => true
+        }
+      })
     } else {
-      emit_topic_refresh(sess, name, only=only)
+      emit_topic_refresh(sess, name)
     }
   }
 }
@@ -64,6 +55,15 @@ fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
     }
   })
 }
+fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
+  let key = protocol::topic_key(topic)
+  for other in sess.runtime_subs {
+    if other.kept_token.is_some() && protocol::topic_key(other.topic) == key {
+      other.kept_token = None
+    }
+  }
+}
+
 fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,
@@ -86,6 +86,7 @@ fn emit_topic_refresh(
   let deltas = if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {
     let (topic, ev) = deltas[i]
+    clear_runtime_kept_tokens(sess, topic)
     let (dj, db) = sess.core.encode_sub_event(topic, ev)
     emit_wire(dj, payload=db)
   }
@@ -121,7 +122,9 @@ fn emit_topic_refresh(
         if sub.last_err != Some(said) {
           sub.last_err = Some(said)
           note_runtime_sent(sess, sub, None)
-          let _ = sess.core.router.kept.take(sub.topic, None, sub.auth_gen, sub.vault_gen)
+          sess.core.router.kept.forget(sub.topic)
+          sess.core.router.clear_active_kept_tokens(sub.topic)
+          clear_runtime_kept_tokens(sess, sub.topic)
           sub.asked = None
           let (ej, eb) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Err(eid, err))
           emit_wire(ej, payload=eb)
@@ -133,6 +136,9 @@ fn emit_topic_refresh(
         let (ag, vg) = runtime_gens(sess, sub.topic)
         let same_gen = sub.auth_gen == ag && sub.vault_gen == vg
         if !same_gen {
+          sess.core.router.kept.forget(sub.topic)
+          sess.core.router.clear_active_kept_tokens(sub.topic)
+          clear_runtime_kept_tokens(sess, sub.topic)
           sub.asked = None
         }
         let last = if same_gen { sub.last_val } else { None }
@@ -144,7 +150,8 @@ fn emit_topic_refresh(
             sub.source = Some(shared.source)
             if !physical_equal(prev_val, shared.value) {
               sub.last_val = Some(shared.value)
-              sub.kept_token = None
+              sess.core.router.clear_active_kept_tokens(sub.topic)
+              clear_runtime_kept_tokens(sess, sub.topic)
               if sub.keyed {
                 let ops = sub.walks.changes(prev_val, shared.value, spec)
                 if ops.length() > 0 {

@@ -124,7 +124,10 @@ pub fn Sql::in_transaction(self : Sql) -> SqlResult[Bool] {
 pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
   // An explicit transaction or DDL has its own boundaries.
   match self.flush_soon() {
-    SqlResult::Ok(_) => self.exec_now(sql)
+    SqlResult::Ok(_) => {
+      if sql == "ROLLBACK" && !self.read_only { self.soon_losses += 1L }
+      self.exec_now(sql)
+    }
     SqlResult::Err(e) => SqlResult::Err(e)
   }
 }

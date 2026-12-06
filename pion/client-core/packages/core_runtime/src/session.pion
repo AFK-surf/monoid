@@ -207,6 +207,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.core.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   for i in 0..<sess.runtime_subs.length() {
     sess.runtime_subs[i].last_val = None
+    sess.runtime_subs[i].kept_token = None
+    sess.runtime_subs[i].last_err = None
     sess.runtime_subs[i].source = None
     sess.runtime_subs[i].walks = protocol::DiffWork::new()
     sess.runtime_subs[i].asked = None

@@ -11,7 +11,6 @@ struct KeptValue {
   value : base_codec::Json
   auth_gen : Int64
   vault_gen : Int64
-  mut consumed : Bool
 }
 
 pub struct KeptValues {
@@ -27,14 +26,7 @@ pub fn KeptValues::new(host : shell::Shell) -> KeptValues {
 }
 
 pub fn KeptValues::length(self : KeptValues) -> Int {
-  let mut count = 0
-  for key in self.order {
-    match self.values.get(key) {
-      Some(entry) if !entry.consumed => count += 1
-      _ => ()
-    }
-  }
-  count
+  self.order.length()
 }
 
 fn KeptValues::remove(self : KeptValues, key : String) -> Unit {
@@ -44,6 +36,11 @@ fn KeptValues::remove(self : KeptValues, key : String) -> Unit {
     if k != key { order.push(k) }
   }
   self.order = order
+}
+
+pub fn KeptValues::forget(self : KeptValues, topic : Topic) -> Unit {
+  let key = topic_key(topic)
+  if self.values.contains(key) { self.remove(key) }
 }
 
 pub fn KeptValues::invalidate(self : KeptValues, pred : (Topic) -> Bool) -> Unit {
@@ -82,39 +79,32 @@ pub fn KeptValues::remember(
     }
   }
   if self.values.contains(key) { self.remove(key) }
-  self.values.set(key, KeptValue::{ topic, token, value: kept, auth_gen: ag, vault_gen: vg, consumed: false })
+  self.values.set(key, KeptValue::{ topic, token, value: kept, auth_gen: ag, vault_gen: vg })
   self.order.push(key)
   if self.order.length() > KEPT_VALUE_MOST { self.remove(self.order[0]) }
   token
 }
 
-/// The first answer consumes the topic's remembered value even if it has a different token or is an error.
+/// Release the snapshot on the first answer. An unchanged active value can carry its token.
 pub fn KeptValues::take(
-  self : KeptValues, topic : Topic, token : Option[String], ag : Int64, vg : Int64,
-  current : Option[base_codec::Json] = None,
-) -> Option[base_codec::Json] {
+  self : KeptValues, topic : Topic, token : Option[String], ag : Int64, vg : Int64, current : base_codec::Json,
+) -> (Option[base_codec::Json], Option[String]) {
   let key = topic_key(topic)
   match self.values.get(key) {
     Some(entry) => {
-      if ag != entry.auth_gen || vg != entry.vault_gen {
-        self.remove(key)
-        return None
-      }
-      let matches = token == Some(entry.token)
-      let same = match current {
-        Some(value) => physical_equal(entry.value, value) || json_equal(entry.value, value)
-        None => false
-      }
-      let had = if matches && (!entry.consumed || same) { Some(entry.value) } else { None }
-      if same {
-        // A second subscription can claim what is still the current value. A consumed
-        // snapshot cannot supply the base for a delta after that value changes.
-        entry.consumed = true
+      self.remove(key)
+      if ag == entry.auth_gen && vg == entry.vault_gen {
+        let had = if token == Some(entry.token) { Some(entry.value) } else { None }
+        let active_token = if physical_equal(entry.value, current) || json_equal(entry.value, current) {
+          Some(entry.token)
+        } else {
+          None
+        }
+        (had, active_token)
       } else {
-        self.remove(key)
+        (None, None)
       }
-      had
     }
-    None => None
+    None => (None, None)
   }
 }

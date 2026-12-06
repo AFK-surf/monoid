@@ -464,6 +464,19 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // all of a chat read or told (its entries, its letters: `cc_chat_pages.pion`)
   if sess.core.take_chat_pages_touched() {
     emit_page_topics_refresh(sess)
+  } else if slack_names.length() > 0 {
+    emit_page_topics_refresh(sess, only=fn(topic) {
+      let params = base_codec::json_obj(topic.params)
+      let st = opt_str_param(params, "station").unwrap_or("")
+      let th = match base_codec::json_get(params, "thread") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+      match sess.core.resolve_consistent_chat_target(st, th, opt_str_param(params, "session")) {
+        Ok((resolved, _, _)) => slack_names.contains(resolved)
+        Err(_) => false
+      }
+    })
   }
   // the team's replies on the chats' bug reports read or dismissed (`cc_chat_subchats.pion`)
   if sess.core.take_feedback_touched() {
@@ -482,5 +495,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "lock")
   }
   if sess.db.take_full_changed() { emit_topic_refresh(sess, "status") }
-  next_due
+  // Draining notifications can enqueue fibers (including the contact commit timer).
+  // Report their wake after the drain, even when the shell's turn found no timer.
+  let _ = sess.sh.rt.run_ready()
+  sess.sh.rt.next_timer()
 }

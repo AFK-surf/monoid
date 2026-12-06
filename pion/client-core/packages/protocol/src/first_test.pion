@@ -671,3 +671,54 @@ test "router: a heavy remembered delta and a token carried between runs go whole
   }
   ft_must(first.kept_count() == 0, "only the owning connection consumes its saved base")
 }
+
+test "router: consumed snapshots release their slot and their value" {
+  let value = base_codec::json_obj([("name", base_codec::json_str("held"))])
+  let r = ft_router_of([value], [(1L, 0L)])
+  let first = ft_workspace_page(0)
+  let _ = ft_page_read(r, 1L, first)
+  let first_token = ft_page_keep(r, 1L)
+  for n in 1..<50 {
+    let _ = ft_page_read(r, 1L, ft_workspace_page(n))
+    let _ = ft_page_keep(r, 1L)
+  }
+  for n in 50..<97 {
+    let topic = ft_workspace_page(n)
+    let _ = ft_page_read(r, 1L, topic)
+    let token = ft_page_keep(r, 1L)
+    match ft_page_read(r, 1L, topic, have=Some(token)) {
+      Some(CoreEvent::Same(_)) => ()
+      _ => panic("the first claim uses the snapshot")
+    }
+    let _ = r.handle(CoreRequest::Unsubscribe(1L, true, false))
+  }
+  let _ = ft_page_read(r, 1L, ft_workspace_page(97))
+  let _ = ft_page_keep(r, 1L)
+  ft_must(r.kept_count() == 51, "only outstanding claims count")
+  match ft_page_read(r, 1L, first, have=Some(first_token)) {
+    Some(CoreEvent::Same(_)) => ()
+    _ => panic("the oldest outstanding snapshot remains claimable")
+  }
+}
+
+test "router: an old token no longer matches after a value changes and comes back" {
+  let a = base_codec::json_obj([("name", base_codec::json_str("A"))])
+  let vals = [a]
+  let r = ft_router_of(vals, [(1L, 0L)])
+  let topic = ft_workspace_page(1)
+  let _ = ft_page_read(r, 1L, topic)
+  let token = ft_page_keep(r, 1L)
+  match ft_page_read(r, 2L, topic, have=Some(token)) {
+    Some(CoreEvent::Same(_)) => ()
+    _ => panic("same for the original claim")
+  }
+  vals[0] = base_codec::json_obj([("name", base_codec::json_str("B"))])
+  ft_must(r.refresh_sub(2L).is_some(), "B reaches its observer")
+  vals[0] = base_codec::json_obj([("name", base_codec::json_str("A"))])
+  ft_must(r.refresh_sub(2L).is_some(), "A reaches its observer again")
+  let _ = r.handle(CoreRequest::Unsubscribe(2L, true, false))
+  match ft_page_read(r, 3L, topic, have=Some(token)) {
+    Some(CoreEvent::Value(_, value, _)) => ft_must(json_equal(value, a), "the new A goes whole")
+    _ => panic("the old token must not match the new A")
+  }
+}

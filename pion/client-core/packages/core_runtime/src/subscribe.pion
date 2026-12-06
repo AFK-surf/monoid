@@ -39,6 +39,22 @@ fn runtime_from_base(sess : RuntimeSession, fid : Int64) -> Option[protocol::Fro
   None
 }
 
+fn runtime_active_kept_token(
+  sess : RuntimeSession, sub : RuntimeSub, token : String, current : base_codec::Json,
+) -> Bool {
+  let key = protocol::topic_key(sub.topic)
+  for other in sess.runtime_subs {
+    if other.id != sub.id && other.kept_token == Some(token) && other.auth_gen == sub.auth_gen &&
+    other.vault_gen == sub.vault_gen && protocol::topic_key(other.topic) == key {
+      match other.last_val {
+        Some(v) if physical_equal(v, current) || protocol::json_equal(v, current) => return true
+        _ => ()
+      }
+    }
+  }
+  sess.core.router.active_kept_token(sub.topic, token, sub.auth_gen, sub.vault_gen, current)
+}
+
 /// Runtime subscription `sub`'s first message as its first value `cur_val` goes (`protocol::first_event`):
 /// what was kept under `have`, `from` read as it is now. None: the value goes whole.
 fn runtime_first_of(
@@ -48,7 +64,11 @@ fn runtime_first_of(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Option[protocol::CoreEvent] {
-  let had = sess.core.router.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, current=Some(cur_val))
+  let (snapshot, active_token) = sess.core.router.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, cur_val)
+  let had = match (snapshot, have) {
+    (None, Some(token)) if runtime_active_kept_token(sess, sub, token, cur_val) => Some(cur_val)
+    _ => snapshot
+  }
   let from = match from_id {
     Some(fid) => Some((fid, runtime_from_base(sess, fid)))
     None => None
@@ -56,7 +76,7 @@ fn runtime_first_of(
   let first = protocol::first_event(sub.id, sub.topic, sub.keyed, cur_val, have, had, from, sub.auth_gen, sub.vault_gen)
   match first {
     Some(protocol::CoreEvent::Same(_)) => sub.kept_token = have
-    _ => ()
+    _ => sub.kept_token = active_token
   }
   first
 }
@@ -176,7 +196,11 @@ fn runtime_subscribe(
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
       sess.core.station_topic_shown(topic)
-      if err_opt.is_some() { let _ = sess.core.router.kept.take(topic, None, ag, vg) }
+      if err_opt.is_some() {
+        sess.core.router.kept.forget(topic)
+        sess.core.router.clear_active_kept_tokens(topic)
+        clear_runtime_kept_tokens(sess, topic)
+      }
       let out_ev = match val_opt {
         Some(cur_val) =>
         match runtime_first_of(sess, sub, cur_val, have, from_id) {
