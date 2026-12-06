@@ -43,6 +43,12 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
+      - name: Cache pinned Binaryen wasm-opt
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-plugin-sdk
+          key: pion-plugin-sdk-binaryen-version_125
+
       - name: Restore Pion git checkouts
         id: git-cache
         uses: actions/cache/restore@v4

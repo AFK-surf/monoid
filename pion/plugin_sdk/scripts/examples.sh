@@ -2,7 +2,7 @@
 # Builds `monoid-plugin` and the example plugins (`--target wasm32 --wasm-plugin`), then verifies
 # each against its committed manifest: manifest validation, SHA-256 (the build is reproducible,
 # so the committed hash must match), import/export audit with zero `pion_rt` imports, and a size
-# budget. `--stamp` rewrites the manifests' `wasm.sha256` instead (after changing the SDK or an
+# budget. Modules are optimised by the pinned `wasm-opt` (scripts/wasm-opt.sh). `--stamp` rewrites the manifests' `wasm.sha256` instead (after changing the SDK or an
 # example, or bumping the toolchain).
 #
 # usage: scripts/examples.sh [--stamp] <out-dir>
@@ -20,6 +20,7 @@ max_bytes=81920
 examples="sched_vn_affinity tool_linear_demo connect_echo_demo"
 
 mkdir -p "$out"
+export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"
 "$pionc" build --release "$here/packages/plugin_cli" -o "$out/monoid-plugin"
 
 pids=()
