@@ -1,0 +1,73 @@
+import "base_codec"
+
+fn ov_test_json(source : String) -> base_codec::Json {
+  match base_codec::json_parse(source) {
+    base_codec::JsonParseResult::Ok(value) => value
+    _ => panic("invalid overview test input")
+  }
+}
+
+fn ov_test_item(id : String, group : String, station : String, used : Int, checked : Int = 0) -> base_codec::Json {
+  ov_test_json("{\"group\":\"" + group + "\",\"usable\":true,\"profile\":{\"planText\":\"Pro\",\"quota\":{\"state\":\"ok\",\"checkedAt\":" +
+    checked.to_string() + ",\"detail\":\"" + checked.to_string() + "\",\"windows\":[" +
+    "{\"label\":\"Weekly\",\"kind\":\"weekly\",\"usedPercent\":" + used.to_string() +
+    ",\"minutes\":10080,\"resetsAt\":1800200000000,\"refills\":\"" + checked.to_string() + "\"}]}},\"members\":[{\"station\":\"" +
+    station + "\",\"profileId\":\"" + id + "\"}]}")
+}
+
+fn ov_test_pace(id : String, weight : String) -> base_codec::Json {
+  let spend : Array[base_codec::Json] = []
+  for i in 0..<48 {
+    spend.push(base_codec::json_obj([
+      ("hour", base_codec::json_int(499999 - i)),
+      ("weight", ov_test_json(weight)),
+    ]))
+  }
+  base_codec::json_obj([("profiles", base_codec::json_obj([
+    (id, base_codec::json_obj([("spend", base_codec::json_arr(spend))])),
+  ]))])
+}
+
+test "profiles overview keeps sibling pools across repeated station pace updates and display-only quota changes" {
+  let now = 1800001200000L
+  let memo = ProfilesOverviewMemo::new()
+  let claude = ov_test_item("c", "claude", "w/one", 40)
+  let codex = ov_test_item("x", "chatgpt", "w/two", 60)
+  let stations : Map[String, base_codec::Json] = Map::new()
+  stations.set("w/one", ov_test_pace("c", "0.4"))
+  stations.set("w/two", ov_test_pace("x", "0.4"))
+  let pace = fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }
+  let initial = cj_arr(memo.project("w", [claude, codex], pace, now, 480), "pools")
+  if initial.length() != 2 { panic("expected both pools") }
+  let mut prev = initial
+  for i in 0..<18 {
+    let later = now + 1000L * (i + 1).to_int64()
+    let touches_claude = i % 2 == 0
+    let weight = (i + 1).to_string()
+    if touches_claude { stations.set("w/one", ov_test_pace("c", weight)) }
+    else { stations.set("w/two", ov_test_pace("x", weight)) }
+    let next = memo.project("w", [claude, codex], pace, later, 480)
+    let pools = cj_arr(next, "pools")
+    let changed = if touches_claude { 0 } else { 1 }
+    let sibling = 1 - changed
+    if physical_equal(pools[changed], prev[changed]) || !physical_equal(pools[sibling], prev[sibling]) {
+      panic("station pace changed more or fewer than its own pool")
+    }
+    if !base_codec::json_eq(next, profiles_overview([claude, codex], pace, later, 480)) {
+      panic("kept pools differ from a fresh simulation")
+    }
+    prev = pools
+  }
+  let touched = ov_test_item("c", "claude", "w/one", 40, checked=17)
+  let reused = cj_arr(memo.project("w", [touched, codex], pace, now + 20000L, 480), "pools")
+  if !ov_same_refs(reused, prev) { panic("display-only quota metadata rebuilt a pool") }
+  let changed = ov_test_item("c", "claude", "w/one", 80)
+  let next = cj_arr(memo.project("w", [changed, codex], pace, now + 20000L, 480), "pools")
+  if physical_equal(next[0], reused[0]) || !physical_equal(next[1], reused[1]) { panic("quota changed a sibling pool") }
+  let minute = cj_arr(memo.project("w", [changed, codex], pace, now + 60000L, 480), "pools")
+  let offset = cj_arr(memo.project("w", [changed, codex], pace, now + 60000L, 0), "pools")
+  if physical_equal(minute[0], next[0]) || physical_equal(minute[1], next[1]) ||
+  physical_equal(offset[0], minute[0]) || physical_equal(offset[1], minute[1]) {
+    panic("stale minute or offset")
+  }
+}

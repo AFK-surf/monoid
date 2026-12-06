@@ -125,11 +125,11 @@
     },
     {
       "ts_file": "station/test/vault-latest-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["host_sessions/src/vault_cards.pion:24 queries thread_sessions ORDER BY t.id DESC instead of latest_thread_rows + async prepareLatestThreads"],
-      "notes": "Real gap in pion/station-host/host_sessions/src/vault_cards.pion:24: card posting currently selects target thread via `SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1` instead of using `latest_thread_rows` / `latest_thread_scopes` prepared by `builders_requested/cc_index` (and does not wire async prepareLatestThreads gating)."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/vault_latest_bounded_test.pion", "test": "parity(vault-latest-bounded): multi-thread session prepares latest_thread_rows boundedly and picks latest delivered thread without TEMP B-TREE"}, {"file": "pion/station-host/host_sessions/src/vault_latest_bounded_test.pion", "test": "parity(vault-latest-bounded): single-thread fast path, removed session, and cancelled preparation"}],
+      "bugs_fixed": ["pion/station-host/host_sessions/src/vault_cards.pion: replaced ORDER BY t.id DESC scan with resolve_latest_thread_bounded() using latest_thread_rows PRIMARY KEY, O(1) LIMIT 2 single-membership fast path, and bounded builders_requested::cc_latest_step preparation with cancellation checks."],
+      "missing_assertions": [],
+      "notes": "Fixed real bounded latest-thread gap in host_sessions/src/vault_cards.pion and added regression tests for 40/400 older memberships, latest-delivered thread selection, EXPLAIN QUERY PLAN (PRIMARY KEY, zero TEMP B-TREE), single-thread zero-write fast path, removed session, and cancelled preparation."
     },
     {
       "ts_file": "station/test/vault-listing-find.test.ts",
@@ -349,11 +349,11 @@
     },
     {
       "ts_file": "station/test/vault-use-wake.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["host_vault/src/actor.pion:103 calls read_page synchronously and blocks on writer at uses.pion:192, preventing ready reads from bypassing slow backfills"],
-      "notes": "Cross-runtime contract: ready use/pending reads must not block behind a slow/paused backfill. Reclassified from node_only to deferred_gap because host_vault/src/actor.pion:103 calls read_page synchronously and waits on writer."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_use_wake_test.pion", "test": "parity(vault-use-wake): ready use page returns immediately without waiting for paused slow workspace backfill"}, {"file": "pion/station-host/host_vault/src/vault_use_wake_test.pion", "test": "parity(vault-use-wake): multi-batch backfill (100 rows) keeps dispatching until ready and drains queued second workspace"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/actor.pion & uses.pion: refactored reader() into non-blocking VaultReader reactor with separate PrepareDone mailbox (preserving multi-batch next-ws dispatch in on_prepare_done) so ready use-page reads serve immediately without blocking behind slow/paused workspace backfills."],
+      "missing_assertions": [],
+      "notes": "Fixed real blocking-reader gap in host_vault/src/actor.pion and added deterministic regression tests verifying ready reads bypass paused slow backfills, 100-row multi-batch backfill convergence + queued second workspace drain, cancellation (499), and shutdown drain."
     },
     {
       "ts_file": "station/test/vault-uses-index.test.ts",

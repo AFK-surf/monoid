@@ -217,7 +217,7 @@
     },
     {
       "ts_file": "station/test/workspaces-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/member-workspaces.test.ts",
@@ -226,13 +226,15 @@
         {
           "file": "pion/station-host/tests/e2e/overview-workspaces.test.ts",
           "test": "each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-memory-report-ws.test.ts",
+          "test": "blackbox HTTP: workspaces-routes (w1 vs w2 list/batch/404 isolation & per-workspace archive policy)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-workspace archive policy CRUD & automatic review isolation"
-      ],
-      "notes": "Multi-workspace route and overview isolation verified on real Pion ELF in member-workspaces.test.ts and overview-workspaces.test.ts."
+      "missing_assertions": [],
+      "notes": "Verified multi-workspace list/batch/404 isolation and per-workspace PUT /automatic-decisions/policy CRUD isolation on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/peer-bytes-source.test.ts",
@@ -327,13 +329,17 @@
         {
           "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
           "test": "peer_http enforces conn-level member check, fractional port rejection, and rig_allowed"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-copies-move-retire.test.ts",
+          "test": "blackbox HTTP: local HTTP door anti-CSRF Host/Origin refusal on /peer/* and /admin-api/* plus /status & /overview"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live loopback /peer/<station>/<port>/<path> HTTP & WebSocket proxy E2E, Host/Origin browser refusal, and offline dial timeout"
+        "Two-station live loopback /peer/<station>/<port>/<path> HTTP & WebSocket proxy E2E and offline dial timeout"
       ],
-      "notes": "All peer_http authorization rules (port 1..65535, fractional rejection, roster-change close code 3, own/forwarded port 403, rig vs device tunnel, WS/HTTP routing) covered."
+      "notes": "All peer_http authorization rules plus live loopback Host/Origin browser refusal on /peer/* verified against stillfail-station-pion; two-station live HTTP/WS proxy and offline dial timeout remain partial."
     },
     {
       "ts_file": "station/test/peer-relays.test.ts",

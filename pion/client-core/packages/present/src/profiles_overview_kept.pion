@@ -1,0 +1,166 @@
+import "base_codec"
+
+struct OvKeptPool {
+  rows : base_codec::Json
+  hours : Array[base_codec::Json]
+  base : base_codec::Json
+  speed : Option[base_codec::Json]
+  full : base_codec::Json
+}
+
+struct OvKeptScope {
+  now : Double
+  offset : Int
+  speed_refs : Array[base_codec::Json]
+  speeds : Array[(String, OvTook, OvTook)]
+  pools : Map[String, OvKeptPool]
+}
+
+/// The account's latest overviews. A hit only reads row inputs and references to the relevant pace profiles.
+pub struct ProfilesOverviewMemo {
+  scopes : Map[String, OvKeptScope]
+}
+
+pub fn ProfilesOverviewMemo::new() -> ProfilesOverviewMemo {
+  ProfilesOverviewMemo::{ scopes: Map::new() }
+}
+
+pub fn ProfilesOverviewMemo::clear(self : ProfilesOverviewMemo) -> Unit {
+  self.scopes.clear()
+}
+
+pub fn ProfilesOverviewMemo::forget_workspace(self : ProfilesOverviewMemo, ws : String) -> Unit {
+  self.scopes.remove(ws)
+  self.scopes.remove("")
+}
+
+pub fn ProfilesOverviewMemo::project(self : ProfilesOverviewMemo, ws : String, items : Array[base_codec::Json],
+  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int) -> base_codec::Json {
+  profiles_overview_of(items, pace, now_ms, offset_min, Some((self, ws)))
+}
+
+fn ov_optional_num(v : Option[Double]) -> base_codec::Json {
+  match v { Some(n) => ov_json_num(n); None => base_codec::Json::Null }
+}
+
+/// The row inputs of `slot`. Quota checks, refill words and details do not change the calculation.
+fn ov_row_read(item : base_codec::Json) -> base_codec::Json {
+  let profile = cj_at(item, "profile")
+  let windows : Array[base_codec::Json] = []
+  for w in ov_windows_of(item) {
+    windows.push(base_codec::json_arr([
+      base_codec::json_str(w.sco), base_codec::json_str(w.mark), base_codec::json_str(w.label),
+      ov_json_num(w.used), ov_optional_num(w.resets_at), ov_optional_num(w.minutes), base_codec::json_str(w.raw_kind),
+    ]))
+  }
+  let members : Array[base_codec::Json] = []
+  for m in cj_arr(item, "members") {
+    members.push(base_codec::json_arr([base_codec::json_str(ov_str(m, "station")), base_codec::json_str(ov_str(m, "profileId"))]))
+  }
+  base_codec::json_arr([
+    base_codec::json_str(ov_str(item, "group")), base_codec::json_bool(ov_needs_fix(item)),
+    base_codec::json_str(ov_str(profile, "planText")), base_codec::json_bool(cj_true(item, "usable")),
+    base_codec::json_bool(ov_str(cj_at(profile, "quota"), "state") == "blocked"),
+    base_codec::json_arr(windows), base_codec::json_arr(members),
+  ])
+}
+
+fn ov_same_refs(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if !physical_equal(a[i], b[i]) { return false }
+  }
+  true
+}
+
+fn ov_optional_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => base_codec::json_eq(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json,
+  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)]) -> base_codec::Json {
+  let now = (now_ms.to_double() / 60000.0).floor() * 60000.0
+  let prev = match memo {
+    Some((kept, ws)) => kept.scopes.get(ws)
+    None => None
+  }
+  let stations : Map[String, base_codec::Json] = Map::new()
+  let speed_refs : Array[base_codec::Json] = []
+  for item in items {
+    for member in cj_arr(item, "members") {
+      let st = ov_str(member, "station")
+      if stations.get(st).is_some() { continue }
+      let said = pace(st)
+      stations.set(st, said)
+      speed_refs.push(base_codec::json_str(st))
+      speed_refs.push(cj_at(said, "speedQuarters"))
+      speed_refs.push(cj_at(said, "speedHours"))
+    }
+  }
+  let station_pace = fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }
+  let same_speeds = match prev {
+    Some(was) => ov_same_speed_refs(was.speed_refs, speed_refs)
+    None => false
+  }
+  let speeds = match prev {
+    Some(was) if same_speeds => was.speeds
+    _ => ov_speeds_of(items, station_pace)
+  }
+  let h = ov_hours_by(station_pace)
+  let next : Map[String, OvKeptPool] = Map::new()
+  let pools : Array[base_codec::Json] = []
+  for pool in ov_pool_rows(items, now) {
+    let was = match prev { Some(v) => v.pools.get(pool.title); None => None }
+    let rows : Array[base_codec::Json] = []
+    let hours : Array[base_codec::Json] = []
+    for item in pool.items {
+      rows.push(ov_row_read(item))
+      for member in cj_arr(item, "members") {
+        let said = station_pace(ov_str(member, "station"))
+        hours.push(cj_at(cj_at(said, "profiles"), ov_str(member, "profileId")))
+      }
+    }
+    let inputs = base_codec::json_arr(rows)
+    let same_minute = match prev { Some(v) => v.now == now; None => false }
+    let same_clock = same_minute && match prev { Some(v) => v.offset == offset_min; None => false }
+    let base = match was {
+      Some(v) if same_clock && base_codec::json_eq(v.rows, inputs) && ov_same_refs(v.hours, hours) => v.base
+      _ => ov_pool_of(OvSpec::{ title: pool.title, slots: (pool.slots)(h) }, now, offset_min)
+    }
+    let speed = match was {
+      Some(v) if same_speeds && same_minute => v.speed
+      _ => ov_speed_of(speeds, pool.title, now)
+    }
+    let full = match was {
+      Some(v) if physical_equal(v.base, base) && ov_optional_eq(v.speed, speed) => v.full
+      _ => match speed { Some(v) => cj_with(base, "speed", v); None => base }
+    }
+    next.set(pool.title, OvKeptPool::{ rows: inputs, hours, base, speed, full })
+    pools.push(full)
+  }
+  match memo {
+    Some((kept, ws)) => if pools.length() == 0 {
+      kept.scopes.remove(ws)
+    } else {
+      let keys = kept.scopes.keys()
+      if keys.length() >= 8 && prev.is_none() { kept.scopes.remove(keys[0]) }
+      kept.scopes.set(ws, OvKeptScope::{ now, offset: offset_min, speed_refs, speeds, pools: next })
+    }
+    None => ()
+  }
+  base_codec::json_obj([("pools", base_codec::json_arr(pools))])
+}
+
+fn ov_same_speed_refs(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if i % 3 == 0 {
+      if !base_codec::json_eq(a[i], b[i]) { return false }
+    } else if !physical_equal(a[i], b[i]) { return false }
+  }
+  true
+}

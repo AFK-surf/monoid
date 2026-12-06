@@ -420,6 +420,15 @@ fn bind_of(cfg : base_codec::Json, words : host_upkeep::Words, bind : base_codec
     }
     _ => ()
   }
+  match effort {
+    Some(eff) if moved || base_codec::json_get(bind,"model").is_some() || base_codec::json_get(bind,"effort").is_some() || base_codec::json_get(bind,"profile").is_some() || base_codec::json_get(bind,"profiles").is_some() => {
+      let allowed = cmft_fallback_efforts(runtime)
+      if allowed.length() > 0 && !allowed.contains(eff) {
+        return Err(bad(words.tr("station.profile.efforts",[("runtime",runtime),("efforts",allowed.join(words.tr("station.list.separator",[])))])))
+      }
+    }
+    _ => ()
+  }
   let b : Array[(String,base_codec::Json)] = [("runtime",base_codec::json_str(runtime))]
   match model { Some(m) => b.push(("model",base_codec::json_str(m))); None => () }
   match effort { Some(e) => b.push(("effort",base_codec::json_str(e))); None => () }
@@ -575,6 +584,7 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
       next.push(("workerBind",worker))
     }
   }
+  match visibility_put(input,base_codec::json_null(),asker)? { Some(v) => next.push(("defaultVisibility",base_codec::json_str(v))); None => () }
   let list : Array[base_codec::Json] = []
   for c in connects { list.push(c) }
   list.push(base_codec::json_obj(next))
@@ -605,6 +615,23 @@ fn str_arr_eq(a : Array[String], b : Array[String]) -> Bool {
   if a.length() != b.length() { return false }
   for i in 0..<a.length() { if a[i] != b[i] { return false } }
   true
+}
+
+// Whether a connect's new conversations show in the lists (connects.ts `putConnect`'s `defaultVisibility`,
+// default_hidden.pion): kept unless given, `show` or null written as none; a new `auto` only where the station verified
+// a decision model for its workspace, one it had standing whatever is verified now.
+fn visibility_put(input : base_codec::Json, old : base_codec::Json, asker : Asker) -> Result[Option[String],Refusal] {
+  let had = match prop(old,"defaultVisibility") { Str("hide") => "hide"; Str("auto") => "auto"; _ => "" }
+  let v = match base_codec::json_get(input,"defaultVisibility") {
+    None => had
+    Some(Null) => ""
+    Some(Str("show")) => ""
+    Some(Str("hide")) => "hide"
+    Some(Str("auto")) => "auto"
+    Some(_) => return Err(refusal(400,"defaultVisibility must be show, hide, auto or null"))
+  }
+  if v == "auto" && had != "auto" && asker.decision_models.length() == 0 { return Err(refusal(400,asker.tr("station.connect.visibilityNeedsModel",[]))) }
+  Ok(if v == "" { None } else { Some(v) })
 }
 
 // PUT /connects/:id (connects.ts `putConnect`): create or update connect `id` in `cfg`, checking workspace visibility,
@@ -692,7 +719,8 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
     }
     None => match old_worker { Some(ow) if kind == "comma" => next.push(("workerBind",ow)); _ => () }
   }
-  let known : Array[String] = ["id","enabled","kind","mode","requireMention","createdBy","bind","workerBind","station","stations","autoStation",kind,old_kind]
+  match visibility_put(input,existing,asker)? { Some(v) => next.push(("defaultVisibility",base_codec::json_str(v))); None => () }
+  let known : Array[String] = ["id","enabled","kind","mode","requireMention","createdBy","bind","workerBind","defaultVisibility","station","stations","autoStation",kind,old_kind]
   match existing {
     Obj(efs) => { for kv in efs { if !known.contains(kv.0) { next.push(kv) } } }
     _ => ()

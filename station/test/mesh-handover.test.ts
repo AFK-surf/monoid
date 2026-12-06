@@ -126,19 +126,19 @@ test("a mesh whose first device-build write is locked starts again after the loc
     await given(s.built.promise, "mesh layer built");
     await settle();
     assert.equal(s.taking(), false, "the first write is held");
-    assert.equal(s.calls(), 1);
+    assert.equal(s.calls(), 0, "busy device-build write fails before binding a socket");
     assert.equal(next.db.prepare("PRAGMA busy_timeout").get()?.timeout, 5000, "the usual timeout is restored");
     await time.adjust(999);
     await settle();
-    assert.equal(s.calls(), 1, "no retry before the backoff");
+    assert.equal(s.calls(), 0, "no retry before the backoff");
     await time.adjust(1);
     await settle();
-    assert.equal(s.calls(), 2, "the second attempt still finds the lock");
+    assert.equal(s.calls(), 0, "no socket while the lock is held");
     assert.equal(s.taking(), false);
     old.db.exec("COMMIT"); held = false;
     await time.adjust(2_000);
     await settle();
-    assert.equal(s.calls(), 3, "the failed mesh is rebound after the backoff");
+    assert.equal(s.calls(), 1, "the mesh binds once after the lock clears");
     assert.equal(s.taking(), true, "the new mesh accepts connections after the lock clears");
     assert.ok(next.db.prepare("SELECT at FROM device_builds_since WHERE one = 1").get());
     const device = await s.mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
@@ -165,12 +165,12 @@ test("stopping the station during mesh backoff does not bind it again", async (t
   try {
     await given(s.built.promise, "mesh layer built");
     await settle();
-    assert.equal(s.calls(), 1);
+    assert.equal(s.calls(), 0);
     await Effect.runPromise(Fiber.interrupt(s.running));
     old.db.exec("ROLLBACK");
     await time.adjust(30_000);
     await settle();
-    assert.equal(s.calls(), 1, "the retry is cancelled with the station");
+    assert.equal(s.calls(), 0, "the retry is cancelled with the station");
   } finally {
     await Effect.runPromise(Fiber.interrupt(s.running));
     if (old.db.isTransaction) old.db.exec("ROLLBACK");

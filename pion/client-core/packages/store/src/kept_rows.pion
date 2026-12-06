@@ -108,6 +108,7 @@ pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql:
 // Sweep every declaration, including owners which this reader has not visited.
 // Only Pion keys identify our language and shape. Other clients own their keys.
 pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
+  if db.is_read_only() { return }
   let checked = "kept language/" + lang
   if db.verified_tables.contains(checked) { return }
   let prefix = "pion/1/" + lang + "/"

@@ -281,7 +281,7 @@ pub fn terminal_node(v : view::View, src : sfbase::Source, at : sfbase::Terminal
 /// Station `at.station`'s terminal `at.terminal` (`new`: one opened for this page, in `at.cwd` where said), looked at
 /// only where `at.watch`, in `v` (all of the window: the shell's), its bar's way back `back`'s words, `on_back` as it is
 /// pressed, under `top` (a phone's status bar).
-pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::TerminalAt, back~ : () -> String, on_back~ : () -> Unit, top~ : () -> Double, width? : () -> Double, in_tab? : Bool, bar_pads? : sf::BarEnds, on_window? : () -> Unit, tips? : sf::TipLayer, keep_open? : () -> Bool, on_resolved? : (String, String) -> Unit, on_switch_page? : (sfbase::Page) -> Unit) -> Unit {
+pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::TerminalAt, back~ : () -> String, on_back~ : () -> Unit, top~ : () -> Double, width? : () -> Double, in_tab? : Bool, bar_pads? : sf::BarEnds, on_window? : () -> Unit, tips? : sf::TipLayer, keep_open? : () -> Bool, on_resolved? : (String, String) -> Unit, on_switch_page? : (sfbase::Page) -> Unit, back_to_main? : () -> Unit) -> Unit {
   let in_tab = match in_tab { Some(__mbt_v) => __mbt_v, None => false }
   let keep_open = match keep_open { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let on_resolved = match on_resolved { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
@@ -1200,7 +1200,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         } else {
           sf::t("web-pages.screen.look")
         }
-      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, loc="src/sfpages/terminal_view_node.mbt:1329:7-1354:8@stillfail")
+      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, loc="src/sfpages/terminal_view_node.mbt:1329:7-1354:8@stillfail")
     }
   }, loc="src/sfpages/terminal_view_node.mbt:1207:3-1356:5@stillfail")
   let kept_size : signals::Ref[Option[(Int, Int)]] = mbt_compat::ref_new(Option::None)

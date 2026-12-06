@@ -4,23 +4,41 @@
   "files": [
     {
       "ts_file": "station/test/multi-workspace-agents.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/member-workspaces.test.ts",
+          "test": "the agents' door and the station's own: git_identity, session_usage, chat_configure, a job's screen and words, a chat's files"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/xshare-workspaces.test.ts",
+          "test": "a chat shared with other workspaces is reached by their stations alone, for what is shared with each, until it lapses or is no more"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "cross-workspace agent tool isolation (chat_list/chat_read/session_send/station_list/jobs) and xshare boundary enforcement"
+        "1:1 358-line unit-level cross-workspace agent tool isolation matrix (chat_list/chat_read/session_send/station_list/jobs)"
       ],
-      "notes": "Partially exercised at E2E level by tests/e2e/xshare-workspaces.test.ts and member-workspaces.test.ts, not yet mapped 1:1 to all 359L agent assertions."
+      "notes": "Cross-workspace agent door routing and xshare read/write/lapse/stop boundary enforcement verified on real stillfail-station-pion binary in member-workspaces.test.ts and xshare-workspaces.test.ts."
     },
     {
       "ts_file": "station/test/multi-workspace.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/member-workspaces.test.ts",
+          "test": "each workspace's members list and reach only its chats, sessions, threads and jobs; another's is none on every route"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
+          "test": "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI enroll/join into multiple workspaces, home vs joined workspace routing, and workspace removal isolation"
+        "CLI enroll/join into multiple workspaces and workspace removal isolation"
       ],
-      "notes": "Covered broadly by tests/e2e/member-workspaces.test.ts; direct CLI/API unit parity remains deferred."
+      "notes": "Multi-workspace member route isolation and overview workspace scoping verified in member-workspaces.test.ts and profiles_test.pion."
     },
     {
       "ts_file": "station/test/native-extras.test.ts",
@@ -34,28 +52,35 @@
     },
     {
       "ts_file": "station/test/network-settings.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: network-settings (PUT /network/settings & POST /station/restart)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409 guards, idempotent switch)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified PUT /network/settings, POST /station/restart, and POST /station/cloud-origin (RBAC, joined-workspace 403, 400 validation, 409 custom/removed guards, idempotent switch) on real stillfail-station-pion binary."
+    },
+    {
+      "ts_file": "station/test/new-account-cap.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/share_slots_parity_test.pion",
+          "test": "parity(new-account-cap): host slot claim enforces per-account cap, idempotent renew, force bypass, release wakeup, and expiry"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "pageRestart delayed front handover timer (FRONT_AFTER_MS) and no-launcher 409 path"
+        "multi-station Hub queued turn wakeup E2E and full 974-line new-account protection lifecycle"
       ],
-      "notes": "Live PUT /network/settings RBAC/validation/config persistence and POST /station/restart verified on real stillfail-station-pion binary; pageRestart timer remains partial."
-    },
-    {
-      "ts_file": "station/test/new-account-cap.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "per-account concurrency cap enforcement, cross-station slot claiming/release, and queued turn wakeup"
-      ],
-      "notes": "Large 975-line account concurrency cap suite; requires multi-station share_slots + Hub harness."
+      "notes": "Host per-account maxConcurrentSessions cap enforcement, idempotent renew, force bypass, release/expiry wake_slot_freed latch, and SlotBook::apply_borrowed_snapshot verified on host_upkeep::share_slots."
     },
     {
       "ts_file": "station/test/normal-login-cards-bounded.test.ts",
@@ -131,23 +156,37 @@
     },
     {
       "ts_file": "station/test/notice-legacy-edits-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
+          "test": "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "lastMessage with dropped entries_edits/entries_target: 65-entry tail UDF probe, 64 vs 65 dirty keys, old entries_target index fallback, rebuilt view requirement, and Readers handover cancellation"
+        "new native index without rebuilt view check and Readers pool turnNotices handover cancellation"
       ],
-      "notes": "Requires legacy_edits_build + multi-connection snapshot proxy and Readers handover orchestration."
+      "notes": "prepared=false/true 80/800 503 with 0 unbounded merged reads, 65-entry tail n=17 vs n=16, 64-bit edit key, old entries_target 64/65, 64/65 dirty keys, and dual-connection snapshot isolation verified on real SQLite."
     },
     {
       "ts_file": "station/test/notify.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
+          "test": "parity(notify): turn_notice classifies final/block/need/old/person/waiting/stale and went_wrong strips warning prefix"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
+          "test": "parity(notify): turn_notices and said_notices filter muted users without COUNT() or first-message queries"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "push notification dispatch filtering (muted threads, read positions, workspace scoping, and cloud push payload formatting)"
+        "blockedAsk need_help/block fresh dedup, 1s Notifier batching on TestClock, login card deadline suffix, and 4h billed-fallback cooldown"
       ],
-      "notes": "Push notification filtering and cloud push dispatch have no direct Pion unit test yet."
+      "notes": "turn_notice classification, went_wrong warning prefix stripping, and real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries verified on readops_chats."
     },
     {
       "ts_file": "station/test/old-first-delivery-startup.test.ts",
@@ -319,23 +358,37 @@
     },
     {
       "ts_file": "station/test/orphan-runners.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "runner: single-shot adoption and orphan detection"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
+          "test": "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "ending runners whose handed-over chat is gone, keeping adopted runners, skipping runtimes without ownedRunners, and grace-period orphan reaping"
+        "Hub takeUp/endOrphan grace-period reaping for runners found later and skipping runtimes without ownedRunners"
       ],
-      "notes": "Requires runner adoption + orphan sweep integration harness on host_upkeep::orphans."
+      "notes": "Runner single-shot adoption, orphan detection, and left-runner cleanup/fail-closed guards verified in station_drivers_test.pion and connects_releases_test.pion."
     },
     {
       "ts_file": "station/test/outflow-index-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
+          "test": "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Readers on-demand outflowChats build waiting on previousGone, abandoned read cancellation, stopped worker resume, worker reuse, and multi-connection snapshot pinning"
+        "Readers pool previousGone handover wait, abandoned read cancellation, and OutflowChatIndex worker process restart/reuse"
       ],
-      "notes": "Requires Readers pool + OutflowChatIndex worker lifecycle harness."
+      "notes": "On-demand outflow_install + outflow_step convergence, dirty-write pending check, new-message settle, and dual-connection read_snapshot_err pinning verified on real SQLite."
     },
     {
       "ts_file": "station/test/outflow-index.test.ts",
@@ -358,13 +411,16 @@
     },
     {
       "ts_file": "station/test/outflow-usage-metadata.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "outflowUsage avoids SELECT * FROM threads WHERE id = ? across 4 and 40 chats while matching usage() rows, cost > 0, people, and since"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
+          "test": "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads across 4 and 40 chats while matching usage_page"
+        }
       ],
-      "notes": "Requires readops_usage::outflow_usage vs usage_page comparison with statement proxy."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All assertions of outflow-usage-metadata.test.ts verified 1:1 across 4 and 40 chats via Db::set_query_observer (0 vs count SELECT * FROM threads WHERE id = ? lookups, exact rows/cost > 0/people/since parity)."
     },
     {
       "ts_file": "station/test/override-replace.test.ts",

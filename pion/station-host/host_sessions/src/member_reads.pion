@@ -449,10 +449,14 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_widget_sources(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
+  match station_store::install_archive_policy_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_latest_thread_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
   if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
+  if (match station_store::archive_policy_index_needs_work(db) { Ok(true) => true; _ => false }) { enqueue_archive_policy() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }

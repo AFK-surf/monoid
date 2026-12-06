@@ -204,19 +204,28 @@ pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int
 }
 
 // A grant's command run here with its secret given as its mode says, while `active` (incoming.ts `runWith`).
+// Holds automatic station updates for the entire lifetime of the command (updates/holds.ts).
 pub fn VaultDoor::execute(self : VaultDoor,w : World,grant : RunGrant,command : String,cwd : String,variable : String,seconds : Int64,base : Array[(String,String)],keep : Keep) -> Result[Ran,String] {
-  if grant.mode == "env" {
+  let hold = host_runtime::UpdateHold::acquire()
+  let res = if grant.mode == "env" {
     let active = match keep {
       Sent(until) => fn() -> Bool { sent_grant_active(w, until) }
       Held(_, _) => fn() -> Bool { true }
     }
-    return execute_env(w,grant,command,cwd,variable,seconds,base,self.stop,active)
+    execute_env(w,grant,command,cwd,variable,seconds,base,self.stop,active)
+  } else {
+    let vars = command_env(grant,base)
+    let end = clock_monotonic_us() + seconds*1000000L
+    if grant.mode == "file" {
+      file_command(w,grant,command,cwd,variable,vars,end,self.stop)
+    } else if grant.mode == "ssh" || grant.mode == "proxy" {
+      self.socket_command(w,grant,command,cwd,variable,vars,end,keep)
+    } else {
+      Err("this grant cannot be used for a shell command")
+    }
   }
-  let vars = command_env(grant,base)
-  let end = clock_monotonic_us() + seconds*1000000L
-  if grant.mode == "file" { return file_command(w,grant,command,cwd,variable,vars,end,self.stop) }
-  if grant.mode == "ssh" || grant.mode == "proxy" { return self.socket_command(w,grant,command,cwd,variable,vars,end,keep) }
-  Err("this grant cannot be used for a shell command")
+  hold.release()
+  res
 }
 
 fn command_env(grant : RunGrant, base : Array[(String,String)]) -> Map[String,String] {

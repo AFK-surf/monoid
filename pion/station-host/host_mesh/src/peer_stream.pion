@@ -464,12 +464,12 @@ pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : Strin
   let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()
-    return PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false}
+    return PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false}
   }
   match queue.recv_timeout(FILE_WAIT_MS) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false}
-    Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true}
+    Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false}
+    Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true, stopped: false}
   }
 }
 

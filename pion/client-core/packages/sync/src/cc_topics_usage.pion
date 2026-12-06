@@ -306,13 +306,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let profiles = if scope_ok {
-    match views::profiles_overview_items(
-      self.db,
-      ws_scope,
-      present::fm_served,
-      allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
-      lang=self.lang,
-    ) {
+    match self.profile_items(ws_scope, scope_ok) {
       sql::SqlResult::Ok(items) => items
       sql::SqlResult::Err(_) => []
     }
@@ -455,13 +449,7 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
   let members = present::cj_arr(ws_doc, "members")
   let ws_name = present::cj_string(ws_doc, "name").unwrap_or("")
   let accounts = if scope_ok {
-    match views::profiles_overview_items(
-      self.db,
-      ws_scope,
-      present::fm_served,
-      allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
-      lang=self.lang,
-    ) {
+    match self.profile_items(ws_scope, scope_ok) {
       sql::SqlResult::Ok(items) => items
       sql::SqlResult::Err(_) => []
     }

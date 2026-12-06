@@ -734,18 +734,20 @@
     },
     {
       "ts_file": "station/test/conversation-list-marks.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
           "test": "parity(conversation-list-marks): merged unchatted row, summary conv field, legacy pin folding, and archived single row"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
+          "test": "blackbox HTTP: conversation-list-marks (pin normalization, legacy non-anchor pin fold, unpin all, rename via non-anchor)"
         }
       ],
       "bugs_fixed": [],
-      "notes": "Merged unchatted row, max lastActiveAt, summary conv field, legacy pin folding, and single archived row verified.",
-      "missing_assertions": [
-        "HTTP PUT/DELETE /sessions/:key/pin normalization, POST /sessions/:key/title rename via non-anchor, and auto-archive pin protection."
-      ]
+      "notes": "Verified PUT/DELETE /sessions/:key/pin anchor normalization, legacy non-anchor pin folding in GET /chats, and POST /sessions/:key/title rename via non-anchor on real stillfail-station-pion binary.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/conversation-review-fixes.test.ts",

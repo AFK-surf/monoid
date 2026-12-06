@@ -10,7 +10,7 @@ import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
 import { type Lang, tr } from "../../ops/i18n.ts";
 import { log } from "../../ops/log.ts";
-import { hubConfig, runtimeTitle } from "../../sessions/config.ts";
+import { defaultVisibilityOf, hubConfig, runtimeTitle } from "../../sessions/config.ts";
 import { serves } from "../../sessions/pool.ts";
 import type { Hub } from "../../sessions/hub.ts";
 import type { SessionChange } from "../../sessions/accounts.ts";
@@ -377,8 +377,15 @@ export function connectEdits(deps: ConnectEditDeps) {
           Object.assign(follow, { session: bound, run });
         }
       }
+      // Whether its new conversations show in the lists (sessions/visibility.ts): kept unless given, `show` or null
+      // written as none (what a station or core from before reads). A new `auto` asks a decision model, so only one its
+      // workspace has verified now takes it; one it had stands, so the rest of it is never refused for it.
+      const visibility = i.defaultVisibility === undefined ? (defaultVisibilityOf(existing?.defaultVisibility) ?? null) : i.defaultVisibility;
+      if (visibility !== null && visibility !== "show" && visibility !== "hide" && visibility !== "auto") throw new Refused(400, "defaultVisibility must be show, hide, auto or null");
+      if (visibility === "auto" && existing?.defaultVisibility !== "auto" && (deps.decisionModels?.(autoWs) ?? []).length === 0) throw new Refused(400, tr(lang, "station.connect.visibilityNeedsModel"));
+      if (visibility === "hide" || visibility === "auto") next.defaultVisibility = visibility;
       // What this station does not know of it is kept (but its kind's part, and the part of a kind it was).
-      const known = new Set(["id", "enabled", "kind", "mode", "requireMention", "createdBy", "bind", "workerBind", "station", "stations", "autoStation", next.kind, typeof existing?.kind === "string" ? existing.kind : "slack"]);
+      const known = new Set(["id", "enabled", "kind", "mode", "requireMention", "createdBy", "bind", "workerBind", "defaultVisibility", "station", "stations", "autoStation", next.kind, typeof existing?.kind === "string" ? existing.kind : "slack"]);
       for (const [k, v] of Object.entries(existing ?? {})) if (!known.has(k)) next[k] = v;
       const at = connects.findIndex((c) => c?.id === id);
       if (at >= 0) connects[at] = next;

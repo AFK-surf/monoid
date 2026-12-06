@@ -1,0 +1,61 @@
+import "base_codec"
+import "protobuf"
+import "station_devices"
+
+// Parity tests for Wave4-M1:
+// - station/test/android-tv.test.ts
+
+test "parity(android-tv): protobuf varint/nested framing, ADB smartsocket guard, mDNS query, and HTTP error status mapping" {
+  // 1. Protobuf pairing & remote envelope encode/decode roundtrip (tv_pair_envelope / tv_envelope / tv_fields)
+  let inner = protobuf::WireWriter::new()
+  inner.write_string_field(1, "stillfail")
+  inner.write_int32_field(2, 6467)
+  let pair_pkt = tv_pair_envelope(10, inner)
+  let fields = match tv_fields(pair_pkt.to_bytes()) {
+    Ok(fs) => fs
+    Err(e) => panic("tv_fields failed: " + e.message)
+  }
+  debug_assert(tv_number(fields, 1) == 2 && tv_number(fields, 2) == 200, "pair protocol version 2 + status 200")
+  let nested = match tv_nested(fields, 10) {
+    Ok(ns) => ns
+    Err(e) => panic("tv_nested failed: " + e.message)
+  }
+  debug_assert(tv_text(nested, 1) == "stillfail" && tv_number(nested, 2) == 6467, "nested pairing fields decoded")
+
+  let rem_inner = protobuf::WireWriter::new()
+  rem_inner.write_int32_field(1, 24)
+  rem_inner.write_int32_field(2, 3)
+  let rem_pkt = tv_envelope(10, rem_inner)
+  let rem_fields = match tv_fields(rem_pkt.to_bytes()) { Ok(fs) => fs; Err(e) => panic(e.message) }
+  let rem_nested = match tv_nested(rem_fields, 10) { Ok(ns) => ns; Err(e) => panic(e.message) }
+  debug_assert(tv_number(rem_nested, 1) == 24 && tv_number(rem_nested, 2) == 3, "remote keycode envelope decoded")
+
+  // 2. ADB smartsocket request guard: allows host:version + bound serial transport/queries, refuses other serials & global services
+  let serial = "192.168.1.50:5555"
+  debug_assert(classify_android_adb_request("host:version", serial) is Query, "host:version allowed")
+  debug_assert(classify_android_adb_request("host:transport:" + serial, serial) is Bind, "bound transport allowed")
+  debug_assert(classify_android_adb_request("host:tport:serial:" + serial, serial) is BindWithId, "bound tport:serial allowed")
+  debug_assert(classify_android_adb_request("host-serial:" + serial + ":get-state", serial) is Query, "bound get-state allowed")
+  debug_assert(classify_android_adb_request("host-serial:" + serial + ":features", serial) is Query, "bound features allowed")
+  debug_assert(classify_android_adb_request("host:devices", serial) is Refused, "global host:devices refused")
+  debug_assert(classify_android_adb_request("host:transport:192.168.1.99:5555", serial) is Refused, "other serial refused")
+  debug_assert(classify_android_adb_request("host-serial:other:get-state", serial) is Refused, "other host-serial refused")
+  debug_assert(classify_android_adb_request("host:kill", serial) is Refused, "host:kill refused")
+  debug_assert(adb_control_length(12) == "000C" && adb_control_length(255) == "00FF", "4-hex ADB frame length")
+
+  // 3. mDNS discovery query encodes all 3 Android TV services
+  let q = android_mdns_query()
+  debug_assert(q.length() > 30 && q[5].to_int() == 3, "mDNS query header has 3 questions")
+  let q_str = q.to_string()
+  debug_assert(q_str.contains("_androidtvremote2") && q_str.contains("_adb-tls-connect") && q_str.contains("_adb-tls-pairing"), "mDNS query names all 3 services")
+
+  // 4. HTTP error status mapping matches AndroidTvError codes
+  debug_assert(station_devices::android_tv_error_http_status("invalid_params") == 400, "400")
+  debug_assert(station_devices::android_tv_error_http_status("auth_failed") == 401, "401")
+  debug_assert(station_devices::android_tv_error_http_status("device_not_found") == 404, "404")
+  debug_assert(station_devices::android_tv_error_http_status("payload_too_large") == 413, "413")
+  debug_assert(station_devices::android_tv_error_http_status("not_supported") == 422, "422")
+  debug_assert(station_devices::android_tv_error_http_status("adb_missing") == 503, "503")
+  let err_reply = android_http_error(station_devices::AndroidTvError::{ code: "internal_error", message: "boom" })
+  debug_assert(err_reply.status == 500, "internal_error -> 500")
+}

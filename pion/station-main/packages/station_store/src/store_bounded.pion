@@ -26,6 +26,32 @@ pub let LAST_READ_N_SQL : String =
 " WHEN (SELECT span FROM bounds) < 16384 THEN (SELECT MAX(n) FROM reads WHERE thread = ?1)" +
 " ELSE (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM all_viewers v WHERE v.viewer IS NOT NULL) END AS n"
 
+pub let TRANSCRIPT_IN_USE_SQL : String =
+"SELECT 1 AS hit FROM runtime_sessions r INDEXED BY runtime_sessions_by_id" +
+" CROSS JOIN sessions s ON s.key = r.session_key" +
+" WHERE r.id = ?1 AND COALESCE(r.runtime, s.original_runtime, s.runtime) = ?2 AND s.key <> ?3" +
+" AND (s.archived_at IS NULL OR s.running = 1)" +
+" UNION ALL SELECT 1 AS hit FROM sessions s INDEXED BY sessions_by_runtime_id" +
+" WHERE s.runtime_session_id = ?1 AND s.runtime = ?2 AND s.key <> ?3 AND (s.archived_at IS NULL OR s.running = 1)" +
+" AND NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key = s.key AND r.id = ?1)" +
+" LIMIT 1"
+
+pub fn transcript_in_use(
+  db : sql_db::Db,
+  runtime : String,
+  id : String,
+  exclude_key : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match db.first(
+    TRANSCRIPT_IN_USE_SQL,
+    [base_codec::json_str(id), base_codec::json_str(runtime), base_codec::json_str(exclude_key)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 pub let MESSAGE_NUMBER_AT_SQL : String = "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1"
 
 pub let PROCESS_BY_GROUP_SQL : String = "SELECT pgid, started_at, runtime, label FROM processes WHERE pgid = ?1 LIMIT 1"

@@ -136,19 +136,15 @@ fn sh_is_none(v : Option[base_codec::Json]) -> Bool {
   }
 }
 
-/// `walk` of one that may be left out: an unknown word leaves `left` (`orLeft`).
-fn sh_or_left(v : base_codec::Json, ty : SchTy) -> Walked {
-  sh_walk(Some(v), ty)
-}
-
 /// `walk`: `v` (none: JavaScript's `undefined`) as type `ty` sends it.
-fn sh_walk(v : Option[base_codec::Json], ty : SchTy) -> Walked {
+fn sh_walk(v : Option[base_codec::Json], ty : SchTy, tolerant : Bool) -> Walked {
   match ty {
     SchTy::Opt(inner) => {
       if sh_is_none(v) {
         return Walked::Fits(base_codec::Json::Null)
       }
-      match sh_walk(v, inner) {
+      match sh_walk(v, inner, tolerant) {
+        Walked::Wrong if tolerant => return Walked::Fits(base_codec::Json::Null)
         Walked::Unknown => return Walked::Fits(base_codec::Json::Null)
         other => return other
       }
@@ -158,9 +154,10 @@ fn sh_walk(v : Option[base_codec::Json], ty : SchTy) -> Walked {
       Some(base_codec::Json::Arr(xs)) => {
         let out : Array[base_codec::Json] = []
         for i in 0..<xs.length() {
-          match sh_or_left(xs[i], inner) {
+          match sh_walk(Some(xs[i]), inner, tolerant) {
             Walked::Fits(x) => out.push(x)
             Walked::Unknown => ()
+            Walked::Wrong if tolerant => ()
             Walked::Wrong => return Walked::Wrong
           }
         }
@@ -176,7 +173,7 @@ fn sh_walk(v : Option[base_codec::Json], ty : SchTy) -> Walked {
         }
         let out : Array[base_codec::Json] = []
         for i in 0..<ts.length() {
-          match sh_walk(Some(xs[i]), ts[i]) {
+          match sh_walk(Some(xs[i]), ts[i], tolerant) {
             Walked::Fits(x) => out.push(x)
             other => return other
           }
@@ -191,9 +188,10 @@ fn sh_walk(v : Option[base_codec::Json], ty : SchTy) -> Walked {
         let out : Array[(String, base_codec::Json)] = []
         for i in 0..<fs.length() {
           let (k, x) = fs[i]
-          match sh_or_left(x, inner) {
+          match sh_walk(Some(x), inner, tolerant) {
             Walked::Fits(y) => base_codec::json_obj_set(out, k, y)
             Walked::Unknown => ()
+            Walked::Wrong if tolerant => ()
             Walked::Wrong => return Walked::Wrong
           }
         }
@@ -202,7 +200,7 @@ fn sh_walk(v : Option[base_codec::Json], ty : SchTy) -> Walked {
       _ => return Walked::Wrong
     }
     SchTy::Prim(name) => sh_walk_prim(v, name)
-    SchTy::Named(name) => sh_walk_named(v, name)
+    SchTy::Named(name) => sh_walk_named(v, name, tolerant)
   }
 }
 
@@ -224,7 +222,7 @@ fn sh_walk_prim(v : Option[base_codec::Json], name : String) -> Walked {
   }
 }
 
-fn sh_walk_named(v : Option[base_codec::Json], name : String) -> Walked {
+fn sh_walk_named(v : Option[base_codec::Json], name : String, tolerant : Bool) -> Walked {
   match shape_of(name) {
     None => Walked::Wrong
     Some(Shape::Words(values, _, open)) =>
@@ -261,7 +259,7 @@ fn sh_walk_named(v : Option[base_codec::Json], name : String) -> Walked {
           Some(x) => x
           None => return Walked::Wrong
         }
-        match sh_walk(Some(inner), vty) {
+        match sh_walk(Some(inner), vty, tolerant) {
           Walked::Fits(x) => Walked::Fits(base_codec::json_obj([(tag, base_codec::json_str(word)), (content, x)]))
           other => other
         }
@@ -285,7 +283,7 @@ fn sh_walk_named(v : Option[base_codec::Json], name : String) -> Walked {
         for i in 0..<keys.length() {
           for j in 0..<fields.length() {
             if fields[j].name == keys[i] {
-              match sh_walk(base_codec::json_get(obj, keys[i]), fields[j].ty) {
+              match sh_walk(base_codec::json_get(obj, keys[i]), fields[j].ty, tolerant) {
                 Walked::Fits(y) => read.push((keys[i], y))
                 other => return other
               }
@@ -321,17 +319,17 @@ fn sh_walk_named(v : Option[base_codec::Json], name : String) -> Walked {
 }
 
 /// `conformTy`: `value` through shape `ty`, or none where it does not fit (an unknown word with nothing to leave out
-/// does not fit either).
-pub fn conform_ty(ty : SchTy, value : base_codec::Json) -> Option[base_codec::Json] {
-  match sh_walk(Some(value), ty) {
+/// does not fit either). Wire output can omit malformed optional values and collection items, like `onDrop`.
+pub fn conform_ty(ty : SchTy, value : base_codec::Json, tolerant : Bool = false) -> Option[base_codec::Json] {
+  match sh_walk(Some(value), ty, tolerant) {
     Walked::Fits(x) => Some(x)
     _ => None
   }
 }
 
 /// `asShaped`: `value` through struct `name`, an object, or none.
-pub fn as_shaped(name : String, value : base_codec::Json) -> base_codec::Json {
-  match conform_ty(SchTy::Named(name), value) {
+pub fn as_shaped(name : String, value : base_codec::Json, tolerant : Bool = false) -> base_codec::Json {
+  match conform_ty(SchTy::Named(name), value, tolerant=tolerant) {
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => base_codec::Json::Null
   }
