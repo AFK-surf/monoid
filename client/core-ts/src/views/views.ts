@@ -73,6 +73,7 @@ import { STALE_BUILD_MS } from "../station/oldest.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
 import { profilesOverview } from "./profiles-overview.ts";
+import { CACHE_SPANS, type CacheSpanName, modelCaches } from "./model-cache.ts";
 import type { ProgressChoice } from "../progress-prefs.ts";
 import { settingsView } from "./settings.ts";
 import { waysView, type WaysView } from "./ways.ts";
@@ -128,7 +129,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1914,6 +1915,11 @@ export class Views implements Owner {
         scope = view.scope as string;
         perStation = (s) => [{ topic: "link", station: s }, { topic: "overview", station: s }, { topic: "profilePace", station: s }];
         break;
+      case "modelCache":
+        // (each station's accounts' last hours, read while the overview's 模型缓存 shows: its `profilePace`)
+        scope = view.scope as string;
+        perStation = (s) => [{ topic: "link", station: s }, { topic: "profilePace", station: s }];
+        break;
       case "archive":
         scope = view.scope as string;
         perStation = (s) => [{ topic: "archivedRows", station: s }, { topic: "link", station: s }, ...(typeof view.q === "string" && view.q.trim() !== "" ? [archiveSearch(s, view.q)] : [])];
@@ -2684,6 +2690,17 @@ export class Views implements Owner {
         const stations = new Map(stations0.map((s) => [s.address, s.online]));
         const pace = (station: string) => (stations.get(station) === true ? this.ok({ topic: "profilePace", station }) : undefined);
         return { ok: profilesOverview(arr(listed.items), pace, now, this.#core.host.utcOffsetMin(now)) };
+      }
+      case "modelCache": {
+        // The overview's 模型缓存 (views/model-cache.ts) over the span asked, of the workspace's stations up, made again
+        // as one's hours change and at each quarter hour.
+        const stations0 = this.#stationsOr(view.scope as string);
+        if (stations0 === undefined || !Array.isArray(stations0)) return stations0 as Value | undefined;
+        const span = (CACHE_SPANS as readonly string[]).includes(String(view.span)) ? (view.span as CacheSpanName) : "h24";
+        const now = this.#core.host.nowMs();
+        this.#againIn(HOUR / 4 - (now % (HOUR / 4)));
+        const up = stations0.filter((s) => s.online === true).map((s) => s.address);
+        return { ok: modelCaches(up, (station) => this.ok({ topic: "profilePace", station }), now, span) };
       }
       case "settings": {
         // Each station's name, whether it is up and its overview: what the settings say of them, not their pages.

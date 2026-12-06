@@ -114,6 +114,7 @@ fn advertised_modes() -> Array[String] {
     "replica-carry",
     "replica-chat",
     "usage-counter",
+    "usage-cache",
     "search",
     "forward",
     "mesh",
@@ -1705,6 +1706,12 @@ fn main(world : World) -> Unit {
       }
       Some("replica-chat") => {
         host_shim::exit_process(builders_replica::run_replica_chat(argv))
+      }
+      Some("usage-cache") => {
+        match flag_value(argv, "--db") {
+          Some(db_path) => host_shim::exit_process(builders_usage::run_usage_cache(db_path))
+          None => usage_exit()
+        }
       }
       Some("usage-counter") => {
         match flag_value(argv, "--db") {
