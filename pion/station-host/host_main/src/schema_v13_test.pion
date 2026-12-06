@@ -94,3 +94,17 @@ test "parity(v13-ran-at): open_schema_db under write lock then update_job_state 
   db2.close()
   v13_cleanup_db(path2)
 }
+
+test "parity(search): open_schema_db removes legacy search.db on startup" {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-search-db-rm-" + station_sys::proc_ppid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let legacy = dir + "/search.db"
+  debug_assert(station_sys::write_file_atomic(legacy, "an index of before".to_bytes()), "seed search.db")
+  debug_assert(station_sys::read_file_strict(legacy).is_ok(), "search.db exists before open_schema_db")
+  let db_path = dir + "/stillfail.db"
+  debug_assert(open_schema_db(db_path, 1000L).is_ok(), "open_schema_db ok")
+  debug_assert(station_sys::read_file_strict(legacy).is_err(), "legacy search.db removed on startup")
+  v13_cleanup_db(db_path)
+  let _ = station_sys::rmdir(dir)
+}

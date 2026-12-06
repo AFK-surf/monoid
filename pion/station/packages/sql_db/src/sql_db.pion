@@ -575,7 +575,13 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
   self.changed = self.changed + 1
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
-    Err(e) => return Err(e)
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, params, -1, 0)
+        None => ()
+      }
+      return Err(e)
+    }
   }
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
@@ -614,7 +620,13 @@ pub fn Db::all(
 ) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
-    Err(e) => return Err(e)
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, params, -1, 0)
+        None => ()
+      }
+      return Err(e)
+    }
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
@@ -721,7 +733,13 @@ pub fn Db::all_rows(
 ) -> Result[Array[Array[base_codec::Json]], SqlError] {
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
-    Err(e) => return Err(e)
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, params, -1, 0)
+        None => ()
+      }
+      return Err(e)
+    }
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
@@ -772,7 +790,13 @@ pub fn Db::all_ordered(
 ) -> Result[Array[Array[(String, base_codec::Json)]], SqlError] {
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
-    Err(e) => return Err(e)
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, params, -1, 0)
+        None => ()
+      }
+      return Err(e)
+    }
   }
   if !kept.reads_only {
     self.changed = self.changed + 1

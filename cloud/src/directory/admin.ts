@@ -1,3 +1,4 @@
+import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { CODE_TTL_DAYS, isAdmin, newCode, normalizeCode } from "../admin";
@@ -388,6 +389,7 @@ export class DirectoryAdmin {
     const invitations = group<AdminWorkspace["invitations"][number]>(this.#db.rows(`SELECT i.workspace, i.id, i.role, i.email, i.created_by, i.expires_at,
       COALESCE(NULLIF(u.name, ''), u.email, '') AS inviter FROM invitations i LEFT JOIN users u ON u.sub = i.created_by WHERE i.expires_at > ? ORDER BY i.expires_at`, now));
     const added = group<AddedView>(this.#db.rows("SELECT workspace, email, role, added_by, added_at FROM added ORDER BY added_at"));
+    const l4es = new Map(this.#db.rows(`SELECT workspace, ${L4ES_SUMMARY_COLUMNS} FROM workspace_l4es`).map((row) => [row.workspace, workspaceL4es(row)!]));
     // As #plan has it, in the same read.
     const plan = (w: Row): Plan => w.sub === null ? "free" : isAdmin(this.#db.env, w.email as string, w.sub as string) ? "admin"
       : w.admitted === "code" || w.admitted === "granted" || (w.admitted === null && w.member) ? "standard" : "free";
@@ -407,6 +409,7 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
+      ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
       // As #memberCap has it: its own, or its creator's plan's. Full stations and rigs each use a shared cap for all workspaces.
       station_seats: STATIONS_PER_WORKSPACE,
       rig_seats: RIGS_PER_WORKSPACE,

@@ -14,6 +14,7 @@ pub struct StationMesh {
   sh : shell::Shell
   store : mesh::Store
   recorder : mesh::Recorder
+  trace : mesh::Trace
   traffic : mesh::InboundRecord
   // the protocols its endpoint takes besides dialling stations (an app's: a new device met face to face, `takes`)
   takes : Array[String]
@@ -57,11 +58,12 @@ pub fn StationIdentity::sign(self : StationIdentity, message : Bytes) -> (Bytes,
   f(message)
 }
 
-pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = [], recorder : mesh::Recorder = mesh::Recorder::none()) -> StationMesh {
+pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = [], recorder : mesh::Recorder = mesh::Recorder::none(), trace : mesh::Trace = mesh::Trace::none()) -> StationMesh {
   StationMesh::{
     sh: sh,
     store: store,
     recorder,
+    trace,
     traffic: mesh::InboundRecord::new(recorder, fn() -> Int64 { sh.rt.now() }),
     takes: takes,
     on_made: None,
@@ -358,6 +360,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
           binding=mesh::Binding::{ lookup: true, takes: self.takes, entries: entries },
           addresses=station_mesh_addresses_key(),
           recorder=self.recorder,
+          trace=self.trace,
         )
         effect::Exit::Failed(e) => {
           self.came(gen, d, effect::Exit::Failed(e))

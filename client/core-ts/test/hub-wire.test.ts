@@ -22,7 +22,7 @@ import { Runner } from "../src/runtime.ts";
 import { SseParser } from "../src/sse.ts";
 import { StationAddr } from "../src/station/addr.ts";
 import { HubStationWire, isClientHubIrohOnly, makeClientHubPqKey, normalizeHubUrl } from "../src/station/hub-wire.ts";
-import { BULK } from "../src/station/requests.ts";
+import { BULK, WAKE } from "../src/station/requests.ts";
 import { readAll, replyHeader, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
 import { utf8 } from "../src/util.ts";
 
@@ -110,7 +110,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
     for (const { bridge, station } of attachments) { bridge.stop(); station.stop(); }
   });
   const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
-  const makeWire = (credential: string | undefined, fetchCredential?: (_ws: string, _device: string, fresh: boolean) => Effect.Effect<string>, fallback = false) => {
+  const makeWire = (credential: string | undefined, fetchCredential?: (_ws: string, _device: string, fresh: boolean) => Effect.Effect<string>, fallback = false, readOnly = false, lockActive?: () => boolean) => {
     const runner = new Runner();
     runners.push(runner);
     const host = {
@@ -146,8 +146,8 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
       }),
     } as unknown as Host;
     const wire = new HubStationWire(viaIroh, {
-      host, runner, hubFor: () => ({ url: URL, fallback }), pqKey: makeClientHubPqKey(new Uint8Array(32)),
-      credential: () => credential, fetchCredential,
+      host, runner, hubFor: () => ({ url: URL, fallback, readOnly }), pqKey: makeClientHubPqKey(new Uint8Array(32)),
+      credential: () => credential, fetchCredential, lockActive,
     });
     wires.push(wire);
     return wire;
@@ -698,4 +698,167 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     assert.ok(ready.pollUnsafe(), "the fallback stream resumes on the shared WebSocket retry");
     assert.equal(demand, true);
   })));
+});
+
+function answerHubStreams(station: HubClient) {
+  station.onBinaryFrame((bytes) => {
+    const frame = decodeHubStream(bytes);
+    if (frame?.kind !== "OPEN") return;
+    station.sendBinary(encodeHubStream({
+      kind: "RES", id: frame.id, flags: FLAG_FIN,
+      meta: { status: 200, headers: [] }, body: EMPTY_HUB_BODY,
+    }));
+  });
+}
+
+test("a sleeping station blocks passive reads and coalesces foreground wake intent", async (t) => {
+  const f = fixture(t, false);
+  answerHubStreams(f.station);
+  const started = Deferred.makeUnsafe<void>();
+  const resume = Deferred.makeUnsafe<void>();
+  f.hub.clientWake = async (station, ws) => {
+    assert.equal(station, ST.station);
+    assert.equal(ws, WS);
+    Deferred.doneUnsafe(started, Effect.void);
+    await Effect.runPromise(Deferred.await(resume));
+    f.station.nextEpoch();
+    f.station.reconnect();
+    await settle(f.hub);
+    return true;
+  };
+  await settle(f.hub);
+  assert.equal((await f.station.sleepReq()).ok, true);
+  let locked = false;
+  const wire = f.makeWire(f.issue(), undefined, true, false, () => locked);
+  await given(Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const passive = (path: string) => Effect.result(wire.request(ST, head(path), EMPTY_HUB_BODY));
+    for (const path of ["/overview", "/events", "/preview/80/page"]) {
+      const result = yield* passive(path);
+      assert.equal(result._tag === "Failure" && result.failure.code, "station_sleeping");
+    }
+    assert.equal(f.hub.frames("in", "client.wake"), 0);
+    assert.equal(f.hub.frames("in", "OPEN"), 0);
+
+    locked = true;
+    const safe = yield* wire.request(ST, head("/overview", "GET", [[WAKE, "1"]]), EMPTY_HUB_BODY);
+    assert.equal(safe.via, "iroh");
+    assert.equal(f.hub.frames("in", "client.wake"), 0);
+    assert.equal(f.hub.frames("in", "OPEN"), 0);
+    locked = false;
+
+    f.hub.clientLife(WS, ST.station, "wake_failed");
+    yield* Effect.promise(() => settle(f.hub));
+    const failed = yield* passive("/overview");
+    assert.equal(failed._tag === "Failure" && failed.failure.code, "station_sleeping");
+    const active = head("/chats?shared=1", "GET", [["Stillfail-Wake", "1"]]);
+    const first = yield* Effect.forkScoped(wire.request(ST, active, EMPTY_HUB_BODY));
+    const second = yield* Effect.forkScoped(wire.request(ST, active, EMPTY_HUB_BODY));
+    const direct = yield* Effect.forkScoped(wire.request(ST, head("/preview/80/page", "GET", [[WAKE, "1"]]), EMPTY_HUB_BODY));
+    yield* Deferred.await(started);
+    assert.equal(f.hub.frames("in", "OPEN"), 0, "streams wait for the wake reply");
+    assert.equal(direct.pollUnsafe(), undefined, "iroh waits for the wake reply");
+    yield* Deferred.succeed(resume, undefined);
+    for (const request of [first, second]) {
+      const reply = yield* Fiber.join(request);
+      assert.equal(reply.via, "hub");
+      assert.equal(reply.status, 200);
+    }
+    assert.equal((yield* Fiber.join(direct)).via, "iroh");
+    assert.equal(f.hub.frames("in", "client.wake"), 1);
+    const opens = f.counts.flatMap(({ frame, role }) => frame.kind === "OPEN" && role === "client" ? [frame] : []);
+    assert.equal(opens.length, 2);
+    for (const frame of opens) {
+      assert.ok("headers" in frame.meta);
+      assert.ok(!frame.meta.headers.some(([key]) => key.toLowerCase() === WAKE));
+    }
+    f.hub.clientLife(WS, ST.station, "offline");
+    yield* Effect.promise(() => settle(f.hub));
+    assert.equal(wire.standing(ST), false);
+    f.hub.clientLife(WS, ST.station, "online");
+    yield* Effect.promise(() => settle(f.hub));
+    assert.equal(wire.standing(ST), true);
+  }))), "wake replies and Hub streams");
+});
+
+test("viewer receives actionable wake refusal and a Hub without the capability stays asleep", async (t) => {
+  for (const cap of [false, true]) {
+    const f = fixture(t);
+    if (cap) f.hub.clientWake = async () => assert.fail("a viewer cannot reach the waker");
+    await settle(f.hub);
+    assert.equal((await f.station.sleepReq()).ok, true);
+    const wire = f.makeWire(f.issue("cam", "viewer"), undefined, true, true);
+    await Effect.runPromise(wire.probeConnectors(WS, () => true));
+    const got = await Effect.runPromise(Effect.scoped(Effect.result(wire.request(ST, head("/preview/80/page", "GET", [[WAKE, "1"]]), EMPTY_HUB_BODY))));
+    assert.equal(got._tag, "Failure");
+    if (got._tag === "Failure") {
+      assert.equal(got.failure.code, cap ? "forbidden" : "station_sleeping");
+      if (cap) assert.match(got.failure.message, /成员|member|メンバー|멤버/);
+    }
+    assert.equal(f.hub.frames("in", "client.wake"), cap ? 1 : 0);
+    assert.equal(f.hub.frames("in", "OPEN"), 0);
+  }
+});
+
+test("a passive read refreshes the Hub roster after a sleeping station wakes elsewhere", async (t) => {
+  const f = fixture(t, false);
+  answerHubStreams(f.station);
+  await settle(f.hub);
+  assert.equal((await f.station.sleepReq()).ok, true);
+  const wire = f.makeWire(f.issue(), undefined, true);
+  const read = () => Effect.scoped(wire.request(ST, head("/overview"), EMPTY_HUB_BODY));
+  const sleeping = await Effect.runPromise(Effect.result(read()));
+  assert.equal(sleeping._tag === "Failure" && sleeping.failure.code, "station_sleeping");
+
+  f.hub.cutClients();
+  await settle(f.hub);
+  f.station.nextEpoch();
+  f.station.reconnect();
+  await settle(f.hub);
+  assert.equal(f.hub.frames("in", "client.stations"), 1);
+
+  const reply = await given(Effect.runPromise(read()), "passive read after Hub reconnect");
+  assert.equal(reply.status, 200);
+  assert.equal(reply.via, "hub");
+  assert.equal(f.hub.frames("in", "client.stations"), 2);
+  assert.equal(f.hub.frames("in", "client.wake"), 0);
+});
+
+test("only an offline serverless station can be woken by a write", async (t) => {
+  const f = fixture(t, false);
+  answerHubStreams(f.station);
+  let rejectWake = true;
+  f.hub.clientWake = async () => {
+    if (rejectWake) return "error";
+    f.station.nextEpoch();
+    f.station.reconnect();
+    await settle(f.hub);
+    return true;
+  };
+  await settle(f.hub);
+  const wire = f.makeWire(f.issue(), undefined, true);
+  await Effect.runPromise(wire.probeConnectors(WS, () => true));
+  f.hub.cut(ST.station);
+  f.hub.clientLife(WS, ST.station, "offline", "resident");
+  await settle(f.hub);
+  const request = (requestHead: RequestHead) => Effect.scoped(wire.request(ST, requestHead, EMPTY_HUB_BODY));
+  const read = head("/overview");
+  assert.equal((await Effect.runPromise(request(read))).via, "iroh");
+  const opens = f.hub.frames("in", "OPEN");
+
+  f.hub.clientLife(WS, ST.station, "offline", "serverless");
+  await settle(f.hub);
+  const asleep = await Effect.runPromise(Effect.result(request(read)));
+  assert.equal(asleep._tag === "Failure" && asleep.failure.code, "station_sleeping");
+  assert.equal(f.hub.frames("in", "OPEN"), opens);
+  assert.equal(f.hub.frames("in", "client.wake"), 0);
+
+  const write = head("/threads/1/messages", "POST", [[WAKE, "1"], ["idempotency-key", "wake-test"]]);
+  const refused = await given(Effect.runPromise(Effect.result(request(write))), "generic Hub wake error");
+  assert.equal(refused._tag === "Failure" && refused.failure.code, "station_wake_failed");
+  assert.equal(f.hub.frames("in", "OPEN"), opens);
+  rejectWake = false;
+  const reply = await given(Effect.runPromise(request(write)), "write after an offline serverless station wakes");
+  assert.equal(reply.status, 200);
+  assert.equal(reply.via, "hub");
+  assert.equal(f.hub.frames("in", "client.wake"), 2);
 });

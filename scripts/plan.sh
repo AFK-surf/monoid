@@ -52,7 +52,7 @@ decide() {
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
-  if has '^(rules/js/|shared/(lock|log-keep|rules-runtime)\.ts$|client/(i18n/|limits\.ts$|core-ts/src/(picture-relay|lock-form|plain)\.ts$))'; then api=true; fi
+  if has '^(rules/js/|shared/(lock|log-keep|release-keys|rules-runtime)\.ts$|client/(i18n/|limits\.ts$|core-ts/src/(picture-relay|lock-form|plain)\.ts$))'; then api=true; fi
   relay=false
   if has '^cloud/(src/(relay|relay-worker|limits|auth)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)$'; then relay=true; fi
   station=false
@@ -62,6 +62,9 @@ decide() {
   # vaults by (rules/js, pion/rules/js: the default engine it bundles as pion-rules/), what it shares with the core (shared/, client/core-ts/src: scripts/plan-covers.ts finds which), the words it says, the installer it carries (cloud/src/install*.ts: scripts/installers.ts), its deltas (scripts/delta.ts, delta-fast.c, release-deltas.ts).
   if has '^(station/(src|native|assets)/|shared/|client/shell/|libs/mesh-transport/|rules/js/|pion/rules/js/|client/core-ts/src/(shapes/[^/]+|lock-form|rig-form|whitespace|titles|chat-row|cache-policy|codex-quota|mediaFacts|digest|redact|preset-records|features|model-speed)\.ts$|station/(package\.json|pnpm-lock\.yaml)$|vendor/|client/i18n/|bin/|client/Cargo\.(toml|lock)$|scripts/(release|station-bundle)\.sh$|scripts/(posthog-key|native|installers|release-sign|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|cloud/src/(install|install-windows|i18n)\.ts$)'; then station=true; fi
   if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/station-host/|pion/rules/packages/|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$|^pion/station-host/(.*/)?(tests|integration)/)'; then station=true; fi
+  # The TUI's standalone client, its local Pion dependencies, Shell archives, toolchain and release scripts.
+  tui=false
+  if has_but '^(pion/(tui/|app/(packages/core/|native/electron_sealed\.h$|TOOLCHAIN(_SEED)?$)|client-core/|base/|rules/packages/|ui/packages/mbt_compat/|station/scripts/ensure-pionc\.sh$)|client/(hermes-host/(core_api|apple_collate)\.h$|shell/|Cargo\.(toml|lock)$)|libs/mesh-transport/(src/|Cargo\.toml$)|vendor/(iroh|iroh-mdns-address-lookup|n0-mainline|noq-udp|swarm-discovery|libadb)/|scripts/(tui-release\.ts|release-sign\.ts|release-put\.sh|native\.ts)$|shared/release-(signed|keys)\.ts$|\.github/(sign-station\.sh$|workflows/pipeline\.yml$|actions/(pion-ui|setup-native-linux)/))' '(/(tests?|docs)/|\.md$|[._-]test\.[^/]+$|^pion/tui/(packages/(demo|tuitest)/|scripts/test-))'; then tui=true; fi
   # The beta Android app: pion/app's in the Kotlin one's place (scripts/release.sh --beta android), released for a
   # change to what its beta is made of (pion/app/scripts/beta.sh APP_SRC: its code, its Android host's Java, JZlib
   # among it, the client's, media's, vendor's), to the tool that packs and repacks its APK (pion/app/tools/apk: the
@@ -142,6 +145,9 @@ decide() {
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
   station_host_macos=false
   if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi
+  # Linux x64 host_sessions unit test shard (100% superset of pion-station-main.yml's host_unit paths, incl. main pushes and range=all).
+  station_host_sessions=false
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_macos" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
 }
 
 print() {
@@ -152,6 +158,7 @@ print() {
     echo "api=$api"
     echo "relay=$relay"
     echo "station=$station"
+    echo "tui=$tui"
     echo "android_beta=$android_beta"
     echo "mac_beta=$mac_beta"
     echo "mac_updater=$mac_updater"
@@ -169,6 +176,7 @@ print() {
     echo "cold_start=$cold_start"
     echo "mac_build_macos=$mac_build_macos"
     echo "station_host_macos=$station_host_macos"
+    echo "station_host_sessions=$station_host_sessions"
   }
 }
 

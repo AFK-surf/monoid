@@ -4,6 +4,7 @@ import { clock, nowSeconds, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
+import { readWorkspaceL4es, putWorkspaceL4es } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AlikeView, type ChangedView, type Plan } from "./types";
 
@@ -121,7 +122,8 @@ export class DirectoryWorkspaces {
     const added = includeManager ? (this.#db.rows("SELECT email, role, added_by, added_at FROM added WHERE workspace = ? ORDER BY added_at", id) as unknown as AddedView[]) : [];
     const ownRelays = parseRelays(w.relays);
     const waysOff = parseRelays(w.ways_off);
-    return { id, name: w.name as string, ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -468,11 +470,12 @@ export class DirectoryWorkspaces {
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships = false): WorkspaceView {
     const role = this.#db.role(sub, id);
     const manager = MANAGERS.includes(role);
-    const { rigs, invitations, added, ...alike } = kept?.now ?? this.#alike(id, manager)!;
+    const { rigs, invitations, added, l4es, ...alike } = kept?.now ?? this.#alike(id, manager)!;
     const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return {
       ...(rev !== undefined ? { rev } : {}),
       ...alike,
+      ...(manager && l4es ? { l4es } : {}),
       role,
       ...(rigs.length ? { rigs } : {}),
       ...(includeMemberships && manager ? { station_memberships: this.#db.stationMemberships(id) } : {}),
@@ -488,6 +491,25 @@ export class DirectoryWorkspaces {
    * still.fail's own left out. Whether one answers is not asked here: the cloud may be where it cannot be reached from
    * (one inside mainland China), and one that does not answer is passed over where it is measured.
    */
+  l4es(sub: string, id: string) {
+    this.#db.role(sub, id, MANAGERS);
+    return { l4es: readWorkspaceL4es(this.#db, id) };
+  }
+
+  setL4es(sub: string, id: string, verified: Parameters<typeof putWorkspaceL4es>[3]) {
+    this.#db.role(sub, id, MANAGERS);
+    const l4es = putWorkspaceL4es(this.#db, id, sub, verified);
+    this.changed(id, false, [], null, "none");
+    return { l4es };
+  }
+
+  deleteL4es(sub: string, id: string) {
+    this.#db.role(sub, id, MANAGERS);
+    this.#db.run("DELETE FROM workspace_l4es WHERE workspace = ?", id);
+    this.changed(id, false, [], null, "none");
+    return { l4es: null };
+  }
+
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
     this.#db.role(sub, id, MANAGERS);
     if (!Array.isArray(input) || input.length > MAX_RELAYS) fail(400, "invalid_relays");
@@ -582,7 +604,7 @@ export class DirectoryWorkspaces {
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {
-      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_aside", "devices", "lock_requests", "provision_keys", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_aside", "devices", "lock_requests", "provision_keys", "workspace_l4es", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
     });
     this.#host.resetDevicesSeen({ workspace: id });

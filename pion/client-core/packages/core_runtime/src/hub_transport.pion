@@ -42,6 +42,10 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
       })
       pool.configure(sess.core.hub_routes())
       sess.hub_pool = Some(pool)
+      sess.core.local_outbox.station_sleeping = fn(st : String) -> Bool {
+        let parts = st.split("/")
+        parts.length() == 2 && pool.station_sleeping(parts[0], parts[1])
+      }
       sess.core.set_hub_connector_pool(Some(pool), fn() -> Unit {
         if !sess.stopped {
           emit_topic_refresh(sess, "connects")
@@ -56,6 +60,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
 fn clear_hub_pool(sess : RuntimeSession) -> Unit {
   let pool = sess.hub_pool
   sess.hub_pool = None
+  sess.core.local_outbox.station_sleeping = fn(_ : String) -> Bool { false }
   sess.core.set_hub_connector_pool(None, fn() {})
   match pool {
     Some(value) => value.close()
@@ -125,5 +130,7 @@ fn wrap_hub_station(
   mesh_standby=Some(fn() -> Bool { ctrl.standby() }),
   mesh_hold_k=Some(fn(reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     ctrl.with_hold_k(reason, body, k)
-  }))
+  }),
+  trace_fence=fn(headers) { ctrl.trace_fence(headers) },
+  lang=fn() -> String { sess.core.lang })
 }

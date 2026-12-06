@@ -448,7 +448,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
 
 /// remote.ts `RemoteSurface.post`/`edit`: a chat's post or edit in a thread of another station's connect, made by that
 /// station (`connect.call` `post` or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "") -> Option[Result[String, String]] {
+fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None) -> Option[Result[String, String]] {
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
@@ -456,7 +456,9 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
   let here = field(remote_connects_here(data), "station")
   let (id, origin) = connect_known_of(local, here)
   let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
-  let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
+  let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
+  match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
+  let thread = base_codec::json_obj(thread_fields)
   let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
   match edit_ts {
     Some(ets) if ets != "" => {

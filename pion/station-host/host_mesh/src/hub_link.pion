@@ -32,6 +32,13 @@ struct HubRuntime {
   data : String
   config_path : String
   env_url : String
+  env_mode : String
+  wake_handle_file : String
+  wake_handle_env : String
+  sbx_workspace : String
+  sbx_sandbox : String
+  on_sleep : Option[() -> Bool]
+  mut sleep_committed : Bool
   dscp : Option[Int]
   dscp_refused : String
   mut settings : Option[station_mesh::HubSettings]
@@ -82,12 +89,15 @@ struct HubRuntime {
   idle_ms : Int64
 }
 
-fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS) -> HubRuntime {
+fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
+  env_mode : String = "", wake_handle_file : String = "", wake_handle_env : String = "",
+  sbx_workspace : String = "", sbx_sandbox : String = "", on_sleep : Option[() -> Bool] = None,
+) -> HubRuntime {
   let cursor = station_mesh::HubCursor::empty()
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
   let (dscp, dscp_refused) = parse_mesh_dscp(dscp_env)
   HubRuntime::{
-    fs, data, config_path: path, env_url, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
+    fs, data, config_path: path, env_url, env_mode, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, opening: 0L, stale_open: false,
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
@@ -126,13 +136,14 @@ fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec:
 fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.hub_recheck(secs)
   let h = self.hub
+  if h.sleep_committed { return }
   let cfg = match (h.fs.read_text)(h.config_path) { Ok(Some(raw)) => decoded(raw); _ => base_codec::json_null() }
   let store = self.client.store
   let cloud = match store.state {
     Some(st) => match st.hub { Some(raw) => station_mesh::hub_cloud_of(raw); None => None }
     None => None
   }
-  let info = station_mesh::hub_effective_settings(cfg, h.env_url, cloud)
+  let info = station_mesh::hub_effective_settings(cfg, h.env_url, cloud, env_mode=h.env_mode)
   let workspaces : Array[String] = []
   for m in store.full_memberships(secs.to_double()) {
     if !store.peers_current || self.hub_locked(m.workspace, secs) { continue }
@@ -156,7 +167,11 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   h.word = word
   h.workspaces = workspaces
   h.settings = match info { Some((cfg, _)) => Some(cfg); None => None }
-  h.sleep = match h.settings { Some(cfg) => hub_sleeping_of(cfg.mode, h.idle_ms); None => None }
+  h.sleep = match h.settings {
+    Some(cfg) if h.on_sleep.is_some() => hub_sleeping_of(cfg.mode, h.idle_ms)
+    _ => None
+  }
+  self.inbox.busy.hub_sleep_enabled.store(if h.sleep.is_some() { 1 } else { 0 })
   h.cloud_managed = match info { Some((_, managed)) => managed; None => false }
   h.token = None
   h.backoff = 0L
@@ -350,13 +365,26 @@ fn Plane::hub_sign(self : Plane, workspaces : Array[String]) -> Unit {
   }
 }
 
+fn hub_wake_handle(raw : String) -> Option[String] {
+  let handle = station_common::trim_ascii(raw)
+  if handle.length() == 0 || handle.length() > 256 { return None }
+  for i in 0..<handle.length() {
+    let c = handle.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 58 || c == 95) {
+      return None
+    }
+  }
+  Some(handle)
+}
+
 fn Plane::hub_signed(self : Plane, json : base_codec::Json) -> Bool {
   let h = self.hub
   let cfg = match h.settings { Some(c) => c; None => return false }
   let key = match h.key { Some(k) => k; None => return false }
   let sig = match base_codec::hex_decode(hub_text(json, "signature")) { Some(b) if b.length() == 4627 => b; _ => return false }
   let token = match cfg.token { Some(v) => Some(v); None => match h.token { Some(t) => Some(t.token); None => None } }
-  self.hub_send_text(station_mesh::hub_hello(self.client.key.id, h.announced, cfg.mode, h.machine.cursor, Some(key.public_key), Some(base_codec::base64url_encode(sig)), token))
+  let wake_handle = h.wake_handle(cfg.mode == "serverless")
+  self.hub_send_text(station_mesh::hub_hello(self.client.key.id, h.announced, cfg.mode, h.machine.cursor, Some(key.public_key), Some(base_codec::base64url_encode(sig)), token, wake_handle=wake_handle))
   true
 }
 
@@ -501,4 +529,63 @@ fn hub_sync_crypto(op : String, args : Array[(String, base_codec::Json)]) -> bas
   // sync: bounded keygen/signature operations on the Rust shell, without network or disk access.
   let result = host_shim::shell_sync(op, base_codec::json_stringify(base_codec::json_obj(args)))
   base_codec::json_get(decoded(result), "value").unwrap_or(base_codec::json_null())
+}
+
+fn sbx_wake_id(raw : String) -> Option[String] {
+  let word = raw.trim()
+  let value = if word.length() >= 2 && word.starts_with("'") && word.ends_with("'") {
+    word.slice(1, word.length() - 1)
+  } else {
+    word
+  }
+  if value.length() == 0 || value.length() > 16 || value.starts_with("0") { return None }
+  for i in 0..<value.length() {
+    let c = value.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+  }
+  match base_codec::parse_int64_str(value) {
+    Some(n) if n <= 9007199254740991L => Some(value)
+    _ => None
+  }
+}
+
+fn sbx_wake_handle(metadata : String, workspace_env : String, sandbox_env : String) -> Option[String] {
+  let mut workspace = workspace_env
+  let mut sandbox = sandbox_env
+  for raw in metadata.split("\n") {
+    let line = raw.trim()
+    let at = line.index_of("=")
+    if at > 0 {
+      let key = line.slice(0, at).trim()
+      if workspace_env == "" && key == "SBX_WORKSPACE_ID" { workspace = line.slice(at + 1, line.length()) }
+      if sandbox_env == "" && key == "SBX_SANDBOX_ID" { sandbox = line.slice(at + 1, line.length()) }
+    }
+  }
+  match (sbx_wake_id(workspace), sbx_wake_id(sandbox)) {
+    (Some(org), Some(id)) => Some(org + ":" + id)
+    _ => None
+  }
+}
+
+fn HubRuntime::wake_handle(self : HubRuntime, serverless : Bool) -> Option[String] {
+  if self.wake_handle_env != "" { return hub_wake_handle(self.wake_handle_env) }
+  if self.wake_handle_file != "" {
+    return match (self.fs.read_text)(self.wake_handle_file) {
+      Ok(Some(raw)) => hub_wake_handle(raw)
+      _ => None
+    }
+  }
+  if !serverless { return None }
+  let metadata = if self.sbx_workspace != "" && self.sbx_sandbox != "" { "" }
+  else { match (self.fs.read_text)("/etc/sbx/env") { Ok(Some(raw)) => raw; _ => "" } }
+  sbx_wake_handle(metadata, self.sbx_workspace, self.sbx_sandbox)
+}
+
+test "L4ES wake metadata accepts quoted and plain IDs" {
+  let metadata = "SBX_WORKSPACE_ID='21'\nIGNORED=anything\nSBX_SANDBOX_ID=34\n"
+  if sbx_wake_handle(metadata, "", "") != Some("21:34") { panic("read sandbox metadata") }
+  if sbx_wake_handle(metadata, "22", "") != Some("22:34") { panic("use environment override") }
+  if sbx_wake_handle(metadata, "wrong", "35").is_some() { panic("refuse invalid environment") }
+  if sbx_wake_handle("", "1", "9007199254740992").is_some() { panic("refuse out-of-range IDs") }
+  if hub_wake_handle("21:34") != Some("21:34") { panic("accept explicit org:sandbox handle") }
 }

@@ -142,6 +142,23 @@ test "parity(search-history-bounded): 16 MiB growing file budget stop, 3 MiB lon
   }
   debug_assert(left12 == 0, "12-step left===0: " + raw12)
 
+  // 5. Compressed .jsonl.zst history search (station/test/search.test.ts:243-246):
+  // compress a 3-line Claude transcript to .jsonl.zst, remove plain .jsonl, and verify newest-first hits.
+  let zst_lines =
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"先跑 pnpm run deploy\"}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"deploy 完了, \\\"quoted\\\" too\"}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"nothing here\"}]}}\n"
+  let zst_done = match client.shell_call_wait("zstd.compress", base_codec::json_obj([]), Some(zst_lines.to_bytes())) {
+    Ok(d) => d
+    Err(e) => panic("zstd.compress failed: " + e.message)
+  }
+  let zst_bytes = match zst_done.1 { Some(b) => b; None => panic("zstd.compress returned no bytes") }
+  debug_assert(station_sys::write_file_atomic(file + ".zst", zst_bytes), "write .jsonl.zst")
+  debug_assert(station_sys::unlink(file), "remove plain .jsonl")
+  let (gz, _) = sph_run_hist(db, dir, ["deploy"], asker, 5, 0)
+  let pz = sph_parse_hit_pairs(gz)
+  debug_assert(pz.length() == 2 && pz[0].0 == 1 && pz[1].0 == 0, "compressed .jsonl.zst must return [1, 0]")
+
   db.close()
   host_native::release_shell()
   sphl_cleanup(dir)
@@ -151,6 +168,7 @@ test "parity(search-history-sources-snapshot): dual-connection temp-table isolat
   let dir = sphl_tmp("src-snap")
   let path = dir + "/stillfail.db"
   let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(writer, 1).is_ok(), "init writer")
   debug_assert(writer.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('one','ember','t','claude','cc','/w','t',1,1,'mine')").is_ok(), "s1")
   debug_assert(

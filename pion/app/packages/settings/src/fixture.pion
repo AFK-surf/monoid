@@ -1539,7 +1539,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-l4es-bound" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -2994,7 +2994,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       if personal {
         Some(obj([("id", str("ws2")), ("name", str("个人")), ("role", str("owner")), ("members", mbt_compat::MbtJson::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner"))])])), ("stations", mbt_compat::MbtJson::Array([obj([("id", str("st9")), ("name", str("家里的 mini"))])])), ("rigs", mbt_compat::MbtJson::Array([])), ("invitations", mbt_compat::MbtJson::Array([])), ("added", mbt_compat::MbtJson::Array([])), ("relays", mbt_compat::MbtJson::Array([]))]),)
       } else {
-        Some(obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str("owner")), ("members", fx_members(me)), ("stations", if rigs_fixture_made() {
+        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str("owner")), ("members", fx_members(me)), ("stations", if rigs_fixture_made() {
           mbt_compat::MbtJson::Array([obj([("id", str("st2")), ("name", str("Maple"))])])
         } else {
           mbt_compat::MbtJson::Array([obj([("id", str("st1")), ("name", str("Willow"))]), obj([("id", str("st2")), ("name", str("Maple"))])])
@@ -3002,7 +3002,23 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
           let h = if u.starts_with("https://") { mbt_compat::str_unsafe_substring(u, start=8, end=mbt_compat::utf16_len(u)) } else { u }
           let host = if h.ends_with("/") { mbt_compat::str_unsafe_substring(h, start=0, end=mbt_compat::utf16_len(h) - 1) } else { h }
           obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
-        })))]),)
+        })))])
+        if mode == "settings-workspace-l4es-bound" {
+          match view {
+            mbt_compat::MbtJson::Object(fields) => {
+              let next = fields.copy()
+              let _ = next.set("l4es", obj([
+                ("url", str("https://sandbox.example.com")), ("org_id", mbt_compat::MbtJson::Number(21.0, None)),
+                ("org_name", str("星火实验室")), ("token_prefix", str("sbx_wake_demo")),
+                ("updated_at", mbt_compat::MbtJson::Number(1796544000.0, None)),
+              ]))
+              Some(mbt_compat::MbtJson::Object(next))
+            }
+            _ => Some(view)
+          }
+        } else {
+          Some(view)
+        }
       }
     }
     // the workspace's stations that only run tasks (rigs_fixture.mbt)

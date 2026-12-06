@@ -18,6 +18,11 @@ test "CLI opens inline mode, rejects incompatible targets and accepts explicit t
   if !(parse_args(["monoid-tui", "--new", "--station", "Maple", "--chat", "https://example.com/a"]) is Invocation::Invalid(_)) { panic("conflicting targets") }
 }
 
+test "CLI has long and short version flags" {
+  if !(parse_args(["monoid-tui", "--version"]) is Invocation::Version) { panic("missing --version") }
+  if !(parse_args(["monoid-tui", "-V"]) is Invocation::Version) { panic("missing -V") }
+}
+
 test "surface stack keeps the previous page and releases the popped owner" {
   let app = App::new(test_options(["monoid-tui", "--demo"]), "test", "https://example.com")
   let _ = app.start_demo("abc\ndef\n")

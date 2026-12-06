@@ -39,6 +39,7 @@ export type WorkspacePage = Timed & {
   customLimits?: boolean;
   /** Whether this workspace is enabled on the Monoid Hub allowlist. */
   hubEnabled?: boolean;
+  l4es?: { url: string; org_id: number; org_name: string; token_prefix: string; updated_at: number };
   members: (Timed & { id: string; title: string; person: PersonLike; role: string })[];
   /** Emails added that have not signed in yet. */
   added?: (Timed & { id: string; email: string; line: string })[];

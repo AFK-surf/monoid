@@ -58,12 +58,12 @@ pub fn ClientCore::with_own_build(self : ClientCore, transport : StationTranspor
 
 /// `stream` saying this core's build on its outgoing request (`station_build.pion`).
 pub fn ClientCore::with_own_build_event_stream(self : ClientCore, stream : StationEventStream) -> StationEventStream {
-  stream.with_build(self.build_said)
+  stream.with_build(self.build_said).with_client_trace(self.station, self.client_reports)
 }
 
 /// Install the station's streaming HTTP side. Readers add response decoding at the point of use.
 pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams : StationStreams) -> Unit {
-  self.station_streams.set(st, streams.with_build(self.build_said))
+  self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports))
 }
 
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
@@ -97,7 +97,7 @@ pub fn ClientCore::attach_station_transport(
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
   let event_stream = match event_stream {
-    Some(es) => Some(es.with_build(self.build_said))
+    Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports))
     None => None
   }
   self.local_outbox.register_station_transport(station, transport)
@@ -193,6 +193,7 @@ pub fn ClientCore::attach_mesh_station_transport(
   ctrl : MeshStationTransport,
   workspace : String = "",
 ) -> Unit {
+  self.bind_mesh_reporting(ctrl)
   ctrl.set_on_admitted_epoch(fn(ep : Int64) -> Unit {
     self.on_station_admitted_cred_epoch(station, ep)
   })
@@ -613,6 +614,8 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+  self.client_reports.cancel_station_read(station)
+  self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
   self.profiles_overview.forget_workspace(self.resolve_station_workspace(station))
   self.search_stamps.clear()
@@ -719,6 +722,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.run_epoch += 1L
   self.restore_check_seqs.clear()
   self.status_reset()
+  self.clear_client_spans()
   self.client_reports.cancel_station_traces()
   let _ = self.drive_folders.clear()
   self.software_batches_stop()

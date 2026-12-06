@@ -330,7 +330,7 @@ fn Mesh::dial_hedged_k(
   hedges : Array[String],
   grace_ms : Int,
   k : (effect::Exit[Link]) -> Unit,
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
   round : Option[DialRound] = None,
 ) -> Unit {
   let gen = self.woke.gen

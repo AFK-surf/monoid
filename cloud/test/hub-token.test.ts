@@ -302,3 +302,146 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     await h.close();
   }
 });
+
+test("Cloud trusts only the default L4ES origin without an explicit allowlist", async (t) => {
+  const first = "https://sandbox.l4es.dev";
+  const wakeToken = "sbx_wake_default_example";
+  const calls: string[] = [];
+  const h = await harness({ l4es: {
+    respond: (request) => {
+      calls.push(request.url);
+      return {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: '{"workspace_id":21,"workspace_name":"Example Compute"}',
+      };
+    },
+  } });
+  t.after(() => h.close());
+  const owner = h.as(await h.login("alice"));
+  const ws = (await (await owner("POST", "/v1/workspaces", { name: "Example" })).json() as { id: string }).id;
+  const path = `/v1/workspaces/${ws}/l4es`;
+
+  const blocked = await owner("PUT", path, { url: "https://other.example.com", wake_token: wakeToken });
+  assert.equal(blocked.status, 400);
+  assert.equal((await blocked.json() as { error: string }).error, "l4es_invalid_url");
+  assert.deepEqual(calls, []);
+
+  const bound = await owner("PUT", path, { wake_token: wakeToken });
+  assert.equal(bound.status, 200);
+  assert.equal((await bound.json() as { l4es: { url: string } }).l4es.url, first);
+  assert.deepEqual(calls, [first + "/v1/wake/whoami"]);
+});
+
+test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, station and organization", async (t) => {
+  const first = "https://sandbox.l4es.dev";
+  const custom = "https://l4es.example.test";
+  const token = "sbx_wake_first_example";
+  const replacement = "sbx_wake_second_example";
+  const calls: { url: string; method: string; token: string | undefined; body: string }[] = [];
+  let wakeAnswer = { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' };
+  const h = await harness({ l4es: {
+    origins: first + "," + custom,
+    respond: (request) => {
+      const sent = request.headers.authorization;
+      calls.push({ url: request.url, method: request.method, token: sent, body: new TextDecoder().decode(request.body) });
+      const result = request.url.endsWith("/whoami")
+        ? request.url.startsWith(custom) && sent === `Bearer ${token}`
+          ? { status: 302, headers: { location: first + "/v1/wake/whoami" } }
+          : sent === `Bearer ${request.url.startsWith(custom) ? replacement : token}`
+            ? { status: 200, body: JSON.stringify({ workspace_id: request.url.startsWith(custom) ? 22 : 21, workspace_name: "Example Compute" }) }
+            : { status: 401 }
+        : wakeAnswer;
+      return { ...result, headers: { "content-type": "application/json", ...("headers" in result ? result.headers : {}) } };
+    },
+  } });
+  t.after(() => h.close());
+  const aliceTokens = await h.login("alice");
+  const owner = h.as(aliceTokens);
+  const admin = h.as(aliceTokens, "admin");
+  const bobTokens = await h.login("bob");
+  const member = h.as(bobTokens);
+  const ws = (await (await owner("POST", "/v1/workspaces", { name: "Example" })).json() as { id: string }).id;
+  const root = `/v1/workspaces/${ws}`;
+  const path = root + "/l4es";
+  const enrollment = await (await owner("POST", root + "/enrollments", { name: "Station" })).json() as { token: string };
+  const station = await enrollStation(h, enrollment.token);
+  assert.equal((await owner("POST", root + "/members", { emails: ["bob@example.test"], role: "member" })).status, 200);
+  const rot = await (await admin("POST", "/v1/admin/hub/rotate-wake-token")).json() as import("../src/types.ts").AdminHubWakeToken;
+  const report = await (await admin("POST", "/v1/admin/hub/rotate-report-token")).json() as import("../src/types.ts").AdminHubReportToken;
+  assert.equal((await h.as(bobTokens, "admin")("POST", "/v1/admin/hub/rotate-wake-token")).status, 404);
+  const config = await (await admin("GET", "/v1/admin/hub")).json() as import("../src/types.ts").AdminHubConfig;
+  assert.equal(config.wake_token_prefix, rot.wake_token_prefix);
+  assert.equal(config.wake_token_at, rot.wake_token_at);
+  assert.equal(config.wake_url, h.origin + "/v1/hub/wake");
+  assert.ok(!("wake_token" in config));
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all", url: "wss://hub.example.test/" })).status, 200);
+
+  const wake = (target?: string, credential = rot.wake_token, stationId = station.id) => h.fetch("/v1/hub/wake", {
+    method: "POST",
+    headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+    body: JSON.stringify({ workspace: ws, station: stationId, target }),
+  });
+  const failure = async (r: Awaited<ReturnType<typeof wake>>, status: number, code: string) => {
+    assert.equal(r.status, status);
+    assert.equal((await r.json() as { code: string }).code, code);
+  };
+  await failure(await wake("21:34", report.report_token), 401, "unauthorized");
+  await failure(await wake("21:34", undefined, "a".repeat(64)), 403, "station_not_member");
+  await failure(await wake("21:34"), 404, "l4es_not_bound");
+  assert.deepEqual(await (await owner("GET", path)).json(), { l4es: null });
+  assert.equal((await member("GET", path)).status, 403);
+  assert.equal((await member("DELETE", path)).status, 403);
+  assert.equal((await member("PUT", path, { wake_token: token })).status, 403);
+  assert.equal((await owner("PUT", path, { url: "https://127.0.0.1", wake_token: token })).status, 400);
+  assert.equal((await owner("PUT", path, { url: "https://wrong.example.test", wake_token: token })).status, 400);
+  assert.equal(calls.length, 0);
+
+  assert.equal((await owner("PUT", path, { wake_token: "invalid" })).status, 403);
+  assert.deepEqual(await (await owner("GET", path)).json(), { l4es: null });
+  const bound = await owner("PUT", path, { url: first + "/some/path?ignored=1", wake_token: token });
+  assert.equal(bound.status, 200);
+  const summary = { url: first, org_id: 21, org_name: "Example Compute", token_prefix: token.slice(0, 14), updated_at: h.now() };
+  assert.deepEqual(await bound.json(), { l4es: summary });
+  assert.deepEqual(await (await owner("GET", root)).json().then((j) => (j as { l4es: unknown }).l4es), summary);
+  assert.ok(!("l4es" in (await (await member("GET", root)).json() as object)));
+
+  const checked = calls.length;
+  assert.equal((await owner("PUT", path, { url: custom })).status, 400);
+  await failure(await wake("22:34"), 403, "l4es_org_mismatch");
+  await failure(await wake(), 400, "no_wake_handle");
+  await failure(await wake("21:0"), 400, "bad_wake_handle");
+  await failure(await wake("34"), 400, "bad_wake_handle");
+  assert.equal(calls.length, checked);
+  assert.equal((await owner("PUT", path, { url: custom, wake_token: token })).status, 502);
+  assert.equal(calls.length, checked + 1, "the whoami redirect was not followed");
+  assert.deepEqual(await (await owner("GET", path)).json(), { l4es: summary });
+  assert.equal((await owner("PUT", path, { url: custom, wake_token: replacement })).status, 200);
+  assert.equal(calls.at(-1)?.token, `Bearer ${replacement}`);
+  const rebound = calls.length;
+  await failure(await wake("21:34"), 403, "l4es_org_mismatch");
+  await failure(await wake("34"), 400, "bad_wake_handle");
+  assert.equal(calls.length, rebound);
+
+  for (const [status, target, body] of [
+    [202, "22:34", { status: "retry", code: "starting", retry_after_ms: 1000 }],
+    [402, "22:34", { status: "failed", code: "billing_required" }],
+    [404, "22:34", { status: "failed", code: "sandbox_not_found" }],
+  ] as const) {
+    wakeAnswer = { status, body: JSON.stringify(body) };
+    const response = await wake(target);
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), body);
+    assert.deepEqual(calls.at(-1), { url: custom + "/v1/wake", method: "POST", token: `Bearer ${replacement}`, body: '{"sandbox_id":34,"wait_ms":5000}' });
+  }
+  wakeAnswer = { status: 200, body: JSON.stringify({ status: "started", padding: "x".repeat(16384) }) };
+  await failure(await wake("22:34"), 502, "upstream_error");
+  wakeAnswer = { status: 302, body: "{}" };
+  await failure(await wake("22:34"), 502, "upstream_error");
+  const rotated = await (await admin("POST", "/v1/admin/hub/rotate-wake-token")).json() as import("../src/types.ts").AdminHubWakeToken;
+  await failure(await wake("22:34"), 401, "unauthorized");
+
+  assert.deepEqual(await (await owner("DELETE", path)).json(), { l4es: null });
+  await failure(await wake("22:34", rotated.wake_token), 404, "l4es_not_bound");
+  assert.ok(!("l4es" in (await (await owner("GET", root)).json() as object)));
+});

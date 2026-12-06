@@ -22,6 +22,8 @@
 
 import { tr, type Lang } from "./i18n.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
+import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
+export { tuiInstallScript } from "./install-tui.ts";
 
 /**
  * The installer for a still.fail cloud at `origin`, getting the release of `channel` by default: the stable one, or the
@@ -167,16 +169,19 @@ const APP_FILES: [RegExp, string][] = [
 
 /**
  * The files every cloud made of this code serves alike, its stations' and not its apps': the station's releases and
- * feeds, their Node, the faces, the prebuilt native parts and the relay. A cloud whose bucket holds its
+ * feeds, the Monoid TUI, the stations' Node, the faces, the prebuilt native parts and the relay. A cloud whose bucket holds its
  * own apps' builds alone (monoid's: RELEASES_UPSTREAM) reads these from still.fail's when it has none (releases.ts
  * upstreamRelease); never an app's feed or build, which would update its apps to another product's.
  */
 export function sharedRelease(file: string): boolean {
+  if (TUI_FEED.test(file) || TUI_ARCHIVE.test(file)) return true;
   return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
 /** The content type a file of the releases bucket is served with; null for a name that is not one of its files. */
 export function releaseType(file: string): string | null {
+  if (TUI_FEED.test(file)) return "application/json";
+  if (TUI_ARCHIVE.test(file)) return "application/gzip";
   const archive = file.endsWith(".zip") ? "application/zip" : "application/gzip";
   if (RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file)) return archive;
   if (STATION_ARCHIVE.test(file)) return file.endsWith(".delta") ? "application/octet-stream" : archive;
@@ -199,6 +204,13 @@ const script = (say: (key: string, args?: Record<string, string>) => string) => 
 set -eu
 origin="__ORIGIN__"
 token="\${1:-}"
+token_file="\${STILLFAIL_ENROLL_TOKEN_FILE:-}"
+if [ -n "$token_file" ]; then
+  if [ -n "$token" ] || [ ! -s "$token_file" ] || [ ! -r "$token_file" ]; then
+    echo "Provide a readable enrollment token file or a positional token." >&2
+    exit 2
+  fi
+fi
 lock="\${2:-}"
 rig="\${3:-}"
 case "$lock" in rig:*) rig="$lock" lock="" ;; esac
@@ -215,7 +227,7 @@ cur="$data"
 # restart. Only for a station that is there to read it.
 step() { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null || true; }
 # A station already in a workspace is only updated: no token, and it stays the same station.
-if [ -z "$token" ] && [ ! -f "$cur/mesh/cloud.json" ]; then
+if [ -z "$token" ] && [ -z "$token_file" ] && [ ! -f "$cur/mesh/cloud.json" ]; then
   echo "${say("cloud.install.usage", { origin: "$origin" })}" >&2
   echo "${say("cloud.install.updateNoToken")}" >&2
   exit 2
@@ -654,7 +666,7 @@ is_our_station_pid() {
 station_json="$cur/run/station.json"
 said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
 pid=""
-if [ -z "$token" ] && [ -f "$station_json" ]; then
+if [ -z "$token" ] && [ -z "$token_file" ] && [ -f "$station_json" ]; then
   pid=$(said pid)
   # Still this station (a pid is reused once its process is gone): signals go to nothing else.
   if [ -n "$pid" ] && ! is_our_station_pid "$pid"; then
@@ -1051,10 +1063,15 @@ ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "fai
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
 
-if [ -n "$token" ]; then
+if [ -n "$token" ] || [ -n "$token_file" ]; then
   echo "${say("cloud.install.join")}"
   # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  if ! STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$token" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}; then
+  if [ -n "$token_file" ]; then
+    set -- --token-file "$token_file"
+  else
+    set -- "$token"
+  fi
+  if ! STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}; then
     rollback_restart "enroll failed"
   fi
 fi

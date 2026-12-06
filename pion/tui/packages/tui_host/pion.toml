@@ -30,7 +30,7 @@ c_sources = [
   "native/tui_core_runtime.c",
   "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
 ]
-cc_flags = ["-fobjc-arc", "-I../../../../client/hermes-host"]
+cc_flags = ["-fobjc-arc", "-I../../../../client/hermes-host", "-I../../../app/native"]
 libs = ["pthread", "iconv", "resolv"]
 frameworks = ["Foundation", "Security", "LocalAuthentication", "CoreFoundation", "SystemConfiguration"]
 

@@ -88,6 +88,7 @@ fn ask_move_all_card(
   to_name : String,
   item_count : Int,
   post_card : (String, String, base_codec::Json) -> Result[Option[(Int, String)], String],
+  wait_busy : Bool = true,
 ) -> Result[base_codec::Json, String] {
   if session == "" { return Err("moving all of a station is confirmed on a card in a chat on it") }
   let ask_id = "mv-" + host_upkeep::random_hex(6)
@@ -107,6 +108,7 @@ fn ask_move_all_card(
     ("thread", base_codec::json_int(thread)),
     ("ts", base_codec::json_str(ts)),
     ("confirm", base_codec::json_str(confirm)),
+    ("wait", base_codec::json_bool(wait_busy)),
   ])
   asks.push(rec)
   save_move_asks(data, asks)?
@@ -143,7 +145,7 @@ fn move_card_chosen(
   ts : String,
   option_id : Option[String],
   notify : (String, String) -> Unit,
-  on_confirm : (String, String, String, String, String) -> Result[Unit, String],
+  on_confirm : (String, String, String, String, String, Bool) -> Result[Unit, String],
 ) -> Bool {
   let asks = load_move_asks(data)
   let idx = find_move_ask_idx(asks, card, thread, ts)
@@ -154,6 +156,7 @@ fn move_card_chosen(
   let ws = field(a, "ws")
   let to_id = field(a, "to")
   let to_name = field(a, "toName")
+  let wait_busy = !(base_codec::json_get(a, "wait") is Some(Bool(false)))
   let stored_confirm = field(a, "confirm")
   let confirm_label = if stored_confirm != "" { stored_confirm } else { move_words(lang, "station.move.card.confirm", []) }
   let confirmed = move_choice_confirms(option, confirm_label, option_id)
@@ -169,7 +172,7 @@ fn move_card_chosen(
     notify(session, viewer + " chose " + option.trim() + " on the card: nothing was moved.")
     return true
   }
-  match on_confirm(ws, to_id, to_name, session, viewer) {
+  match on_confirm(ws, to_id, to_name, session, viewer, wait_busy) {
     Ok(_) => ()
     Err(e) => notify(session, viewer + " confirmed moving everything to " + to_name + ", but it did not begin: " + e)
   }

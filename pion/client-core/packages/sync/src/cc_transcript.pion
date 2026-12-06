@@ -545,7 +545,8 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
         k(Err(e))
       }
     }
-  }, on_drop=fn() -> Unit { k(Err(terr("auth_stale", ""))) })
+  }, on_drop=fn() -> Unit { k(Err(terr("auth_stale", ""))) },
+  wake=match read { TRead::Range(_, _, true) => filter; _ => false })
   if !sent {
     k(Err(terr("offline", "")))
   }

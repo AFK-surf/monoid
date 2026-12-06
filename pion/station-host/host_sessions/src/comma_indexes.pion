@@ -9,6 +9,7 @@ import "js_json"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
+import "station_cloud"
 import "station_store"
 import "station_sys"
 
@@ -212,6 +213,16 @@ fn comma_build_scope_still_valid(data : String, initial_home : String, stopping 
   field(cloud_of(data), "workspace") == initial_home
 }
 
+fn comma_build_scope_still_valid_ver(
+  data : String,
+  initial_home : String,
+  initial_ver : Int64,
+  stopping : AtomicInt,
+) -> Bool {
+  if stopping.load() != 0 { return false }
+  field(cloud_of(data), "workspace") == initial_home && station_cloud::home_workspace_gen(data) == initial_ver
+}
+
 fn comma_apply_rows(
   idb : sql_db::Db,
   stations : Array[StationRows],
@@ -242,8 +253,9 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
   let initial_home = field(cloud, "workspace")
+  let initial_ver = station_cloud::home_workspace_gen(data)
   let is_home = initial_home == ws
-  let still_valid = fn() -> Bool { comma_build_scope_still_valid(data, initial_home, stopping) }
+  let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
   let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?

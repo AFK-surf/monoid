@@ -2706,7 +2706,7 @@ export class StationsSync {
   /// never pushed, read when a history's step is opened. A person waits on it (Priority.asked: never behind what is
   /// kept current), and it is tried while the station seems away too: what went wrong is theirs to see.
   detail(address: string, key: string, from: number, to: number): Effect.Effect<void, CoreError> {
-    const work = Effect.suspend(() => (this.#links.has(address) ? Effect.asVoid(this.channels.read(transcriptOf(address, key), { from, to, whole: true }, { quiet: true })) : Effect.void));
+    const work = Effect.suspend(() => (this.#links.has(address) ? Effect.asVoid(this.channels.read(transcriptOf(address, key), { from, to, whole: true }, { quiet: true, wake: true })) : Effect.void));
     return Deferred.await(this.#enqueue(address, `detail/${key}/${from}-${to}`, Priority.asked, work));
   }
 
@@ -4480,6 +4480,10 @@ export class StationsSync {
       }
       return answer;
     }).pipe(Effect.ensuring(Effect.sync(() => watch?.drop())));
+  }
+
+  sleeping(address: string): boolean {
+    return this.requests.wire.sleeping?.(StationAddr.parse(address)) === true;
   }
 
   /// A person's message into a thread; answers its entry number as the station takes it.

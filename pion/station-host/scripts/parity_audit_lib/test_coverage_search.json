@@ -162,20 +162,23 @@
     },
     {
       "ts_file": "station/test/search-job-workspace.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/search_parity_jobs_test.pion",
           "test": "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL ws suffixes, old NUL audit recovery, two-conn move, X'FF' cursor, and run_local_search_with multi-batch audit"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/search_bg_builder_parity_test.pion",
+          "test": "parity(search-job-workspace): job search uses fallback during handover and prepares session list audit in background"
         }
       ],
       "bugs_fixed": [
-        "host_upkeep/src/local_search.pion: preserved still_pending=true when builders_index::session_list_audit returns Ok(false) instead of silently marking building=false."
+        "host_upkeep/src/local_search.pion: preserved still_pending=true when builders_index::session_list_audit returns Ok(false) instead of silently marking building=false.",
+        "host_upkeep/src/local_search.pion & host_sessions/src/read_index_builder.pion & read_index_search_cards.pion: wired SessionListAudit into ReadIndexBuilder via set_search_index_enqueuer so job search uses the fallback path during handover and prepares session_list_step/session_list_audit asynchronously once handover releases."
       ],
-      "missing_assertions": [
-        "Async background Search session-list audit worker under write-lock handover (host_upkeep::run_local_search currently steps session_list_step/session_list_audit synchronously; async background worker lands in parallel PR #10413)"
-      ],
-      "notes": "Verified 400-away <=3 lookup bound, 64-session bound, EXPLAIN QUERY PLAN, NUL workspace suffixes, old NUL audit recovery, two-connection readiness-then-move recheck, X'FF' cursor advancement, and real run_local_search_with multi-batch building:true audit."
+      "missing_assertions": [],
+      "notes": "Verified 400-away exact lookup count (2/3) with real non-zero vm_steps and unprepared >100-visit negative control, 64-session bound, EXPLAIN QUERY PLAN, NUL workspace suffixes, old NUL audit recovery, two-connection readiness-then-move recheck, X'FF' cursor advancement, multi-batch building:true audit, and handover-gated SessionListAudit via ReadIndexBuilder::activate."
     },
     {
       "ts_file": "station/test/search-message-edits-bounded.test.ts",
@@ -192,18 +195,20 @@
     },
     {
       "ts_file": "station/test/search-scope-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/search_parity_scope_test.pion",
+          "test": "parity(search-scope-index): failed search-scope installation leaves no partial state and can be retried"
+        },
         {
           "file": "pion/station-host/host_sessions/src/search_parity_scope_test.pion",
           "test": "parity(search-scope-index): candidate scopes follow old rows, rowid replacements, non-ASCII ws, and missing sessions"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Authorizer-injected trigger creation failure leaving no partial search_scope_meta state"
-      ],
-      "notes": "Full builders_index::search_scope_step lifecycle with recursive_triggers OFF/ON, rowid replacement, non-ASCII kind=2, and missing-session kind=0 verified."
+      "missing_assertions": [],
+      "notes": "Full builders_index::search_scope_step lifecycle including atomic mid-DDL trigger failure rollback (zero partial search_scope_* state) + idempotent retry, per-step visited <= 1 observer check, recursive_triggers OFF/ON, rowid replacement, non-ASCII kind=2, and missing-session kind=0 verified."
     },
     {
       "ts_file": "station/test/search-scope-lifecycle.test.ts",
@@ -216,13 +221,19 @@
         {
           "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
           "test": "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-connection snapshot visibility recheck, and old-writer replacements"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/search_bg_builder_parity_test.pion",
+          "test": "parity(search-scope-lifecycle): scopePending signaling, handover gating, and dirty repair via ReadIndexBuilder"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/search-scope-lifecycle.test.ts:48-75,140-194: async worker_threads scopePending signaling and SharedArrayBuffer priority handover"
+      "bugs_fixed": [
+        "host_upkeep/src/local_search.pion & host_sessions/src/read_index_builder.pion & read_index_search_cards.pion: wired SearchScope background lane into ReadIndexBuilder::activate via set_search_index_enqueuer."
       ],
-      "notes": "Atomic rollback, 600-thread scope page merge tie-order parity, two-connection snapshot visibility recheck, and two-connection old-writer INSERT/UPDATE OR REPLACE repair under recursive_triggers OFF/ON verified; async worker_threads SAB handover remains partial."
+      "missing_assertions": [
+        "station/test/search-scope-lifecycle.test.ts:156-184: SharedArrayBuffer foreground-write priority pause/resume while background SearchScope waits"
+      ],
+      "notes": "Atomic rollback, 600-thread scope page merge tie-order parity, two-connection snapshot visibility recheck, two-connection old-writer INSERT/UPDATE OR REPLACE repair under recursive_triggers OFF/ON, scopePending signaling, handover gating, and dirty-session repair verified; SAB foreground-write priority pause remains partial."
     },
     {
       "ts_file": "station/test/search-tools.test.ts",
@@ -231,13 +242,23 @@
         {
           "file": "pion/station-host/host_sessions/src/search_parity_match_test.pion",
           "test": "parity(search-tools): local skill_read workspace catalog isolation, case-insensitive/extensionless lookup, and path traversal refusal"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/search_tools_parity_test.pion",
+          "test": "parity(search-tools): remote skill_read hint, synced kind stripping, and explicit remote/ambiguous/old-station errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/search_tools_parity_test.pion",
+          "test": "parity(search-tools): unreachable peer 60s cooldown, connected/refused bypass, onPeerHeard, direct retry, and expiry"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Remote search fan-out stripping synced kinds (skill/memory), unreachable peer 60s cooldown + onPeerHeard/direct-retry clear, and ambiguous/missing station error messages"
+      "bugs_fixed": [
+        "host_sessions/src/peer_search.pion, pool.pion, peer_sessions.pion: added 60s unreachable peer fan-out cooldown (Refused bypass, search_peer_heard inbound clear, direct-retry clear), remote skill_read call hints in format_search_groups, and explicit missing/ambiguous/old-station error messages in skill_read_with."
       ],
-      "notes": "Local workspace skill isolation (W1/W2/W3), host_skill_file 0644 public check, pick_skill_file case/extensionless matching, and path-traversal refusal verified."
+      "missing_assertions": [
+        "station/test/search-tools.test.ts:210-215: production peer_search connected-peer transient-failure cooldown bypass (host_mesh::PlaneInbox dials per-request without a persistent peer connection table)"
+      ],
+      "notes": "Local workspace skill isolation, remote skill_read hints, synced kind (skill/memory) fan-out stripping, explicit missing/ambiguous/old-station errors, and unreachable peer 60s cooldown (Refused bypass, search_peer_heard clear, direct retry clear, expiry) verified; production connected-peer bypass remains partial."
     },
     {
       "ts_file": "station/test/search-workspace-scope.test.ts",
@@ -267,13 +288,23 @@
         {
           "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
           "test": "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk"
+        },
+        {
+          "file": "pion/station-host/host_main/src/schema_v13_test.pion",
+          "test": "parity(search): open_schema_db removes legacy search.db on startup"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/search_parity_history_limits_test.pion",
+          "test": "parity(search-history-bounded): 16 MiB growing file budget stop, 3 MiB long-line pre-parse stop, mid-file cancel, and 12-step offset=3 limit=2 pagination"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/search.test.ts:194-212,243-246,253-477: legacy search.db removal, compressed .jsonl.zst history search, and FileSearch Spotlight/Helper grants + typing-debounce queue"
+      "bugs_fixed": [
+        "host_main/src/schema.pion: removed legacy <data>/search.db on startup in open_schema_db."
       ],
-      "notes": "Core matching, CJK/Unicode, skill ranking, visibility, message runtime preservation after switch, edited/archived threadDocs, archive-only search, and skills/memory/jobs verified; legacy search.db removal, .jsonl.zst history, and macOS FileSearch Spotlight/Helper remain partial."
+      "missing_assertions": [
+        "station/test/search.test.ts:253-477: FileSearch macOS Spotlight/Helper grants, walk enoughNamed early-stop, and typing-debounce/cache queue"
+      ],
+      "notes": "Core matching, CJK/Unicode, skill ranking, visibility, message runtime preservation after switch, edited/archived threadDocs, archive-only search, skills/memory/jobs, legacy search.db removal, and compressed .jsonl.zst history search verified; macOS FileSearch Spotlight/Helper and typing-debounce queue remain partial."
     }
   ]
 }

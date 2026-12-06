@@ -116,8 +116,12 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       updated_by TEXT NOT NULL DEFAULT ''
     );
   `);
+  db.run(`CREATE TABLE IF NOT EXISTS workspace_l4es (
+    workspace TEXT PRIMARY KEY, l4es_url TEXT NOT NULL, l4es_org_id INTEGER NOT NULL, l4es_org_name TEXT NOT NULL,
+    token_prefix TEXT NOT NULL, wake_token TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
+  )`);
   const hubColumns = new Set(db.rows("PRAGMA table_info(hub_config)").map((r) => r.name));
-  for (const column of ["report_token_hash TEXT", "report_token_prefix TEXT", "report_token_at INTEGER"]) {
+  for (const column of ["report_token_hash TEXT", "report_token_prefix TEXT", "report_token_at INTEGER", "wake_token_hash TEXT", "wake_token_prefix TEXT", "wake_token_at INTEGER"]) {
     if (!hubColumns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE hub_config ADD COLUMN ${column}`);
   }
   runMigrations.freePlan();

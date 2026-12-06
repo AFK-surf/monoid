@@ -264,6 +264,8 @@ export const PARAMS: Record<string, string> = {
   "gitIdentity.delete": "email?:string",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
+  "workspace.setL4es": "workspace:string url?:string wakeToken:string",
+  "workspace.deleteL4es": "workspace:string",
   "workspace.setRelays": "workspace:string relays?:strings",
   "workspace.setWay": "workspace:string way:string on:boolean",
   "workspace.delete": "workspace:string",
@@ -309,6 +311,7 @@ export const PARAMS: Record<string, string> = {
   "admin.hubSet": "url?:string mode?:string",
   "admin.hubRotateKey": "",
   "admin.hubRotateReportToken": "",
+  "admin.hubRotateWakeToken": "",
   "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
 
@@ -1076,6 +1079,10 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/workspaces", p.pick(["name", "invite_code"]));
     case "workspace.rename":
       return op("PATCH", ws, p.pick(["name", "emoji", "icon"]));
+    case "workspace.setL4es":
+      return op("PUT", () => `${ws()}/l4es`, { ...p.pick(["url"]), wake_token: p.str("wakeToken") });
+    case "workspace.deleteL4es":
+      return op("DELETE", () => `${ws()}/l4es`, null);
     case "workspace.setRelays":
       return op("PUT", () => `${ws()}/relays`, p.pick(["relays"]));
     // One way its devices reach its stations (a relay, `lan`, `tailnet`, `direct`) turned on or off (cloud setWay).
@@ -1176,6 +1183,8 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/admin/hub", p.pick(["url", "mode"]));
     case "admin.hubRotateKey":
       return op("POST", () => "/v1/admin/hub/rotate-key", null);
+    case "admin.hubRotateWakeToken":
+      return op("POST", () => "/v1/admin/hub/rotate-wake-token", null);
     case "admin.hubRotateReportToken":
       return op("POST", () => "/v1/admin/hub/rotate-report-token", null);
     case "admin.workspaceSetHub":

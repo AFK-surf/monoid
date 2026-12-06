@@ -3,6 +3,8 @@
 // blockmaps of the zip it has and the new one, and asks for what changed as up to a thousand ranges in a request,
 // answered as multipart/byteranges. The bucket reads one range at a time, so ranges near each other are read as one.
 
+import { TUI_ARCHIVE } from "./install-tui.ts";
+
 /** The part of R2Bucket this needs. */
 export interface ReleaseBucket {
   head(key: string): Promise<{ size: number; httpEtag: string } | null>;
@@ -86,7 +88,7 @@ export async function serveRelease(request: Request, bucket: ReleaseBucket | und
   const headers: Record<string, string> = {
     "content-type": type,
     "accept-ranges": "bytes",
-    "cache-control": VERSIONED.test(file) ? "public, max-age=31536000, immutable" : "no-store",
+    "cache-control": (VERSIONED.test(file) || TUI_ARCHIVE.test(file)) ? "public, max-age=31536000, immutable" : "no-store",
   };
   // A face is fetched by pages of other origins too: the desktop app's (app://), the test channel's.
   if (file.startsWith("fonts/")) headers["access-control-allow-origin"] = "*";

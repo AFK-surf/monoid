@@ -106,10 +106,13 @@ export async function harness(
     /** CHANGELOG_CACHE_SECONDS: in-memory cache TTL on ServiceStatus for changelog and release feeds (0 by default in tests). */
     changelogCacheSeconds?: number;
     /** Another cloud's releases its own bucket lacks some of (RELEASES_UPSTREAM, https://upstream.test/releases): its answer to each file asked there. */
-    upstream?: (file: string, request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
+    upstream?: (file: string, request: OutboundRequest) => { status: number; body?: string | Uint8Array<ArrayBuffer>; headers?: Record<string, string> };
+    /** Additional comma-separated base64 Ed25519 release public keys (STILLFAIL_RELEASE_KEYS). */
+    releaseKeys?: string;
     /** The other product's origins answered as that product (GUESTS, guests.ts), and the secret forwarded requests carry. */
     guests?: unknown[];
     forwardSecret?: string;
+    l4es?: { origins?: string; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
     /** Moved into another cloud (FORWARD_TO): where its requests go, answered by `push` as every other outbound one. */
     forwardTo?: string;
     /** MOVING: accounts moving between clouds (move.ts). */
@@ -194,7 +197,7 @@ export async function harness(
         ...common,
         name: "api",
         script: scripts.api,
-        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
+        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
         bindings: {
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
@@ -210,7 +213,9 @@ export async function harness(
         FEEDBACK_TOKEN: feedbackToken,
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",
         ...(options.access ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" } : {}),
+        ...(options.l4es?.origins !== undefined ? { L4ES_ALLOWED_ORIGINS: options.l4es.origins } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
+        ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
         CHANGELOG_CACHE_SECONDS: String(options.changelogCacheSeconds ?? 0),
         GRANT_SIGNING_JWK: JSON.stringify(grantJwk),
         ...(options.relayUrl ? { RELAY_URL: options.relayUrl } : {}),
@@ -243,6 +248,10 @@ export async function harness(
         const url = new URL(request.url);
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
+        }
+        if (options.l4es && (options.l4es.origins ?? "https://sandbox.l4es.dev").split(",").includes(url.origin)) {
+          const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
+          return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }
         if (options.upstream && url.href.startsWith("https://upstream.test/releases/")) {
           const answer = options.upstream(url.pathname.slice("/releases/".length), { url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array() });
