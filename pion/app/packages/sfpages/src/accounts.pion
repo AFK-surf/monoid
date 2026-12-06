@@ -2057,77 +2057,71 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
     }, loc="src/sfpages/accounts.mbt:2627:5-2639:7@stillfail")
   }, loc="src/sfpages/accounts.mbt:2626:3-2640:5@stillfail")
   // A kind of login that cannot be lent yet (the station's `shareable`, absent on one from before) says so in place of
-  // the switch, which its station would refuse (the user, 2026-11-15: 「不支持共享的应该有直接提示，而不是依然是一个看起
-  // 来能开的开关」); one shared already keeps its switch, to stop sharing it.
+  // the sharing row, which would open a pick its station refuses (the user, 2026-11-15: 「不支持共享的应该有直接提示，而不
+  // 是依然是一个看起来能开的开关」); one shared already keeps its row, to stop sharing it.
   let shareable = fn() { shared() || !(settings::field(p(), "shareable") is Some(mbt_compat::MbtJson::False)) }
   g.show(at_once=true, fn() { has_sharing() && !user() && !shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() { }, value=fn() { sf::t("web-pages.profiles.share.unsupported") }, note=fn() { if runs_here() { sf::t("web-pages.profiles.share.localNote") } else { sf::t("web-pages.profiles.share.unsupportedNote") } }, goes=false, loc="src/sfpages/accounts.mbt:2646:5-2653:6@stillfail")
   }, loc="src/sfpages/accounts.mbt:2645:3-2654:5@stillfail")
+  // Sharing is a choice of whom (未分享, 全部 station, 跟随工作区白名单, 指定 station), never a switch that opens a
+  // choice: one row says it and opens the pick, a first share's with its confirmation, one shared already's with
+  // 停止分享 beside 完成.
   g.show(at_once=true, fn() { has_sharing() && !user() && shareable() }, fn(x) {
-    sf::switch_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, shared, fn(now) {
-      if now {
+    sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
+      if signals::untracked(shared) {
+        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), follow=signals::untracked(follows), auto_ok=signals::untracked(auto_ok), stop=true, still_here=shared)
+      } else {
         let sub = signals::untracked(subscription)
         let claude = sub && settings::text(signals::untracked(p), "runtime") == "claude"
         let can_auto = signals::untracked(auto_ok)
         pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, follow=can_auto, auto_ok=can_auto)
-      } else {
-        settings::act(core, sf::t("web-pages.profiles.share.switch"), "profile.share", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("on", mbt_compat::MbtJson::False)]), done=sf::t("web-pages.profiles.share.unshared"))
       }
     }, note=fn() {
-      if settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_)) {
-        sf::t("web-pages.profiles.share.hostUnprotectedNote")
-      } else {
-        sf::t("web-pages.profiles.share.switchNote")
+      let host_unprotected = settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_))
+      if !shared() {
+        return sf::t(if host_unprotected { "web-pages.profiles.share.hostUnprotectedNote" } else { "web-pages.profiles.share.switchNote" })
       }
-    }, busy=sharing, loc="src/sfpages/accounts.mbt:2656:5-2696:6@stillfail")
-  }, loc="src/sfpages/accounts.mbt:2655:3-2697:5@stillfail")
-  g.show(at_once=true, fn() { has_sharing() && !user() && shared() }, fn(x) {
-    x.pick(at_once=true, fn() { !sharing() }, fn(r, goes) {
-      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.stations") }, fn() {
-        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), follow=signals::untracked(follows), auto_ok=signals::untracked(auto_ok))
-      }, note=fn() {
-        let host_unprotected = settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_))
-
-        let blocked_names = mbt_compat::arr_map(mbt_compat::arr_filter(stations(), fn(x) {
-          let xv = Some(x)
-          let xid = settings::text(xv, "id")
-          let target_unprotected = settings::flag(xv, "unprotected") || settings::field(xv, "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_))
-          if xid == sid() || target_unprotected == host_unprotected {
-            return false
-          }
-          if follows() {
-            share_on_whitelist(x)
-          } else {
-            match allowed() {
-              Option::None => true
-              Some(a) => a.contains(xid)
-            }
-          }
-        }), fn(x) { settings::text(Some(x), "name") })
-
-        if blocked_names.length() > 0 {
-          sf::t(if host_unprotected {
-            "web-pages.profiles.share.stationsHostUnprotectedNote"
-          } else {
-            "web-pages.profiles.share.stationsUnprotectedNote"
-          }, args=[("stations", blocked_names.join(sf::t("web-main.list.separator")))])
-        } else {
-          sf::t("web-pages.profiles.share.stationsNote")
+      let blocked_names = mbt_compat::arr_map(mbt_compat::arr_filter(stations(), fn(x) {
+        let xv = Some(x)
+        let xid = settings::text(xv, "id")
+        let target_unprotected = settings::flag(xv, "unprotected") || settings::field(xv, "safeModeBlock") is Some(mbt_compat::MbtJson::Object(_))
+        if xid == sid() || target_unprotected == host_unprotected {
+          return false
         }
-      }, value=fn() {
         if follows() {
-          return sf::t("web-pages.profiles.share.followAuto")
+          share_on_whitelist(x)
+        } else {
+          match allowed() {
+            Option::None => true
+            Some(a) => a.contains(xid)
+          }
         }
-        match allowed() {
-          Option::None => sf::t("web-pages.profiles.share.everyStation")
-          Some(a) =>
+      }), fn(x) { settings::text(Some(x), "name") })
+      if blocked_names.length() > 0 {
+        sf::t(if host_unprotected {
+          "web-pages.profiles.share.stationsHostUnprotectedNote"
+        } else {
+          "web-pages.profiles.share.stationsUnprotectedNote"
+        }, args=[("stations", blocked_names.join(sf::t("web-main.list.separator")))])
+      } else {
+        sf::t(if host_unprotected { "web-pages.profiles.share.hostUnprotectedNote" } else { "web-pages.profiles.share.switchNote" })
+      }
+    }, value=fn() {
+      if !shared() {
+        return sf::t("web-pages.profiles.sharing.policy.unshared")
+      }
+      if follows() {
+        return sf::t("web-pages.profiles.share.followAuto")
+      }
+      match allowed() {
+        Option::None => sf::t("web-pages.profiles.share.everyStation")
+        Some(a) =>
 
-          mbt_compat::arr_map(mbt_compat::arr_filter(stations(), fn(x) { a.contains(settings::text(Some(x), "id")) || settings::text(Some(x), "id") == sid() }), fn(x) { settings::text(Some(x), "name") })
-          .join(sf::t("web-main.list.separator"))
-        }
-      }, value_cut=true, goes=goes, loc="src/sfpages/accounts.mbt:2700:7-2763:8@stillfail")
-    }, loc="src/sfpages/accounts.mbt:2699:5-2764:7@stillfail")
-  }, loc="src/sfpages/accounts.mbt:2698:3-2765:5@stillfail")
+        mbt_compat::arr_map(mbt_compat::arr_filter(stations(), fn(x) { a.contains(settings::text(Some(x), "id")) || settings::text(Some(x), "id") == sid() }), fn(x) { settings::text(Some(x), "name") })
+        .join(sf::t("web-main.list.separator"))
+      }
+    }, value_cut=true, busy=sharing, loc="src/sfpages/accounts.mbt:2656:5-2696:6@stillfail")
+  }, loc="src/sfpages/accounts.mbt:2655:3-2697:5@stillfail")
 }
 
 ///|

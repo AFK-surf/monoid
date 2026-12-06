@@ -806,6 +806,13 @@ fn flush_pending_workspace_back(
   }
 }
 
+fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
+  match box {
+    Some(b) => if b.try_send(Request::TellFixed) { wake() }
+    None => ()
+  }
+}
+
 fn run_catalog_and_feed_watcher(
   w : World,
   data : String,
@@ -815,6 +822,7 @@ fn run_catalog_and_feed_watcher(
   box : Option[host_runtime::Mailbox[Request]] = None,
   plane : Option[host_mesh::PlaneInbox] = None,
   on_rig_yield : Option[host_runtime::CancelToken] = None,
+  app : String = "",
 ) -> Unit {
   if host_runtime::cancelled(stop) { return }
   let _ = fetch_release_feed(w, data, stop)
@@ -828,6 +836,11 @@ fn run_catalog_and_feed_watcher(
   }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
+  let mut feedback_startup_due_ms : Int64 = if feedback_offered(w, data, app) {
+    clock_monotonic_us() / 1000L + 300000L
+  } else {
+    -1L
+  }
   let rig_watch = RigWatchState::{
     checked_initial: false,
     last_cloud: fs_read(w, data + "/mesh/cloud.json").unwrap_or(""),
@@ -848,12 +861,21 @@ fn run_catalog_and_feed_watcher(
     if host_runtime::cancelled(stop) { break }
     if batch.release {
       let _ = fetch_release_feed(w, data, stop)
+      if feedback_offered(w, data, app) {
+        submit_tell_fixed(box)
+      }
     }
     match batch.models {
       Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, stop, want_etag=etag_opt) }
       None => ()
     }
     let now_ms = clock_monotonic_us() / 1000L
+    if feedback_startup_due_ms >= 0L && now_ms >= feedback_startup_due_ms {
+      feedback_startup_due_ms = -1L
+      if feedback_offered(w, data, app) {
+        submit_tell_fixed(box)
+      }
+    }
     if maybe_refresh_model_servers_bg(w, stop, now_ms) {
       let _ = on_change.send(true)
     }

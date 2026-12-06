@@ -326,7 +326,6 @@ fn serve_rig(
           })
           if remoting_ready.recv() == Some(true) {
             let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
-            bg.release_handover()
             read_indexes_bg = Some(bg)
             let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
             let _ = plane.member_duplex(duplex_queue)
@@ -371,6 +370,8 @@ fn serve_rig(
               let mut ok = true
               for _i in 0..<3 { if door_ready.recv() != Some(true) { ok = false } }
               if ok {
+                host_sessions::set_legacy_edits_handover_ready(true)
+                bg.release_handover()
                 io_eprintln(w, "[rig] station ready (pid=" + getpid().to_string() + ")")
                 match supervise(w, data, dir, ver, mcp, api, control, signals, watch, token, boxes[1]) {
                   Err(e) => { io_eprintln(w, e); failed.store(1) }

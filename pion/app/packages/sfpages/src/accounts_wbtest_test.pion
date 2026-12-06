@@ -83,7 +83,7 @@ test "returning to a Claude account's open login page does not ask again" {
 }
 
 ///|
-test "a shared subscription's main switch and its station details remain usable at each width" {
+test "a shared subscription's sharing row and its station details remain usable at each width" {
   for case in page_cases {
     let (w, platform) = case
     let calls : Array[(String, mbt_compat::MbtJson)] = []
@@ -95,15 +95,15 @@ test "a shared subscription's main switch and its station details remain usable 
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     scrolled_to(t, w, "分享给其他 station")
-    { let __mbt_aa_26 = t.get(.Switch, label="分享给其他 station").check; let __mbt_aa_27 : String = at; if !(__mbt_aa_26 == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:94" + ": " + __mbt_aa_27) } }
-    { let __mbt_aa_28 = t.find("所在 station") is Some(_) && t.find("可用的 station") is Some(_); let __mbt_aa_29 : String = at; if !(__mbt_aa_28) { panic("assertion failed at accounts_wbtest.mbt:95: " + __mbt_aa_29) } }
+    { let __mbt_aa_26 = t.query(.Switch, label="分享给其他 station") is Option::None && t.find("未分享") is Option::None && t.find("全部") is Some(_); let __mbt_aa_27 : String = at; if !(__mbt_aa_26) { panic("a choice, said as its value, at accounts_wbtest.mbt:94" + ": " + __mbt_aa_27) } }
+    { let __mbt_aa_28 = t.find("所在 station") is Some(_) && t.find("可用的 station") is Option::None; let __mbt_aa_29 : String = at; if !(__mbt_aa_28) { panic("assertion failed at accounts_wbtest.mbt:95: " + __mbt_aa_29) } }
     { let __mbt_aa_30 = t.find("将此账号迁移到其他 station") is Some(_); let __mbt_aa_31 : String = at; if !(__mbt_aa_30) { panic("assertion failed at accounts_wbtest.mbt:96: " + __mbt_aa_31) } }
     { let __mbt_aa_32 = t.find("允许其他 station 上的对话使用此账号") is Some(_); let __mbt_aa_33 : String = at; if !(__mbt_aa_32) { panic("assertion failed at accounts_wbtest.mbt:97: " + __mbt_aa_33) } }
-    { let __mbt_aa_34 = t.find("选择哪些 station 可以使用此账号") is Some(_); let __mbt_aa_35 : String = at; if !(__mbt_aa_34) { panic("assertion failed at accounts_wbtest.mbt:98: " + __mbt_aa_35) } }
+    { let __mbt_aa_34 = t.find("选择哪些 station 可以使用此账号") is Option::None; let __mbt_aa_35 : String = at; if !(__mbt_aa_34) { panic("assertion failed at accounts_wbtest.mbt:98: " + __mbt_aa_35) } }
     let boxes = t.boxes_held()
     let switch_title = mbt_compat::arr_filter(boxes, fn(b) { b.text == "分享给其他 station" })
     { let __mbt_aa_36 = switch_title.length(); let __mbt_aa_37 = 1; let __mbt_aa_38 : String = at; if !(__mbt_aa_36 == __mbt_aa_37) { panic("assert_eq failed at accounts_wbtest.mbt:101" + ": " + __mbt_aa_38) } }
-    for title in ["所在 station", "可用的 station"] {
+    for title in ["所在 station"] {
       let found = mbt_compat::arr_filter(boxes, fn(b) { b.text == title })
       { let __mbt_aa_39 = found.length(); let __mbt_aa_40 = 1; let __mbt_aa_41 : String = "\{at}: \{title}"; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at accounts_wbtest.mbt:104" + ": " + __mbt_aa_41) } }
       { let __mbt_aa_42 = found[0].weight; let __mbt_aa_43 = 500; let __mbt_aa_44 : String = "\{at}: \{title}"; if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at accounts_wbtest.mbt:105" + ": " + __mbt_aa_44) } }
@@ -116,7 +116,7 @@ test "a shared subscription's main switch and its station details remain usable 
     // (what was presented let go at once by hand, the test's way to close it: no signal of it, said)
     t.stepped()
     t.frame()
-    t.tap_text("可用的 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     { let __mbt_aa_50 = t.find("以后新加的 station 也能用") is Some(_); let __mbt_aa_51 : String = at; if !(__mbt_aa_50) { panic("assertion failed at accounts_wbtest.mbt:117: " + __mbt_aa_51) } }
     { let __mbt_aa_52 = t.get(.Button, label="全部 station").selected; let __mbt_aa_53 : String = at; if !(__mbt_aa_52 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:118" + ": " + __mbt_aa_53) } }
@@ -127,8 +127,15 @@ test "a shared subscription's main switch and its station details remain usable 
     // (what was presented let go at once by hand, the test's way to close it: no signal of it, said)
     t.stepped()
     t.frame()
-    t.click(.Switch, label="分享给其他 station")
-    t.frame()
+    // (stopping it: from its pick, asked first)
+    t.tap_text("分享给其他 station")
+    presented_in(t)
+    t.click(.Button, label="停止分享")
+    presented_in(t)
+    let stops = t.all(.Button, label="停止分享")
+    let (x, y, bw, bh) = stops[stops.length() - 1].rect
+    t.tap(x + bw / 2.0, y + bh / 2.0)
+    t.run_for(motion::presence_out_ms)
     let asked = mbt_compat::arr_filter(calls, fn(c) { c.0 == "profile.share" })
     { let __mbt_aa_60 = asked.length(); let __mbt_aa_61 = 1; let __mbt_aa_62 : String = at; if !(__mbt_aa_60 == __mbt_aa_61) { panic("assert_eq failed at accounts_wbtest.mbt:129" + ": " + __mbt_aa_62) } }
     { let __mbt_aa_63 = settings::flag(Some(asked[0].1), "on"); let __mbt_aa_64 : String = at; if __mbt_aa_63 { panic("assertion failed at accounts_wbtest.mbt:130: " + __mbt_aa_64) } }
@@ -148,7 +155,7 @@ test "which stations may use a share is said with the stations it was chosen amo
       }
     }, call_bytes: __mbt_su_b_65.call_bytes, read_bytes: __mbt_su_b_65.read_bytes, read_going: __mbt_su_b_65.read_going, stream: __mbt_su_b_65.stream, cancel: __mbt_su_b_65.cancel, sign_in: __mbt_su_b_65.sign_in, signing_in: __mbt_su_b_65.signing_in, sign_in_step: __mbt_su_b_65.sign_in_step, picture: __mbt_su_b_65.picture, picture_waits: __mbt_su_b_65.picture_waits, fatal: __mbt_su_b_65.fatal, file: __mbt_su_b_65.file, poster: __mbt_su_b_65.poster, draft_picture: __mbt_su_b_65.draft_picture, images: __mbt_su_b_65.images, now: __mbt_su_b_65.now, leave: __mbt_su_b_65.leave, release: __mbt_su_b_65.release, refresh: __mbt_su_b_65.refresh, read_only: __mbt_su_b_65.read_only, reads_ahead: __mbt_su_b_65.reads_ahead, asks_devices: __mbt_su_b_65.asks_devices, asks_outline: __mbt_su_b_65.asks_outline, switches_ahead: __mbt_su_b_65.switches_ahead, asks_station_updates: __mbt_su_b_65.asks_station_updates, asks_station_move: __mbt_su_b_65.asks_station_move, asks_station_workspaces: __mbt_su_b_65.asks_station_workspaces, asks_terminals: __mbt_su_b_65.asks_terminals, asks_agent_rates: __mbt_su_b_65.asks_agent_rates, swr_views: __mbt_su_b_65.swr_views, gates_opens: __mbt_su_b_65.gates_opens } }
   })
-  scrolled_to(t, 1280.0, "可用的 station")
+  scrolled_to(t, 1280.0, "分享给其他 station")
   let among = fn(p : mbt_compat::MbtJson) -> Array[String] {
     match settings::field(Some(p), "among") {
       Some(mbt_compat::MbtJson::Array(a)) => mbt_compat::arr_filter_map(a, fn(x) { if x is mbt_compat::MbtJson::String(v) { Some(v) } else { Option::None } })
@@ -156,7 +163,7 @@ test "which stations may use a share is said with the stations it was chosen amo
     }
   }
   // Maple left out: the list of those ticked, and every one listed as what it was chosen among
-  t.tap_text("可用的 station")
+  t.tap_text("分享给其他 station")
   t.run_for(motion::presence_in_ms)
   t.click(.Switch, label="Maple")
   t.frame()
@@ -166,7 +173,7 @@ test "which stations may use a share is said with the stations it was chosen amo
   { let __mbt_aa_68 = settings::field(Some(calls[0]), "allow"); let __mbt_aa_69 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st1")])); if !(__mbt_aa_68 == __mbt_aa_69) { panic("assert_eq failed at accounts_wbtest.mbt:162") } }
   { let __mbt_aa_70 = among(calls[0]); let __mbt_aa_71 = ["st1", "st2"]; if !(__mbt_aa_70 == __mbt_aa_71) { panic("assert_eq failed at accounts_wbtest.mbt:163") } }
   // all of them ticked: no list, so the station keeps what was chosen of the others where it is in several workspaces
-  t.tap_text("可用的 station")
+  t.tap_text("分享给其他 station")
   t.run_for(motion::presence_in_ms)
   t.click(.Button, label="完成")
   t.run_for(motion::presence_out_ms)
@@ -219,7 +226,7 @@ test "a shared account's station rows explain what each row is for without per-s
     { let __mbt_aa_90 = t.find("所在 station") is Some(_); let __mbt_aa_91 : String = at; if !(__mbt_aa_90) { panic("assertion failed at accounts_wbtest.mbt:222: " + __mbt_aa_91) } }
     { let __mbt_aa_92 = t.find("将此账号迁移到其他 station") is Some(_); let __mbt_aa_93 : String = at; if !(__mbt_aa_92) { panic("assertion failed at accounts_wbtest.mbt:223: " + __mbt_aa_93) } }
     { let __mbt_aa_94 = t.find("允许其他 station 上的对话使用此账号") is Some(_); let __mbt_aa_95 : String = at; if !(__mbt_aa_94) { panic("assertion failed at accounts_wbtest.mbt:224: " + __mbt_aa_95) } }
-    { let __mbt_aa_96 = t.find("选择哪些 station 可以使用此账号") is Some(_); let __mbt_aa_97 : String = at; if !(__mbt_aa_96) { panic("assertion failed at accounts_wbtest.mbt:225: " + __mbt_aa_97) } }
+    { let __mbt_aa_96 = t.find("选择哪些 station 可以使用此账号") is Option::None; let __mbt_aa_97 : String = at; if !(__mbt_aa_96) { panic("assertion failed at accounts_wbtest.mbt:225: " + __mbt_aa_97) } }
     { let __mbt_aa_98 = t.query(view::Role::Link, label="Maple") is Option::None; let __mbt_aa_99 : String = "\{at}: per-station rows removed"; if !(__mbt_aa_98) { panic("assertion failed at accounts_wbtest.mbt:226: " + __mbt_aa_99) } }
   }
 }
@@ -264,8 +271,8 @@ test "sharing a Claude subscription asks about requests on the target stations b
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     scrolled_to(t, w, "分享给其他 station")
-    { let __mbt_aa_106 = t.get(.Switch, label="分享给其他 station").check; let __mbt_aa_107 : String = at; if !(__mbt_aa_106 == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:306" + ": " + __mbt_aa_107) } }
-    t.click(.Switch, label="分享给其他 station")
+    { let __mbt_aa_106 = t.find("未分享") is Some(_); let __mbt_aa_107 : String = at; if !(__mbt_aa_106) { panic("unshared said on its row at accounts_wbtest.mbt:306" + ": " + __mbt_aa_107) } }
+    t.click(view::Role::Link, label="分享给其他 station")
     t.frame()
     { let __mbt_aa_108 = sf::presenting(); let __mbt_aa_109 : String = at; if !(__mbt_aa_108) { panic("assertion failed at accounts_wbtest.mbt:309: " + __mbt_aa_109) } }
     { let __mbt_aa_110 = asked.length(); let __mbt_aa_111 = 0; let __mbt_aa_112 : String = "\{at}: not shared before confirmation"; if !(__mbt_aa_110 == __mbt_aa_111) { panic("assert_eq failed at accounts_wbtest.mbt:310" + ": " + __mbt_aa_112) } }
@@ -283,8 +290,8 @@ test "sharing a Claude subscription asks about requests on the target stations b
     t.click(.Button, label="取消")
     t.run_for(motion::presence_out_ms)
     { let __mbt_aa_133 = asked.length(); let __mbt_aa_134 = 0; let __mbt_aa_135 : String = "\{at}: cancellation does not share"; if !(__mbt_aa_133 == __mbt_aa_134) { panic("assert_eq failed at accounts_wbtest.mbt:324" + ": " + __mbt_aa_135) } }
-    { let __mbt_aa_136 = t.get(.Switch, label="分享给其他 station").check; let __mbt_aa_137 : String = at; if !(__mbt_aa_136 == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:325" + ": " + __mbt_aa_137) } }
-    t.click(.Switch, label="分享给其他 station")
+    { let __mbt_aa_136 = t.find("未分享") is Some(_); let __mbt_aa_137 : String = at; if !(__mbt_aa_136) { panic("unshared said on its row at accounts_wbtest.mbt:325" + ": " + __mbt_aa_137) } }
+    t.click(view::Role::Link, label="分享给其他 station")
     presented_in(t)
     { let __mbt_aa_138 = t.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_139 : String = at; if !(__mbt_aa_138 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:328" + ": " + __mbt_aa_139) } }
     { let __mbt_aa_140 = t.get(.Button, label="已了解，分享账号").disabled; let __mbt_aa_141 : String = at; if __mbt_aa_140 { panic("assertion failed at accounts_wbtest.mbt:329: " + __mbt_aa_141) } }
@@ -308,7 +315,7 @@ test "sharing a Claude subscription asks about requests on the target stations b
       }, call_bytes: __mbt_su_b_163.call_bytes, read_bytes: __mbt_su_b_163.read_bytes, read_going: __mbt_su_b_163.read_going, stream: __mbt_su_b_163.stream, cancel: __mbt_su_b_163.cancel, sign_in: __mbt_su_b_163.sign_in, signing_in: __mbt_su_b_163.signing_in, sign_in_step: __mbt_su_b_163.sign_in_step, picture: __mbt_su_b_163.picture, picture_waits: __mbt_su_b_163.picture_waits, fatal: __mbt_su_b_163.fatal, file: __mbt_su_b_163.file, poster: __mbt_su_b_163.poster, draft_picture: __mbt_su_b_163.draft_picture, images: __mbt_su_b_163.images, now: __mbt_su_b_163.now, leave: __mbt_su_b_163.leave, release: __mbt_su_b_163.release, refresh: __mbt_su_b_163.refresh, read_only: __mbt_su_b_163.read_only, reads_ahead: __mbt_su_b_163.reads_ahead, asks_devices: __mbt_su_b_163.asks_devices, asks_outline: __mbt_su_b_163.asks_outline, switches_ahead: __mbt_su_b_163.switches_ahead, asks_station_updates: __mbt_su_b_163.asks_station_updates, asks_station_move: __mbt_su_b_163.asks_station_move, asks_station_workspaces: __mbt_su_b_163.asks_station_workspaces, asks_terminals: __mbt_su_b_163.asks_terminals, asks_agent_rates: __mbt_su_b_163.asks_agent_rates, swr_views: __mbt_su_b_163.swr_views, gates_opens: __mbt_su_b_163.gates_opens } }
     })
     scrolled_to(old, w, "分享给其他 station")
-    old.click(.Switch, label="分享给其他 station")
+    old.click(view::Role::Link, label="分享给其他 station")
     presented_in(old)
     { let __mbt_aa_164 = old.get(.Button, label="全部 station").selected; let __mbt_aa_165 : String = at; if !(__mbt_aa_164 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:352" + ": " + __mbt_aa_165) } }
     { let __mbt_aa_166 = old.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_167 : String = at; if !(__mbt_aa_166 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:353" + ": " + __mbt_aa_167) } }
@@ -349,7 +356,7 @@ test "sharing an account with three stations defaults to whitelist, supports par
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     scrolled_to(t, w, "分享给其他 station")
-    t.click(.Switch, label="分享给其他 station")
+    t.click(view::Role::Link, label="分享给其他 station")
     presented_in(t)
     { let __mbt_aa_191 = t.get(.Button, label="全部 station").selected; let __mbt_aa_192 : String = at; if !(__mbt_aa_191 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:397" + ": " + __mbt_aa_192) } }
     { let __mbt_aa_193 = t.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_194 : String = at; if !(__mbt_aa_193 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:398" + ": " + __mbt_aa_194) } }
@@ -387,7 +394,7 @@ test "sharing an account with three stations defaults to whitelist, supports par
     { let __mbt_aa_237 = settings::field(Some(asked[0]), "allow"); let __mbt_aa_238 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st1"), mbt_compat::MbtJson::String("st2")])); let __mbt_aa_239 : String = at; if !(__mbt_aa_237 == __mbt_aa_238) { panic("assert_eq failed at accounts_wbtest.mbt:430" + ": " + __mbt_aa_239) } }
     { let __mbt_aa_240 = settings::field(Some(asked[0]), "among"); let __mbt_aa_241 : String = "\{at}: initial partial share omits among"; if !(__mbt_aa_240 == Option::None) { panic("assert_eq failed at accounts_wbtest.mbt:431" + ": " + __mbt_aa_241) } }
     // Re-open and test All stations -> Picked (keeps current stations ticked) -> All stations
-    t.click(.Switch, label="分享给其他 station")
+    t.click(view::Role::Link, label="分享给其他 station")
     presented_in(t)
     t.click(.Button, label="全部 station")
     t.run_for(ui::move_most_ms)
@@ -441,7 +448,7 @@ test "sharing an account with only its own station defaults to whitelist and req
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     scrolled_to(t, w, "分享给其他 station")
-    t.click(.Switch, label="分享给其他 station")
+    t.click(view::Role::Link, label="分享给其他 station")
     presented_in(t)
     { let __mbt_aa_283 = t.get(.Button, label="全部 station").selected; let __mbt_aa_284 : String = at; if !(__mbt_aa_283 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:489" + ": " + __mbt_aa_284) } }
     { let __mbt_aa_285 = t.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_286 : String = at; if !(__mbt_aa_285 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:490" + ": " + __mbt_aa_286) } }
@@ -486,8 +493,8 @@ test "editing allowed stations supports switching All stations to Picked (keepin
       }, call_bytes: __mbt_su_b_317.call_bytes, read_bytes: __mbt_su_b_317.read_bytes, read_going: __mbt_su_b_317.read_going, stream: __mbt_su_b_317.stream, cancel: __mbt_su_b_317.cancel, sign_in: __mbt_su_b_317.sign_in, signing_in: __mbt_su_b_317.signing_in, sign_in_step: __mbt_su_b_317.sign_in_step, picture: __mbt_su_b_317.picture, picture_waits: __mbt_su_b_317.picture_waits, fatal: __mbt_su_b_317.fatal, file: __mbt_su_b_317.file, poster: __mbt_su_b_317.poster, draft_picture: __mbt_su_b_317.draft_picture, images: __mbt_su_b_317.images, now: __mbt_su_b_317.now, leave: __mbt_su_b_317.leave, release: __mbt_su_b_317.release, refresh: __mbt_su_b_317.refresh, read_only: __mbt_su_b_317.read_only, reads_ahead: __mbt_su_b_317.reads_ahead, asks_devices: __mbt_su_b_317.asks_devices, asks_outline: __mbt_su_b_317.asks_outline, switches_ahead: __mbt_su_b_317.switches_ahead, asks_station_updates: __mbt_su_b_317.asks_station_updates, asks_station_move: __mbt_su_b_317.asks_station_move, asks_station_workspaces: __mbt_su_b_317.asks_station_workspaces, asks_terminals: __mbt_su_b_317.asks_terminals, asks_agent_rates: __mbt_su_b_317.asks_agent_rates, swr_views: __mbt_su_b_317.swr_views, gates_opens: __mbt_su_b_317.gates_opens } }
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    scrolled_to(t, w, "可用的 station")
-    t.tap_text("可用的 station")
+    scrolled_to(t, w, "分享给其他 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     { let __mbt_aa_318 = t.get(.Button, label="全部 station").selected; let __mbt_aa_319 : String = at; if !(__mbt_aa_318 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:539" + ": " + __mbt_aa_319) } }
     { let __mbt_aa_320 = t.get(.Button, label="指定 station").selected; let __mbt_aa_321 : String = at; if !(__mbt_aa_320 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:540" + ": " + __mbt_aa_321) } }
@@ -509,7 +516,7 @@ test "editing allowed stations supports switching All stations to Picked (keepin
     { let __mbt_aa_343 = settings::field(Some(asked[0]), "allow"); let __mbt_aa_344 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st1"), mbt_compat::MbtJson::String("st2"), mbt_compat::MbtJson::String("st3")])); let __mbt_aa_345 : String = "\{at}: Picked with all current stations submits explicit allow, not null"; if !(__mbt_aa_343 == __mbt_aa_344) { panic("assert_eq failed at accounts_wbtest.mbt:556" + ": " + __mbt_aa_345) } }
     { let __mbt_aa_346 = settings::field(Some(asked[0]), "among"); let __mbt_aa_347 = Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st1"), mbt_compat::MbtJson::String("st2"), mbt_compat::MbtJson::String("st3")])); let __mbt_aa_348 : String = at; if !(__mbt_aa_346 == __mbt_aa_347) { panic("assert_eq failed at accounts_wbtest.mbt:561" + ": " + __mbt_aa_348) } }
     // Re-open from All stations and untick Birch directly -> switches to Picked with [st1, st2]
-    t.tap_text("可用的 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     t.click(.Switch, label="Birch")
     t.frame()
@@ -540,8 +547,8 @@ test "sharing other accounts explains how they are used on target stations" {
       })
       let at = "\{profile} \{mbt_compat::double_to_string(w)} platform \{platform}"
       scrolled_to(t, w, "分享给其他 station")
-      { let __mbt_aa_369 = t.get(.Switch, label="分享给其他 station").check; let __mbt_aa_370 : String = at; if !(__mbt_aa_369 == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:602" + ": " + __mbt_aa_370) } }
-      t.click(.Switch, label="分享给其他 station")
+      { let __mbt_aa_369 = t.find("未分享") is Some(_); let __mbt_aa_370 : String = at; if !(__mbt_aa_369) { panic("unshared said on its row at accounts_wbtest.mbt:602" + ": " + __mbt_aa_370) } }
+      t.click(view::Role::Link, label="分享给其他 station")
       t.frame()
       { let __mbt_aa_371 = sf::presenting(); let __mbt_aa_372 : String = at; if !(__mbt_aa_371) { panic("assertion failed at accounts_wbtest.mbt:605: " + __mbt_aa_372) } }
       { let __mbt_aa_373 = asked.length(); let __mbt_aa_374 = 0; let __mbt_aa_375 : String = at; if !(__mbt_aa_373 == __mbt_aa_374) { panic("assert_eq failed at accounts_wbtest.mbt:606" + ": " + __mbt_aa_375) } }
@@ -558,8 +565,8 @@ test "sharing other accounts explains how they are used on target stations" {
       t.click(.Button, label="取消")
       t.run_for(motion::presence_out_ms)
       { let __mbt_aa_392 = asked.length(); let __mbt_aa_393 = 0; let __mbt_aa_394 : String = at; if !(__mbt_aa_392 == __mbt_aa_393) { panic("assert_eq failed at accounts_wbtest.mbt:619" + ": " + __mbt_aa_394) } }
-      { let __mbt_aa_395 = t.get(.Switch, label="分享给其他 station").check; let __mbt_aa_396 : String = at; if !(__mbt_aa_395 == Some(.Off)) { panic("assert_eq failed at accounts_wbtest.mbt:620" + ": " + __mbt_aa_396) } }
-      t.click(.Switch, label="分享给其他 station")
+      { let __mbt_aa_395 = t.find("未分享") is Some(_); let __mbt_aa_396 : String = at; if !(__mbt_aa_395) { panic("unshared said on its row at accounts_wbtest.mbt:620" + ": " + __mbt_aa_396) } }
+      t.click(view::Role::Link, label="分享给其他 station")
       presented_in(t)
       { let __mbt_aa_397 = t.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_398 : String = at; if !(__mbt_aa_397 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:623" + ": " + __mbt_aa_398) } }
       { let __mbt_aa_399 = t.get(.Button, label="分享账号").disabled; let __mbt_aa_400 : String = at; if __mbt_aa_399 { panic("assertion failed at accounts_wbtest.mbt:624: " + __mbt_aa_400) } }
@@ -576,7 +583,7 @@ test "sharing other accounts explains how they are used on target stations" {
 }
 
 ///|
-test "stopping a share does not ask for confirmation" {
+test "stopping a share is offered in its pick and asks first" {
   let asked : Array[mbt_compat::MbtJson] = []
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
     { let __mbt_su_b_417 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_417.topic_read, topic_key: __mbt_su_b_417.topic_key, topic_keyed: __mbt_su_b_417.topic_keyed, topic_scope: __mbt_su_b_417.topic_scope, topic_alive: __mbt_su_b_417.topic_alive, topic_lease_own: __mbt_su_b_417.topic_lease_own, waits: __mbt_su_b_417.waits, generation: __mbt_su_b_417.generation, call: fn(name, params, done) {
@@ -585,9 +592,15 @@ test "stopping a share does not ask for confirmation" {
     }, call_bytes: __mbt_su_b_417.call_bytes, read_bytes: __mbt_su_b_417.read_bytes, read_going: __mbt_su_b_417.read_going, stream: __mbt_su_b_417.stream, cancel: __mbt_su_b_417.cancel, sign_in: __mbt_su_b_417.sign_in, signing_in: __mbt_su_b_417.signing_in, sign_in_step: __mbt_su_b_417.sign_in_step, picture: __mbt_su_b_417.picture, picture_waits: __mbt_su_b_417.picture_waits, fatal: __mbt_su_b_417.fatal, file: __mbt_su_b_417.file, poster: __mbt_su_b_417.poster, draft_picture: __mbt_su_b_417.draft_picture, images: __mbt_su_b_417.images, now: __mbt_su_b_417.now, leave: __mbt_su_b_417.leave, release: __mbt_su_b_417.release, refresh: __mbt_su_b_417.refresh, read_only: __mbt_su_b_417.read_only, reads_ahead: __mbt_su_b_417.reads_ahead, asks_devices: __mbt_su_b_417.asks_devices, asks_outline: __mbt_su_b_417.asks_outline, switches_ahead: __mbt_su_b_417.switches_ahead, asks_station_updates: __mbt_su_b_417.asks_station_updates, asks_station_move: __mbt_su_b_417.asks_station_move, asks_station_workspaces: __mbt_su_b_417.asks_station_workspaces, asks_terminals: __mbt_su_b_417.asks_terminals, asks_agent_rates: __mbt_su_b_417.asks_agent_rates, swr_views: __mbt_su_b_417.swr_views, gates_opens: __mbt_su_b_417.gates_opens } }
   })
   scrolled_to(t, 1280.0, "分享给其他 station")
-  t.click(.Switch, label="分享给其他 station")
-  t.frame()
-  { let __mbt_aa_418 = sf::presenting(); if __mbt_aa_418 { panic("assertion failed at accounts_wbtest.mbt:649: expected false") } }
+  t.tap_text("分享给其他 station")
+  presented_in(t)
+  t.click(.Button, label="停止分享")
+  presented_in(t)
+  { let __mbt_aa_418 = t.find("停止分享此账号？") is Some(_) && asked.length() == 0; if !(__mbt_aa_418) { panic("assertion failed at accounts_wbtest.mbt:649: asked first") } }
+  let stops = t.all(.Button, label="停止分享")
+  let (x, y, bw, bh) = stops[stops.length() - 1].rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.run_for(motion::presence_out_ms)
   { let __mbt_aa_419 = asked.length(); let __mbt_aa_420 = 1; if !(__mbt_aa_419 == __mbt_aa_420) { panic("assert_eq failed at accounts_wbtest.mbt:650") } }
   { let __mbt_aa_421 = settings::field(Some(asked[0]), "on"); let __mbt_aa_422 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_421 == __mbt_aa_422) { panic("assert_eq failed at accounts_wbtest.mbt:651") } }
 }
@@ -1129,8 +1142,8 @@ test "可用的 station follows the workspace's whitelist: the rows show those o
       }, call_bytes: __mbt_su_b_638.call_bytes, read_bytes: __mbt_su_b_638.read_bytes, read_going: __mbt_su_b_638.read_going, stream: __mbt_su_b_638.stream, cancel: __mbt_su_b_638.cancel, sign_in: __mbt_su_b_638.sign_in, signing_in: __mbt_su_b_638.signing_in, sign_in_step: __mbt_su_b_638.sign_in_step, picture: __mbt_su_b_638.picture, picture_waits: __mbt_su_b_638.picture_waits, fatal: __mbt_su_b_638.fatal, file: __mbt_su_b_638.file, poster: __mbt_su_b_638.poster, draft_picture: __mbt_su_b_638.draft_picture, images: __mbt_su_b_638.images, now: __mbt_su_b_638.now, leave: __mbt_su_b_638.leave, release: __mbt_su_b_638.release, refresh: __mbt_su_b_638.refresh, read_only: __mbt_su_b_638.read_only, reads_ahead: __mbt_su_b_638.reads_ahead, asks_devices: __mbt_su_b_638.asks_devices, asks_outline: __mbt_su_b_638.asks_outline, switches_ahead: __mbt_su_b_638.switches_ahead, asks_station_updates: __mbt_su_b_638.asks_station_updates, asks_station_move: __mbt_su_b_638.asks_station_move, asks_station_workspaces: __mbt_su_b_638.asks_station_workspaces, asks_terminals: __mbt_su_b_638.asks_terminals, asks_agent_rates: __mbt_su_b_638.asks_agent_rates, swr_views: __mbt_su_b_638.swr_views, gates_opens: __mbt_su_b_638.gates_opens } }
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    scrolled_to(t, w, "可用的 station")
-    t.tap_text("可用的 station")
+    scrolled_to(t, w, "分享给其他 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     { let __mbt_aa_639 = t.get(.Button, label="全部 station").selected; let __mbt_aa_640 : String = at; if !(__mbt_aa_639 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:1713" + ": " + __mbt_aa_640) } }
     { let __mbt_aa_641 = t.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_642 : String = at; if !(__mbt_aa_641 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1714" + ": " + __mbt_aa_642) } }
@@ -1154,7 +1167,7 @@ test "可用的 station follows the workspace's whitelist: the rows show those o
     { let __mbt_aa_669 = settings::field(Some(asked[0]), "allow"); let __mbt_aa_670 : String = "\{at}: a rule, no list"; if !(__mbt_aa_669 == Option::None) { panic("assert_eq failed at accounts_wbtest.mbt:1732" + ": " + __mbt_aa_670) } }
     { let __mbt_aa_671 = settings::field(Some(asked[0]), "among"); let __mbt_aa_672 : String = at; if !(__mbt_aa_671 == Option::None) { panic("assert_eq failed at accounts_wbtest.mbt:1733" + ": " + __mbt_aa_672) } }
     // Following it, then Maple ticked off by hand: chosen by hand, the rest as it was
-    t.tap_text("可用的 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     t.click(.Button, label="跟随工作区白名单")
     t.frame()
@@ -1179,9 +1192,9 @@ test "a share following the whitelist says so on its page and opens following it
     let t = setting_tester(.Profile("ws1/st1", "cc"), w, platform=platform, h=2400.0, over=fn(base) {
       with_share_stations(with_share_auto(base, follows=true), whitelisted_three)
     })
-    scrolled_to(t, w, "可用的 station")
+    scrolled_to(t, w, "分享给其他 station")
     { let __mbt_aa_687 = t.find("跟随工作区白名单") is Some(_); let __mbt_aa_688 : String = "\{at}: its row's value"; if !(__mbt_aa_687) { panic("assertion failed at accounts_wbtest.mbt:1761: " + __mbt_aa_688) } }
-    t.tap_text("可用的 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     { let __mbt_aa_689 = t.get(.Button, label="跟随工作区白名单").selected; let __mbt_aa_690 : String = at; if !(__mbt_aa_689 == Some(true)) { panic("assert_eq failed at accounts_wbtest.mbt:1764" + ": " + __mbt_aa_690) } }
     { let __mbt_aa_691 = t.get(.Switch, label="Maple").check; let __mbt_aa_692 : String = at; if !(__mbt_aa_691 == Some(view::Check::On)) { panic("assert_eq failed at accounts_wbtest.mbt:1765" + ": " + __mbt_aa_692) } }
@@ -1190,8 +1203,8 @@ test "a share following the whitelist says so on its page and opens following it
     let old = setting_tester(.Profile("ws1/st1", "cc"), w, platform=platform, h=2400.0, over=fn(base) {
       with_share_stations(with_share_auto(base, auto_ok=false), whitelisted_three)
     })
-    scrolled_to(old, w, "可用的 station")
-    old.tap_text("可用的 station")
+    scrolled_to(old, w, "分享给其他 station")
+    old.tap_text("分享给其他 station")
     presented_in(old)
     { let __mbt_aa_697 = old.get(.Button, label="跟随工作区白名单").disabled; let __mbt_aa_698 : String = at; if !(__mbt_aa_697) { panic("assertion failed at accounts_wbtest.mbt:1774: " + __mbt_aa_698) } }
     { let __mbt_aa_699 = old.find("该 station 版本较旧，更新后可用") is Some(_); let __mbt_aa_700 : String = at; if !(__mbt_aa_699) { panic("assertion failed at accounts_wbtest.mbt:1775: " + __mbt_aa_700) } }
@@ -1261,8 +1274,8 @@ test "explicit allow naming every current station opens in Picked and stays Pick
       }, call_bytes: __mbt_su_b_701.call_bytes, read_bytes: __mbt_su_b_701.read_bytes, read_going: __mbt_su_b_701.read_going, stream: __mbt_su_b_701.stream, cancel: __mbt_su_b_701.cancel, sign_in: __mbt_su_b_701.sign_in, signing_in: __mbt_su_b_701.signing_in, sign_in_step: __mbt_su_b_701.sign_in_step, picture: __mbt_su_b_701.picture, picture_waits: __mbt_su_b_701.picture_waits, fatal: __mbt_su_b_701.fatal, file: __mbt_su_b_701.file, poster: __mbt_su_b_701.poster, draft_picture: __mbt_su_b_701.draft_picture, images: __mbt_su_b_701.images, now: __mbt_su_b_701.now, leave: __mbt_su_b_701.leave, release: __mbt_su_b_701.release, refresh: __mbt_su_b_701.refresh, read_only: __mbt_su_b_701.read_only, reads_ahead: __mbt_su_b_701.reads_ahead, asks_devices: __mbt_su_b_701.asks_devices, asks_outline: __mbt_su_b_701.asks_outline, switches_ahead: __mbt_su_b_701.switches_ahead, asks_station_updates: __mbt_su_b_701.asks_station_updates, asks_station_move: __mbt_su_b_701.asks_station_move, asks_station_workspaces: __mbt_su_b_701.asks_station_workspaces, asks_terminals: __mbt_su_b_701.asks_terminals, asks_agent_rates: __mbt_su_b_701.asks_agent_rates, swr_views: __mbt_su_b_701.swr_views, gates_opens: __mbt_su_b_701.gates_opens } }
     })
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    scrolled_to(t, w, "可用的 station")
-    t.tap_text("可用的 station")
+    scrolled_to(t, w, "分享给其他 station")
+    t.tap_text("分享给其他 station")
     presented_in(t)
     // Opens in Picked (not All stations) even though every current station is allowed.
     { let __mbt_aa_703 = t.get(.Button, label="全部 station").selected; let __mbt_aa_704 : String = "\{at}: fixed list of all current stations must not show All stations"; if !(__mbt_aa_703 == Some(false)) { panic("assert_eq failed at accounts_wbtest.mbt:1855" + ": " + __mbt_aa_704) } }
@@ -1790,13 +1803,13 @@ test "批量管理 B1 single-row authoritative read preserves allow, rejects err
 }
 
 ///|
-test "H1 account detail pick_stations keeps cancel and never shows duplicate stop sharing" {
+test "H1 account detail pick_stations keeps cancel and offers stop sharing once" {
   let t = setting_tester(.Profile("ws1/st1", "cc"), 900.0, platform=0, h=1400.0, over=fn(base) { with_share_auto(base) })
   t.run_for(ui::move_most_ms)
-  t.click(view::Role::Link, label="可用的 station")
+  t.click(view::Role::Link, label="分享给其他 station")
   presented_in(t)
   { let __mbt_aa_890 = t.query(.Button, label="取消") is Some(_); let __mbt_aa_891 : String = "H1: detail pick_stations keeps cancel"; if !(__mbt_aa_890) { panic("assertion failed at accounts_wbtest.mbt:2415: " + __mbt_aa_891) } }
-  { let __mbt_aa_892 = t.query(.Button, label="停止分享") is Option::None; let __mbt_aa_893 : String = "H1: detail pick_stations must not duplicate stop sharing"; if !(__mbt_aa_892) { panic("assertion failed at accounts_wbtest.mbt:2416: " + __mbt_aa_893) } }
+  { let __mbt_aa_892 = t.all(.Button, label="停止分享").length() == 1; let __mbt_aa_893 : String = "H1: detail pick_stations offers stop sharing once"; if !(__mbt_aa_892) { panic("assertion failed at accounts_wbtest.mbt:2416: " + __mbt_aa_893) } }
   t.click(.Button, label="取消")
   t.run_for(motion::presence_out_ms)
 }
@@ -3028,12 +3041,12 @@ test "account sharing settings annotate unprotected target stations, allow 1-cli
     }, call_bytes: __mbt_su_b_1294.call_bytes, read_bytes: __mbt_su_b_1294.read_bytes, read_going: __mbt_su_b_1294.read_going, stream: __mbt_su_b_1294.stream, cancel: __mbt_su_b_1294.cancel, sign_in: __mbt_su_b_1294.sign_in, signing_in: __mbt_su_b_1294.signing_in, sign_in_step: __mbt_su_b_1294.sign_in_step, picture: __mbt_su_b_1294.picture, picture_waits: __mbt_su_b_1294.picture_waits, fatal: __mbt_su_b_1294.fatal, file: __mbt_su_b_1294.file, poster: __mbt_su_b_1294.poster, draft_picture: __mbt_su_b_1294.draft_picture, images: __mbt_su_b_1294.images, now: __mbt_su_b_1294.now, leave: __mbt_su_b_1294.leave, release: __mbt_su_b_1294.release, refresh: __mbt_su_b_1294.refresh, read_only: __mbt_su_b_1294.read_only, reads_ahead: __mbt_su_b_1294.reads_ahead, asks_devices: __mbt_su_b_1294.asks_devices, asks_outline: __mbt_su_b_1294.asks_outline, switches_ahead: __mbt_su_b_1294.switches_ahead, asks_station_updates: __mbt_su_b_1294.asks_station_updates, asks_station_move: __mbt_su_b_1294.asks_station_move, asks_station_workspaces: __mbt_su_b_1294.asks_station_workspaces, asks_terminals: __mbt_su_b_1294.asks_terminals, asks_agent_rates: __mbt_su_b_1294.asks_agent_rates, swr_views: __mbt_su_b_1294.swr_views, gates_opens: __mbt_su_b_1294.gates_opens } }
   })
   t.run_for(ui::move_most_ms)
-  // On account detail page, 可用的 station row notes that unprotected target station can't receive shares
+  // On account detail page, the 分享给其他 station row notes that unprotected target station can't receive shares
   { let __mbt_aa_1296 = t.find("未受保护，暂无法接收分享") is Some(_); let __mbt_aa_1297 : String = "detail row notes unprotected target station"; if !(__mbt_aa_1296) { panic("assertion failed at accounts_wbtest.mbt:3951: " + __mbt_aa_1297) } }
   { let __mbt_aa_1298 = t.audit(); let __mbt_aa_1299 : String = "detail page audit: " + t.audit().join("; "); if !(__mbt_aa_1298 == []) { panic("assert_eq failed at accounts_wbtest.mbt:3952" + ": " + __mbt_aa_1299) } }
 
-  // Open 可用的 station dialog -> target station row shows 1-click 保护 button; clicking it protects in place
-  t.click(view::Role::Link, label="可用的 station")
+  // Open the 可用的 station dialog from 分享给其他 station -> target station row shows 1-click 保护 button; clicking it protects in place
+  t.click(view::Role::Link, label="分享给其他 station")
   presented_in(t)
   { let __mbt_aa_1300 = t.find(sf::t("web-pages.profiles.share.stationUnprotected")) is Some(_); let __mbt_aa_1301 : String = "pick_stations marks unprotected target station"; if !(__mbt_aa_1300) { panic("assertion failed at accounts_wbtest.mbt:3957: " + __mbt_aa_1301) } }
   { let __mbt_aa_1302 = t.query(.Button, label=sf::t("web-pages.security.join")) is Some(_); let __mbt_aa_1303 : String = "pick_stations shows 1-click protect button"; if !(__mbt_aa_1302) { panic("assertion failed at accounts_wbtest.mbt:3961: " + __mbt_aa_1303) } }
@@ -3084,11 +3097,11 @@ test "unprotected host flags protected target stations (not unprotected siblings
   t.run_for(ui::move_most_ms)
   // On account detail page: Maple (protected) is flagged as mismatch, Birch (unprotected) is NOT flagged
   { let __mbt_aa_1316 = t.find(sf::t("web-pages.profiles.share.stationsHostUnprotectedNote", args=[("stations", "Maple")])) is Some(_); let __mbt_aa_1317 : String = "unprotected host flags protected Maple only (not unprotected Birch)"; if !(__mbt_aa_1316) { panic("assertion failed at accounts_wbtest.mbt:4016: " + __mbt_aa_1317) } }
-  { let __mbt_aa_1318 = t.find(sf::t("web-pages.profiles.share.hostUnprotectedNote")) is Some(_); let __mbt_aa_1319 : String = "switch note explains host is unprotected"; if !(__mbt_aa_1318) { panic("assertion failed at accounts_wbtest.mbt:4020: " + __mbt_aa_1319) } }
+  { let __mbt_aa_1318 = t.find(sf::t("web-pages.profiles.share.hostUnprotectedNote")) is Option::None; let __mbt_aa_1319 : String = "the one sharing row says the stations it blocks, not the general host note again"; if !(__mbt_aa_1318) { panic("assertion failed at accounts_wbtest.mbt:4020: " + __mbt_aa_1319) } }
   { let __mbt_aa_1320 = t.audit(); let __mbt_aa_1321 : String = "unprotected host detail audit: " + t.audit().join("; "); if !(__mbt_aa_1320 == []) { panic("assert_eq failed at accounts_wbtest.mbt:4021" + ": " + __mbt_aa_1321) } }
 
-  // Open 可用的 station dialog: Maple has stationHostUnprotected note (no protect button), Birch has no unprotected warning, Willow (host) has 1-click 保护
-  t.click(view::Role::Link, label="可用的 station")
+  // Open the 可用的 station dialog from 分享给其他 station: Maple has stationHostUnprotected note (no protect button), Birch has no unprotected warning, Willow (host) has 1-click 保护
+  t.click(view::Role::Link, label="分享给其他 station")
   presented_in(t)
   { let __mbt_aa_1322 = t.find(sf::t("web-pages.profiles.share.hostUnprotectedNote")) is Some(_); let __mbt_aa_1323 : String = "dialog top note shown for unprotected host"; if !(__mbt_aa_1322) { panic("assertion failed at accounts_wbtest.mbt:4026: " + __mbt_aa_1323) } }
   { let __mbt_aa_1324 = t.find(sf::t("web-pages.profiles.share.stationHostUnprotected")) is Some(_); let __mbt_aa_1325 : String = "protected target Maple shows host-unprotected mismatch note"; if !(__mbt_aa_1324) { panic("assertion failed at accounts_wbtest.mbt:4027: " + __mbt_aa_1325) } }
@@ -3096,14 +3109,14 @@ test "unprotected host flags protected target stations (not unprotected siblings
   { let __mbt_aa_1328 = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-pages.security.join") }).length(); let __mbt_aa_1329 = 1; let __mbt_aa_1330 : String = "only unprotected host Willow offers 1-click protect"; if !(__mbt_aa_1328 == __mbt_aa_1329) { panic("assert_eq failed at accounts_wbtest.mbt:4029" + ": " + __mbt_aa_1330) } }
   { let __mbt_aa_1331 = t.audit(); let __mbt_aa_1332 : String = "unprotected host dialog audit: " + t.audit().join("; "); if !(__mbt_aa_1331 == []) { panic("assert_eq failed at accounts_wbtest.mbt:4030" + ": " + __mbt_aa_1332) } }
 
-  // Protect host Willow in place -> dialog host warning disappears (only 1 instance left on background detail page), Maple clears mismatch, Birch now flips to unprotected mismatch!
+  // Protect host Willow in place -> dialog host warning disappears (the detail page's row names the blocked stations instead), Maple clears mismatch, Birch now flips to unprotected mismatch!
   let host_notes_before = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains(sf::t("web-pages.profiles.share.hostUnprotectedNote")) }).length()
-  { let __mbt_aa_1333 = host_notes_before; let __mbt_aa_1334 = 2; let __mbt_aa_1335 : String = "host warning shown on detail page and inside dialog"; if !(__mbt_aa_1333 == __mbt_aa_1334) { panic("assert_eq failed at accounts_wbtest.mbt:4034" + ": " + __mbt_aa_1335) } }
+  { let __mbt_aa_1333 = host_notes_before; let __mbt_aa_1334 = 1; let __mbt_aa_1335 : String = "host warning shown inside dialog"; if !(__mbt_aa_1333 == __mbt_aa_1334) { panic("assert_eq failed at accounts_wbtest.mbt:4034" + ": " + __mbt_aa_1335) } }
   t.click(.Button, label=sf::t("web-pages.security.join"))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_1336 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "lock.joinStation" && settings::text(Some(c.1), "station") == "st1" }); let __mbt_aa_1337 : String = "protected host st1 in place"; if !(__mbt_aa_1336) { panic("assertion failed at accounts_wbtest.mbt:4037: " + __mbt_aa_1337) } }
   let host_notes_after = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains(sf::t("web-pages.profiles.share.hostUnprotectedNote")) }).length()
-  { let __mbt_aa_1338 = host_notes_after; let __mbt_aa_1339 = 1; let __mbt_aa_1340 : String = "dialog host warning clears in place"; if !(__mbt_aa_1338 == __mbt_aa_1339) { panic("assert_eq failed at accounts_wbtest.mbt:4039" + ": " + __mbt_aa_1340) } }
+  { let __mbt_aa_1338 = host_notes_after; let __mbt_aa_1339 = 0; let __mbt_aa_1340 : String = "dialog host warning clears in place"; if !(__mbt_aa_1338 == __mbt_aa_1339) { panic("assert_eq failed at accounts_wbtest.mbt:4039" + ": " + __mbt_aa_1340) } }
   { let __mbt_aa_1341 = t.find(sf::t("web-pages.profiles.share.stationHostUnprotected")) is Option::None; let __mbt_aa_1342 : String = "Maple mismatch clears once host is protected"; if !(__mbt_aa_1341) { panic("assertion failed at accounts_wbtest.mbt:4040: " + __mbt_aa_1342) } }
   { let __mbt_aa_1343 = t.find(sf::t("web-pages.profiles.share.stationUnprotected")) is Some(_); let __mbt_aa_1344 : String = "Birch now shows unprotected target mismatch"; if !(__mbt_aa_1343) { panic("assertion failed at accounts_wbtest.mbt:4041: " + __mbt_aa_1344) } }
   { let __mbt_aa_1345 = t.audit(); let __mbt_aa_1346 : String = "post-host-protect dialog audit: " + t.audit().join("; "); if !(__mbt_aa_1345 == []) { panic("assert_eq failed at accounts_wbtest.mbt:4042" + ": " + __mbt_aa_1346) } }

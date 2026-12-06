@@ -68,6 +68,13 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host_win"] = True
             out["ui_win"] = True
             out["client_core_test"] = True
+        elif p.startswith("pion/app/android/"):
+            out["host"] = True
+        elif p == "pion/app/scripts/check-android-java.py":
+            out["ui_check"] = True
+            out["host"] = True
+        elif p == "pion/app/scripts/test_check_android_java.py":
+            out["ui_check"] = True
         elif p.startswith(("pion/ui/", "pion/app/")):
             out["ui_check"] = True
             out["ui_suites"] = True

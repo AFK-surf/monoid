@@ -214,7 +214,8 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       return None
     }
   }
-  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords))
+  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords)
+  defer_said_pending_reply(owner.data, owner.names, owner.stop, pool, ask, path, query, rep)
 }
 
 fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None) -> host_http::Reply {

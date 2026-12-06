@@ -45,6 +45,8 @@ struct LockSyncState {
   pending : Map[Int64, LockSyncPending]
   // Each person's own lock and the bodies, brought level beside the workspace's (`peer_person_sync.pion`).
   persons : PersonSync
+  // Joined workspaces whose moved chain was offered by the plane (`peer_moved_pin.pion`).
+  moved_pin : MovedPinState
 }
 
 fn LockSyncState::new() -> LockSyncState {
@@ -60,6 +62,7 @@ fn LockSyncState::new() -> LockSyncState {
     retries: Map::new(),
     pending: Map::new(),
     persons: PersonSync::new(),
+    moved_pin: MovedPinState::new(),
   }
 }
 
@@ -276,6 +279,7 @@ fn handle_peer_lock_rpc_in_store(
 fn Plane::mark_lock_sync_dirty(self : Plane) -> Unit {
   self.lock_sync.dirty = true
   self.lock_sync.persons.dirty = true
+  self.lock_sync.moved_pin.dirty = true
 }
 
 fn Plane::has_due_lock_sync_retry(self : Plane, now : Int64) -> Bool {
@@ -496,6 +500,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   for bk in drop_busy { let _ = self.lock_sync.busy_keys.remove(bk) }
   self.lock_sync.rescan_on_free = deferred
   self.lock_sync.dirty = capped
+  self.moved_pin_look(now, secs)
 }
 
 // Drain completed lock-sync peer replies without blocking (called on every Plane loop tick).

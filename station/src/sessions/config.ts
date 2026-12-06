@@ -140,6 +140,9 @@ export type HubConfig = {
   afreshWhenCold: boolean;
   /// Estimated USD to reread a cold cache at which the station defaults to starting afresh.
   afreshAbove: number;
+  /// An Antigravity CLI chat's cache is taken to be over an hour after its last call (cache-policy.ts `AGY_CACHE_MS`);
+  /// off, its cache is never taken to be over (Gemini says nothing of it).
+  agyColdAfterHour: boolean;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -369,6 +372,7 @@ export function hubConfig(
     archivedWorkspaceMs: Math.trunc(Math.max(0, typeof raw?.archivedWorkspaceDays === "number" ? raw.archivedWorkspaceDays : 7) * 86_400_000),
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
+    agyColdAfterHour: raw?.agyColdAfterHour === true,
   };
 }
 

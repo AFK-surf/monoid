@@ -620,3 +620,120 @@ test("update_config serializes concurrent durable edits, runs on_fail on error, 
   const root = await sandbox(t);
   await run(root, "config-durable", root);
 });
+
+test("S3 multipart upload, abort on part failure, and Pace streaming rate limit over local HTTP", async (t) => {
+  const root = await sandbox(t);
+  const { createServer } = await import("node:http");
+  let nextUploadId = 0;
+  const uploads = new Map();
+  const objects = new Map();
+  const completedUploads = [];
+  const abortedUploads = [];
+  let pacedReqMeta = null;
+
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (d) => chunks.push(d));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const u = new URL(req.url, "http://127.0.0.1");
+      const key = u.pathname.replace(/^\/bkt\//, "");
+      if (req.method === "POST" && u.searchParams.has("uploads")) {
+        const uid = `up-${++nextUploadId}`;
+        uploads.set(uid, { key, parts: new Map() });
+        res.writeHead(200, { "content-type": "application/xml" });
+        res.end(`<InitiateMultipartUploadResult><UploadId>${uid}</UploadId></InitiateMultipartUploadResult>`);
+        return;
+      }
+      if (req.method === "PUT" && u.searchParams.has("uploadId") && u.searchParams.has("partNumber")) {
+        const uid = u.searchParams.get("uploadId");
+        const pn = Number(u.searchParams.get("partNumber"));
+        if (key === "p/fail.bin" && pn === 2) {
+          res.writeHead(500, { "content-type": "application/xml" });
+          res.end("<Error><Code>InternalError</Code><Message>part 2 injected failure</Message></Error>");
+          return;
+        }
+        const st = uploads.get(uid);
+        if (!st) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const etag = `"etag-${pn}"`;
+        st.parts.set(pn, { etag, body });
+        res.writeHead(200, { etag });
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && u.searchParams.has("uploadId")) {
+        const uid = u.searchParams.get("uploadId");
+        const st = uploads.get(uid);
+        if (!st) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const xml = body.toString("utf8");
+        const ordered = [];
+        for (const m of xml.matchAll(/<Part><PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag><\/Part>/g)) {
+          const pn = Number(m[1]);
+          const etag = m[2];
+          const p = st.parts.get(pn);
+          if (!p || p.etag !== etag) {
+            res.writeHead(400);
+            res.end("<Error><Code>InvalidPart</Code></Error>");
+            return;
+          }
+          ordered.push(p.body);
+        }
+        objects.set(st.key, Buffer.concat(ordered));
+        uploads.delete(uid);
+        completedUploads.push(uid);
+        res.writeHead(200, { "content-type": "application/xml" });
+        res.end("<CompleteMultipartUploadResult/>");
+        return;
+      }
+      if (req.method === "DELETE" && u.searchParams.has("uploadId")) {
+        const uid = u.searchParams.get("uploadId");
+        uploads.delete(uid);
+        abortedUploads.push(uid);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "PUT") {
+        if (key === "p/paced.bin") {
+          pacedReqMeta = {
+            contentLength: req.headers["content-length"],
+            transferEncoding: req.headers["transfer-encoding"],
+            bytes: body,
+          };
+        }
+        objects.set(key, body);
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(() => server.close());
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+
+  await run(root, "s3-multipart-pace", endpoint);
+
+  assert.equal(completedUploads.length, 1, "exactly 1 multipart upload completed");
+  assert.equal(abortedUploads.length, 2, "both failed and cancelled multipart uploads triggered AbortMultipartUpload");
+  assert.equal(uploads.size, 0, "no orphan in-flight multipart uploads left");
+  const expectedBig = Buffer.alloc(2300);
+  for (let i = 0; i < 2300; i++) expectedBig[i] = (i * 17 + 3) & 0xff;
+  assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
+  assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
+  assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
+  assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
+  assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
+  assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
+  assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
+});

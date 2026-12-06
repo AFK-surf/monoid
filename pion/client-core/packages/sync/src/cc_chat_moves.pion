@@ -207,6 +207,7 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
     Some(to) =>
     match store::resolve_chat_now(self.db, st, session) {
       sql::SqlResult::Ok(Some(target)) if self.station_read_open(target.station) => {
+        self.client_reports.send_moved(st, session, to.thread, target, self.rt.now())
         if self.write_refused(target.station).is_none() {
           let _ = self.local_outbox.move_chat_work(self.rt, st, session, to.thread, target)
         }

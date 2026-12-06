@@ -290,7 +290,7 @@ fn ClientCore::with_chat_station(
       Some(base_codec::Json::Num(n, _)) => Some(n)
       _ => None
     }
-    let (cold, cold_in) = present::cache_cold(base_codec::json_arr(cold_agents(present::cj_arr(out, "agents"), row_agents)), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang)
+    let (cold, cold_in) = present::cache_cold(base_codec::json_arr(cold_agents(present::cj_arr(out, "agents"), row_agents)), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
     match cold {
       base_codec::Json::Obj(_) => out = present::cj_with(out, "cacheCold", cold)
       _ => ()

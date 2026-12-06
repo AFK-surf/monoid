@@ -489,6 +489,7 @@ fn JobManager::spawn_job_record(
   now_ms : Int64,
   pipe_stdio : Bool,
   notify_changed : Bool = true,
+  restarted : Bool = false,
 ) -> Result[Int, String] {
   let exit_p = self.prepare_job_files(job)
 
@@ -526,8 +527,17 @@ fn JobManager::spawn_job_record(
         Some(ts) => Some(ts)
         None => Some(now_ms)
       }
-      job.started_at = now_ms
-      job.ran_at = Some(now_ms)
+      if !restarted {
+        if job.queued {
+          job.started_at = now_ms
+        }
+        if job.ran_at is None {
+          job.ran_at = Some(now_ms)
+        }
+      } else {
+        job.ran_at = Some(now_ms)
+      }
+      job.queued = false
       job.ended_at = None
       job.exit_code = None
       job.next_restart_at = None

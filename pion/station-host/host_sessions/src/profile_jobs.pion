@@ -35,6 +35,8 @@ enum ProfileWork {
   ShareSkill(String,String)
   // Profile `id` moved to station `to` in workspace `ws`.
   MoveProfile(String,String,String)
+  // Manager push notifications for expired/restricted profile logins (posted off-actor to `/v1/stations/notify`).
+  PushLoginNotices(Array[(Option[String],base_codec::Json)])
 }
 
 struct ProfileJob {
@@ -180,6 +182,12 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
         None => Err("profiles are not shared on this station")
       }
       match res { Ok(_) => self.told(Shared(self.ask,id)); Err(e) => self.told(Refused(self.ask,409,e)) }
+    }
+    PushLoginNotices(batches) => {
+      match post_profile_login_notices(w,self.stop,self.data,batches) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w,"notify: profile login notices dropped: " + e)
+      }
     }
   }
 }

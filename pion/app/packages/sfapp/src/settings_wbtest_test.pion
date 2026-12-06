@@ -581,8 +581,8 @@ test "an account across stations shows its station controls in settings without 
   for platform in [0, 2] {
     let t = settings_tester("profile:ws1/st1#cc", shows="settings-profile-hosts", platform=platform)
     { let __mbt_aa_163 = t.find("所在 station") is Some(_); let __mbt_aa_164 : String = "station row, platform \{platform}"; if !(__mbt_aa_163) { panic("assertion failed at settings_wbtest.mbt:589: " + __mbt_aa_164) } }
-    { let __mbt_aa_165 = t.find("分享给其他 station") is Some(_); let __mbt_aa_166 : String = "share switch, platform \{platform}"; if !(__mbt_aa_165) { panic("assertion failed at settings_wbtest.mbt:590: " + __mbt_aa_166) } }
-    { let __mbt_aa_167 = t.find("可用的 station") is Some(_); let __mbt_aa_168 : String = "allowed stations row, platform \{platform}"; if !(__mbt_aa_167) { panic("assertion failed at settings_wbtest.mbt:591: " + __mbt_aa_168) } }
+    { let __mbt_aa_165 = t.find("分享给其他 station") is Some(_); let __mbt_aa_166 : String = "sharing row, platform \{platform}"; if !(__mbt_aa_165) { panic("assertion failed at settings_wbtest.mbt:590: " + __mbt_aa_166) } }
+    { let __mbt_aa_167 = t.find("可用的 station") is Option::None; let __mbt_aa_168 : String = "one sharing row, platform \{platform}"; if !(__mbt_aa_167) { panic("assertion failed at settings_wbtest.mbt:591: " + __mbt_aa_168) } }
     { let __mbt_aa_169 = t.find("Cedar") is Option::None && t.find("向 Willow 借用") is Option::None; let __mbt_aa_170 : String = "no per-station rows, platform \{platform}"; if !(__mbt_aa_169) { panic("assertion failed at settings_wbtest.mbt:592: " + __mbt_aa_170) } }
   }
 }
