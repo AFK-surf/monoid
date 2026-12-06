@@ -104,13 +104,21 @@
         {
           "file": "pion/station-host/host_sessions/src/cmft_r2_test.pion",
           "test": "CMFT R2 P1-1: mcp_only hides host_chat_tools in list, indirect station_tool lookup, and call while keeping chat_state"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "isolated_session_instructions matches the Node station byte for byte"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
+          "test": "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessions from host memory/rules while keeping ordinary sessions intact"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Byte-for-byte isolatedSessionInstructions comparison, suppression of still.fail notes/workspace projects, and marking notes told"
+        "stillfail-instructions.md, <workspace-projects>, and told_notes are not yet implemented in Pion production"
       ],
-      "notes": "CMFT mcp_only tool isolation (list, station_tool lookup, call) verified in cmft_r2_test.pion."
+      "notes": "Verified CMFT mcp_only tool isolation, byte-for-byte isolated_session_instructions parity, launch_instructions isolation from host MEMORY.md/machine/person memory/rules, workspace skills linking for isolated sessions (launch_workspace_skills), and shared agent_root fail-closed error handling; stillfail-instructions.md/<workspace-projects>/told_notes remain partial."
     },
     {
       "ts_file": "station/test/codex-model-failover.test.ts",

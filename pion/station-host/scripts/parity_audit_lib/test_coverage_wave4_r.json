@@ -48,11 +48,14 @@
       "status": "partial",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_connects/src/station_connects_test.pion", "test": "Wave B3b: Comma metadata capabilities, OwnerActivity, stats.index/task.index, and task.read/task.say"},
-        {"file": "pion/station-main/packages/station_connects/src/station_connects_test.pion", "test": "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_row_key, outflow.read validation"}
+        {"file": "pion/station-main/packages/station_connects/src/station_connects_test.pion", "test": "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_row_key, outflow.read validation"},
+        {"file": "pion/station-host/host_sessions/src/domain_usage_comma_models_usage_test.pion", "test": "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-unread/no-pending/no-scan, thread_people PK plans, and outflow_messages"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": ["v1 usage/reads Feishu person & home-workspace outflow SQLite aggregation end-to-end across mesh bus"],
-      "notes": "Core Comma stats.index/outflow.read framing and validation covered in station_connects_test; full multi-station SQLite stats-reads E2E deferred."
+      "missing_assertions": [
+        "Cross-station peerRead (outflow.read bytes for outflowUsage/outflowChats through CommaIndexAsk::Read over mesh bus)"
+      ],
+      "notes": "Verified Comma stats.index/outflow.read framing and validation plus SQLite outflow_usage (all 14 row keys, Feishu names, workspace isolation, 31-day cap), outflow_chats (pagination, attention matrix, pages url, no unread/pending/full-session scan, router/participants + thread_people PK plans), and outflow_messages pagination; cross-station peerRead bytes for outflowUsage/outflowChats remains partial."
     },
     {
       "ts_file": "station/test/storage-classes.test.ts",
