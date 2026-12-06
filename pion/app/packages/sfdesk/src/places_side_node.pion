@@ -949,8 +949,10 @@ fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[Pla
     b.box(fn(back) {
       back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.mbt:1145:9-1145:58@stillfail") |> ignore
       sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.mbt:1146:9-1146:94@stillfail")
+      // (each told on only as it comes out otherwise: a row put in under it tells what reads its line nothing)
+      let line_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.line }) })
       let more_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.more }).unwrap_or(false) })
-      make(back, k, fn() { collections::opt_map(held.get(k()), fn(p) { p.line }) }, fn() { more_c.get() })
+      make(back, k, fn() { line_c.get() }, fn() { more_c.get() })
     }, loc="src/sfdesk/places_side_node.mbt:1144:7-1148:9@stillfail")
     |> ignore
   })
