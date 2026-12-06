@@ -1,0 +1,81 @@
+import "base_codec"
+import "effect"
+import "pair"
+
+// lock-pair.test.ts:73 and :89. The peer's approval is read only after the actual code exchange.
+test "b6b2b checked approval retains only the requested workspace and an unambiguous wait row" {
+  let pending = b6b1_json_line("{\"id\":\"entry\",\"state\":\"waiting\",\"text\":\"Waiting for the station\",\"stations\":[\"Station\"]}")
+  let scoped_vault = base_codec::json_obj([("ws", base_codec::json_str(LW_WS))])
+  for variant in ["mixed", "single", "invalid"] {
+    let rt = effect::Runtime::new()
+    let fx = mv_fixture(lw_keys(), [mv_st()])
+    let fresh = b6b1_moved_entrant(rt, "b6b2b-checked-" + variant, fx.chain)
+    let owner = lw_pub_hex(lw_keys().a1_base)
+    let code = "494949"
+    let reply_workspaces = if variant == "mixed" { [base_codec::json_str(LW_WS), base_codec::json_str("other"), base_codec::json_str("person:u-bob")] } else { [base_codec::json_str(LW_WS)] }
+    let reply_vaults = if variant == "mixed" { [scoped_vault, base_codec::json_obj([("ws", base_codec::json_str("other"))])] } else { [] }
+    let reply = base_codec::json_obj([
+      ("t", base_codec::json_str("approved")),
+      ("workspaces", base_codec::json_arr(reply_workspaces)),
+      ("vaults", base_codec::json_arr(reply_vaults)),
+      ("pending", if variant == "invalid" { base_codec::json_int(1) } else { pending }),
+      ("chains", base_codec::json_obj([("u-bob", base_codec::json_arr([]))])),
+      ("failed", base_codec::json_arr([])),
+    ])
+    fresh.set_pair_host(PairHost::new(
+      fn(_, k) -> Unit { k(Ok(pm_cred("u-bob", "bob@example.com"))) },
+      fn(_, _, k) -> Unit {
+        let (_, _, fresh_line, peer_line) = pt_link(rt, 1)
+        let mac : Array[Bytes] = []
+        peer_line.listen(fn(frame) -> Unit {
+          let msg = frame.unwrap_or(base_codec::json_null())
+          match pair_jstr(msg, "t") {
+            Some("hello") => peer_line.send(base_codec::json_obj([
+              ("t", base_codec::json_str("code")),
+              ("workspaces", base_codec::json_arr([base_codec::json_str(LW_WS)])),
+              ("admitCheck", base_codec::json_bool(true)),
+            ]))
+            Some("pake") => {
+              let pake = pair::pake_start(code, pair::pair_session(pm_peer(), owner, [LW_WS]), pt_random(779))
+              let share = pake.share()
+              let keys = match pair::pake_keys(pake, pair_unhex(pair_jstr(msg, "y")), pair::Side::Trusted) {
+                Some(keys) => keys
+                None => panic("PAKE exchange failed")
+              }
+              pake.forget()
+              mac.push(keys.theirs)
+              peer_line.send(base_codec::json_obj([
+                ("t", base_codec::json_str("pake")),
+                ("y", base_codec::json_str(base_codec::hex_encode(share))),
+                ("mac", base_codec::json_str(base_codec::hex_encode(keys.mine))),
+              ]))
+            }
+            Some("confirm") => {
+              lw_must(mac.length() == 1 && pair::same_mac(mac[0], pair_unhex(pair_jstr(msg, "mac"))), "the peer verified the typed code")
+              peer_line.send(reply)
+            }
+            _ => ()
+          }
+        })
+        k(Ok(fresh_line))
+      },
+    ))
+    b6b1_refusal(fresh, mv_st(), b6b1_first_device([base_codec::json_str(owner)], true))
+    pt_call(fresh, 621, "lock.pair", b6b1_pair_args())
+    pt_settle(rt)
+    lw_must(pt_ok(pt_answer(fresh, 621)), "start checked pairing")
+    pt_call(fresh, 622, "lock.pairCode", pt_code_param(LW_WS, code))
+    pt_settle(rt)
+    rt.advance(LOCK_ASKED_MS + 1)
+    pt_settle(rt)
+    let frame = pt_answer(fresh, 622)
+    lw_must(pt_ok(frame), variant + ": checked approval succeeds: " + pt_err(frame))
+    let answer = base_codec::json_get(frame.unwrap_or(base_codec::json_null()), "ok").unwrap_or(base_codec::json_null())
+    lw_must(pt_js(answer, "workspaces") == "[\"" + LW_WS + "\"]", variant + ": only the requested workspace is approved")
+    let expected_vaults = if variant == "mixed" { [scoped_vault] } else { [] }
+    lw_must(pt_js(answer, "vaults") == base_codec::json_stringify(base_codec::json_arr(expected_vaults)), variant + ": only the requested workspace's vaults are returned")
+    let expected_pending = if variant == "single" { base_codec::json_stringify(pending) } else { "" }
+    lw_must(pt_js(answer, "pending") == expected_pending, variant + ": only an unambiguous waiting row is returned")
+    lw_must(base_codec::json_get(answer, "chains").is_none() && base_codec::json_get(answer, "failed").is_none(), variant + ": unrelated approval fields are absent")
+  }
+}

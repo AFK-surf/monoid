@@ -1,0 +1,72 @@
+import "base_codec"
+import "form"
+
+// lock-own-for-all.test.ts:156 and :456. A is B's voucher, and B is C's voucher.
+test "b6b2b own for all: a signed workspace approval lineage puts both devices on the quiet personal lock" {
+  let w = ol_world("b6b2b-own-lineage", false)
+  let keys = lw_keys()
+  let a = lw_pub_hex(keys.a1_base)
+  let b = lw_pub_hex(lw_seed(29))
+  let c = lw_pub_hex(lw_seed(902))
+  let b_personal = lw_seed(901)
+  let c_personal = lw_seed(903)
+  let c_sign = lw_seed(904)
+  let gen = lw_genesis(keys, LW_WS)
+  let body = fn(id : String, sign : Bytes, personal : Option[Bytes]) -> form::Json {
+    let fields = [("id", lw_s(id)), ("sub", lw_s("u-alice")), ("label", lw_s(id)), ("kind", lw_s("app")), ("sign_key", lw_s(ed25519_key_id(sign)))]
+    match personal {
+      Some(seed) => fields.push(("person_key", lw_s(ed25519_key_id(seed))))
+      None => ()
+    }
+    form::Json::Obj(fields)
+  }
+  let c_added = lw_entry(keys.a2_sign, LW_WS, 1, Some(lw_hash(gen)), 1.0, "device", body(c, c_sign, None))
+  let b_said = lw_entry(keys.a2_sign, LW_WS, 2, Some(lw_hash(c_added)), 1.0, "device", body(b, keys.a2_sign, Some(b_personal)))
+  let c_said = lw_entry(c_sign, LW_WS, 3, Some(lw_hash(b_said)), 1.0, "device", body(c, c_sign, Some(c_personal)))
+  let chain = [gen, c_added, b_said, c_said]
+  for st in [w.s1, w.s2] {
+    st.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
+    st.routes.set("GET /lock?after=3", (200, rd_chain_answer(chain)))
+    st.routes.set("POST /lock", (200, "{}"))
+  }
+  w.s2.routes.remove("GET /lock/person")
+  let _ = b6b1_me(w.core)
+  pt_settle(w.rt)
+  let _ = w.read()
+  lw_must(w.cloud.asked.length() == 0, "the missing personal-lock station read holds creation back")
+  w.s2.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  w.s2.answer("GET /lock/person", 200, "{\"chains\":[]}")
+  pt_settle(w.rt)
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "the owner quietly starts the personal lock once")
+  let _ = ol_cloud_takes(w, 12)
+  pt_settle(w.rt)
+  lw_must(w.h.asked.length() == 0 && pair_jtrue(b6b1_me(w.core), "confirmed"), "the owner stays trusted without any prompt")
+  let ours = w.core.person_lock_kept_entries()
+  lw_must(ours.length() >= 3, "the personal lock has both vouched devices")
+  let wrote = base_codec::json_stringify(base_codec::json_arr(ours))
+  for id in [a, b, c] {
+    lw_must(wrote.contains(id), "the signed personal log names the device")
+  }
+  lw_must(wrote.contains(ed25519_key_id(keys.a2_sign)) && wrote.contains(ed25519_key_id(c_sign)), "the log preserves both workspace signers")
+  let live_chain = w.core.lock_kept_entries()
+  let log : Array[form::Json] = []
+  for entry in ours {
+    log.push(codec_to_form(entry))
+  }
+  for facts in [(b, keys.a2_sign, b_personal), (c, c_sign, c_personal)] {
+    let (device, workspace_key, personal_key) = facts
+    let peer = pr_world("b6b2b-vouched-" + device, personal_key, true)
+    let _ = peer.core.set_device_identity(device, Some(ed25519_key_id(workspace_key)))
+    let _ = peer.core.apply_lock_chain(live_chain, lw_hash(gen))
+    for st in [peer.s1, peer.s2] {
+      st.routes.set("GET /lock?after=" + (live_chain.length() - 1).to_string(), (200, rd_chain_answer(live_chain)))
+      st.routes.set("GET /lock/person", (200, pr_chains([log])))
+    }
+    let _ = b6b1_me(peer.core)
+    let _ = peer.read()
+    pt_settle(peer.rt)
+    lw_must(peer.core.personal_standing() == "member" && peer.core.person_lock_kept_entries().length() == ours.length(), "the vouched device pins the chain it read from its stations: " + peer.core.personal_standing() + ", workspace entries: " + live_chain.length().to_string())
+    lw_must(peer.h.asked.length() == 0 && pair_jtrue(b6b1_me(peer.core), "confirmed"), "the peer joins without another approval")
+  }
+  lw_must(w.s1.count("POST /lock/person") >= 1 && w.s2.count("POST /lock/person") >= 1, "both stations receive the personal log")
+}

@@ -155,6 +155,8 @@ struct PairState {
   mut moved_hook : Option[(String) -> Unit]
   // this device's keys still being read as the app starts (`signerLoading`)
   mut keys_loading : Bool
+  waiting_for_signer : Map[Int, (PairServe, base_codec::Json)]
+  workspace_reads : Map[String, Int]
   mut touched_prompts : Bool
   mut touched_lock : Bool
   mut serial : Int
@@ -170,6 +172,8 @@ fn PairState::new() -> PairState {
     random: None,
     moved_hook: None,
     keys_loading: false,
+    waiting_for_signer: Map::new(),
+    workspace_reads: Map::new(),
     touched_prompts: false,
     touched_lock: false,
     serial: 0,
@@ -238,10 +242,21 @@ pub fn ClientCore::set_pair_random(self : ClientCore, random : (Int) -> Bytes) -
   self.pair.random = Some(random)
 }
 
-/// Say whether this device's keys are still being read (`signerLoading`, `core_runtime` as it starts): meanwhile a new
-/// device it could not approve yet is told to dial again (`retry`), never turned away.
+/// Release pending workspace hellos on their original streams once the startup signer read finishes.
 pub fn ClientCore::set_device_identity_loading(self : ClientCore, loading : Bool) -> Unit {
   self.pair.keys_loading = loading
+  if !loading {
+    let waiting = self.pair.waiting_for_signer
+    for id in waiting.keys() {
+      match waiting.get(id) {
+        Some((serve, hello)) => {
+          waiting.remove(id)
+          self.pair_served_hello(serve, Some(hello))
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 /// Whether the `lockPrompts` and `lock` topics are to be told (`lockSeen.touch`), cleared by asking:
@@ -286,6 +301,14 @@ fn ClientCore::pair_now_secs(self : ClientCore) -> Double {
 /// device showing its code let go, their connections closed, nothing more signed for them.
 pub fn ClientCore::pair_let_go(self : ClientCore) -> Unit {
   self.pair_cancel()
+  self.pair.workspace_reads.clear()
+  let waiting = self.pair.waiting_for_signer
+  for id in waiting.keys() {
+    match waiting.get(id) {
+      Some((serve, _)) => self.pair_serve_over(serve)
+      None => ()
+    }
+  }
   let all : Array[PairAsking] = []
   for i in 0..<self.pair.askings.length() {
     all.push(self.pair.askings[i])
@@ -810,11 +833,24 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     Some(base_codec::Json::Obj(fs)) => fs
     _ => return v
   }
-  if self.lock_outside_own(ws) && !self.lock_station_waiting(ws) {
+  let locked = base_codec::json_get(v, "locked") is Some(base_codec::Json::Bool(true))
+  if !locked && self.device_kind == "app" && self.membership.effective_sub().length() > 0 {
+    let standing = self.personal_standing()
+    if standing == "outside" || standing == "replaced" {
+      let fields = me.copy()
+      base_codec::json_obj_set(fields, "ownStep", base_codec::json_bool(true))
+      return with_field(v, "me", Some(base_codec::json_obj(fields)))
+    }
+  }
+  let confirmed_outside = locked && pair_jtrue(base_codec::json_obj(me), "confirmed") &&
+  pair_jtrue(v, "signs") && self.pair_confirmed_outside(ws)
+  if confirmed_outside || (self.lock_outside_own(ws) && !self.lock_station_waiting(ws)) {
     let fields = me.copy()
     base_codec::json_obj_set(fields, "ownLock", base_codec::json_bool(true))
-    base_codec::json_obj_set(fields, "confirmed", base_codec::json_bool(false))
-    base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
+    if !confirmed_outside {
+      base_codec::json_obj_set(fields, "confirmed", base_codec::json_bool(false))
+      base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
+    }
     match self.personal_pair_state() {
       Some(p) => {
         base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))

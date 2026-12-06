@@ -52,7 +52,8 @@ fn ClientCore::pair_begin_as_k(
       workspaces.push(ws)
     }
   }
-  if ((was_first_mode && still_first_here) || (!was_first_mode && workspaces.length() == 0)) && self.lock_outside_own(requested) {
+  if ((was_first_mode && still_first_here) || (!was_first_mode && workspaces.length() == 0)) &&
+  (self.lock_outside_own(requested) || (!was_first_mode && self.pair_confirmed_outside(requested))) {
     let fence = self.personal_fence()
     self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
       match self.personal_fence_broken(fence) {
@@ -501,6 +502,50 @@ fn pair_sanitize_approved(
   met : Option[PairMet],
   a : base_codec::Json,
 ) -> (base_codec::Json, Array[String]) {
+  match y.hello {
+    Some(checked) => {
+      let ws = checked.workspace
+      let announced = match base_codec::json_get(a, "workspaces") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      let mut included = false
+      for place in announced {
+        if place is base_codec::Json::Str(id) && id == ws {
+          included = true
+          break
+        }
+      }
+      if !included {
+        return (a, [])
+      }
+      let vaults : Array[base_codec::Json] = []
+      match base_codec::json_get(a, "vaults") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for v in xs {
+            if pair_jstr(v, "ws") == Some(ws) {
+              vaults.push(v)
+            }
+          }
+        }
+        _ => ()
+      }
+      let fields = [
+        ("t", base_codec::json_str("approved")),
+        ("workspaces", base_codec::json_arr([base_codec::json_str(ws)])),
+        ("vaults", base_codec::json_arr(vaults)),
+      ]
+      // A pending row has no workspace field. Keep it only when the original reply names one workspace.
+      if announced.length() == 1 {
+        match base_codec::json_get(a, "pending") {
+          Some(p) if pair_jstr(p, "state") == Some("waiting") => fields.push(("pending", p))
+          _ => ()
+        }
+      }
+      return (base_codec::json_obj(fields), [ws])
+    }
+    None => ()
+  }
   let met_wss = match met {
     Some(m) => Some(m.workspaces)
     None => None

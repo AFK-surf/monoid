@@ -62,9 +62,10 @@ struct PairAsking {
 }
 
 /// One connection of a new device's served (`serveTrusted`): where it got (`phase`: 0 waiting for the hello, 1 its
-/// code shown, 2 signing it in, 3 over, 4 reading the approver's personal lock), the tries, the MAC expected of the try under way, and what came while it was
+/// code shown, 2 signing it in, 3 over, 4 preparing the approval), the tries, the MAC expected of the try under way, and what came while it was
 /// signed in (`held`).
 struct PairServe {
+  id : Int
   d : PairDuplex
   peer : String
   me : String
@@ -154,7 +155,6 @@ fn pair_rules(
 /// decide who may approve till it is read. One the chain held (or aside) holds already is no newer.
 fn ClientCore::pair_locks_to_read(self : ClientCore, hello : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
-  let c = native_lock_crypto()
   let ws_list : Array[base_codec::Json] = []
   match base_codec::json_get(hello, "workspaces") {
     Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { ws_list.push(xs[i]) } }
@@ -169,46 +169,60 @@ fn ClientCore::pair_locks_to_read(self : ClientCore, hello : base_codec::Json) -
       Some(w) => w
       None => continue
     }
-    if !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() || out.contains(ws) {
-      continue
-    }
-    let v = match self.lock_workspace_view(ws) {
-      Some(v) => v
-      None => continue
-    }
-    let said = match base_codec::json_get(v, "lock") {
-      Some(l) => l
-      None => continue
-    }
-    let hash = match pair_jstr(said, "hash") {
-      Some(h) => h
-      None => ""
-    }
-    let (head, entries, aside) = match self.held_lock_of(ws) {
-      Some((_, h, e, a)) => (h, e, a)
-      None => ("", [], [])
-    }
-    if hash == head {
-      continue
-    }
-    let mut known = false
-    if hash.length() > 0 {
-      for j in 0..<entries.length() {
-        if lock_entry_hash(entries[j], c) == hash {
-          known = true
-        }
-      }
-      for j in 0..<aside.length() {
-        if lock_entry_hash(aside[j], c) == hash {
-          known = true
-        }
-      }
-    }
-    if !known {
+    if !out.contains(ws) && self.pair_unread_lock(ws).is_some() {
       out.push(ws)
     }
   }
   out
+}
+
+/// The unverified head a readable workspace's Cloud view names.
+fn ClientCore::pair_unread_lock(self : ClientCore, ws : String) -> Option[String] {
+  if !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() {
+    return None
+  }
+  let v = match self.lock_workspace_view(ws) {
+    Some(v) => v
+    None => return None
+  }
+  let said = match base_codec::json_get(v, "lock") {
+    Some(l) => l
+    None => return None
+  }
+  let hash = pair_jstr(said, "hash").unwrap_or("")
+  let (head, entries, aside) = match self.held_lock_of(ws) {
+    Some((_, h, e, a)) => (h, e, a)
+    None => ("", [], [])
+  }
+  if hash == head {
+    return None
+  }
+  if hash != "" {
+    let c = native_lock_crypto()
+    for entry in entries {
+      if lock_entry_hash(entry, c) == hash {
+        return None
+      }
+    }
+    for entry in aside {
+      if lock_entry_hash(entry, c) == hash {
+        return None
+      }
+    }
+  }
+  Some(hash)
+}
+
+/// Wake the current search when its lock read ends, even if the read changed nothing.
+fn ClientCore::pair_workspace_read_ended(self : ClientCore, ws : String, token : Int) -> Unit {
+  if self.pair.workspace_reads.get(ws) != Some(token) {
+    return
+  }
+  self.pair.workspace_reads.remove(ws)
+  match self.pair.moved_hook {
+    Some(wake) => wake(ws)
+    None => ()
+  }
 }
 
 /// The workspaces of `hello` this device approves the new one (`peer`) in, as it sees itself (`me`), but those of
@@ -349,6 +363,7 @@ pub fn ClientCore::pair_serve(self : ClientCore, peer : String, d : PairDuplex) 
     return
   }
   let s = PairServe::{
+    id: self.pair_next_serial(),
     d: d,
     peer: peer,
     me: me,
@@ -375,6 +390,7 @@ fn ClientCore::pair_serve_over(self : ClientCore, s : PairServe) -> Unit {
     return
   }
   s.phase = 3
+  self.pair.waiting_for_signer.remove(s.id)
   // (let go of here: its `on_end` and `on_away` hold this serve, which would keep both for good)
   let asking = s.asking
   s.asking = None
@@ -467,8 +483,19 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   } else {
     None
   }
-  let stale = if adopt.is_some() { [] } else { self.pair_locks_to_read(hello) }
   let keys_loading_now = self.pair.keys_loading && self.device_sign_key.is_none()
+  if adopt.is_none() && keys_loading_now && (arr_len("workspaces") > 0 || fallback > 0) {
+    // Keep the original listener. Its end can arrive while the signer is read.
+    s.phase = 4
+    self.pair.waiting_for_signer.set(s.id, (s, hello))
+    self.pair_after(PAIR_ANSWER_MS, "pair signer read", fn() -> Unit {
+      if self.pair.waiting_for_signer.contains(s.id) {
+        self.pair_serve_over(s)
+      }
+    })
+    return
+  }
+  let stale = if adopt.is_some() { [] } else { self.pair_locks_to_read(hello) }
   let (all_places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else if keys_loading_now { ([], None, []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
   let begins_personal = adopt.is_none() && !keys_loading_now && personal.is_some() && self.personal_asked(hello).is_some() && self.personal_begins_for()
   let sub = self.membership.effective_sub()

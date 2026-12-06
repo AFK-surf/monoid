@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.share.stationsUnknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("这台 station 还没收到它所在的各个 workspace 里都有哪些 station，过一会儿再改"), zh_tw: CatalogEntry::Plain("這台 station 還沒收到所屬各個 workspace 中有哪些 station，請稍後再改"), en: CatalogEntry::Plain("This station hasn't heard yet which stations its workspaces have; try again in a moment"), ja: CatalogEntry::Plain("所属ワークスペース内の station 一覧をまだ取得できていません。しばらくしてからもう一度お試しください"), ko: CatalogEntry::Plain("이 station이 속한 워크스페이스들의 station 목록을 아직 받지 못했습니다. 잠시 후 다시 시도하세요") })
     "station.signin.card.autofill" => Some(LangEntries::{ zh: CatalogEntry::Plain("用密码管理器登录"), zh_tw: CatalogEntry::Plain("用密碼管理器登入"), en: CatalogEntry::Plain("Sign in with the password manager"), ja: CatalogEntry::Plain("パスワードマネージャーでログイン"), ko: CatalogEntry::Plain("비밀번호 관리자로 로그인") })
     "station.signin.card.autofillDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("由 station 填入并提交"), zh_tw: CatalogEntry::Plain("由 station 填入並提交"), en: CatalogEntry::Plain("The station fills it in and submits"), ja: CatalogEntry::Plain("station が入力して送信します"), ko: CatalogEntry::Plain("station이 입력하고 제출합니다") })
     "station.signin.card.hintApp" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 客户端里登录。"), zh_tw: CatalogEntry::Plain("請在 still.fail 用戶端裡登入。"), en: CatalogEntry::Plain("Sign in in the still.fail app."), ja: CatalogEntry::Plain("still.fail アプリでログインしてください。"), ko: CatalogEntry::Plain("still.fail 앱에서 로그인하세요.") })

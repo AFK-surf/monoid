@@ -1,0 +1,36 @@
+import "base_codec"
+import "effect"
+import "i18n"
+
+// lock-left-out.test.ts:495 and :1053.
+test "b6b2b left out: a moved web session with no app is refused with the Security page's words" {
+  for sub in ["u-bob", "u-new"] {
+    let rt = effect::Runtime::new()
+    let keys = lw_keys()
+    let fx = mv_fixture(keys, [mv_st()])
+    let core = b6b1_moved_entrant(rt, "b6b2b-left-" + sub, fx.chain, sub, "browser@example.com")
+    core.device_kind = "web"
+    let _ = core.set_device_identity(lw_pub_hex(lw_seed(873)), None)
+    let dials : Array[String] = []
+    let credentials : Array[String] = []
+    core.set_pair_host(PairHost::new(fn(ws, k) -> Unit {
+      credentials.push(ws)
+      k(Err(PairCredError::{ message: "unexpected credential", final_: true }))
+    }, fn(id, _, k) -> Unit {
+      dials.push(id)
+      k(Err("unexpected dial"))
+    }))
+    b6b1_refusal(core, mv_st(), b6b1_first_device([base_codec::json_str(lw_pub_hex(keys.a1_base))], true))
+    let words = i18n::tr(core.lang, "core-misc.lock.needsApp")
+    let before = b6b1_me(core)
+    lw_must(!pair_jtrue(before, "confirmed") && !pair_jtrue(before, "waiting"), sub + ": no approval offer")
+    lw_must(base_codec::json_get(before, "pair").is_none() && proto_str(before, "needsAppText") == Some(words), sub + ": the page asks for an app")
+    pt_call(core, 953, "lock.pair", b6b1_pair_args())
+    pt_settle(rt)
+    let answer = pt_answer(core, 953)
+    let err = base_codec::json_get(pt_or_null(answer), "error").unwrap_or(base_codec::json_null())
+    lw_must(pt_err(answer) == "lock_needs_app" && proto_str(err, "message") == Some(words), sub + ": lock.pair gives the same explanation")
+    lw_must(dials.length() == 0 && credentials.length() == 0, sub + ": no credential request or dial")
+    lw_must(proto_str(b6b1_me(core), "needsAppText") == Some(words), sub + ": the refusal stays visible")
+  }
+}

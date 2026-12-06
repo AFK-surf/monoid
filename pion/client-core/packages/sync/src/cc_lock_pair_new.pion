@@ -285,7 +285,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
     }
     // (a request can connect and never answer: each bounded by the dial's own interval)
     self.pair_after(PAIR_REDIAL_MS, "pair credential", fn() -> Unit {
-      settle(Err(PairCredError::{ message: "credential request timed out", final_: false }))
+      settle(Err(PairCredError::{ message: i18n::tr(self.lang, "core-misc.host.network"), final_: false }))
     })
     let ask = host.credential_k
     ask(ws, settle)
@@ -355,8 +355,16 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
     if !self.pair_current(y) || !y.searching || !y.workspaces.contains(ws) {
       return
     }
+    y.active += 1
     refresh()
+    self.pair_seek_done(y)
   })
+  for ws in y.credentialed {
+    match self.pair_unread_lock(ws) {
+      Some(hash) => if self.pair.workspace_reads.get(ws).is_none() { self.read_lock_said(ws, hash) }
+      None => ()
+    }
+  }
   refresh()
   self.pair_seek_done(y)
 }
@@ -367,11 +375,17 @@ fn ClientCore::pair_seek_done(self : ClientCore, y : PairTry) -> Unit {
   if y.active > 0 {
     return
   }
-  y.searching = false
   // (a try given up or replaced leaves the one after it as it is)
   if !self.pair_current(y) {
+    y.searching = false
     return
   }
+  for ws in y.credentialed {
+    if self.pair.workspace_reads.get(ws).is_some() && self.pair_unread_lock(ws).is_some() {
+      return
+    }
+  }
+  y.searching = false
   self.pair.moved_hook = None
   if y.state != "finding" {
     return

@@ -891,15 +891,15 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
     }
     tell_device_identity(sess, identity)
   })
-  // (a new device asking to be approved meanwhile is told to dial again, never turned away)
+  // A workspace pairing hello can wait on its open stream while the signer loads.
   sess.core.set_device_identity_loading(true)
   identity.load_k(fn(r : SignerRead) -> Unit {
-    sess.core.set_device_identity_loading(false)
     match r {
       SignerRead::Unreadable(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
       _ => ()
     }
     tell_device_identity(sess, identity)
+    sess.core.set_device_identity_loading(false)
   })
   if e2e_mode == 0 {
     // (its key on its person's own lock: the id alone read now, never the seed, which only an act of the person's reads)
