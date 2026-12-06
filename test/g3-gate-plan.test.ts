@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -142,4 +143,208 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
   // (main alone saves: a branch's entries pushed others out of a full cache and were evicted in minutes themselves)
   const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
   assert.match(action, /if \[ "\$GITHUB_REF" != refs\/heads\/main \]; then\n\s+echo "pion-cas: not saving on a branch/);
+});
+
+test("pion-cas scopes station-host git checkouts & sources separately, verifies subdir manifests, and drops bare repos/", () => {
+  const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
+  assert.match(action, /HOST_SOURCES: \$\{\{ hashFiles\([^)]*'pion\/station-host\/\*\*'/);
+  assert.match(action, /HOST_GIT_LOCKS: \$\{\{ hashFiles\('pion\/station-host\/pion\.lock', 'pion\/station-host\/\*\*\/pion\.lock'\)/);
+
+  const extractStepRun = (stepId: string) => {
+    const marker = `    - id: ${stepId}\n`;
+    const start = action.indexOf(marker);
+    assert.ok(start >= 0, `action.yml has step ${stepId}`);
+    const rest = action.slice(start + marker.length);
+    const nextStep = rest.search(/\n    - /);
+    const block = nextStep < 0 ? rest : rest.slice(0, nextStep);
+    const runIdx = block.indexOf("\n      run: |\n");
+    assert.ok(runIdx >= 0, `step ${stepId} has run block`);
+    return block
+      .slice(runIdx + "\n      run: |\n".length)
+      .split("\n")
+      .map((l) => (l.startsWith("        ") ? l.slice(8) : l))
+      .join("\n");
+  };
+
+  const keyScript = extractStepRun("key");
+  const gitBudgetScript = extractStepRun("git-budget");
+
+  const runKey = (slot: string, parts = "") => {
+    const tmp = mkdtempSync(join(tmpdir(), "pion-cas-key-"));
+    try {
+      const ghEnv = join(tmp, "env");
+      const ghOut = join(tmp, "out");
+      writeFileSync(ghEnv, "");
+      writeFileSync(ghOut, "");
+      const res = spawnSync("bash", ["-euo", "pipefail", "-c", keyScript], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_ENV: ghEnv,
+          GITHUB_OUTPUT: ghOut,
+          SLOT: slot,
+          SEED: "",
+          PARTS: parts,
+          TOOLCHAIN: "a".repeat(64),
+          SOURCES: "1".repeat(64),
+          HOST_SOURCES: "2".repeat(64),
+          GIT_LOCKS: "3".repeat(64),
+          HOST_GIT_LOCKS: "4".repeat(64),
+        },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return Object.fromEntries(
+        readFileSync(ghOut, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => {
+            const i = l.indexOf("=");
+            return [l.slice(0, i), l.slice(i + 1)];
+          }),
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  for (const [slot, parts] of [
+    ["station-host", ""],
+    ["pipeline-station-host-macos", ""],
+    ["natives-mac-station-pion-darwin-arm64", ""],
+    ["natives-linux-x64", "pion-reader:linux-x64 station-pion:linux-x64"],
+  ] as const) {
+    const out = runKey(slot, parts);
+    assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
+    assert.equal(out.git_prefix, "pion-station-git-host-v1-");
+    assert.equal(out.git_seed_prefix, "pion-station-git-v1-");
+    assert.equal(out.git_key, `pion-station-git-host-v1-${"4".repeat(64)}`);
+    assert.ok(out.key!.endsWith(`-${"2".repeat(64)}`), `${slot} uses HOST_SOURCES`);
+    // Matches cache_prune.mbt's `k.has_prefix("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
+    assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v\d+-$/);
+  }
+
+  for (const [slot, parts] of [
+    ["main-unit-linux-x64", ""],
+    ["station-test-harness-linux-x64", ""],
+    ["natives-mac-reader-darwin-arm64", ""],
+    ["natives-linux-x64", "harness:linux-x64"],
+    ["natives-linux-x64", "pion-reader:linux-x64"],
+  ] as const) {
+    const out = runKey(slot, parts);
+    assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
+    assert.equal(out.git_prefix, "pion-station-git-v1-");
+    assert.equal(out.git_seed_prefix, "");
+    assert.equal(out.git_key, `pion-station-git-v1-${"3".repeat(64)}`);
+    assert.ok(out.key!.endsWith(`-${"1".repeat(64)}`), `${slot} uses SOURCES`);
+  }
+
+  // Parse actual pion/station-host lockfile (rev, subdir) pairs to test git-budget end-to-end.
+  const hostLock = readFileSync(join(root, "pion/station-host/pion.lock"), "utf8");
+  const hostPairs: [string, string][] = [];
+  for (const block of hostLock.split("[[package]]").slice(1)) {
+    const rev = /^rev = "([0-9a-f]{40})"$/m.exec(block)?.[1];
+    const subdir = /^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "";
+    if (rev) hostPairs.push([rev, subdir]);
+  }
+  assert.ok(hostPairs.some(([, sd]) => sd === "std/net"), "host lockfile includes AFK-surf/pion std/net");
+
+  const runGitBudget = (home: string, scope: "host" | "station") => {
+    const ghOut = join(home, "gh-out");
+    writeFileSync(ghOut, "");
+    const res = spawnSync("bash", ["-euo", "pipefail", "-c", gitBudgetScript], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: home,
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_OUTPUT: ghOut,
+        JOB_END: String(Math.floor(Date.now() / 1000) + 120),
+        RESERVE: "20",
+        PION_CAS_GIT_SCOPE: scope,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    return { out: readFileSync(ghOut, "utf8").trim(), stdout: res.stdout };
+  };
+
+  const fakeHome = mkdtempSync(join(tmpdir(), "pion-cas-git-"));
+  try {
+    const gitRoot = join(fakeHome, ".cache/pion/git");
+    const checkouts = join(gitRoot, "checkouts");
+    const repos = join(gitRoot, "repos");
+    mkdirSync(join(repos, "mirror.git"), { recursive: true });
+    writeFileSync(join(repos, "mirror.git/HEAD"), "ref: refs/heads/main\n");
+
+    // Negative proof: leave out std/net manifest -> must refuse to save.
+    for (const [rev, subdir] of hostPairs) {
+      if (subdir === "std/net") continue;
+      const dir = subdir ? join(checkouts, rev, subdir) : join(checkouts, rev);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "pion.toml"), 'name = "pkg"\n');
+      writeFileSync(join(checkouts, `${rev}.ro`), "1\n");
+    }
+    const staleRev = "f".repeat(40);
+    mkdirSync(join(checkouts, staleRev), { recursive: true });
+    writeFileSync(join(checkouts, `${staleRev}.ro`), "1\n");
+
+    const miss = runGitBudget(fakeHome, "host");
+    assert.equal(miss.out, "ok=false");
+    assert.match(miss.stdout, /incomplete host checkouts: missing 1 /);
+    assert.ok(existsSync(repos), "refused save must not mutate repos/");
+
+    // Positive proof: add std/net manifest (with NO root pion.toml in AFK-surf/pion rev!) -> must save,
+    // drop repos/ and stale checkout + stale .ro, and keep all host checkouts + .ro markers.
+    const [pionRev] = hostPairs.find(([, sd]) => sd === "std/net")!;
+    mkdirSync(join(checkouts, pionRev, "std/net"), { recursive: true });
+    writeFileSync(join(checkouts, pionRev, "std/net/pion.toml"), 'name = "net"\n');
+    assert.ok(!existsSync(join(checkouts, pionRev, "pion.toml")), "pion rev has no root pion.toml");
+
+    const hit = runGitBudget(fakeHome, "host");
+    assert.equal(hit.out, "ok=true");
+    assert.match(hit.stdout, /pion-cas: saving host git /);
+    assert.ok(!existsSync(repos), "bare repos/ mirrors dropped before cache save");
+    assert.ok(!existsSync(join(checkouts, staleRev)), "stale checkout pruned");
+    assert.ok(!existsSync(join(checkouts, `${staleRev}.ro`)), "stale .ro marker pruned");
+    assert.ok(existsSync(join(checkouts, pionRev, "std/net/pion.toml")), "host pion checkout kept");
+    assert.ok(existsSync(join(checkouts, `${pionRev}.ro`)), "host .ro marker kept");
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+
+  // Station scope positive/negative proof as well (all 9 station-main revs, including mime).
+  const stationLock = readFileSync(join(root, "pion/station-main/pion.lock"), "utf8");
+  const stationPairs: [string, string][] = [];
+  for (const block of stationLock.split("[[package]]").slice(1)) {
+    const rev = /^rev = "([0-9a-f]{40})"$/m.exec(block)?.[1];
+    const subdir = /^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "";
+    if (rev) stationPairs.push([rev, subdir]);
+  }
+  const fakeStationHome = mkdtempSync(join(tmpdir(), "pion-cas-station-git-"));
+  try {
+    const gitRoot = join(fakeStationHome, ".cache/pion/git");
+    const checkouts = join(gitRoot, "checkouts");
+    const repos = join(gitRoot, "repos");
+    mkdirSync(join(repos, "mirror.git"), { recursive: true });
+    for (const [rev, subdir] of stationPairs.slice(1)) {
+      const dir = subdir ? join(checkouts, rev, subdir) : join(checkouts, rev);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "pion.toml"), 'name = "pkg"\n');
+    }
+    const miss = runGitBudget(fakeStationHome, "station");
+    assert.equal(miss.out, "ok=false");
+    assert.match(miss.stdout, /incomplete station checkouts: missing 1 /);
+
+    const [firstRev, firstSubdir] = stationPairs[0]!;
+    const firstDir = firstSubdir ? join(checkouts, firstRev, firstSubdir) : join(checkouts, firstRev);
+    mkdirSync(firstDir, { recursive: true });
+    writeFileSync(join(firstDir, "pion.toml"), 'name = "pkg"\n');
+    const hit = runGitBudget(fakeStationHome, "station");
+    assert.equal(hit.out, "ok=true");
+    assert.ok(!existsSync(repos), "station scope also drops bare repos/");
+  } finally {
+    rmSync(fakeStationHome, { recursive: true, force: true });
+  }
 });
