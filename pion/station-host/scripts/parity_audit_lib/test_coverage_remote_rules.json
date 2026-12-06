@@ -243,18 +243,22 @@
   },
   {
     "ts_file": "station/test/rules-carried.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/lock/lock_parity_test.pion",
         "test": "rules-carried parity: state4_carried steps zero chain entries on log growth and statement"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "rules-carried parity: production CloudStore::locked/list/needs cache carried state and step 0 chain entries on log growth and statement"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "production CloudStore::locked (station_cloud/src/state.pion:2345,2416,2486) calls station_rules_bridge::state4_moved instead of caching carried state via state4_carried, re-stepping workspace chain entries on member log growth (rules-carried.test.ts)"
+    "bugs_fixed": [
+      "station_cloud::CloudStore::carried_of_locked caches lock::Moved per workspace keyed by (lock_head, entries_len) and evaluates locked/list/needs via station_rules_bridge::state4_carried so member log growth and statement updates step 0 workspace chain entries"
     ],
-    "notes": "lock::state4_carried itself steps 0 chain entries in lock_parity_test.pion, but CloudStore::locked does not yet cache/thread carried state through state4_carried."
+    "missing_assertions": [],
+    "notes": "Production CloudStore::locked/list/needs now cache Carried state via station_rules_bridge::moved_of + state4_carried and step 0 workspace chain entries on member log growth and statement arrival."
   },
   {
     "ts_file": "station/test/rules-fold.test.ts",

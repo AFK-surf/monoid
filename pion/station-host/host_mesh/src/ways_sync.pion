@@ -49,6 +49,8 @@ struct WaysSyncState {
   mut relay_retry : Int64
   // The relay token the endpoint and its relays are given (relay_token.pion).
   relay : RelayToken
+  // Live per-peer disabled-relay policy held by the endpoint (peer_relays.pion).
+  peer_relays : PeerRelaysState
 }
 
 fn WaysSyncState::new() -> WaysSyncState {
@@ -71,6 +73,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     relay_failed: false,
     relay_retry: 0L,
     relay: RelayToken::new(),
+    peer_relays: PeerRelaysState::new(),
   }
 }
 

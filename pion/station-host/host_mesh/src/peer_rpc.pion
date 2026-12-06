@@ -653,7 +653,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   q.priority=priority
   q.background=background
   q.source=source; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
-  self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
+  self.dial_peer_exchange(q,addr.relays,ips,secs)
   Ok(())
 }
 
