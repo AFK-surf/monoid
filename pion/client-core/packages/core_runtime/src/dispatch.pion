@@ -108,7 +108,7 @@ fn call_changed_chat_keys(sess : RuntimeSession, params : base_codec::Json) -> O
 /// The topics refreshed after a call's own topic (`affected_topic_for_call`), in order.
 fn call_refresh_followers(tname : String) -> Array[String] {
   if tname == "chats" || tname == "chat" {
-    ["workspaceMarks", "chatRow"]
+    ["workspaceMarks", "chatRow", "chatWatch"]
   } else if tname == "prefs" {
     // (the language: an open chat's coded notices, a new chat's page, a model control and the forms said again in it)
     let out = ["chats", "chat", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects"]

@@ -1783,6 +1783,7 @@ pub fn reset() -> Unit {
   reporting_host.set(Option::None)
   reporting_said.set(Option::None)
   notices_reset()
+  live_watch_reset()
   faces_reset()
   bars_picked.set(Option::None)
   // what the app does whichever frame draws it (app_frame.mbt, open_links.mbt, menu_bar.mbt, shell.mbt)

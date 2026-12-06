@@ -703,6 +703,138 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
   }
 }
 
+fn chat_watch_empty(authorized : Bool, exists : Bool, preview : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("authorized", base_codec::json_bool(authorized)),
+    ("exists", base_codec::json_bool(exists)),
+    ("preview", base_codec::json_bool(preview)),
+    ("title", base_codec::json_str("")),
+    ("state", base_codec::json_str("")),
+    ("tone", base_codec::json_str("")),
+    ("stateText", base_codec::json_str("")),
+    ("activity", base_codec::json_str("")),
+    ("lastText", base_codec::json_str("")),
+    ("lastMine", base_codec::json_bool(false)),
+    ("lastSeq", base_codec::json_int(0)),
+    ("since", base_codec::json_int(0)),
+    ("offline", base_codec::json_str("")),
+    ("reconnecting", base_codec::json_str("")),
+  ])
+}
+
+/// The `chatWatch` topic: compact watched-chat projection for native background live notifications.
+/// Note: Pion client-core currently leaves `activity` ("") and `since` (0) as placeholders until `live` topic
+/// step projection is wired here (shipping Android/Hermes builds use `client/core-ts`).
+fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return Some(protocol::CoreEvent::Value(id, chat_watch_empty(false, false, false), None))
+  }
+  let st = match topic.param("station") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+    _ => self.station
+  }
+  let mut sess = match topic.param("session") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if sess.starts_with("new:") {
+    match self.resolve_made_pending_session(st, sess) {
+      Some((made_sess, _)) => sess = made_sess
+      None => {
+        if !self.can_read_station(st) {
+          return Some(protocol::CoreEvent::Value(id, chat_watch_empty(false, false, false), None))
+        }
+        return Some(protocol::CoreEvent::Value(id, chat_watch_empty(true, false, false), None))
+      }
+    }
+  }
+  let mut final_st = st
+  match store::resolve_chat_now(self.db, st, sess) {
+    sql::SqlResult::Ok(Some(loc)) => final_st = loc.station
+    _ => ()
+  }
+  if !self.can_read_station(st) || !self.can_read_station(final_st) {
+    return Some(protocol::CoreEvent::Value(id, chat_watch_empty(false, false, false), None))
+  }
+  if !self.can_read_station_key(final_st, "chats:" + final_st) {
+    self.ensure_confirmed_station_refresh(final_st, "chats:" + final_st)
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let dest_ws = self.membership.station_workspace(final_st, fallback_ws=self.workspace)
+  let mut muted = false
+  for m in self.notify_muted {
+    if m == dest_ws {
+      muted = true
+    }
+  }
+  let preview = self.notify_preview && !muted
+  let briefs = self.station_briefs_for_scope(dest_ws)
+  match views::project_chat_row(
+    self.db,
+    st,
+    sess,
+    briefs,
+    self.viewer_marks,
+    self.rt.now(),
+    lang=self.lang,
+    allow_station=Some(fn(s : String) -> Bool { self.can_read_station(s) }),
+  ) {
+    sql::SqlResult::Ok(base_codec::Json::Null) =>
+    Some(protocol::CoreEvent::Value(id, chat_watch_empty(true, false, preview), None))
+    sql::SqlResult::Ok(row) => {
+      let title = if preview { cj_string(row, "title").unwrap_or("") } else { "" }
+      let state = cj_string(row, "state").unwrap_or("")
+      let tone = cj_string(row, "tone").unwrap_or("")
+      let state_text = if preview { cj_string(row, "stateText").unwrap_or("") } else { "" }
+      let mut last_text = ""
+      let mut last_mine = false
+      let mut last_seq = 0
+      match base_codec::json_get(row, "last") {
+        Some(last_obj) => {
+          if preview {
+            last_text = cj_string(last_obj, "preview").unwrap_or("")
+          }
+          match base_codec::json_get(last_obj, "by") {
+            Some(by_obj) =>
+            last_mine = match base_codec::json_get(by_obj, "mine") {
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+            None => ()
+          }
+          last_seq = match base_codec::json_get(last_obj, "seq") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => 0
+          }
+        }
+        None => ()
+      }
+      let raw_offline = cj_string(row, "offline").unwrap_or("")
+      let raw_reconnecting = cj_string(row, "reconnecting").unwrap_or("")
+      let offline = if preview { raw_offline } else if raw_offline.length() > 0 { "offline" } else { "" }
+      let reconnecting = if preview { raw_reconnecting } else if raw_reconnecting.length() > 0 { "reconnecting" } else { "" }
+      Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
+        ("authorized", base_codec::json_bool(true)),
+        ("exists", base_codec::json_bool(true)),
+        ("preview", base_codec::json_bool(preview)),
+        ("title", base_codec::json_str(title)),
+        ("state", base_codec::json_str(state)),
+        ("tone", base_codec::json_str(tone)),
+        ("stateText", base_codec::json_str(state_text)),
+        ("activity", base_codec::json_str("")),
+        ("lastText", base_codec::json_str(last_text)),
+        ("lastMine", base_codec::json_bool(last_mine)),
+        ("lastSeq", base_codec::json_int(last_seq)),
+        ("since", base_codec::json_int(0)),
+        ("offline", base_codec::json_str(offline)),
+        ("reconnecting", base_codec::json_str(reconnecting)),
+      ]), None))
+    }
+    sql::SqlResult::Err(e) =>
+    Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
 /// The `chatPeek` topic.
 fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {

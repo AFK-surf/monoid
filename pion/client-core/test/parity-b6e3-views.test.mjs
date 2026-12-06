@@ -135,7 +135,7 @@ test("catalog [4] & base-words [2],[5]: Pion catalog carries every station.json 
   assert.notEqual(mergedEn.get("core-logic.mesh.credential_refused"), baseEn["core-logic.mesh.credential_refused"]);
 });
 
-test("made-key: every session-addressed topic in Pion protocol.pion matches the 7 routed session topics", () => {
+test("made-key: every session-addressed topic in Pion protocol.pion matches the 8 routed session topics", () => {
   const src = readFileSync(PION_PROTOCOL_SRC, "utf8");
   const fnMatch = /fn topic_spec_fields\(name : String\)[\s\S]*?\n\}/.exec(src);
   assert.ok(fnMatch, "topic_spec_fields found in protocol.pion");
@@ -149,7 +149,7 @@ test("made-key: every session-addressed topic in Pion protocol.pion matches the 
   }
   assert.deepEqual(
     [...sessionTopics].sort(),
-    ["chat", "chatFeedback", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "imageNear"],
+    ["chat", "chatFeedback", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"],
   );
 });
 

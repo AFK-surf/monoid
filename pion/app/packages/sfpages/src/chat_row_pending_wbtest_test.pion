@@ -35,3 +35,84 @@ test "a chat whose first message did not go offers its menu, and that menu only 
   let all = chat_menu_items(sfbase::sample_source, made, share_from=fn() { sf::at_point(0.0, 0.0) })
   { let __mbt_aa_7 = mbt_compat::arr_filter_map(all, fn(i) { i }).length() > 1; if !(__mbt_aa_7) { panic("assertion failed at chat_row_pending_wbtest.mbt:22: expected true") } }
 }
+
+///|
+test "android live-watch menu item gates on host capability, read_only, pending, and flips on watch state" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let writable = sfbase::Source::{ ..sfbase::sample_source, read_only: false }
+  let made = sfbase::ChatItem::{ ..sample_chat(0), station: "ws1/st1" }
+  let other = sfbase::ChatItem::{ ..sample_chat(1), station: "ws1/st1" }
+  let failed = sfbase::ChatItem::{ ..made, session: "new:chat-0001", thread: Option::None, pending: true, unsent: true, offline: Some("Offline") }
+  let start_label = sf::t("android-misc.liveWatch.menu.start")
+  let stop_label = sf::t("android-misc.liveWatch.menu.stop")
+
+  // Unsupported by default: hidden
+  let before = mbt_compat::arr_filter_map(chat_menu_items(writable, made, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { mbt_compat::opt_map(i, fn(m) { m.label }) })
+  if before.contains(start_label) || before.contains(stop_label) {
+    panic("live-watch menu item must stay hidden when unsupported")
+  }
+
+  // Host advertises Android support with no watched chat yet
+  sfbase::live_watch_said("{\"supported\":true,\"watch\":null}")
+
+  // Still hidden for read_only sources and pending failed drafts
+  let ro = mbt_compat::arr_filter_map(chat_menu_items(sfbase::sample_source, made, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { mbt_compat::opt_map(i, fn(m) { m.label }) })
+  if ro.contains(start_label) || ro.contains(stop_label) {
+    panic("live-watch menu item must stay hidden for read_only source")
+  }
+  let pend = mbt_compat::arr_filter_map(chat_menu_items(writable, failed, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { mbt_compat::opt_map(i, fn(m) { m.label }) })
+  if pend != [sf::t("web-main.chat.archive")] {
+    panic("pending failed draft menu must still contain only archive")
+  }
+
+  // Shown for writable made chat as "start"
+  let unwatched = mbt_compat::arr_filter_map(chat_menu_items(writable, made, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { mbt_compat::opt_map(i, fn(m) { m.label }) })
+  if !unwatched.contains(start_label) || unwatched.contains(stop_label) {
+    panic("expected start live-watch menu item for unwatched chat")
+  }
+
+  // Host reports `made` as watched -> `made` flips to "stop", `other` stays "start"
+  let watch_obj = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("station", mbt_compat::MbtJson::String(made.station)),
+    ("session", mbt_compat::MbtJson::String(made.session)),
+    ("title", mbt_compat::MbtJson::String(made.title)),
+  ]))
+  let watched_msg = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("supported", mbt_compat::MbtJson::True),
+    ("watch", watch_obj),
+  ]))
+  sfbase::live_watch_said(watched_msg.stringify())
+  let watched = mbt_compat::arr_filter_map(chat_menu_items(writable, made, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { mbt_compat::opt_map(i, fn(m) { m.label }) })
+  if !watched.contains(stop_label) || watched.contains(start_label) {
+    panic("expected stop live-watch menu item for watched chat")
+  }
+  let sibling = mbt_compat::arr_filter_map(chat_menu_items(writable, other, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { mbt_compat::opt_map(i, fn(m) { m.label }) })
+  if !sibling.contains(start_label) || sibling.contains(stop_label) {
+    panic("expected start live-watch menu item for other unwatched chat")
+  }
+
+  // All 5 languages have non-empty translated strings (zero raw key leaks) and live_watch_texts()
+  // returns localized notification words once sf::set_words(sfbase::fill) is installed.
+  sf::set_words(sfbase::fill)
+  let langs = ["zh", "zh-TW", "en", "ja", "ko"]
+  for lang in langs {
+    sf::set_language(Some(lang))
+    let s1 = sf::t("android-misc.liveWatch.menu.start")
+    let s2 = sf::t("android-misc.liveWatch.menu.stop")
+    let s3 = sf::t("android-misc.liveWatch.actionFailed")
+    if s1 == "android-misc.liveWatch.menu.start" || s2 == "android-misc.liveWatch.menu.stop" || s3 == "android-misc.liveWatch.actionFailed" || s1 == "" || s2 == "" || s3 == "" {
+      sf::set_language(Option::None)
+      panic("missing liveWatch translation for lang " + lang)
+    }
+    let texts_json = sfbase::live_watch_texts().stringify()
+    if texts_json.contains("\"android-misc.liveWatch.channel\":\"android-misc.liveWatch.channel\"") ||
+    texts_json.contains("\"android-misc.liveWatch.stop\":\"android-misc.liveWatch.stop\"") {
+      sf::set_language(Option::None)
+      panic("live_watch_texts leaked raw key for lang " + lang)
+    }
+  }
+  sf::set_language(Option::None)
+  sfbase::reset()
+}

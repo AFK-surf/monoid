@@ -43,7 +43,7 @@ pub fn ClientCore::refresh_chat_row_topics_for(
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, topic) = subs[i]
-    if topic.name != "chatRow" && topic.name != "chatPeek" && topic.name != "chatJobs" && topic.name != "imageNear" {
+    if topic.name != "chatRow" && topic.name != "chatWatch" && topic.name != "chatPeek" && topic.name != "chatJobs" && topic.name != "imageNear" {
       continue
     }
     let mut hit = all_dirty
