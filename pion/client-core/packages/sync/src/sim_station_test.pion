@@ -1081,9 +1081,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
     }
   } else if stmt == store::sql_search_chat_target() {
-    match self.chats.get(p_str(p, 0) + ":0:" + p_str(p, 2)) {
-      Some(c) if sim_chat_title_matches(c, p_str(p, 1)) => rows.push(sim_search_chat_row(c))
-      _ => ()
+    match self.chats.get(p_str(p, 0) + ":0:" + p_str(p, 1)) {
+      Some(c) => rows.push(sim_search_chat_row(c))
+      None => ()
     }
   } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() {
     for r in self.sim_search_listed_chats(p, stmt == store::sql_search_listed_recent()) {

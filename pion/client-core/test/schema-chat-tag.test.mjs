@@ -1379,6 +1379,49 @@ test("local search limits only listed messages in scope and ranks title matches 
   }
 });
 
+test("shareIn matches separate words and Unicode case on SQLite, including a kept chat beyond the limit", async () => {
+  const sql = nodeSql(path.join(dir, "share-in-search.db"));
+  const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const station = `${workspace}/maple`;
+  const source = "https://example.org/shared";
+  const call = (request) => pion.call(sql, "l5real.shareIn", { workspace, station, request });
+  const find = async (query) => {
+    const response = await call({ id: 1, subscribe: { topic: "shareIn", scope: workspace, source, query } });
+    assert.ok(response.value, JSON.stringify(response));
+    assert.equal(response.value.loading, false);
+    return response.value;
+  };
+  try {
+    await pion.call(sql, "l5real.initPionDb", {});
+    sql.run("INSERT INTO workspace (id,json,confirmed) VALUES (?,?,1)", [
+      workspace, JSON.stringify({ id: workspace, role: "member", stations: [{ id: "maple", name: "Maple" }] }),
+    ]);
+    const put = (id, lastActive, title) => sql.run(
+      "INSERT INTO chat (station,id,archived,ord,last_active,json) VALUES (?,?,0,0,?,?)",
+      [station, id, lastActive, JSON.stringify({ title })],
+    );
+    seedRows(sql, () => {
+      put("older", 1, "Équipe Project unique Notes");
+      for (let i = 2; i <= 501; i++) put(`newer-${i}`, i, "Project team Notes");
+    });
+    assert.equal((await find("Project Notes")).items[0]?.id, "newer-501");
+    assert.deepEqual((await find("équipe")).items.map(({ id }) => id), ["older"]);
+    const opened = await call({ id: 2, call: "shareIn.open", params: { scope: workspace, source, station, id: "older" } });
+    assert.equal(opened.ok?.key, `${station}:older`, JSON.stringify(opened));
+    for (const query of ["Project Notes", "équipe"]) {
+      const result = await find(query);
+      assert.equal(result.kept?.id, "older", query);
+      assert.equal(result.items[0]?.id, "older", query);
+      assert.equal(result.items.filter(({ id }) => id === "older").length, 1, query);
+    }
+    const different = await find("nomatch");
+    assert.equal(different.kept?.id, "older");
+    assert.deepEqual(different.items, []);
+  } finally {
+    sql.close();
+  }
+});
+
 test("pruning after a delayed link preview reinsert keeps its latest value and thirty station rows on SQLite", async () => {
   const sql = nodeSql(path.join(dir, "link-preview-room.db"));
   try {

@@ -23,12 +23,11 @@ pub fn sql_search_listed_recent() -> String {
 }
 
 pub fn sql_search_chat_target() -> String {
-  "SELECT station, archived, id, thread, last_active, json FROM chat AS c " +
-  "WHERE station = ?1 AND archived = 0 AND id = ?3 AND " + SEARCH_CHAT_TITLE_FILTER
+  "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
 }
 
-pub fn search_chat_target(db : sql::Sql, station : String, id : String, query : String = "") -> Option[SearchChatHit] {
-  search_chat_first(db.all(sql_search_chat_target(), params=[base_codec::json_str(station), base_codec::json_str(query), base_codec::json_str(id)]))
+pub fn search_chat_target(db : sql::Sql, station : String, id : String) -> Option[SearchChatHit] {
+  search_chat_first(db.all(sql_search_chat_target(), params=[base_codec::json_str(station), base_codec::json_str(id)]))
 }
 
 pub fn sql_search_chat_thread() -> String {

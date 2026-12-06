@@ -18,7 +18,7 @@ fn sim_search_chat_row(c : SimChatRow) -> base_codec::Json {
 
 fn sim_chat_title_matches(c : SimChatRow, query : String) -> Bool {
   let title = present::cj_text(search_decode(c.json), "title").unwrap_or(c.id)
-  vault_core::js_lower(title).contains(vault_core::js_lower(query))
+  present::mn_lower(title).contains(present::mn_lower(query))
 }
 
 fn search_sim_words(text : String, words : base_codec::Json) -> Bool {

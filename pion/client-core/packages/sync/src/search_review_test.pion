@@ -117,7 +117,7 @@ test "search review: shareIn opens the older result shown by the picker" {
     review_search_row(core, station, "newer-" + n.to_string(), 100 + n, 0, "{\"title\":\"Project backlog\"}")
   }
   review_search_row(core, station, "newer-match", 600, 0, "{\"title\":\"Project unique notes\"}")
-  review_search_row(core, station, "older", 1, 0, "{\"title\":\"Project unique\",\"session\":\"old-session\",\"thread\":1}")
+  review_search_row(core, station, "older", 1, 0, "{\"title\":\"Équipe Project unique Notes\",\"session\":\"old-session\",\"thread\":1}")
   let view = dp_value(dp_sub(core, 1, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"query\":\"unique\""))
   ss_must(dp_s(view).contains("\"id\":\"older\""), "older result is offered by the picker")
   let opened = ak_ok(core, 2, "shareIn.open", "{\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"station\":\"" + station + "\",\"id\":\"older\"}")
@@ -136,6 +136,12 @@ test "search review: shareIn opens the older result shown by the picker" {
   let other = dp_value(dp_sub(core, 7, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"nomatch\""))
   ss_must(!dp_s(present::cj_at(other, "items")).contains("\"id\":\"older\""), "a different filter does not offer the kept chat")
   ss_must(present::cj_text(present::cj_at(other, "kept"), "id") == Some("older"), "a different filter still reports the remembered chat")
+  let queries = ["Project Notes", "équipe"]
+  for i in 0..<queries.length() {
+    let filtered = dp_value(dp_sub(core, 8 + i, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"" + queries[i] + "\""))
+    let rows = present::cj_arr(filtered, "items")
+    ss_must(rows.length() > 0 && present::cj_text(rows[0], "id") == Some("older"), "the kept chat matches " + queries[i])
+  }
   core.stop()
 }
 
