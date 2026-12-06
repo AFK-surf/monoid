@@ -59,9 +59,9 @@ test "环境 switches the size of words, the input and the language at once, and
     // reader)
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    // (at 2× words the library's segmented draws its words taller than its track: its own, seg_node.mbt /
-    // liquid_segmented.mbt's, not the workbench's, as the panel's three are)
-    let faults = collections::arr_filter(page_faults(t), fn(f) { !f.contains("ui/src/controls/seg_node.mbt") && !f.contains("ui/src/glass/liquid_segmented.mbt") })
+    // (at 2× words the library's segmented draws its words taller than its track: its own, seg_node.pion /
+    // liquid_segmented.pion's, not the workbench's, as the panel's three are)
+    let faults = collections::arr_filter(page_faults(t), fn(f) { !f.contains("ui/src/controls/seg_node.pion") && !f.contains("ui/src/glass/liquid_segmented.pion") })
     { let __mbt_aa_13 = faults.is_empty(); let __mbt_aa_14 : String = "\{dmath::format_double_shortest(w)} at 2.0: \{faults.join("\n")}"; if !(__mbt_aa_13) { panic("assertion failed at matrix_wbtest.mbt:60: " + __mbt_aa_14) } }
     { let __mbt_aa_15 = t.query(.Button, label="2.0× · 触屏 · EN") is Some(_); let __mbt_aa_16 : String = "\{dmath::format_double_shortest(w)}: \{t.semantics_dump()}"; if !(__mbt_aa_15) { panic("assertion failed at matrix_wbtest.mbt:61: " + __mbt_aa_16) } }
     t.click(.Button, label="2.0× · 触屏 · EN")

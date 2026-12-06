@@ -1707,9 +1707,9 @@ test "Home's long list held and dragged: a frame moves the list's header alone, 
       continue
     }
     let why = t.built_why() + t.painted_why()
-    let bar_came = !bar_in && why.contains("scroll_bar.mbt")
+    let bar_came = !bar_in && why.contains("scroll_bar.pion")
     bar_in = bar_in || bar_came
-    caused = why.contains("list_window.mbt") ||
+    caused = why.contains("list_window.pion") ||
     (t.time() / view::resident_step_ms).floor() != step ||
     bar_came ||
     (caused && why == "the paint before it drew otherwise")
