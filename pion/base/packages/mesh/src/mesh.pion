@@ -823,8 +823,12 @@ pub fn Mesh::is_current(self : Mesh, link : Link) -> Bool {
 }
 
 pub fn Mesh::replaced_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  // (one let go of while idle is not replaced: its place stands by until it is dialled again, `lease.pion`)
-  if !self.is_current(link) && !self.released_quietly(link) {
+  // An idle release is permanent for this link, even after the station dials again.
+  if link.released_idle {
+    effect::never_k(k)
+    return
+  }
+  if !self.is_current(link) {
     k(effect::Exit::Succeeded(()))
     return
   }

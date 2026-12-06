@@ -109,6 +109,11 @@ test "personal lock: a cold start of an app pre-registered within 14 days asks n
   b2.core.personal_read_soon(Some(addr))
   b2.pump()
   pr_must(st2.count("GET /lock/person") == 0, "no GET /lock/person on start nor as its stream opens over the Hub: " + st2.seen.join("|"))
+  pr_must(!b2.core.personal_heard_none(false, None) && !b2.core.personal_heard_none(true, None) &&
+    b2.core.personal_standing() == "none", "a skipped read does not establish personal lock absence")
+  b2.core.personal_refresh_k(b2.core.personal_fence(), None, fn(_) {})
+  b2.pump()
+  pr_must(st2.count("GET /lock/person") == 1, "an explicit refresh asks the station")
   b2.core.stop()
   // (an app never pre-registered there is read, to pre-register)
   let (rt3, st3) = tb_station()

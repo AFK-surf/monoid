@@ -333,6 +333,7 @@ pub struct Link {
   answered : effect::Deferred[Unit]
   gone : effect::Deferred[Closed]
   mut close_sent : Bool
+  mut released_idle : Bool
   mut came : Int
   mut missed : Int
   mut pinging : Bool

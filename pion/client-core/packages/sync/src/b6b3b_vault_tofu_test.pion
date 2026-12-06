@@ -194,3 +194,62 @@ test "vault B6b-3b R2: personal create serializes recovery reads and releases th
   }
   vt_must(answered.contains(2L) && answered.contains(3L), "both signed creates finish after the station replies")
 }
+
+test "vault preregistration reuses a persisted PUT, renews after 14 days, and drops a revoked receipt" {
+  let (rt, st) = tb_station()
+  let host = VtHost::new()
+  let person = PlHost::new(lw_seed(851))
+  let first = tb_world("prereg-first", rt, st, host, person)
+  let _ = tb_prereg(first)
+  let address = LW_WS + "/" + LW_ST
+  let key = prereg_sent_key("u-alice")
+  let (fp, at) = match vt_prereg_sent(host).get(address) {
+    Some(value) => value
+    None => panic("the successful PUT was not persisted")
+  }
+  vt_must(fp.contains(lw_pub_hex(tb_base())), "the receipt contains this device's base key")
+  first.core.stop()
+
+  let (next_rt, next_st) = tb_station()
+  let restarted = tb_world("prereg-restart", next_rt, next_st, host, person)
+  restarted.shown()
+  restarted.core.prereg_serves(LW_WS, LW_ST, true)
+  restarted.pump()
+  vt_must(next_st.count("PUT /lock/device-keys") == 0, "restart reuses the still-current receipt")
+
+  next_st.routes.set("PUT /lock/device-keys", (409, "{\"code\":\"prereg_revoked\"}"))
+  tf_keys(next_st, [], "")
+  next_rt.advance((PREREG_RENEW_SECS * 1000L).to_int())
+  restarted.core.prereg_serves(LW_WS, LW_ST, true)
+  restarted.pump()
+  vt_must(next_st.count("PUT /lock/device-keys") == 1 && host.storage.get(key).is_none(), "the revoked renewal clears its receipt")
+  next_st.routes.set("PUT /lock/device-keys", (200, "{}"))
+  restarted.core.prereg_serves(LW_WS, LW_ST, true)
+  restarted.pump()
+  match vt_prereg_sent(host).get(address) {
+    Some((new_fp, renewed)) => vt_must(new_fp == fp && renewed > at && next_st.count("PUT /lock/device-keys") == 2, "the next trigger publishes and persists the renewed receipt")
+    None => panic("the renewed receipt was not persisted")
+  }
+  restarted.core.stop()
+}
+
+test "vault preregistration cannot persist a late PUT after sign-out" {
+  let (rt, st) = tb_station()
+  let host = VtHost::new()
+  let device = tb_world("prereg-signout", rt, st, host, PlHost::new(lw_seed(852)))
+  st.hold_request = Some("PUT /lock/device-keys")
+  device.shown()
+  device.core.prereg_serves(LW_WS, LW_ST, true)
+  device.pump()
+  vt_must(st.held.length() == 1, "registration PUT is in flight")
+
+  let signed_out = [false]
+  device.core.prereg_withdraw_k("u-alice", fn() -> Unit { signed_out[0] = true })
+  device.pump()
+  vt_must(signed_out[0] && st.count("DELETE /lock/device-keys") == 1, "sign-out withdraws the in-flight registration")
+  st.hold_request = None
+  vr_release(rt, st.held)
+  device.pump()
+  vt_must(host.storage.get(prereg_sent_key("u-alice")).is_none(), "the late PUT response leaves no receipt")
+  device.core.stop()
+}

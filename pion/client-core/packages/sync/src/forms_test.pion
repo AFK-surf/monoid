@@ -129,6 +129,37 @@ test "profile.flow: a provider picked, its key typed, added as the station takes
   ch_must(ch_s(failed, "pending") == "false" && ch_s(failed, "error").contains("bad key"), "why: " + base_codec::json_stringify(failed))
 }
 
+test "profile.flow: Splash is offered locally and submits without a key or endpoint" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  ch_overview(core, "st1", #|{"apiProviders":[{"id":"custom"},{"id":"splash"}],"updates":[{"id":"station"},{"id":"dsh"},{"id":"pi","name":"Pi","installed":true}]}
+  )
+  let _ = ch_ok(core, 1, "profile.flow.open", fm_form_params("splash", "{}"))
+  let opened = fm_form_topic(core, 2, "profileFlow", "splash")
+  let mut offered = false
+  for group in present::cj_arr(opened, "groups") {
+    if ch_s(group, "id") == "local" {
+      for provider in present::cj_arr(group, "providers") {
+        if ch_s(provider, "id") == "splash" { offered = true }
+      }
+    }
+  }
+  ch_must(offered, "Splash is listed in the local group")
+  let _ = ch_ok(core, 3, "profile.flow.edit", fm_form_params("splash", #|{"provider":"splash"}
+  ))
+  let shown = fm_form_topic(core, 4, "profileFlow", "splash")
+  ch_must(ch_s(shown, "step") == "connect" && ch_s(shown, "canSubmit") == "true" &&
+    ch_s(shown, "showKey") == "false" && ch_s(shown, "showEndpoint") == "false", "Splash needs no address or key")
+  ch_must(ch_s(shown, "usesLine") == "添加后可用于：Claude Code · Codex · DeepSeek Harness · Pi。station 在用到时自动启动它，闲置后自动关闭。", "Splash lists all four runtimes")
+  let _ = ch_call(core, 5, "profile.flow.submit", fm_form_params("splash", "{}"))
+  let _ = rt.run_ready()
+  ch_must(st.body_of("POST", "/profiles") == #|{"access":{"kind":"api-provider","provider":"splash"}}
+    , "Splash sends the provider alone")
+  st.answer("POST", "/profiles", 200, "{}")
+  let _ = rt.run_ready()
+}
+
 test "core-flows: the Comma wizard submits its model and Slack verification still supports legacy callers" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
