@@ -60,7 +60,7 @@ test "CMFT R2 P1-5: legacy sse transport is rejected during dispatch validation 
 
 test "CMFT R2 P1-6: completed duplicate dispatch has no pending delivery and does not overwrite newer MCP config" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "core schema")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "core schema")
   debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
   let key = "channel:c:cm:t_cold"
   let now = 1700001000000L
@@ -158,7 +158,7 @@ fn cmft_test_turn(seq : Int64, key : String) -> CmftTurn {
 
 fn cmft_test_usage_db(key : String) -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "core schema")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "core schema")
   debug_assert(
     db.exec(
       "CREATE TABLE IF NOT EXISTS usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;",

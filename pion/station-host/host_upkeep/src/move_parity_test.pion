@@ -99,7 +99,7 @@ test "move-sizes parity: carry_sizes caps walk at most files and reports complet
   let body = Bytes::new(100)
   for i in 0..<100 { body[i] = 120.to_byte() }
   for i in 0..<20 {
-    debug_assert(station_sys::write_file_atomic(room + "/f" + i.to_string() + ".txt", body), "write file " + i.to_string())
+    debug_assert(station_sys::write_file_mode(room + "/f" + i.to_string() + ".txt", body), "write file " + i.to_string())
   }
   let places : Array[(String, Option[String], Array[String])] = [("chat:c-cap", Some(room), [])]
   let (all_bytes, all_complete, cut_bytes, cut_complete) = match with_files(dir, fn(files : builders_replica::Files) -> Result[(Double, Bool, Double, Bool), String] {

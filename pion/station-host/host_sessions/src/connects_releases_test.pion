@@ -128,7 +128,7 @@ test "sign-in transitions save the request and queue the matching card in one tr
 
 test "R3 P1-4: connects in different workspaces isolate threads and history for identical external (surface, channel, thread_ts)" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "install station_store schema")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   let data_dir = scratch("connects-ws-iso")
   debug_assert(station_sys::mkdir_p(data_dir), "mkdir test data dir")
 

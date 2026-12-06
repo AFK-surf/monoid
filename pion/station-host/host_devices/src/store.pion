@@ -113,6 +113,7 @@ pub fn DevicesStore::close(self : DevicesStore) -> Unit {
 }
 
 fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
+  self.exec_raw("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?
   let ddl = "CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
   "CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
   "CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
@@ -128,10 +129,10 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
   "CREATE TABLE IF NOT EXISTS rig_person_chains (genesis TEXT PRIMARY KEY, owner TEXT NOT NULL, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
-  match self.db.exec(ddl) {
-    Ok(_) => self.migrate_legacy_rig_grant_usage()
-    Err(e) => Err(sql_err(e))
-  }
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    self.exec_raw(ddl)
+  })?
+  self.migrate_legacy_rig_grant_usage()
 }
 
 fn DevicesStore::exec_raw(self : DevicesStore, sql : String) -> Result[Unit, String] {
