@@ -309,6 +309,10 @@ let work_mark_gives : Double = 100.0
 let appearance_instances : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: appearance.mbt:351:1:36:36
+let appearance_cards : Array[String] = ["color", "display", "feel", "lang"]
+
+let appearance_card_gap : Double = 16.0
+
 let accent_names : Array[String] = ["web-pages.appearance.accent.orange", "web-pages.appearance.accent.blue", "web-pages.appearance.accent.teal", "web-pages.appearance.accent.purple", "web-pages.appearance.accent.pink"]
 
 // origin: archive_node.mbt:14:1:31:31

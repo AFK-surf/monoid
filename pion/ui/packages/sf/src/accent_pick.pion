@@ -52,7 +52,7 @@ pub fn accent_pick_node(parent : view::View, names : () -> Array[String], rainbo
       Option::None => ()
     }
     // (narrow, a section's own: in from the page's edge as far as its heading's words, as its note is)
-    let start = if look_node(col) is .Narrow { accent_narrow_in } else { 0.0 }
+    let start = if look_node(col) is .Narrow && !on_card_node(col) { accent_narrow_in } else { 0.0 }
     col.gap(.Is(accent_column_gap), loc="src/controls/accent_pick.mbt:57:5-57:35@ui").padding(.Is((start, 0.0, 0.0, 0.0)), loc="src/controls/accent_pick.mbt:57:5-57:71@ui") |> ignore
     headless::radio_group(col, fn() { "" }, chosen, choose, selected=true, fn(row, rg) {
       row

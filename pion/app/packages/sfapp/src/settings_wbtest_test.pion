@@ -199,9 +199,9 @@ test "appearance: 深色 chosen, the app is drawn dark at once and the core keep
   let t = settings_tester("appearance")
   { let __mbt_aa_38 = t.find("跟随系统") is Some(_); if !(__mbt_aa_38) { panic("assertion failed at settings_wbtest.mbt:187: expected true") } }
   { let __mbt_aa_39 = sf::theme().dark; if __mbt_aa_39 { panic("assertion failed at settings_wbtest.mbt:188: expected false") } }
-  t.tap_text("深色")
+  t.click(.Radio, label="深色")
   { let __mbt_aa_40 = sf::theme().dark; if !(__mbt_aa_40) { panic("assertion failed at settings_wbtest.mbt:190: expected true") } }
-  t.tap_text("浅色")
+  t.click(.Radio, label="浅色")
   { let __mbt_aa_41 = sf::theme().dark; if __mbt_aa_41 { panic("assertion failed at settings_wbtest.mbt:192: expected false") } }
   // (not idle yet: the choice's thumb is on a Ctx::spring (settings/parts.mbt), whose end the app cannot read)
 }
@@ -209,7 +209,7 @@ test "appearance: 深色 chosen, the app is drawn dark at once and the core keep
 ///|
 test "appearance: another theme picked, it spreads from where it was picked, the page as it was under it" {
   let t = settings_tester("appearance")
-  t.tap_text("深色")
+  t.click(.Radio, label="深色")
   t.frame()
   { let __mbt_aa_42 = sf::theme().dark; if !(__mbt_aa_42) { panic("assertion failed at settings_wbtest.mbt:201: expected true") } }
   { let __mbt_aa_43 = ui::reveal_spreading(); if !(__mbt_aa_43) { panic("assertion failed at settings_wbtest.mbt:202: expected true") } }
@@ -222,16 +222,27 @@ test "appearance: another theme picked, it spreads from where it was picked, the
 test "appearance: 动画 减少 chosen, motion is reduced at once whatever the system says; 不减少, it is not" {
   let t = settings_tester("appearance")
   { let __mbt_aa_45 = ui::reduced_motion(); if __mbt_aa_45 { panic("assertion failed at settings_wbtest.mbt:211: expected false") } }
-  t.tap_text("减少")
+  t.click(.Radio, label="减少")
   t.draw()
   { let __mbt_aa_46 = ui::reduced_motion(); if !(__mbt_aa_46) { panic("assertion failed at settings_wbtest.mbt:214: expected true") } }
   // the system's own reduced: 不减少 holds motion all the same, 跟随系统 follows it
   t.set_reduce_motion(true)
-  t.tap_text("不减少")
+  t.click(.Radio, label="不减少")
   t.draw()
   { let __mbt_aa_47 = ui::reduced_motion(); if __mbt_aa_47 { panic("assertion failed at settings_wbtest.mbt:219: expected false") } }
-  t.tap_text("跟随系统")
+  // (动画's 跟随系统, under 主题's)
+  let follows = collections::arr_filter(t.all(.Radio), fn(r) { r.label == "跟随系统" })
+  let mut motion = follows[0].rect
+  for r in follows {
+    if r.rect.1 > motion.1 {
+      motion = r.rect
+    }
+  }
+  t.tap(motion.0 + motion.2 / 2.0, motion.1 + motion.3 / 2.0)
   t.draw()
+  if !ui::reduced_motion() {
+    panic("跟随系统 chosen: the system's reduced motion followed")
+  }
   t.set_reduce_motion(false)
 }
 

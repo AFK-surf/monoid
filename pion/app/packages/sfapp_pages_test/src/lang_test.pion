@@ -121,10 +121,12 @@ test "Appearance language picker lists all 6 options and passes audit at narrow 
       collections::arr_filter(t.audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
     }
     { let __mbt_aa_28 = page_faults(); let __mbt_aa_29 : String = "closed \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(page_faults(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_28 == []) { panic("assert_eq failed at lang_test.mbt:119" + ": " + __mbt_aa_29) } }
-    // Open the language picker button (the button on the 语言 row)
-    let (_, ly) = collections::opt_unwrap(t.find(sf::t("common.language")))
-    let lang_btn = collections::arr_filter(t.all(.Button), fn(n) { (n.rect.1 - ly).abs() < 80.0 && n.label == sf::t("common.language.system") })
-    { let __mbt_aa_30 = lang_btn.length(); let __mbt_aa_31 = 1; let __mbt_aa_32 : String = "language button at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at lang_test.mbt:123" + ": " + __mbt_aa_32) } }
+    // Open the language picker (the 语言 row, saying the one chosen)
+    if !(t.find(sf::t("common.language.system")) is Some(_)) {
+      panic("the language chosen not said at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(scale)}")
+    }
+    let lang_btn = collections::arr_filter(t.all(.Button), fn(n) { n.label == sf::t("common.language") + ", " + sf::t("common.language.system") })
+    { let __mbt_aa_30 = lang_btn.length(); let __mbt_aa_31 = 1; let __mbt_aa_32 : String = "language row at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at lang_test.mbt:123" + ": " + __mbt_aa_32) } }
     let (bx, by, bw, bh) = lang_btn[0].rect
     t.tap(bx + bw / 2.0, by + bh / 2.0)
     t.draw()

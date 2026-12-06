@@ -638,7 +638,7 @@ test "bar menu: the menu's rows are made in the frame it opens; no frame of its 
   // for what came from outside meanwhile (the core's answer to what the menu's places asked ahead: frame_watch.mbt's
   // outside_said) is no work of the bar's motion, and lays nothing out either)
   let after = fn(ws : Array[(Double, Int, Int, String)], from : Double) {
-    collections::arr_filter(ws, fn(w) { w.0 > from + 2.0 * 1000.0 / 60.0 + 1.0 && !(w.2 == 0 && w.3.contains("src/ui/frame_watch.mbt")) })
+    collections::arr_filter(ws, fn(w) { w.0 > from + 2.0 * 1000.0 / 60.0 + 1.0 && !(w.2 == 0 && w.3.contains("src/ui/frame_watch.pion")) })
   }
   { let __mbt_aa_127 = said(after(opening, opened_at)); let __mbt_aa_128 = ""; if !(__mbt_aa_127 == __mbt_aa_128) { panic("assert_eq failed at bar_menu_wbtest.mbt:657") } }
   { let __mbt_aa_129 = said(after(closing, shut_at)); let __mbt_aa_130 = ""; if !(__mbt_aa_129 == __mbt_aa_130) { panic("assert_eq failed at bar_menu_wbtest.mbt:658") } }
