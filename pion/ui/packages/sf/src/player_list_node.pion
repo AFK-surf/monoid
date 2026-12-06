@@ -88,13 +88,21 @@ fn PlayerNode::go(self : PlayerNode, other : String) -> Unit {
 /// while it plays. Its player, `n`'s: one opened under the key before it (a page gone that played the same file) let go
 /// first; where it is kept and it closed as `n` is let go (player_let_go).
 pub fn player_opened(n : view::View, key : String, file : ViewerFile, siblings : () -> Array[ViewerEntry]) -> player::Media {
-  if mbt_compat::ordered_map_get_mapkey(playings, key) is Some(was) && was.opened.untracked() {
+  // (moving here from the node that drew it, a window's or the page's it came back to: the same player, going on as it
+  // is, player_moves)
+  let moving = player_is_moving(key)
+  if mbt_compat::ordered_map_get_mapkey(playings, key) is Some(was) && was.opened.untracked() && !moving {
     player_let_go(key)
+  }
+  if moving {
+    player_moving.remove(key)
   }
   let pl = playing_for(key)
   pl.file = Some(file)
+  pl.holders += 1
   n.owns(fn() {
-    if mbt_compat::ordered_map_get_mapkey(playings, key) is Some(now) && physical_equal(now, pl) {
+    pl.holders -= 1
+    if pl.holders <= 0 && !player_is_moving(key) && mbt_compat::ordered_map_get_mapkey(playings, key) is Some(now) && physical_equal(now, pl) {
       player_let_go(key)
     }
   })
