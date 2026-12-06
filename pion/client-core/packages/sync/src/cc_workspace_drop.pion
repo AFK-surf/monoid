@@ -277,7 +277,7 @@ fn ClientCore::drop_workspace_locked(
   let _ = self.membership.bump_cred_epoch(ws)
   self.membership.clear_role(ws)
   self.membership.clear_pending_auth_confirm(ws)
-  let _ = self.auth.bump_workspace_and_vault(ws, emit=emit_boundary)
+  let _ = self.auth.bump_workspace_and_vault(ws, emit=emit_boundary, dependent_workspaces=self.vault_dependents(ws))
 
   let opt_tables = match detect_existing_optional_tables(self.db) {
     sql::SqlResult::Ok(ts) => ts

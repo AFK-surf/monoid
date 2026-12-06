@@ -446,17 +446,10 @@
   {
     "ts_file": "station/test/hub-recover-waits-bounded.test.ts",
     "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-host/host_sessions/src/waiting_timers_test.pion",
-        "test": "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot gaps from DB, and rejects failed/aborted outcomes"
-      }
-    ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "SQLite UDF row-count bound on LIVE_SESSIONS/LAST_TURN_OF_SESSION/RECOVER_WAITS across 40/400 idle sessions and incomplete session_recover_wait_meta fallback"
-    ],
-    "notes": "Wait timer restoration is covered in waiting_timers_test.pion; SQLite recovery-index boundedness assertions remain partial."
+    "pion_tests": [{"file": "pion/station-host/host_sessions/src/waiting_timers_test.pion", "test": "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot gaps from DB, and rejects failed/aborted outcomes"}, {"file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion", "test": "parity(hub-recover-waits-bounded): restore_waiting_timers uses session_recover_waits when complete and falls back when incomplete"}],
+    "bugs_fixed": ["host_sessions/src/waiting_timers.pion: updated restore_waiting_timers to drive from session_recover_waits via CROSS JOIN inside read_snapshot_err when session_recover_wait_meta.complete=1, falling back to full sessions scan when incomplete or missing"],
+    "missing_assertions": ["重启时恢复 rate_limit: 失败会话的 refill（原版 test 2）——station-host 尚无此路径"],
+    "notes": "Bounded waiting-turn recovery via session_recover_waits (CROSS JOIN + EXPLAIN QUERY PLAN verified across 40 vs 400 idle sessions) and incomplete-meta fallback are verified in host_sessions; rate_limit: failed-session takeRefill recovery on restart is not yet implemented in station-host."
   },
   {
     "ts_file": "station/test/hub-routes.test.ts",

@@ -784,6 +784,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   if first {
     // Pick this run's colour for 五彩色 once from the opening wall clock before prefs apply the theme.
     sfbase::rainbow_seed_once(signals::untracked(src.now))
+    // (a browser's tab: the workspace it kept in view from the start, before anything reads the workspace in view;
+    // sfbase's tab_workspace_begin)
+    sfbase::tab_workspace_begin()
   }
   // (how it looks and what it is set in, told first of all, before any page of nodes is made: app_looks_told; its shell
   // as its own width lays it out, each window's)
@@ -948,6 +951,39 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Option::None => ()
     }
   })
+  // (a browser's tab anchored to the workspace it shows once signed in: the prefs another tab writes never move it;
+  // one the account's workspaces, read whole, have no more let go of for the first there; let go of signed out, in the
+  // app or over another app (share_over: no app state's tree then). sfbase's tab_workspace_shown. No other host has one.)
+  if first && sfbase::tab_keeps_workspace() {
+    root.reacts(fn() {
+      match app_is(src) {
+        .SignedIn =>
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => (1, w.id, sfbase::workspaces_read_whole(src))
+          None => if landing_now(src) { (3, "", sfbase::workspaces_read_whole(src)) } else { (4, "", false) }
+        }
+        .SignedOut => (2, "", false)
+        _ => (0, "", false)
+      }
+    }, fn(said) {
+      match said.0 {
+        1 => {
+          // (where a tab with none of its own opens: what it shows meanwhile, a read failing, anchored only once it is)
+          let want = signals::untracked(fn() { settings::text(src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "workspace") })
+          sfbase::tab_workspace_shown(said.1, said.2, want)
+        }
+        2 => sfbase::tab_workspace_signed_out()
+        3 => {
+          sfbase::tab_workspace_saw_signed_in()
+          if said.2 {
+            sfbase::tab_workspace_none()
+          }
+        }
+        4 => sfbase::tab_workspace_saw_signed_in()
+        _ => ()
+      }
+    })
+  }
   // Persist the active list filter/grouping only after `prefs` has answered, matching `active_list_query`
   // capability rules so cold start never overwrites the cache before prefs arrive or persists an unsupported grouping.
   root.reacts(fn() {

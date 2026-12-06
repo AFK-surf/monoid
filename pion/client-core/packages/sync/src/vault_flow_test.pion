@@ -357,6 +357,7 @@ struct VtHost {
   gets : Array[String]
   // (the storage's reads refused with these words while set)
   mut fail_get : Option[String]
+  mut fail_get_key : Option[String]
   // (the secure storage's deletions held in `held` while set)
   mut hold_delete : Bool
   // (while set, `hold_get` holds the reads of this key alone)
@@ -366,7 +367,7 @@ struct VtHost {
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, hold_delete: false, hold_only: None, max_key_len: 0 }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false, gets: [], fail_get: None, fail_get_key: None, hold_delete: false, hold_only: None, max_key_len: 0 }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
@@ -378,7 +379,7 @@ fn VtHost::host(self : VtHost) -> VaultHost {
         return
       }
       match self.fail_get {
-        Some(w) => {
+        Some(w) => if self.fail_get_key.is_none() || self.fail_get_key == Some(key) {
           k(Err(w))
           return
         }

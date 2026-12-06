@@ -252,8 +252,12 @@ pub fn McpServer::listed(
     }
     Some(budget) => {
       let mut marks = 0
-      for i in 0..<visible.length() {
-        marks += json_byte_len(say(visible[i])) - tool_weight(visible[i])
+      if loaded_opt.is_some() {
+        for i in 0..<visible.length() {
+          if is_every_turn(visible[i].name) {
+            marks += json_byte_len(say(visible[i])) - tool_weight(visible[i])
+          }
+        }
       }
       let fit_res = fitted(visible, budget - marks)
       let out : Array[base_codec::Json] = []

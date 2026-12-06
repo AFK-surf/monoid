@@ -61,6 +61,45 @@ fn VaultDoor::lasts_of(self : VaultDoor, ws : String, vault : String, item : Str
   out
 }
 
+fn find_secret_in_list(items : Array[base_codec::Json], wanted : String) -> Result[base_codec::Json, String] {
+  let target = jscase::lower(wanted)
+  let mut local_id : Option[base_codec::Json] = None
+  let mut cross_id : Option[base_codec::Json] = None
+  let mut local_name : Option[base_codec::Json] = None
+  let mut cross_name : Option[base_codec::Json] = None
+  for x in items {
+    let is_cross = match base_codec::json_get(x, "crossWorkspace") { Some(Bool(true)) => true; _ => false }
+    if jscase::lower(field(x, "item")) == target {
+      if is_cross {
+        if cross_id.is_none() { cross_id = Some(x) }
+      } else if local_id.is_none() {
+        local_id = Some(x)
+      }
+    }
+    if jscase::lower(field(x, "name")) == target {
+      if is_cross {
+        if cross_name.is_none() { cross_name = Some(x) }
+      } else if local_name.is_none() {
+        local_name = Some(x)
+      }
+    }
+  }
+  match local_id {
+    Some(x) => return Ok(x)
+    None => ()
+  }
+  match cross_id {
+    Some(x) => return Ok(x)
+    None => ()
+  }
+  match (local_name, cross_name) {
+    (Some(_), Some(_)) => Err("Multiple secrets named \"" + wanted + "\" may be asked for here: pass the item id from secret_list.")
+    (Some(x), None) => Ok(x)
+    (None, Some(x)) => Ok(x)
+    (None, None) => Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
+  }
+}
+
 pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, browser : () -> Bool = fn() -> Bool { false }) -> Result[UseAsked, String] {
   let wanted = field(args, "item").trim()
   let reason = field(args, "reason").trim()
@@ -68,14 +107,8 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
   if reason == "" { return Err("reason is required: why you need it, for the person deciding") }
   if field(args, "station").trim() != "" { return Err("this station cannot yet ask for commands on another station: ask without station") }
   let shown = match base_codec::json_parse(self.list(w, caller, home, field(args, "person"))?) { Ok(v) => v; Err(_) => base_codec::json_null() }
-  let mut found = base_codec::json_null()
-  match base_codec::json_get(shown, "secrets") {
-    Some(Arr(items)) => {
-      for x in items { if field(x, "item") == wanted || field(x, "name") == wanted { found = x; break } }
-    }
-    _ => ()
-  }
-  if found is Null { return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.") }
+  let items = match base_codec::json_get(shown, "secrets") { Some(Arr(xs)) => xs; _ => [] }
+  let found = find_secret_in_list(items, wanted)?
   let item = field(found, "item")
   let name = field(found, "name")
   let vault = match field(found, "vault") { "" => "plain"; v => v }
