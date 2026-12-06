@@ -233,6 +233,11 @@ pub fn history_note(ws : String, passing : Bool) -> Unit {
 pub fn history_back_step(src : Source) -> Option[() -> Unit] {
   guard history_said.v.get() is Some(spot) else { return Option::None }
   Some(fn() {
+    // (of a workspace another window shows live: brought there, as it was, that window to the front, this window's
+    // history kept as it is: window_workspace.pion)
+    if history_elsewhere(spot) {
+      return
+    }
     let mut at = history_back.length() - 1
     while at >= 0 && !physical_equal(history_back[at], spot) {
       at = at - 1
@@ -254,6 +259,19 @@ pub fn history_back_step(src : Source) -> Option[() -> Unit] {
 }
 
 ///|
+/// Entry `spot` of a workspace another window shows live: its pages over Home brought in that window (where it is
+/// made: in_workspace_window), that window to the front. Whether it was.
+fn history_elsewhere(spot : Spot) -> Bool {
+  let pages : Array[Page] = []
+  for i in 0..<spot.pages.length() {
+    if !(i == 0 && spot.pages[i] == Page::Home) {
+      pages.push(spot.pages[i])
+    }
+  }
+  in_workspace_window(spot.ws, fn() { history_act(fn() { nav_over_home(pages) }) })
+}
+
+///|
 /// The top page of each entry before the one now, the oldest first, and of the one now (what a test reads of the
 /// history).
 pub fn history_tops() -> (Array[Page], Option[Page]) {
@@ -267,6 +285,11 @@ pub fn history_tops() -> (Array[Page], Option[Page]) {
 pub fn history_forward_step(src : Source) -> Option[() -> Unit] {
   guard history_forward_said.v.get() is Some(spot) else { return Option::None }
   Some(fn() {
+    // (of a workspace another window shows live: brought there, as it was, that window to the front, this window's
+    // history kept as it is: window_workspace.pion)
+    if history_elsewhere(spot) {
+      return
+    }
     let mut at = history_forward.length() - 1
     while at >= 0 && !physical_equal(history_forward[at], spot) {
       at = at - 1

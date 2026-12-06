@@ -73,12 +73,19 @@ pub fn workspace_window_open(ws : String) -> Bool {
     Option::None => ()
   }
   // (what this window shows of it, handed over: shell_pages_over_home)
-  let handed = if shell_workspace_now() == ws { shell_pages_over_home() } else { [] }
+  // (asked of another window's rail where the first window shows it: the first's handed)
+  let handed : signals::Ref[Array[Page]] = mbt_compat::ref_new([])
+  if shell_workspace_now() == ws {
+    handed.v = shell_pages_over_home()
+  } else if shell_in.v != 0 && main_workspace.untracked() == ws {
+    in_shell(0, fn() { handed.v = shell_pages_over_home() })
+  }
   let wid = open_workspace_window(ws)
   guard wid > 0 else { return false }
   workspace_window_said(ws, wid)
-  if !handed.is_empty() {
-    workspace_window_waits(wid, fn() { nav_over_home(handed) })
+  if !handed.v.is_empty() {
+    let pages = handed.v
+    workspace_window_waits(wid, fn() { nav_over_home(pages) })
   }
   true
 }
@@ -210,13 +217,15 @@ pub fn workspace_window_front(ws : String) -> Bool {
 /// the front: whether it was (else `f` is the caller's to do here).
 pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
   guard signals::untracked(fn() { workspace_shown_elsewhere(ws) }) is Some(wid) else { return false }
-  // (a window opened for it whose tree is not made yet: done there as it is, never in the shell in place)
-  workspace_window_waits(wid, f)
+  // (that window to the front first: what `f` brings to the front then (a chat's window of its own, a page's) the last,
+  // never taken back from it)
   if wid == 0 {
     first_window_back()
   } else {
     ui::window_front_here(wid) |> ignore
   }
+  // (a window opened for it whose tree is not made yet: done there as it is, never in the shell in place)
+  workspace_window_waits(wid, f)
   true
 }
 

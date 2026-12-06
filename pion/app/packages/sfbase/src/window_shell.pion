@@ -333,7 +333,7 @@ pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
   fn(x) {
     // (asked by a shell closed since, even one whose window's id another window has now: its window gone, nobody reads
     // it; never done in the shell in place, which did not ask it: a page it opens, a stack it moves, the first window's)
-    guard shell_gen_of(sid) == gen else { return }
+    guard gen >= 0 && shell_gen_of(sid) == gen else { return }
     if shell_in.v == sid {
       f(x)
     } else {

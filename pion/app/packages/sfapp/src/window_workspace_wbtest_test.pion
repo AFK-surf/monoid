@@ -512,3 +512,95 @@ test "大屏 on a Mac: a workspace's own window has its 移回主窗口 on its r
   t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
   if t.windows_beside() != [] || ws_seen(t, src, 0).0 != other { panic("not taken back") }
 }
+
+///|
+test "大屏: the workspace the first window shows sent to a window of its own from another window's rail goes there with the chat read in the first" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  let page = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "Review", station_name: "" })
+  sfbase::open_page(page)
+  sfbase::workspace_window_open(other) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !ws_seen(t, src, 0).1.contains(page) { panic("setup: main lost chat before split") }
+  let peer = sfbase::workspace_window_of(other).unwrap_or(0)
+  t.in_window(peer, fn() { sfdesk::wide.rail_menu.set(Some(("\u{5}" + first, None))) })
+  t.run_for(ui::move_most_ms)
+  if !wsw_press(t, peer, sf::t("web-pages.screen.window")) { panic("setup: no split action on peer's rail") }
+  t.run_for(ui::move_most_ms)
+  guard sfbase::workspace_window_of(first) is Some(wid) else { panic("setup: failed to split") }
+  if !ws_seen(t, src, wid).1.contains(page) { panic("new workspace owner missed chat visible in main before peer rail split") }
+}
+
+///|
+test "大屏: a notice's item of a chat in a window of its own brings that chat's window to the front last, even with its workspace in a window of its own" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let ws = "ws1"
+  let r = sfbase::ChatRef::{ station: ws + "/st1", session: "s-c1", title: "", station_name: "" }
+  sfbase::workspace_window_open(ws) |> ignore
+  t.run_for(ui::move_most_ms)
+  guard sfbase::workspace_window_of(ws) is Some(work) else { panic("setup: no workspace window") }
+  t.in_window(work, fn() { sfbase::chat_window_open(src, r) |> ignore })
+  t.run_for(ui::move_most_ms)
+  guard sfbase::chat_window_of(r.station, r.session) is Some(chat) else { panic("setup: no chat window") }
+  let target = sfbase::LinkTarget::{ ..sfbase::link_target(mbt_compat::MbtJson::Null), opens: "item", workspace: ws, station: "st1", session: r.session }
+  t.in_window(0, fn() { if !sfbase::open_target(src, target, true, Some(10.0), notice=true) { panic("setup: item was declined") } })
+  t.run_for(ui::move_most_ms)
+  let last = mbt_compat::arr_last(t.window_ids_fronted()).unwrap_or(-1)
+  if last != chat { panic("last front=\{last}, workspace=\{work}, dedicated chat=\{chat}") }
+}
+
+///|
+test "大屏: one account's workspaces failing for now never gives its workspace's own window another account's workspace" {
+  new_run()
+  let offline = signals::signal(false)
+  let base = ws_calls(sffixture::fixture("home"), [])
+  let online_json = "[{\"account\":{\"sub\":\"account1\",\"email\":\"one@example.com\"},\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"One\"}]},{\"account\":{\"sub\":\"account2\",\"email\":\"two@example.com\"},\"loaded\":true,\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Two\"}]}]"
+  let offline_json = "[{\"account\":{\"sub\":\"account1\",\"email\":\"one@example.com\"},\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"One\"}]},{\"account\":{\"sub\":\"account2\",\"email\":\"two@example.com\"},\"loaded\":false,\"error\":\"offline\",\"workspaces\":[]}]"
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = (base.topic_read)(name, params)
+      guard name == "workspaces" else { return got }
+      let data = if offline.get() { offline_json } else { online_json }
+      let value = match mbt_compat::mbt_json_parse(data) { Ok(v) => v; Err(_) => panic("fixture parse failed") }
+      sfbase::Topic::{ ..got, value: Some(value) }
+    },
+  }
+  let t = wsw_tester(src, 60.0)
+  sfbase::workspace_window_open("ws2") |> ignore
+  t.run_for(ui::move_most_ms)
+  guard sfbase::workspace_window_of("ws2") is Some(wid) else { panic("setup: no workspace window") }
+  if ws_seen(t, src, wid).0 != "ws2" || ws_seen(t, src, 0).0 != "ws1" { panic("setup: owners incorrect") }
+  offline.set(true)
+  t.run_for(ui::move_most_ms)
+  if ws_seen(t, src, 0).0 == "ws1" && ws_seen(t, src, wid).0 == "ws1" { panic("main and ws2 window both show ws1 after only ws2 account goes offline") }
+}
+
+///|
+test "大屏: back to an entry of a workspace in a window of its own brings it in that window, the history here kept" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  let page = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "History", station_name: "" })
+  sfbase::open_page(page)
+  t.run_for(ui::move_most_ms)
+  sfbase::switch_workspace_to(src, other)
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  if ws_seen(t, src, 0).0 != other { panic("setup: did not switch workspace") }
+  sfbase::workspace_window_open(first) |> ignore
+  t.run_for(ui::move_most_ms)
+  guard sfbase::workspace_window_of(first) is Some(wid) else { panic("setup: no detached workspace") }
+  let before = sfbase::history_tops().0
+  if mbt_compat::arr_last(before) != Some(page) { panic("setup: Back did not point to chat") }
+  guard sfbase::history_back_step(src) is Some(back) else { panic("setup: no Back action") }
+  back()
+  t.run_for(ui::move_most_ms)
+  if !ws_seen(t, src, wid).1.contains(page) && !sfbase::history_tops().0.contains(page) { panic("Back consumed its chat destination without opening it in the owning window") }
+}
