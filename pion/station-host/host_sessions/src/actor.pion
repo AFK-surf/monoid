@@ -600,6 +600,23 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             // (a pause's end: what the paused connects took before it is in the store now)
             Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => match pausing.get(ev.connect_id) { Some(reply) => { let _ = pausing.remove(ev.connect_id); let _ = reply.send(ev.kind == "drained") }; None => () }
+            Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => {
+              let ack = ev.ack
+              let on_done : Option[(World, Bool) -> Unit] = Some(fn(_w : World, ok : Bool) -> Unit {
+                slack_stop_send_ack(ack, ok)
+              })
+              let route = maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done)
+              match route {
+                Handled | ForwardFailed => slack_stop_settle_forward_route(route, ack)
+                Local => {
+                  let hws = home_workspace(w, data).unwrap_or("")
+                  let ok = apply_slack_stop_in_db(db, owner, ev, hws, fn(sk : String) -> Bool {
+                    stop_session(w, db, owner, sk, remoting.jobs).is_ok()
+                  })
+                  slack_stop_send_ack(ack, ok)
+                }
+              }
+            }
             Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
               if slack_pressed(w, db, data, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev) {
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

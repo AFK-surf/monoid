@@ -515,9 +515,14 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
     match self.client.store.state {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
         if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
-          self.bind_anew(secs)
-          net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
-          net.bind_asked=now
+          match self.members.builds.ensure_loaded_checked(self.client.store,secs) {
+            Err(why) => self.bind_failed(why,now)
+            Ok(_) => {
+              self.bind_anew(secs)
+              net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
+              net.bind_asked=now
+            }
+          }
         }
       }
       _ => ()
