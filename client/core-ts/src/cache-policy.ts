@@ -30,3 +30,15 @@ export const AGY_CACHE_MS = 60 * 60_000;
 export function thresholdFor(runtime: unknown, cacheMs: unknown, threshold: number | undefined): number | undefined {
   return threshold !== undefined && runtime === "agy" && cacheMs === AGY_CACHE_MS ? 0 : threshold;
 }
+
+/** Whether a cache of `runtime` that `cacheMs` says is over counts as over: an Antigravity CLI one's hour only where its
+ *  station is set to (`agyColdAfterHour`, off by default); every other's always. */
+export function agyCacheOver(runtime: unknown, cacheMs: unknown, agyColdAfterHour: boolean): boolean {
+  return agyColdAfterHour || runtime !== "agy" || cacheMs !== AGY_CACHE_MS;
+}
+
+/** The station's switch a cold cache of `runtime` goes by: an Antigravity CLI one's hour by its own
+ *  (`agyColdAfterHour`), every other by `afreshWhenCold`. */
+export function stationAfresh(runtime: unknown, cacheMs: unknown, afreshWhenCold: boolean, agyColdAfterHour: boolean): boolean {
+  return runtime === "agy" && cacheMs === AGY_CACHE_MS ? agyColdAfterHour : afreshWhenCold;
+}

@@ -1914,8 +1914,8 @@ fn station_diagnostics_node(b : view::View, core : settings::Core, address : Str
 }
 
 ///|
-/// How it goes on with a session whose prompt cache is over (station_context's): the station default, and once it is
-/// on, its estimated cost threshold changed from the section's title (its managers').
+/// How it goes on with a session whose prompt cache is over (station_context's): the station default (Antigravity CLI's
+/// apart), and once it is on, its estimated cost threshold changed from the section's title (its managers').
 fn station_context_node(b : view::View, core : settings::Core, address : String, context : () -> Option[mbt_compat::MbtJson], manager : Bool) -> Unit {
   let cost = fn() {
     match settings::field(context(), "afreshAbove") {
@@ -1925,6 +1925,7 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
   }
   let on = fn() { settings::flag(context(), "afreshWhenCold") }
   let busy = fn() { settings::is_doing(core, ["context.setAfresh"], [("station", address)]) }
+  let afresh_open = signals::signal(false)
   st_section_node(b, fn() { sf::t("web-pages.stations.context.section") }, ends=(fn() { cost() is Some(_) && on() && manager }, fn(e) {
     sf::action_node(e, fn() { sf::t("web-pages.stations.context.customAmount") }, fn() {
       match signals::untracked(cost) {
@@ -1934,15 +1935,37 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
     }, disabled=busy, loc="src/sfpages/station_node.mbt:2316:7-2321:24@stillfail")
   }), fn(sec) {
     sf::group_node(sec, fn(g) {
-      sf::switch_row_node(g, fn() { sf::t("web-pages.stations.context.afresh") }, on, fn(now) {
-        settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshWhenCold", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
-      }, note=fn() {
+      let note = fn() {
         match cost() {
           Some(value) if value == 0.0 => sf::t("web-pages.stations.context.afreshZeroLine")
           Some(value) => sf::t("web-pages.stations.context.afreshCostLine", args=[("amount", "$" + mbt_compat::double_to_string(value))])
           Option::None => sf::t("web-pages.stations.context.afreshLineLegacy")
         }
-      }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.mbt:2325:9-2346:10@stillfail")
+      }
+      // (a station from before has one switch for every runtime; one now says Antigravity CLI's apart, shown folded as the
+      // agents' variables are: what is on outside, each switch inside, Claude Code's the one every other runtime goes by)
+      let agy = fn() { settings::flag(context(), "agyColdAfterHour") }
+      let set = fn(key : String, now : Bool) {
+        settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), (key, (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+      }
+      g.pick(fn() { settings::field(context(), "agyColdAfterHour") is Some(_) }, fn(p, each) {
+        if each {
+          sf::group_rows_node(p, fn(gr) {
+            sf::link_row_node(gr, fn() { sf::t("web-pages.stations.context.afresh") }, fn() { afresh_open.set(!afresh_open.untracked()) }, value=fn() {
+              let shown : Array[String] = []
+              if on() { shown.push(settings::runtime_label("claude")) }
+              if agy() { shown.push(settings::runtime_label("agy")) }
+              if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, match sf::language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " }) }
+            }, note=note, folds=fn() { afresh_open.get() }, loc="src/sfpages/station_node.pion:afresh-runtimes@stillfail")
+            gr.show(fn() { afresh_open.get() }, fn(ed) {
+              sf::switch_row_node(ed, fn() { settings::runtime_label("claude") }, on, fn(now) { set("afreshWhenCold", now) }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-claude@stillfail")
+              sf::switch_row_node(ed, fn() { settings::runtime_label("agy") }, agy, fn(now) { set("agyColdAfterHour", now) }, note=fn() { sf::t("web-pages.stations.context.agyLine") }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-agy@stillfail")
+            }, loc="src/sfpages/station_node.pion:afresh-runtimes-open@stillfail")
+          }, loc="src/sfpages/station_node.pion:afresh-runtimes-rows@stillfail")
+        } else {
+          sf::switch_row_node(p, fn() { sf::t("web-pages.stations.context.afresh") }, on, fn(now) { set("afreshWhenCold", now) }, note=note, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.mbt:2325:9-2346:10@stillfail")
+        }
+      }, loc="src/sfpages/station_node.pion:afresh-pick@stillfail")
     }, loc="src/sfpages/station_node.mbt:2324:7-2347:9@stillfail")
   })
 }
