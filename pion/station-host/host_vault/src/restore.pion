@@ -45,11 +45,26 @@ fn restore_plain(w : World, db : sql_db::Db, stop : host_runtime::CancelToken) -
 }
 
 // Recovery can wait for a WAL writer without holding the history preparation queue.
-fn recover_grants(w : World,path : String,stop : host_runtime::CancelToken) -> Unit {
-  match sql_db::Db::create(path,wait_ms=250) {
-    Err(e) => io_eprintln(w,"vault grant recovery: " + e.message)
+// Restores plain grants, immediately reboxes pending locked requests (using legacy scan
+// if backfill has not finished yet so large history never delays recovery), then backfills
+// vault_rebox_lookup in bounded batches for subsequent restarts.
+fn recover_grants(w : World, actor : VaultActor, stop : host_runtime::CancelToken) -> Unit {
+  match sql_db::Db::create(actor.path, wait_ms=250) {
+    Err(e) => io_eprintln(w, "vault grant recovery: " + e.message)
     Ok(db) => {
-      match restore_plain(w,db,stop) { Err(e) => io_eprintln(w,"vault grant recovery: " + e.message); Ok(_) => () }
+      match restore_plain(w, db, stop) { Err(e) => io_eprintln(w, "vault grant recovery: " + e.message); Ok(_) => () }
+      if !host_runtime::cancelled(stop) {
+        match recover_rebox_with_retry(w, actor, db, stop) {
+          Err(e) => io_eprintln(w, "vault rebox recovery: " + e.message)
+          Ok(_) => ()
+        }
+      }
+      if !host_runtime::cancelled(stop) {
+        match backfill_rebox_until_done(w, db, stop) {
+          Err(e) => io_eprintln(w, "vault rebox backfill: " + e.message)
+          Ok(_) => ()
+        }
+      }
       db.close()
     }
   }

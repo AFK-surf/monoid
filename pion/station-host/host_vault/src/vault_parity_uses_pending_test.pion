@@ -26,10 +26,7 @@ fn up_db() -> sql_db::Db {
     "CREATE TABLE IF NOT EXISTS vault_pending_duplicates_v2 (ws TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS vault_pending_audit_v2 (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS vault_pending_nul_v3 (ws TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS vault_pending_nul_audit_v3 (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS vault_rebox_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (ws, id)) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS vault_rebox_backfill (id INTEGER PRIMARY KEY CHECK (id = 1), after_ws TEXT, after_id TEXT, done INTEGER NOT NULL);" +
-    "INSERT OR IGNORE INTO vault_rebox_backfill (id, after_ws, after_id, done) VALUES (1, NULL, NULL, 0);",
+    "CREATE TABLE IF NOT EXISTS vault_pending_nul_audit_v3 (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;",
   )
   db
 }
@@ -197,18 +194,30 @@ test "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bo
 }
 
 test "parity(vault-rebox-index): builders_vault backfill_rebox bounded batches, rollback on trigger error, pending-only recovery across workspaces" {
-  let db = up_db()
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY (ws, id));") {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
   up_put_req(db, "w1", "r1", "pending", "{\"ws\":\"w1\",\"id\":\"r1\",\"vault\":\"v1\",\"at\":10}")
   up_put_req(db, "w1", "r2", "granted", "{\"ws\":\"w1\",\"id\":\"r2\",\"vault\":\"v1\",\"at\":20}")
   up_put_req(db, "w2", "r3", "pending", "{\"ws\":\"w2\",\"id\":\"r3\",\"vault\":\"v2\",\"at\":30}")
+  match ensure_rebox_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
   // Failed batch rolls back cursor and lookup
-  let _ = db.exec("CREATE TRIGGER fail_rebox BEFORE INSERT ON vault_rebox_lookup BEGIN SELECT RAISE(ABORT,'rebox fail'); END")
+  match db.exec("CREATE TRIGGER fail_rebox BEFORE INSERT ON vault_rebox_lookup BEGIN SELECT RAISE(ABORT,'rebox fail'); END") {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
   debug_assert(builders_vault::backfill_rebox(db, limit=1).is_err(), "rebox trigger aborts")
-  debug_assert(db.first("SELECT 1 FROM vault_rebox_lookup", []).unwrap_or(None).is_none(), "rebox lookup rolled back")
-  let _ = db.exec("DROP TRIGGER fail_rebox")
+  match db.first("SELECT 1 FROM vault_rebox_lookup", []) {
+    Ok(None) => ()
+    Ok(Some(_)) => panic("rebox lookup should be rolled back")
+    Err(e) => panic("rebox lookup check: " + e.message)
+  }
+  match db.exec("DROP TRIGGER fail_rebox") { Ok(_) => (); Err(e) => panic(e.message) }
   while match builders_vault::backfill_rebox(db, limit=1) { Ok(done) => !done; Err(_) => panic("rebox") } {}
-  let rows = match db.all("SELECT ws, id FROM vault_rebox_lookup ORDER BY ws, id", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  debug_assert(rows.length() == 2 && row_text(rows[0], "id") == "r1" && row_text(rows[1], "id") == "r3", "only pending rows across workspaces indexed")
+  let rec = match pending_for_recovery(db) { Ok(r) => r; Err(e) => panic(e.message) }
+  debug_assert(rec.used_ready_index && rec.rows.length() == 2 && rec.rows[0].id == "r1" && rec.rows[1].id == "r3", "only pending rows across workspaces indexed")
   db.close()
 }
 

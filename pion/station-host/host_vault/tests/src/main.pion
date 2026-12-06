@@ -122,6 +122,10 @@ pub fn main(w : World) -> Int {
     locked_contract(w, path, args[3])
     return 0
   }
+  if args.length() > 2 && args[2] == "rebox" {
+    rebox_startup_contract(w, path)
+    return 0
+  }
   if args.length() > 2 {
     serve_socket(w, path, args)
     return 0

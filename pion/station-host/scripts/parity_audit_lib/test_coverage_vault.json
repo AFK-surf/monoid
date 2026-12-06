@@ -261,19 +261,19 @@
     },
     {
       "ts_file": "station/test/vault-rebox-index.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-rebox-index): builders_vault backfill_rebox bounded batches, rollback on trigger error, pending-only recovery across workspaces"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["VACUUM/renumbering order preservation and old prepared writer handover"],
-      "notes": "Covers builders_vault::backfill_rebox bounded batches, trigger rollback, and pending-only indexing across workspaces."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-rebox-index): builders_vault backfill_rebox bounded batches, rollback on trigger error, pending-only recovery across workspaces"}, {"file": "pion/station-host/host_vault/src/vault_rebox_parity_test.pion", "test": "parity(vault-rebox-index): bounded resumable batches, rollback, body-only no-op, recursive triggers 0/1, VACUUM renumbering"}, {"file": "pion/station-host/host_vault/src/vault_rebox_parity_test.pion", "test": "parity(vault-rebox-index): previous connection prepared writes and post-handover recovery preparation"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/schema.pion: added vault_rebox_lookup, vault_rebox_backfill, and vault_rebox_{add,change,drop} triggers to ensure_vault_use_index_schema (zero-write when installed)."],
+      "missing_assertions": [],
+      "notes": "Covers bounded resumable backfill_rebox batches, mutations on both sides of cursor, trigger rollback, body-only update total_changes==1 no-op, INSERT OR REPLACE under recursive_triggers 0/1, rowid renumbering + VACUUM order preservation, previous-connection prepared writes, and post-handover recovery preparation."
     },
     {
       "ts_file": "station/test/vault-reboxed-bounded.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-rebox-index): builders_vault backfill_rebox bounded batches, rollback on trigger error, pending-only recovery across workspaces"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Pion production lacks a recovery entrypoint reading vault_rebox_lookup over large decided history with cross-workspace snapshot order (tracked separately)"],
-      "notes": "Covers pending-only recovery indexing excluding decided request history across workspaces."
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_rebox_parity_test.pion", "test": "parity(vault-reboxed-bounded): recovering pending boxes does not read decided history once ready and targets exact deciders"}, {"file": "pion/station-host/host_vault/src/vault_rebox_parity_test.pion", "test": "parity(vault-reboxed-bounded): old database recovers waiting box via legacy path while index is preparing"}, {"file": "pion/station-host/host_vault/src/vault_rebox_parity_test.pion", "test": "parity(vault-reboxed-bounded): recovering boxes preserves 64-bit rowid order across workspaces, WAL snapshot isolation, CAS safety, and row error isolation"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/rebox.pion, restore.pion, actor.pion & mutations.pion: implemented pending_for_recovery (REBOX_READY_SQL CROSS JOIN PK lookup with exact 64-bit rowid sort and WAL read_snapshot_err), CAS-protected VaultActor::rebox_pending_in + recover_rebox_with_retry wired into startup recover_grants before bounded backfill_rebox, exact tells(r) event targeting, and held-lock synchronization in request_save_in_db."],
+      "missing_assertions": ["secrets.carry / waitForCarriedSaves (Pion does not carry vault state across handover yet)"],
+      "notes": "Covers O(1) SQLite VM-step invariance across 40/400 decided requests, EXPLAIN QUERY PLAN (PK SEARCH on vault_requests, zero SCAN vault_requests, zero TEMP B-TREE), exact tells(r) event routing (vault/plain/save/ownerless), legacy fallback while backfill is incomplete, >2^53 64-bit rowid order across workspaces, WAL snapshot isolation against concurrent writers, CAS key-consistency against concurrent saves, per-row error isolation, and real with_vault startup recovery (host_vault/tests/src/rebox.pion). Kept partial honestly because Pion does not carry vault state across handover (secrets.carry) yet."
     },
     {
       "ts_file": "station/test/vault-renewal-bounded.test.ts",
