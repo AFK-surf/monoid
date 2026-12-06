@@ -261,7 +261,8 @@ fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int
 /// The thread's `(station, thread)` params of a page call, the station's access checked.
 fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_codec::Json) -> Result[(String, Int), protocol::CoreEvent] {
   let st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
+    Some("") => return Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+    Some(s) => s
     None => self.station
   }
   if !self.can_read_station(st) {

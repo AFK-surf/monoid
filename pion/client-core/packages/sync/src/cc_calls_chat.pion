@@ -47,7 +47,8 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     return self.call_chat_send_to(id, params)
   }
   let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
+    Some("") => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+    Some(s) => s
     None => self.station
   }
   let src_st = match self.canonical_write_station(raw_st) {
@@ -168,7 +169,8 @@ fn card_quote(asked : base_codec::Json) -> Option[base_codec::Json] {
 /// `decision.answer`.
 fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
+    Some("") => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+    Some(s) => s
     None => self.station
   }
   let src_st = match self.canonical_write_station(raw_st) {
@@ -293,7 +295,8 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
 /// `chat.read`.
 fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
+    Some("") => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+    Some(s) => s
     None => self.station
   }
   let src_st = match self.canonical_write_station(raw_st) {

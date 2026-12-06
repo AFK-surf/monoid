@@ -44,6 +44,10 @@ test "explicit empty station is refused before local or station chat operations 
     ("chat.open", "{\"station\":\"\",\"thread\":7}"),
     ("chat.draft", "{\"station\":\"\",\"chat\":\"chat-7\"}"),
     ("chat.regenerateTitle", "{\"station\":\"\",\"thread\":7}"),
+    ("chat.send", "{\"station\":\"\",\"thread\":7,\"text\":\"sent to nowhere\"}"),
+    ("chat.read", "{\"station\":\"\",\"thread\":7}"),
+    ("chat.latest", "{\"station\":\"\",\"thread\":7}"),
+    ("decision.answer", "{\"station\":\"\",\"thread\":7,\"seq\":3,\"option\":\"Yes\"}"),
   ] {
     let (name, params) = example
     let (code, _) = ch_refused(core, 1, name, params)
