@@ -762,3 +762,8 @@ test("log-export blocks disabled leaks and cancels an 8s slow collector within t
   const root = await sandbox(t);
   await run(root, "log-export-shutdown", root);
 });
+
+test("start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "forewarn-patrol", root);
+});

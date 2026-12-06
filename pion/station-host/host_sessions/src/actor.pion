@@ -76,6 +76,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // joining all threads on shutdown.
   let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
+  let mut startup_err : Option[String] = None
   scope(w, fn(outer : Scope) -> Unit {
     match plane {
       Some(p) => {
@@ -85,7 +86,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       None => ()
     }
     spawn(outer, fn() -> Unit { watch.run(w, data, stop, shutdown_started=shutdown_started) })
-    let _ = ready.send(true)
     let (count,grace) = warm_policy(w,data)
     let rooms = RoomUses::new()
     let group_bridge = host_connects::GroupBridge::new()
@@ -94,9 +94,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new()}
     refresh_connect_bots(owner, data, connects)
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
+    match take_up_left(w,db,owner,grace,handed.agents) {
+      Ok(_) => ()
+      Err(e) => {
+        io_eprintln(w, "take_up_left failed: " + e)
+        startup_err = Some("take_up_left failed: " + e)
+        let _ = ready.send(false)
+        host_runtime::cancel(side)
+        watch.stop()
+        return
+      }
+    }
+    let _ = ready.send(true)
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
-    take_up_left(w,db,owner,grace,handed.agents)
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
     let counter = UsageCounter::new()
@@ -1130,7 +1141,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let failed = engine.app.host.flags.failed
   set_active_read_cancel(None)
   engine.close()
-  if failed { Err("sessions actor failed") } else { Ok(()) }
+  match startup_err {
+    Some(e) => Err(e)
+    None => if failed { Err("sessions actor failed") } else { Ok(()) }
+  }
 }
 
 fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], data : String, deliver : () -> Unit) -> Option[Request] {
