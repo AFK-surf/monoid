@@ -739,8 +739,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.local_outbox.rollback_staged_pending()
-  // (what the password manager unlocked wiped as the session stops)
-  self.passwords_let_go()
+  // (what the password manager unlocked wiped as the session stops, nothing said)
+  self.passwords_let_go(publish=false)
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
   // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
