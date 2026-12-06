@@ -59,7 +59,7 @@ fn b6b1b2_attach_mesh(h : R4MeshHarness, core : ClientCore, address : String = D
     fn(_ : String, _ : Bool, _ : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded("fixture-credential"))
     },
-    get_lock_carry=Some(fn() -> MeshLockCarry { mesh_lock_carry_for_core(core, workspace=DA_WS1) }),
+    get_lock_carry=Some(fn() -> MeshLockCarry { mesh_lock_carry_for_core(core, workspace=DA_WS1, station=address) }),
     get_cred_epoch=Some(fn() -> Int64 { core.membership.cred_epoch_of(DA_WS1) }),
     on_admission=Some(fn(adm : MeshAdmission) -> Unit {
       let _ = core.absorb_mesh_admission_lock(DA_WS1, adm, station=mv_station_id(address))

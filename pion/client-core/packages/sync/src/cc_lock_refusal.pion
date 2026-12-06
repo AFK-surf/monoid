@@ -509,6 +509,36 @@ fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
   }
 }
 
+/// The station's refusal names an approval by the person's devices, even before the local read.
+fn ClientCore::lock_refusal_uses_personal_approval(self : ClientCore, ws : String, station : String) -> Bool {
+  if self.device_kind != "app" {
+    return false
+  }
+  match self.personal_standing() {
+    "outside" => self.lock_outside_own(ws)
+    "replaced" => self.lock_left_approvers(ws).is_some() || self.pair_workspace_binding(ws).is_some()
+    "none" => {
+      let chains = self.lock_writes.personal.read.words.get(ws + "/" + station).unwrap_or([])
+      let sub = self.membership.effective_sub()
+      let key = self.personal_key()
+      let mut verified = false
+      for chain in chains {
+        match personal_check(chain, sub) {
+          Some(devices) => {
+            if key is Some(id) && devices.contains(id) {
+              return false
+            }
+            verified = true
+          }
+          None => ()
+        }
+      }
+      verified
+    }
+    _ => false
+  }
+}
+
 /// The new personal lock cannot approve a device into a workspace bound to the person's former lock.
 fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Bool {
   if self.device_kind != "app" || self.personal_standing() != "member" {

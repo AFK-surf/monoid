@@ -78,8 +78,8 @@ pub fn StreamLink::opened(self : StreamLink) -> Unit {
 /// A local description of the station's refusal using the workspace and this device's approval code.
 let LINK_UNCONFIRMED : String = "lock_unconfirmed_local:"
 
-fn lock_link_unconfirmed(name : String, code : String) -> effect::EffectError {
-  let context = base_codec::json_obj([("name", base_codec::json_str(name)), ("code", base_codec::json_str(code))])
+fn lock_link_unconfirmed(name : String, code : String, own : Bool) -> effect::EffectError {
+  let context = base_codec::json_obj([("name", base_codec::json_str(name)), ("code", base_codec::json_str(code)), ("own", base_codec::json_bool(own))])
   effect::EffectError::Custom(LINK_UNCONFIRMED + base_codec::json_stringify(context))
 }
 
@@ -223,7 +223,9 @@ pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
       base_codec::JsonParseResult::Ok(j) => {
         let name = proto_str(j, "name").unwrap_or("")
         let code = proto_str(j, "code").unwrap_or("")
-        return if code.length() > 0 {
+        return if pair_jtrue(j, "own") {
+          i18n::tr(lang, "core-misc.lock.offOwnLock", [("name", name)])
+        } else if code.length() > 0 {
           i18n::tr(lang, "core-misc.lock.unconfirmed", [("name", name), ("code", code)])
         } else {
           i18n::tr(lang, "core-misc.lock.unconfirmedNoCode", [("name", name)])

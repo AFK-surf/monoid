@@ -590,8 +590,8 @@ fn MeshStationTransport::events_dial_k(self : MeshStationTransport, k : (effect:
         }
         match context {
           Some(words) => {
-            let (name, code) = words()
-            k(effect::Exit::Failed(lock_link_unconfirmed(name, code)))
+            let (name, code, own) = words()
+            k(effect::Exit::Failed(lock_link_unconfirmed(name, code, own)))
           }
           None => k(result)
         }

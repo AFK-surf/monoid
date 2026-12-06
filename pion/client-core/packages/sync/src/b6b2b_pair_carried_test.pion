@@ -475,9 +475,21 @@ fn b6b2b_moved_newcomer(name : String, refusal_kind : String = "current") -> (Ad
     fresh.set_personal_host(host.host())
     lw_must(fresh.load_person_lock_json(lw_codec(newcomer.log), sub), "the requesting app holds its own signed log")
   }
-  match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
+  let waiting = refusal_kind == "waiting for root"
+  let initial_chain = if waiting { [chain[0]] } else { chain }
+  match fresh.apply_lock_chain(initial_chain, lw_hash(chain[0])) {
     Ok(_) => ()
     Err(e) => panic(e)
+  }
+  if waiting {
+    b6b1_refusal(fresh, mv_st(), base_codec::json_obj([
+      ("code", base_codec::json_str("lock_station")), ("why", base_codec::json_str("waiting")),
+    ]))
+    let view = pt_topic(fresh, "lock", LW_WS)
+    let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
+    lw_must(!pair_jtrue(me, "confirmed") && !pair_jtrue(me, "waiting") && base_codec::json_get(me, "pair").is_none() &&
+      vj_arr(base_codec::json_get(view, "members")).length() == 0, "the same station offers no pairing or roster while it awaits the root")
+    match fresh.apply_lock_chain(chain, lw_hash(chain[0])) { Ok(_) => (); Err(e) => panic(e) }
   }
   b6b1_refusal(fresh, mv_st(), left)
   let before = b6b1_me(fresh)
@@ -485,11 +497,11 @@ fn b6b2b_moved_newcomer(name : String, refusal_kind : String = "current") -> (Ad
   (w, newcomer, fresh, caught_up)
 }
 
-// lock-left-out.test.ts:235 and :261. A real owner signs an admission for a newcomer.
+// lock-left-out.test.ts:235, :261 and :453. A real owner signs an admission once the station has the root.
 test "b6b2b left out: a new app joins the moved workspace after the station takes its admission" {
-  for station_late in [false, true] {
-    let name = "b6b2b-moved-newcomer-" + station_late.to_string()
-    let (w, newcomer, fresh, caught_up) = b6b2b_moved_newcomer(name)
+  for mode in ["current", "late approval", "waiting for root"] {
+    let station_late = mode == "late approval"
+    let (w, newcomer, fresh, caught_up) = b6b2b_moved_newcomer("b6b2b-moved-newcomer-" + mode, refusal_kind=mode)
     let rt = w.rt
     let sub = newcomer.sub
     let email = "new@example.com"

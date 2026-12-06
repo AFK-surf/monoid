@@ -263,3 +263,87 @@ test "b6b2b left out: a browser reads the new member log after reconnecting on i
   lw_must(member_subs.contains("u-alice") && member_subs.contains("r1"), "the browser reads the verified roster after admission")
   core.stop()
 }
+
+// lock-left-out.test.ts:382 and :412. The first refusal can arrive before either local read.
+test "b6b2b left out: a personal approval refusal is actionable on the original connection" {
+  for order in ["refusal first", "person first", "unread workspace", "foreign chain"] {
+    let (h, core) = b6b1b2_fixture_mesh("b6b2b-personal-refusal-" + order)
+    let keys = lw_keys()
+    let first = lw_person_genesis(keys.a1_sign, "sub-alice")
+    let g = b6b1b2_mesh_genesis(keys)
+    let moved = lw_entry(keys.a1_sign, DA_WS1, 1, Some(lw_hash(g)), 1.0, "moved",
+      form::Json::Obj([("root", lw_s(lw_hash(first)))]))
+    if order != "unread workspace" {
+      match core.apply_lock_chain([g, moved], lw_hash(g)) { Ok(_) => (); Err(e) => panic(e) }
+    }
+    let host = PlHost::new(lw_seed(991))
+    host.id = Some(ed25519_key_id(lw_seed(991)))
+    let cold = order == "refusal first" || order == "foreign chain"
+    host.id_held = cold
+    core.set_personal_host(host.host())
+    let id = lw_pub_hex(lw_seed(992))
+    let _ = core.set_device_identity(id, Some(ed25519_key_id(lw_seed(993))))
+    let offered = if order == "foreign chain" { lw_person_genesis(keys.a1_sign, "sub-bob") } else { first }
+    let person = base_codec::json_arr([mv_log_json(lw_hash(offered), [offered])])
+    if !cold {
+      core.personal_heard_refused(DA_WS1, mv_station_id(DA_ST1), person)
+      pt_settle(h.rt)
+      lw_must(core.personal_standing() == "outside", "the app has already read the other devices' signed lock")
+    }
+    h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(lock_head_json(1, lw_hash(moved), lw_hash(g))) +
+    ",\"left\":{\"apps\":true,\"approvers\":[]}" + (if cold { ",\"person\":" + base_codec::json_stringify(person) } else { "" })
+    let _ = b6b1b2_attach_mesh(h, core)
+    core.start()
+    pt_settle(h.rt)
+    let events = match core.station_events(DA_ST1) { Some(e) => e; None => panic("missing station stream") }
+    let link = match events.link_said() { Some(l) => l; None => panic("the station reports a refusal") }
+    let words = link.message("zh").unwrap_or("")
+    if order == "refusal first" {
+      lw_must(core.personal_standing() == "none" && core.personal_root().is_none(), "the refusal precedes the local personal-key read")
+    }
+    if order == "unread workspace" {
+      lw_must(core.lock_was(DA_WS1).entries.length() == 0, "the workspace has no locally read lock")
+    }
+    if order == "foreign chain" {
+      lw_must(words.contains("Workshop") && words.contains("管理员"), "another person's chain cannot change this device's approval advice")
+    } else {
+      lw_must(words == i18n::tr("zh", "core-misc.lock.offOwnLock", [("name", "Workshop")]),
+        order + ": the first refusal directs the app to request its trusted device's approval: " + words)
+    }
+    lw_must(host.asked.length() == 0 && h.dial_count[0] == 1, "the advice needs no prompt or extra connection")
+    if order == "refusal first" || order == "person first" {
+      let cloud = LwCloud::new(h.rt)
+      cloud.wire(core)
+      let dials : Array[String] = []
+      core.set_pair_host(PairHost::new(fn(_, reply) -> Unit {
+        reply(Err(PairCredError::{ message: "personal approval needs no workspace credential", final_: true }))
+      }, fn(id, _, reply) -> Unit {
+        dials.push(id)
+        let (_, _, here, there) = pt_link(h.rt, 1)
+        there.listen(fn(message) -> Unit {
+          if message.is_some() {
+            there.send(base_codec::json_obj([("t", base_codec::json_str("no")), ("error", base_codec::json_str("not_here"))]))
+          }
+        })
+        reply(Ok(here))
+      }))
+      host.let_id_answer()
+      pt_settle(h.rt)
+      pt_call(core, 981, "lock.pair", pt_ws_param(DA_WS1))
+      pt_settle(h.rt)
+      while cloud.waiting() > 0 {
+        let request = cloud.asked[cloud.next]
+        if request.2 == "/v1/me/personal-lock" {
+          cloud.reply(200, lw_chain_json([first]))
+        } else {
+          lw_must(request.1 == "GET" && request.2 == "/v1/workspaces/" + DA_WS1 + "/lock", "the only other lookup reads the workspace")
+          cloud.reply(200, lw_chain_json([g, moved]))
+        }
+        pt_settle(h.rt)
+      }
+      lw_must(pt_ok(pt_answer(core, 981)) && dials == [lw_pub_hex(lw_seed(3))],
+        order + ": the approval request only contacts the person's own trusted device: " + pt_err(pt_answer(core, 981)) + " / " + dials.join(", "))
+    }
+    core.stop()
+  }
+}
