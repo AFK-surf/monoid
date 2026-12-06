@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_runtime"
 import "sql_db"
 import "station_common"
 import "station_ops"
@@ -280,6 +281,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   }
   if !fs_mkdir_p(w,handover_dir(o.data) + "/out") { return Err(stayed(o,"cannot write " + handover_dir(o.data) + "/out")) }
   let db = match sql_db::Db::attach(o.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(stayed(o,e.message)) }
+  let update_hold = host_runtime::UpdateHold::acquire()
   let result = fn() -> Result[Unit,String] {
     // Checked: in sight here in its workspace.
     for k in o.keys {
@@ -363,6 +365,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   }
   let r = result()
   db.close()
+  update_hold.release()
   r
 }
 
@@ -427,71 +430,76 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
     let step = jstr(meta,"step")
     let owed = station_common::json_bool_field(meta,"dropOwed").unwrap_or(false)
     if (!owed && step != "gone" && step != "deciding" && step != "held" && step != "files") || (only != "" && jstr(meta,"to") != only) { continue }
-    let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:""}
-    let ask0 = ask_for(o.to,o.ws)
-    let ask = fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
-      let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
-      base_codec::json_obj_set(fields,"id",base_codec::json_str(id))
-      base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
-      base_codec::json_obj_set(fields,"origin",base_codec::json_str(here))
-      ask0(base_codec::json_obj(fields),None)
-    }
-    let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => continue }
-    // (stopped as it was deciding: whether it went is what the store says)
-    // (and still there: a chat that came back since is over for this one, never hidden again by it)
-    // (the store not read now: asked again later, nothing decided on a guess)
-    let handed = match count_handed(db,o.keys,o.to) { Ok(n) => n; Err(e) => { db.close(); io_eprintln(w,"handover: " + id + " not settled: " + e); continue } }
-    let went = (step == "gone" || step == "deciding") && o.keys.length() > 0 && o.keys.length() == handed
-    if step == "gone" && !went { db.close(); let _ = note_out(w,o,"done",[("ended",base_codec::json_bool(true))]); continue }
-    if owed || !went {
-      db.close()
-      // (stopped before it went: what the other put in is taken out there, and it goes on here)
-      match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))])) {
-        Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(jstr(meta,"error")))]) }
-        Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(jstr(meta,"error"))),("dropOwed",base_codec::json_bool(true))]) }
+    let update_hold = host_runtime::UpdateHold::acquire()
+    let settle_one = fn() -> Unit {
+      let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:""}
+      let ask0 = ask_for(o.to,o.ws)
+      let ask = fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
+        let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
+        base_codec::json_obj_set(fields,"id",base_codec::json_str(id))
+        base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
+        base_codec::json_obj_set(fields,"origin",base_codec::json_str(here))
+        ask0(base_codec::json_obj(fields),None)
       }
-      continue
-    }
-    let asked = ask(base_codec::json_obj([("method",base_codec::json_str("handover.held")),("keys",station_common::json_str_arr(o.keys))]))
-    // (all of it came there already, only its answer lost: done here too, nothing shown again)
-    match asked {
-      Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
-        let r = given_there(w,o,db,sent_of(meta))
+      let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return }
+      // (stopped as it was deciding: whether it went is what the store says)
+      // (and still there: a chat that came back since is over for this one, never hidden again by it)
+      // (the store not read now: asked again later, nothing decided on a guess)
+      let handed = match count_handed(db,o.keys,o.to) { Ok(n) => n; Err(e) => { db.close(); io_eprintln(w,"handover: " + id + " not settled: " + e); return } }
+      let went = (step == "gone" || step == "deciding") && o.keys.length() > 0 && o.keys.length() == handed
+      if step == "gone" && !went { db.close(); let _ = note_out(w,o,"done",[("ended",base_codec::json_bool(true))]); return }
+      if owed || !went {
         db.close()
-        match r {
-          Ok(_) => {
-            forget_arrived(o.data,o.keys)
-            for k in o.keys { (hooks.release_stopped)(k) }
-            let _ = note_out(w,o,"done",[])
+        // (stopped before it went: what the other put in is taken out there, and it goes on here)
+        match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))])) {
+          Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(jstr(meta,"error")))]) }
+          Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(jstr(meta,"error"))),("dropOwed",base_codec::json_bool(true))]) }
+        }
+        return
+      }
+      let asked = ask(base_codec::json_obj([("method",base_codec::json_str("handover.held")),("keys",station_common::json_str_arr(o.keys))]))
+      // (all of it came there already, only its answer lost: done here too, nothing shown again)
+      match asked {
+        Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
+          let r = given_there(w,o,db,sent_of(meta))
+          db.close()
+          match r {
+            Ok(_) => {
+              forget_arrived(o.data,o.keys)
+              for k in o.keys { (hooks.release_stopped)(k) }
+              let _ = note_out(w,o,"done",[])
+            }
+            Err(e) => io_eprintln(w,"handover: " + id + " not marked given: " + e)
           }
-          Err(e) => io_eprintln(w,"handover: " + id + " not marked given: " + e)
+          return
         }
-        continue
+        _ => ()
       }
-      _ => ()
+      let held = match asked { Ok(a) => station_common::json_bool_field(a,"held"); Err(_) => None }
+      match held {
+        Some(true) => {
+          let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
+          match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { let _ = bytes; ask(req) },routes) {
+            Err(e) => io_eprintln(w,"handover: " + id + " still not shown there: " + e)
+            Ok(_) => ()
+          }
+        }
+        Some(false) => {
+          // (that station holds none of it: it goes on here, said gone nowhere)
+          match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+            for k in o.keys { let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? }
+            Ok(())
+          }) {
+            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str("not held there"))]); (hooks.changed)(o.keys) }
+            Err(e) => io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message)
+          }
+        }
+        None => ()
+      }
+      db.close()
     }
-    let held = match asked { Ok(a) => station_common::json_bool_field(a,"held"); Err(_) => None }
-    match held {
-      Some(true) => {
-        let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
-        match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { let _ = bytes; ask(req) },routes) {
-          Err(e) => io_eprintln(w,"handover: " + id + " still not shown there: " + e)
-          Ok(_) => ()
-        }
-      }
-      Some(false) => {
-        // (that station holds none of it: it goes on here, said gone nowhere)
-        match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-          for k in o.keys { let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? }
-          Ok(())
-        }) {
-          Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str("not held there"))]); (hooks.changed)(o.keys) }
-          Err(e) => io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message)
-        }
-      }
-      None => ()
-    }
-    db.close()
+    settle_one()
+    update_hold.release()
   }
 }
 

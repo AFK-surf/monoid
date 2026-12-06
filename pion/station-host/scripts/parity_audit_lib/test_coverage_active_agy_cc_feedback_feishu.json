@@ -334,13 +334,16 @@
   },
   {
     "ts_file": "station/test/feedback-replies.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "feedback_reply argument validation, 404 feedback_not_found wording, offline cloud refusal, and absence of team-reply notice tools"
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/feedback_replies_parity_test.pion",
+        "test": "parity(feedback-replies): feedback_reply sends trimmed answer, validates args, formats 404/offline, and exposes no team-reply tool"
+      }
     ],
-    "notes": "host_sessions/src/feedback.pion implements feedback_reply and never exposes team replies; feedback_reply mock-HTTP unit tests remain partial."
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified real SQLite feedback_session, feedback_reply_run trimmed payload and exact wording, argument validation, 404 feedback_not_found wording, offline cloud refusal, and absence of team-reply notice tools in station_tools()."
   },
   {
     "ts_file": "station/test/feishu.test.ts",
