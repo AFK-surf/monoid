@@ -3535,7 +3535,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
   assert.equal(agyVersionSupportsProxy("1.5.19"), false);
   assert.equal(agyVersionSupportsProxy("1.6.0"), false);
 
-  const makeSub = (tokenObj: Record<string, unknown>, extraEnv: Record<string, string> = {}) => {
+  const makeSub = (tokenObj: Record<string, unknown>, extraEnv: Record<string, string> = {}, agyFastReset?: boolean) => {
     const id = ++n;
     const dump = join(data, `dump-proxy-${id}`);
     const home = join(data, `home-proxy-${id}`);
@@ -3543,7 +3543,14 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     writeFileSync(agyToken(home), JSON.stringify(tokenObj));
     const options: OpenOptions = {
       key: `agy-proxy-${id}`,
-      profile: { id: "sub", runtime: "agy", home, access: { kind: "subscription" }, env: { PATH: fake, FAKE_DUMP: dump, ...extraEnv } },
+      profile: {
+        id: "sub",
+        runtime: "agy",
+        home,
+        access: { kind: "subscription" },
+        ...(agyFastReset !== undefined ? { agyFastReset } : {}),
+        env: { PATH: fake, FAKE_DUMP: dump, ...extraEnv },
+      },
       cwd: data,
       instructions: "Use chat_post.",
       mcpToken: "test-token",
@@ -3558,7 +3565,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
   const noSockDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
   drivers.push(noSockDriver);
   assert.equal(await isUnixSocketListening(mcpSocket(data)), false);
-  const noSockSub = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { NODE_DEBUG: "http" });
+  const noSockSub = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { NODE_DEBUG: "http" }, true);
   const sNoSock = await noSockDriver.open(noSockSub.options, () => {});
   const startNoSock = JSON.parse(readFileSync(noSockSub.dump, "utf8").trim().split("\n")[0]!);
   assert.equal(startNoSock.agyProxyUrl, null, "proxy must stay off when <data>/run/mcp.sock is not listening");
@@ -3598,16 +3605,34 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     mcpSocket(data),
   );
   try {
-    // 1. Consumer subscription wraps with agy-upstream-proxy.mjs, probes --version ONCE per launch (--verified), passes
-    //    per-process authenticated AGY_LLM_GATEWAY_PROXY_URL only in child env (never HTTPS_PROXY, CLOUD_CODE_URL,
-    //    AGY_CA_CERT, or argv), routes stillfail MCP over the station's `unix://<data>/run/mcp.sock` for both
-    //    `session/new` and `session/load`, and scrubs Node diagnostic env vars while keeping NODE_EXTRA_CA_CERTS.
+    const proxyDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+    drivers.push(proxyDriver);
+
+    // 0b. Off by default (`agyFastReset` absent): even with live 0o600 mcp.sock, valid consumer token, and verified
+    //     agy CLI, launch stays byte-identical to direct launch — no wrapper, no --version probe, no unix:// mcp.sock.
+    const defaultOff = makeSub(
+      { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
+      { NODE_DEBUG: "http" },
+    );
+    const sDefaultOff = await proxyDriver.open(defaultOff.options, () => {});
+    const startDefaultOff = JSON.parse(readFileSync(defaultOff.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(startDefaultOff.agyProxyUrl, null, "proxy must stay off by default when agyFastReset is unset");
+    assert.equal(startDefaultOff.nodeDebug, "http", "diagnostic env untouched when agyFastReset is unset");
+    assert.equal(existsSync(`${defaultOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is unset");
+    const openDefaultOff = readFileSync(`${defaultOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+    assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, defaultOff.options.mcpUrl, "default off keeps HTTP MCP URL");
+    await sDefaultOff.dispose();
+
+    // 1. Turned on (`agyFastReset: true`): consumer subscription wraps with agy-upstream-proxy.mjs, probes --version
+    //    ONCE per launch (--verified), passes per-process authenticated AGY_LLM_GATEWAY_PROXY_URL only in child env
+    //    (never HTTPS_PROXY, CLOUD_CODE_URL, AGY_CA_CERT, or argv), routes stillfail MCP over the station's
+    //    `unix://<data>/run/mcp.sock` for both `session/new` and `session/load`, and scrubs Node diagnostic env vars
+    //    while keeping NODE_EXTRA_CA_CERTS.
     const sub = makeSub(
       { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
       { NODE_DEBUG: "http,child_process", NODE_OPTIONS: "--inspect", NODE_EXTRA_CA_CERTS: "/tmp/custom-ca.pem" },
+      true,
     );
-    const proxyDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
-    drivers.push(proxyDriver);
     const s1 = await proxyDriver.open(sub.options, () => {});
     const start1 = JSON.parse(readFileSync(sub.dump, "utf8").trim().split("\n")[0]!);
     assert.ok(!start1.args.includes("--cloud_code_endpoint"), "proxy URL must not be in argv");
@@ -3631,7 +3656,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       await s1.dispose();
 
       // 1b. Handover (`freeze` + `detach` + `adopt`) preserves proxied flag in snapshot and keeps station mcp.sock alive.
-      const subHand = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } });
+      const subHand = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
       const handDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
       drivers.push(handDriver);
       const sHand = await handDriver.open(subHand.options, () => {});
@@ -3649,7 +3674,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
 
       // 1c. Abrupt proxy death (`SIGKILL` on the wrapper pid): session closes immediately instead of hanging, and
       //     reopen via `session/load` also uses `unix://<data>/run/mcp.sock` (never HTTP).
-      const subKill = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } });
+      const subKill = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
       const killEvents: RuntimeEvent[] = [];
       const sKill = await proxyDriver.open(subKill.options, (e) => killEvents.push(e));
       const runnerPid: number = (sKill as any).proc.info.pid;
@@ -3667,6 +3692,18 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
       const loadRpc1 = readFileSync(`${sub.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/load");
       assert.equal(loadRpc1?.params?.mcpServers?.[0]?.url, expectedUnixUrl);
       await s1Load.dispose();
+
+      // 1d. Toggled back off (`agyFastReset: false`): returns to direct launch with no wrapper, no --version probe,
+      //     and HTTP MCP URL.
+      const toggledOff = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { NODE_DEBUG: "http" }, false);
+      const sToggledOff = await proxyDriver.open(toggledOff.options, () => {});
+      const startToggledOff = JSON.parse(readFileSync(toggledOff.dump, "utf8").trim().split("\n")[0]!);
+      assert.equal(startToggledOff.agyProxyUrl, null, "toggled off agyFastReset=false must disable proxy");
+      assert.equal(startToggledOff.nodeDebug, "http", "diagnostic env preserved when agyFastReset is toggled off");
+      assert.equal(existsSync(`${toggledOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is false");
+      const openToggledOff = readFileSync(`${toggledOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+      assert.equal(openToggledOff?.params?.mcpServers?.[0]?.url, toggledOff.options.mcpUrl, "toggled off restores HTTP MCP URL");
+      await sToggledOff.dispose();
     } else {
       assert.equal(start1.agyProxyUrl, null, "Windows falls back directly to agy");
       await s1.dispose();
@@ -3674,7 +3711,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
 
     // 2. Unverified / prerelease agy CLI versions fail open without wrapping and keep diagnostic env untouched.
     for (const ver of ["1.5.19", "1.5.20-rc.1", "1.5.21", "1.6.0", "fail"]) {
-      const unver = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { FAKE_AGY_CLI_VERSION: ver, NODE_DEBUG: "http" });
+      const unver = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { FAKE_AGY_CLI_VERSION: ver, NODE_DEBUG: "http" }, true);
       const su = await proxyDriver.open(unver.options, () => {});
       const startU = JSON.parse(readFileSync(unver.dump, "utf8").trim().split("\n")[0]!);
       assert.equal(startU.agyProxyUrl, null, `unverified agy version ${ver} must skip proxy`);
@@ -3685,21 +3722,21 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     }
 
     // 3. Enterprise / GCP project subscription skips wrapper and leaves AGY_LLM_GATEWAY_PROXY_URL unset.
-    const gcp = makeSub({ auth_method: "gcp", project_id: "corp-1", token: { access_token: "ya29.gcp" } });
+    const gcp = makeSub({ auth_method: "gcp", project_id: "corp-1", token: { access_token: "ya29.gcp" } }, {}, true);
     const s2 = await proxyDriver.open(gcp.options, () => {});
     const start2 = JSON.parse(readFileSync(gcp.dump, "utf8").trim().split("\n")[0]!);
     assert.equal(start2.agyProxyUrl, null);
     await s2.dispose();
 
     // 4. Explicit CLOUD_CODE_URL, HTTPS_PROXY, HTTP_PROXY, or AGY_LLM_GATEWAY_PROXY_URL in effective env skips wrapper.
-    const custom = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { HTTPS_PROXY: "http://127.0.0.1:8888" });
+    const custom = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { HTTPS_PROXY: "http://127.0.0.1:8888" }, true);
     const s3 = await proxyDriver.open(custom.options, () => {});
     const start3 = JSON.parse(readFileSync(custom.dump, "utf8").trim().split("\n")[0]!);
     assert.equal(start3.agyProxyUrl, null);
     assert.equal(start3.httpsProxy, "http://127.0.0.1:8888");
     await s3.dispose();
 
-    const customGw = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { AGY_LLM_GATEWAY_PROXY_URL: "http://127.0.0.1:8889" });
+    const customGw = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { AGY_LLM_GATEWAY_PROXY_URL: "http://127.0.0.1:8889" }, true);
     const s3b = await proxyDriver.open(customGw.options, () => {});
     const start3b = JSON.parse(readFileSync(customGw.dump, "utf8").trim().split("\n")[0]!);
     assert.equal(start3b.agyProxyUrl, "http://127.0.0.1:8889");
@@ -3707,7 +3744,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
 
     readAgentEnvFrom(() => ({ agentEnv: { CLOUD_CODE_URL: "https://agent-env.example" } }));
     try {
-      const viaAgentEnv = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } });
+      const viaAgentEnv = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, {}, true);
       const s4 = await proxyDriver.open(viaAgentEnv.options, () => {});
       const start4 = JSON.parse(readFileSync(viaAgentEnv.dump, "utf8").trim().split("\n")[0]!);
       assert.equal(start4.agyProxyUrl, null);

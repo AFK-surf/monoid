@@ -94,7 +94,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
     }
     let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
     let share = prop(j,"share")
-    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
+    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
   }
   Err("unknown session profile")
 }
@@ -316,6 +316,45 @@ pub fn probe_agy_proxy_version(
   }
 }
 
+fn agy_proxy_eligible(
+  w : World,
+  data : String,
+  assets : String,
+  sep : String,
+  profile : station_drivers::Profile,
+  agent_env : Array[(String, String)],
+  eff_node_exec : String,
+  text_only : Bool,
+  probe : Bool,
+) -> Bool {
+  if !(profile.runtime is Some(station_drivers::RuntimeKind::Agy)) ||
+  !profile.agy_fast_reset ||
+  station_sys::os_name() == "win32" ||
+  !(profile.access_kind is station_drivers::AccessKind::Subscription) ||
+  text_only || probe {
+    return false
+  }
+  let agy_proxy_script = station_drivers::agy_upstream_proxy_path(assets, sep)
+  let agy_mcp_sock = station_drivers::agy_mcp_socket_path(data, sep)
+  if !fs_exists(w, agy_proxy_script) ||
+  !program_on_path(w, eff_node_exec) ||
+  host_unix_socket_listening(agy_mcp_sock.as_cstr()) <= 0 {
+    return false
+  }
+  let tok_path = station_drivers::agy_token_path(profile.home, sep)
+  let is_consumer = match station_sys::read_file_strict(tok_path) {
+    Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
+    Err(_) => false
+  }
+  is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, station_drivers::RuntimeKind::Agy, sep))
+}
+
+pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_id : String, eff_node_exec : String) -> Result[Bool, String] {
+  let profile = profile_config(w, data, profile_id, "agy")?
+  let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, eff_node_exec, false, false))
+}
+
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
@@ -350,23 +389,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     node_exec
   }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_mcp_sock = station_drivers::agy_mcp_socket_path(data, opts.sep)
-  let agy_proxy = if (kind is station_drivers::RuntimeKind::Agy) &&
-  station_sys::os_name() != "win32" &&
-  (profile.access_kind is station_drivers::AccessKind::Subscription) &&
-  !opts.text_only && !opts.probe &&
-  fs_exists(w, agy_proxy_script) &&
-  program_on_path(w, eff_node_exec) &&
-  host_unix_socket_listening(agy_mcp_sock.as_cstr()) > 0 {
-    let tok_path = station_drivers::agy_token_path(profile.home, opts.sep)
-    let is_consumer = match station_sys::read_file_strict(tok_path) {
-      Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
-      Err(_) => false
-    }
-    is_consumer && probe_agy_proxy_version(w, agent_env, station_drivers::profile_env(profile, kind, opts.sep))
-  } else {
-    false
-  }
+  let agy_proxy = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, eff_node_exec, opts.text_only, opts.probe)
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
     "copilot" => find_copilot_sdk(w, data)

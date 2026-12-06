@@ -261,4 +261,15 @@ test "AgyState proxy reset signals advance monotonically, ignore malformed paylo
   debug_assert(new_open.contains(expected_unix) && !new_open.contains("http://127.0.0.1"), "session/new uses unix://")
   debug_assert(load_open.contains(expected_unix) && !load_open.contains("http://127.0.0.1"), "session/load uses unix://")
   debug_assert(identity_digest(proxied_spec, "sig") != identity_digest(direct_spec, "sig"), "proxied vs direct identity_digest differs")
+
+  // parse_profile_config defaults agy_fast_reset to false, enables on true, and turns off again on false.
+  let cfg_default = json_of("{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let cfg_on = json_of("{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"agyFastReset\":true}]}")
+  let cfg_off = json_of("{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"agyFastReset\":false}]}")
+  let p_default = match parse_profile_config(cfg_default, data, "ag", "agy") { Ok(p) => p; Err(e) => panic(e) }
+  let p_on = match parse_profile_config(cfg_on, data, "ag", "agy") { Ok(p) => p; Err(e) => panic(e) }
+  let p_off = match parse_profile_config(cfg_off, data, "ag", "agy") { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(!p_default.agy_fast_reset, "agy_fast_reset defaults to false")
+  debug_assert(p_on.agy_fast_reset, "agy_fast_reset true when opted in")
+  debug_assert(!p_off.agy_fast_reset, "agy_fast_reset false when toggled off")
 }

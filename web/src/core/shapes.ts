@@ -960,6 +960,11 @@ export interface Profile {
 	 * its sign-in, as the CLI would; absent on other profiles and from a station of before the setting.
 	 */
 	directQuota?: boolean;
+	/**
+	 * An Antigravity CLI subscription's: whether a local proxy cuts silent Google upstream stalls early so the CLI
+	 * retries immediately (off by default); absent on other profiles and from a station of before the setting.
+	 */
+	agyFastReset?: boolean;
 	/** Whether this profile may be used; absent on stations from before disabling profiles. */
 	enabled?: boolean;
 	fast?: boolean;

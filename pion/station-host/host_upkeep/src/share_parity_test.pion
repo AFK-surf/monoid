@@ -255,5 +255,7 @@ test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s,
   let before_adopt = sharing.next
   sharing.adopt_borrowed_slot(t0 + 5000L, "sub-b", "s-adopted")
   debug_assert(sharing.slots.borrowed_held.contains("s-adopted") && sharing.next > before_adopt, "adopted slot registered and renewed")
+  let agy_port = share_portable(share_json("{\"id\":\"ag\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"directQuota\":true,\"agyFastReset\":true}"))
+  debug_assert((base_codec::json_get(agy_port, "directQuota") is Some(Bool(true))) && (base_codec::json_get(agy_port, "agyFastReset") is Some(Bool(true))), "share_portable preserves agyFastReset alongside directQuota")
   let _ = remove_tree_under_root("/tmp", root)
 }

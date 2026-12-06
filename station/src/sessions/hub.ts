@@ -2387,6 +2387,12 @@ export class Hub {
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
+      if (prev && (prev.agyFastReset === true) !== (p.agyFastReset === true)) {
+        for (const row of this.store.listSessions()) {
+          if (row.profile !== p.id || row.runtime !== "agy" || this.handedOver(row.key)) continue;
+          void this.actors.get(row.key)?.changed(true).catch(() => {});
+        }
+      }
       // Its default most context is what a process of a chat that chose none starts with (context-cap.ts): a new one
       // takes it, an idle one at once, a busy one once its turn ends.
       if (prev && (prev.contextDefault ?? null) !== (p.contextDefault ?? null)) {

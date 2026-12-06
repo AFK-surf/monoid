@@ -156,10 +156,14 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access", "contextDefault"]
+  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access", "contextDefault", "agyFastReset"]
   let patch : Map[String, base_codec::Json] = Map::new()
   for kv in body {
     if allowed.contains(kv.0) { patch.set(kv.0, kv.1) }
+  }
+  match patch.get("agyFastReset") {
+    None | Some(Bool(_)) => ()
+    Some(_) => return Some(said_json(400, "agyFastReset must be a boolean"))
   }
   // The most context its chats that chose none run with (context-cap.ts): whole tokens within configure.pion's
   // bounds, null clearing it.
@@ -188,6 +192,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
             for pk in patch.keys() {
               let v = patch[pk]
               if (pk == "workspaces" || pk == "withheld" || pk == "contextDefault") && v is Null { continue }
+              if pk == "agyFastReset" && v is Bool(false) { continue }
               merged.push((pk, v))
             }
             next_ps.push(base_codec::json_obj(merged))

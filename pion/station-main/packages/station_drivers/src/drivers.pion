@@ -788,6 +788,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   }
   let node = station_common::trim_ascii(opts.node_exec)
   let use_proxy = opts.agy_upstream_proxy &&
+  opts.profile.agy_fast_reset &&
   opts.os_name != "windows" &&
   opts.os_name != "win32" &&
   !opts.text_only &&

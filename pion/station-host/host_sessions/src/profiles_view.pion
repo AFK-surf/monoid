@@ -83,7 +83,7 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
 fn str_or_null(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
 
 // One profile as the overview says it (accounts/index.ts `profilesView`).
-fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String]) -> base_codec::Json {
+pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String]) -> base_codec::Json {
   let id = field(p,"id")
   let runtime = field(p,"runtime")
   let access = prop(p,"access")
@@ -157,6 +157,9 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   out.push(("backgroundOnMessage",base_codec::json_bool(!(prop(p,"backgroundOnMessage") is Bool(false)))))
   if has_name(string_items(runtimes),"claude") {
     out.push(("claudeArtifacts",base_codec::json_bool(!(prop(p,"claudeArtifacts") is Bool(false)))))
+  }
+  if subscription && runtime == "agy" {
+    out.push(("agyFastReset",base_codec::json_bool(prop(p,"agyFastReset") is Bool(true))))
   }
   for k in ["maxConcurrentSessions","priority"] { match prop(p,k) { Num(_,_) => out.push((k,prop(p,k))); _ => () } }
   // The most context its chats that chose none run with, where its runtimes take one (context-cap.ts): 0 for the

@@ -1333,6 +1333,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
     let useProxy = false;
     if (
       this.upstreamProxy &&
+      options.profile.agyFastReset === true &&
       platform.hasUnixSockets &&
       !probe &&
       !options.textOnly &&

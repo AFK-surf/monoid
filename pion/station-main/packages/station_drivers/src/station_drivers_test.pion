@@ -72,6 +72,7 @@ fn make_profile(
     withheld: [],
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
+    agy_fast_reset: false,
     claude_artifacts: true,
     priority: None,
     managed: false,
@@ -3918,10 +3919,12 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(agy_has_custom_upstream_env([("ALL_PROXY", "socks5://127.0.0.1:1080")]), "ALL_PROXY")
   expect(!agy_has_custom_upstream_env([("CLOUD_CODE_URL", "   "), ("PATH", "/usr/bin")]), "blank ignored")
 
-  let p_sub = Profile::{
+  let p_sub_default = Profile::{
     ..Profile::default("agy-sub", Some(RuntimeKind::Agy), "/home/agy"),
     access_kind: AccessKind::Subscription,
   }
+  expect(!p_sub_default.agy_fast_reset, "agy_fast_reset defaults to false")
+  let p_sub = Profile::{ ..p_sub_default, agy_fast_reset: true }
   let base = OpenOptions::{
     ..test_opts("chat:agy-p1", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
     data_dir: "/var/stillfail",
@@ -3929,6 +3932,13 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
     assets_dir: "/opt/stillfail/assets/agents",
     agy_upstream_proxy: true,
   }
+  // Off by default: even if agy_upstream_proxy is passed true, agy_fast_reset=false stays byte-identical direct launch.
+  let default_off = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default }) { Ok(s) => s; Err(e) => panic(e) }
+  let baseline_direct = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default, agy_upstream_proxy: false }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(default_off.program == "agy" && default_off.bridge_script.is_none(), "default off uses direct agy")
+  expect(default_off.args == baseline_direct.args && default_off.mcp_config_json == baseline_direct.mcp_config_json, "default off launch matches direct launch")
+
+  // Opted in (agy_fast_reset=true): wraps via proxy and uses unix://<data>/run/mcp.sock.
   let wrapped = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
   expect(wrapped.program == "/opt/node/bin/node", "wraps via node")
   expect(wrapped.args[0] == "/opt/stillfail/assets/agents/agy-upstream-proxy.mjs", "wrapper script first")
@@ -3938,6 +3948,11 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   let wrapped_mcp = wrapped.mcp_config_json.unwrap_or("")
   expect(wrapped_mcp.contains("unix:///var/stillfail/run/mcp.sock"), "proxied launch routes station MCP over unix://<data>/run/mcp.sock")
   expect(!wrapped_mcp.contains("http://127.0.0.1"), "proxied launch must never pass HTTP MCP URL")
+
+  // Toggled back off (agy_fast_reset=false): returns cleanly to direct launch.
+  let toggled_off = match build_agy_launch(OpenOptions::{ ..base, profile: Profile::{ ..p_sub, agy_fast_reset: false } }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(toggled_off.program == "agy" && toggled_off.bridge_script.is_none(), "toggled off returns to direct agy")
+  expect(toggled_off.mcp_config_json == baseline_direct.mcp_config_json, "toggled off restores HTTP MCP URL")
 
   // Direct launch uses HTTP MCP URL and does not scrub Node diagnostic env vars.
   let direct_diag = match build_agy_launch(OpenOptions::{
