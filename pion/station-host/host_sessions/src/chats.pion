@@ -138,7 +138,15 @@ fn create_chat_in_db(
         if chosen.runtime != caller_runtime {
           use_effort = base_codec::json_null()
         }
-        match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
+        match base_codec::json_get(args,"effort") {
+          Some(v) => use_effort=v
+          None => if use_effort is Null {
+            match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
+              Some(e) => use_effort = base_codec::json_str(e)
+              None => ()
+            }
+          }
+        }
         let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
         use_rt = base_codec::json_str(chosen.runtime)
         use_prof = base_codec::json_str(profile.id)

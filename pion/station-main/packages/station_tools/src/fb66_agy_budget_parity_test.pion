@@ -1,0 +1,84 @@
+// Parity test for `station/test/fb66-tools-unreachable.test.ts:206-245`:
+// 120 third-party MCP tools keep the Antigravity CLI listing within AGY_TOOL_BUDGET / AGY_TOOL_CEILING,
+// with CORE + search declared, station_tool last, and every undeclared tool reachable via station_tool.
+
+import "base_codec"
+
+let AGY_TOOL_CEILING_TEST : Int = 25000
+let AGY_TOOL_WRAP_TEST : Int = 75
+
+fn fb66_tool_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+test "parity(fb66-agy-budget): 120 third-party MCP tools stay within AGY_TOOL_CEILING and every tool is reachable" {
+  let all = station_tools()
+  let combined : Array[ToolDecl] = []
+  for t in all { combined.push(t) }
+  for i in 0..<120 {
+    let idx = i.to_string()
+    let desc = "Runs GitHub operation number " + idx + " against the repository named, with every option the upstream server supports and documents at length. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. "
+    let schema = base_codec::json_obj([
+      ("type", base_codec::json_str("object")),
+      ("properties", base_codec::json_obj([
+        ("owner", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+        ("repo", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+      ])),
+      ("required", base_codec::json_arr([base_codec::json_str("owner"), base_codec::json_str("repo")])),
+    ])
+    combined.push(make_tool_decl("github_tool_number_" + idx, desc, schema))
+  }
+
+  let fit = fitted(combined, AGY_TOOL_BUDGET)
+  let listed : Array[ToolDecl] = []
+  for td in fit.declared { listed.push(td) }
+  if fit.indirect.length() > 0 {
+    listed.push(indirect_tool(fit.indirect, room=fit.room))
+  }
+  let mut total_bytes = 0
+  let names : Array[String] = []
+  for td in listed {
+    total_bytes += json_byte_len(declared_json(td, None))
+    names.push(td.name)
+  }
+  let wrapped = total_bytes + listed.length() * AGY_TOOL_WRAP_TEST
+  fb66_tool_assert(total_bytes <= AGY_TOOL_BUDGET, "listed bytes <= AGY_TOOL_BUDGET")
+  fb66_tool_assert(wrapped <= AGY_TOOL_CEILING_TEST, "wrapped bytes <= AGY_TOOL_CEILING")
+  fb66_tool_assert(names.length() > 0 && names[names.length() - 1] == INDIRECT_TOOL, "station_tool is last")
+
+  // CORE tools and search are declared directly.
+  for must in ["chat_post", "chat_state", "chat_history", "search"] {
+    let mut found = false
+    for n in names { if n == must { found = true } }
+    fb66_tool_assert(found, must + " must be declared directly")
+  }
+
+  // Undeclared third-party tools are still indexed in `fit.indirect` for `station_tool` lookup/invocation.
+  fb66_tool_assert(fit.indirect.length() >= 100, "undeclared third-party tools are in indirect list")
+  let mut found_119 = false
+  let mut found_7 = false
+  for h in fit.indirect {
+    if h.name == "github_tool_number_119" { found_119 = true }
+    if h.name == "github_tool_number_7" { found_7 = true }
+  }
+  fb66_tool_assert(found_119 && found_7, "undeclared third-party tools reachable via station_tool")
+
+  // Without third-party tools (station/test/fb66-tools-unreachable.test.ts:239-244),
+  // station_tool keeps its full form with a non-empty `enum` property.
+  let plain_fit = fitted(all, AGY_TOOL_BUDGET)
+  fb66_tool_assert(plain_fit.indirect.length() > 0, "plain tools still have indirect overflow")
+  let plain_ind = indirect_tool(plain_fit.indirect, room=plain_fit.room)
+  fb66_tool_assert(plain_ind.name == INDIRECT_TOOL, "plain indirect is station_tool")
+  let props = match base_codec::json_get(plain_ind.input_schema, "properties") {
+    Some(p) => p
+    None => panic("plain station_tool missing properties")
+  }
+  let name_prop = match base_codec::json_get(props, "name") {
+    Some(np) => np
+    None => panic("plain station_tool missing name property")
+  }
+  match base_codec::json_get(name_prop, "enum") {
+    Some(Arr(items)) => fb66_tool_assert(items.length() > 0, "plain station_tool has non-empty enum")
+    _ => panic("plain station_tool expected non-empty enum")
+  }
+}
