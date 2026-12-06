@@ -85,7 +85,7 @@ test("a member lists the machine's own sessions, reads one and goes on with it i
     assert.equal((await ask("GET", "/machine-sessions/claude/nope")).status, 404);
 
     // Refused as Node refuses: a runtime of none, a session the machine has not, a folder gone, no profile of Codex.
-    assert.deepEqual((await ask("POST", "/machine-sessions", { runtime: "x", id })).json, { error: "runtime must be claude, codex or dsh" });
+    assert.deepEqual((await ask("POST", "/machine-sessions", { runtime: "x", id })).json, { error: "runtime must be claude, codex or dsh", errorCode: { key: "station.admin.badRuntime" } });
     const missing = await ask("POST", "/machine-sessions", { runtime: "claude", id: "nope" });
     assert.deepEqual([missing.status, missing.json], [404, { error: "No such local session: nope" }]);
     const gone = await ask("POST", "/machine-sessions", { runtime: "claude", id: goneId });
