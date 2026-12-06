@@ -463,7 +463,7 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
   debug_assert(check_stmt.step() == sqlite_ffi::SQLITE_ROW, "edit entry written")
   let last_card = check_stmt.column_text(0)
   let _ = check_stmt.finalize()
-  debug_assert(last_card.contains("\"status\":\"ended\"") && last_card.contains("\"why\":\"revoked\""), "final replayed outcome: " + last_card)
+  debug_assert(last_card.contains("\"status\":\"ended\"") && last_card.contains("\"why\":\"已收回\""), "final replayed outcome: " + last_card)
   store.close()
 
   // P1-4d: DeviceEventsQueue coalesces by key, stays strictly <= 256, and never emits unknown adb-resync

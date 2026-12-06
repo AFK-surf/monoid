@@ -4,9 +4,9 @@
   "total": 31,
   "summary": {
     "deferred_gap": 2,
-    "deferred_parity4": 3,
-    "partial": 23,
-    "ported_new": 3
+    "deferred_parity4": 2,
+    "partial": 22,
+    "ported_new": 5
   },
   "entries": [
     {
@@ -88,7 +88,7 @@
     },
     {
       "ts_file": "station/test/adb-grant-title-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
@@ -101,13 +101,17 @@
         {
           "file": "pion/station-host/host_devices/src/adb_grant_title_parity_test.pion",
           "test": "parity(adb-grant-title): unnamed surface chat uses first words only when it is latest, and missing original chat falls back to latest or None"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
+          "test": "parity(adb-grant-title-bounded): known title, chat/stillfail, and empty/mention-only skip latest lookup (0 calls) and cap UTF-8 safely"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Skipping latest_session_thread_row lookup when the request's own chat already has a known title (bounded SQL query-count assertions)"
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/phone_card_outbox.pion: DevicesStore::grant_chat_title now queries the request own chat first and skips latest_session_thread_row (verified 0 calls) when already named, chat/stillfail, or empty/mention-only (strip_angle_mentions), with UTF-8 safe 80-byte truncation."
       ],
-      "notes": "grant_chat_title across both surfaces, missing original chat fallback, and unnamed surface chat using first words only when latest covered in devices_test.pion and adb_grant_title_parity_test.pion."
+      "missing_assertions": [],
+      "notes": "All 3 adb-grant-title-bounded cases (known title skipping latest lookup across 40/400 chats, both surfaces + mention-only stripping + missing chat fallback, and unnamed surface first-words only when latest) verified."
     },
     {
       "ts_file": "station/test/adb-grants-bounded.test.ts",
@@ -149,13 +153,18 @@
     },
     {
       "ts_file": "station/test/adb-send.test.ts",
-      "status": "deferred_parity4",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "phone_send staging upload into session workspace and reverse-asking phone to fetch upload with response echo"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
+          "test": "parity(adb-send): stage_phone_send_file dedups content-addressed upload and PhoneFetchFold handles progress/path/error/EOF/old-app prompts"
+        }
       ],
-      "notes": "Full phone_send upload-fetch E2E depends on live reverse phone client / PR #10347 ADB parity slice."
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/phone_send.pion: stage_phone_send_file reuses existing content-addressed upload without overwriting (preserving inode/mtime); PhoneFetchFold + format_phone_send_failure add structured {error, at, old} handling, per-progress TouchPhoneGrant renewal, and Node-aligned old-app/resume prompts."
+      ],
+      "missing_assertions": [],
+      "notes": "Content-addressed upload staging dedup, ranged read_staged_part, missing-file error, PhoneFetchFold (progress/path/error/peer-closed-stream EOF mapping/old-app detection), and format_phone_send_failure prompts verified in domain_devices_screens_browser_part1_test.pion; live reverse fetch E2E verified in host_devices/tests/integration (test_revoke_and_phone_send_fetch_protocol + phone_tunnel_e2e.pion)."
     },
     {
       "ts_file": "station/test/adb-servers-reap.test.ts",
@@ -265,13 +274,17 @@
         {
           "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
           "test": "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device(removed=true) and persists revocation after unfreeze"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(rig-grants): machine mode changes only when both rig_pending and matching plane listing agree, expires after MODE_PENDING_S, and rig ignores plane listing it full"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node in-process HTTP /rigs/:id/grants endpoint round-trip wiring"
+        "station_cloud/src/presence.pion:1033 collects cleared_rig_ws on rig->full transition without deleting <data>/rig/grants.json (station/test/rig-grants.test.ts:401)"
       ],
-      "notes": "Cryptographic grant verification, expiry, idle renewal, revocation, replay, freeze tightening, device removal, and TS golden vectors extensively covered in station_rig_test.pion (35+ tests)."
+      "notes": "Cryptographic grant verification, expiry, idle renewal, revocation, replay, freeze tightening, device removal, legacy migration, multi-workspace isolation, TS golden vectors, and rig_pending/rig_due/rig->full same-frame rigs preservation verified; rig/grants.json deletion on rig->full remains a real station_cloud gap."
     },
     {
       "ts_file": "station/test/rig-handover.test.ts",
