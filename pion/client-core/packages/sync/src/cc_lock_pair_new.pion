@@ -546,9 +546,14 @@ fn ClientCore::pair_dial_answered(
     return
   }
   if t != Some("code") {
-    if t == Some("no") && error == Some("not_here") && y.hello.is_some() &&
-    !pair_supports_admit_check(pair_or_null(answer)) {
-      pair_note_old_approver(y)
+    if t == Some("no") && error == Some("not_here") && self.pair_looking(y) {
+      let refusal = pair_or_null(answer)
+      let personal = base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null())
+      let missed_personal = pair_jtrue(personal, "later") && !pair_jtrue(refusal, "later")
+      let missed_checked = y.hello.is_some() && !pair_supports_admit_check(refusal)
+      if missed_personal || missed_checked {
+        pair_note_old_approver(y)
+      }
     }
     if t == Some("no") && error == Some("retry") && self.pair_looking(y) {
       line.close()

@@ -1,77 +1,235 @@
 import "base_codec"
 import "form"
 
-// lock-pair-find.test.ts:871 and :900. The station suggests another root, then the device proves its code.
+// lock-pair-find.test.ts:871, :900 and :934. The station suggests another root, then the device proves its code.
 test "b6b2b pair find: joining a personal lock elsewhere replaces the pin only when the approver is on it" {
-  for correct in [true, false] {
-    let keys = pt_keys()
-    let trusted_seed = lw_seed(881)
-    let fresh_seed = lw_seed(882)
-    let previous_seed = lw_seed(883)
-    let person = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
-    let previous = pp_genesis(previous_seed, keys.a2_base, keys.a2_sign)
-    let fresh_id = lw_pub_hex(keys.n_base)
-    let prior_device = form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(fresh_seed))), ("id", lw_s(fresh_id)), ("label", lw_s("Phone")),
-      ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
-    ])
-    let prior_chain = [previous, lw_entry(previous_seed, "person:u-alice", 1, Some(lw_hash(previous)), 1.0, "device", prior_device)]
-    let (w, _, fresh_host) = pp_world("b6b2b-personal-elsewhere-" + correct.to_string(), [person], trusted_seed, fresh_seed, safe=false)
-    fresh_host.id = Some(ed25519_key_id(fresh_seed))
-    pl_pin(w.fresh, prior_chain)
-    let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
-    let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
-    let foreign_seed = lw_seed(884)
-    let foreign = pp_genesis(foreign_seed, keys.b_base, keys.b_sign)
-    let foreign_chain = [foreign, lw_entry(foreign_seed, "person:u-alice", 1, Some(lw_hash(foreign)), 1.0, "device", prior_device)]
-    let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
-    let attempted : Array[String] = []
-    let ends : Array[PtEnd] = []
-    w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, _, reply) -> Unit {
-      attempted.push(id)
-      if id != lw_pub_hex(keys.a1_base) {
-        reply(Err("not reached"))
-        return
+  for pinned in [true, false] {
+    for correct in [true, false] {
+      let keys = pt_keys()
+      let trusted_seed = lw_seed(881)
+      let fresh_seed = lw_seed(882)
+      let previous_seed = lw_seed(883)
+      let person = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+      let previous = pp_genesis(previous_seed, keys.a2_base, keys.a2_sign)
+      let fresh_id = lw_pub_hex(keys.n_base)
+      let prior_device = form::Json::Obj([
+        ("key", lw_s(ed25519_key_id(fresh_seed))), ("id", lw_s(fresh_id)), ("label", lw_s("Phone")),
+        ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
+      ])
+      let prior_chain = [previous, lw_entry(previous_seed, "person:u-alice", 1, Some(lw_hash(previous)), 1.0, "device", prior_device)]
+      let (w, _, fresh_host) = pp_world("b6b2b-personal-elsewhere-" + pinned.to_string() + "-" + correct.to_string(), [person], trusted_seed, fresh_seed, safe=false)
+      fresh_host.id = Some(ed25519_key_id(fresh_seed))
+      if pinned {
+        pl_pin(w.fresh, prior_chain)
       }
-      let (fresh_end, _, fresh, trusted) = pt_link(w.rt, 1)
-      ends.push(fresh_end)
-      w.trusted.pair_serve(fresh_id, PairDuplex::new(fn(message) -> Unit {
-        if !correct && pair_jstr(message, "t") == Some("approved") {
-          let chains = base_codec::json_obj([("u-alice", lw_codec(foreign_chain))])
-          trusted.send(with_field(message, "chains", Some(chains)))
-        } else {
-          trusted.send(message)
+      let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
+      let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+      let foreign_seed = lw_seed(884)
+      let foreign = pp_genesis(foreign_seed, keys.b_base, keys.b_sign)
+      let foreign_chain = [foreign, lw_entry(foreign_seed, "person:u-alice", 1, Some(lw_hash(foreign)), 1.0, "device", prior_device)]
+      let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+      let attempted : Array[String] = []
+      let ends : Array[PtEnd] = []
+      w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, _, reply) -> Unit {
+        attempted.push(id)
+        if id != lw_pub_hex(keys.a1_base) {
+          reply(Err("not reached"))
+          return
         }
-      }, trusted.listen_fn, trusted.close_fn))
+        let (fresh_end, _, fresh, trusted) = pt_link(w.rt, 1)
+        ends.push(fresh_end)
+        w.trusted.pair_serve(fresh_id, PairDuplex::new(fn(message) -> Unit {
+          if !correct && pair_jstr(message, "t") == Some("approved") {
+            let chains = base_codec::json_obj([("u-alice", lw_codec(foreign_chain))])
+            trusted.send(with_field(message, "chains", Some(chains)))
+          } else {
+            trusted.send(message)
+          }
+        }, trusted.listen_fn, trusted.close_fn))
+        reply(Ok(fresh))
+      }))
+
+      let params = if pinned { "{\"sub\":\"u-alice\",\"elsewhere\":true}" } else { "{\"sub\":\"u-alice\"}" }
+      pt_call(w.fresh, 981, "adb.personalJoin", params)
+      pt_settle(w.rt)
+      let earlier = if pinned { prior_chain } else { [previous] }
+      let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([earlier, [person]]))
+      pt_settle(w.rt)
+      let first_approver = lw_pub_hex(keys.a1_base)
+      let suggested = if pinned {
+        attempted == [first_approver]
+      } else {
+        attempted.length() == 2 && attempted.contains(first_approver) && attempted.contains(lw_pub_hex(keys.a2_base))
+      }
+      lw_must(pt_ok(pt_answer(w.fresh, 981)) && suggested, "dial the approvers for the station's candidate roots")
+      let hello = b6b1_json_line(ends[0].sent[0])
+      lw_must(pair_jstr(hello, "label") == Some("") && !ends[0].sent[0].contains(ed25519_key_id(fresh_seed)) && pair_jtrue(base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null()), "later"), "the hello withholds the personal key until code proof")
+      let view = pt_topic(w.fresh, "adbShare", "")
+      let persons = vj_arr(base_codec::json_get(view, "personal"))
+      lw_must(persons.length() == 1, "the mounted person's lock is visible")
+      let showing = base_codec::json_get(persons[0], "pair").unwrap_or(base_codec::json_null())
+      lw_must(pair_jstr(showing, "state") == Some("code") && pair_jstr(showing, "unverifiedText").is_some(), "the public topic describes the unverified approver")
+
+      pt_call(w.fresh, 982, "adb.personalCode", "{\"code\":\"" + pt_code(w.trusted) + "\"}")
+      pt_settle(w.rt)
+      lw_must(pt_any_sent(ends[0], ed25519_key_id(fresh_seed)) && w.t_cloud.waiting() == 1, "the code proves possession before giving this device's key")
+      w.t_cloud.reply(200, base_codec::json_obj([]))
+      pt_settle(w.rt)
+      let result = pt_answer(w.fresh, 982)
+      let left = fresh_host.kv.get(personal_left_key("u-alice"))
+      if correct {
+        let wanted = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(lw_hash(previous))]))
+        let expected_left = if pinned { Some(wanted) } else { None }
+        lw_must(pt_ok(result) && w.fresh.personal_root() == Some(lw_hash(person)) && left == expected_left, "the approved lock is pinned and any previous root is durably left")
+      } else {
+        let before = if pinned { Some(lw_hash(previous)) } else { None }
+        lw_must(pt_err(result) == "personal_outside" && w.fresh.personal_root() == before && left.is_none(), "a chain without the approving device neither pins nor records a departure")
+      }
+      lw_must((w.fresh.personal_standing() == "member") == (correct || pinned), "standing reflects only the accepted personal root")
+    }
+  }
+}
+
+// lock-pair-find.test.ts:367 and :409. Both responders are signed onto the person's real chain.
+test "b6b2b pair find: personal pairing keeps looking after a displayed or checked code is lost" {
+  for proving in [false, true] {
+    let keys = pt_keys()
+    let first_key = lw_seed(451)
+    let second_key = lw_seed(452)
+    let new_key = lw_seed(453)
+    let first_base = lw_pub_hex(keys.a1_base)
+    let second_base = lw_pub_hex(keys.a2_base)
+    let peer_id = lw_pub_hex(keys.n_base)
+    let genesis = pp_genesis(first_key, keys.a1_base, keys.a1_sign)
+    let second = lw_entry(first_key, "person:u-alice", 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(second_key))), ("id", lw_s(second_base)), ("label", lw_s("Phone")), ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+    ]))
+    let chain = [genesis, second]
+    let (w, _, _) = pp_world("b6b2b-personal-two-peers-" + proving.to_string(), chain, first_key, new_key, safe=false)
+    let primary = w.trusted
+    let rt = w.rt
+    let phone = pt_core(rt, "b6b2b-personal-second-" + proving.to_string(), "u-alice", "alice@example.com", "owner", [], keys.a2_base, Some(keys.a2_sign), LwStation::new(rt))
+    let host = PlHost::new(second_key)
+    host.id = Some(ed25519_key_id(second_key))
+    phone.set_personal_host(host.host())
+    lw_must(phone.load_person_lock_json(lw_codec(chain), "u-alice"), "the second real device is on the same personal lock")
+    let second_up = [false]
+    let attempts : Array[String] = []
+    let initial : Array[PairDuplex] = []
+    w.fresh.set_pair_host(PairHost::new(fn(_, _) -> Unit { panic("personal-only pairing must not request a workspace credential") }, fn(id, _, reply) -> Unit {
+      attempts.push(id)
+      if id == first_base {
+        let (_, _, fresh, trusted) = pt_link(rt, 1)
+        initial.push(trusted)
+        primary.pair_serve(peer_id, trusted)
+        reply(Ok(PairDuplex::new(fn(message) -> Unit {
+          if proving && pair_jstr(message, "t") == Some("pake") {
+            trusted.close()
+          } else {
+            fresh.send(message)
+          }
+        }, fresh.listen_fn, fresh.close_fn)))
+      } else if id == second_base && second_up[0] {
+        let (_, _, fresh, trusted) = pt_link(rt, 1)
+        phone.pair_serve(peer_id, trusted)
+        reply(Ok(fresh))
+      } else {
+        reply(Err("away"))
+      }
+    }))
+    let pair_view = fn() -> base_codec::Json {
+      let people = vj_arr(base_codec::json_get(pt_topic(w.fresh, "adbShare", ""), "personal"))
+      lw_must(people.length() == 1, "only the mounted person's lock is shown")
+      base_codec::json_get(people[0], "pair").unwrap_or(base_codec::json_null())
+    }
+    pt_call(w.fresh, 983, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pp_cloud_says(w, chain)
+    lw_must(pt_ok(pt_answer(w.fresh, 983)) && pair_jstr(pair_view(), "state") == Some("code"), "the first approver shows a personal code")
+    if proving {
+      pt_call(w.fresh, 984, "adb.personalCode", "{\"code\":\"" + pt_code(primary) + "\"}")
+      pt_settle(rt)
+      lw_must(pt_err(pt_answer(w.fresh, 984)) == "pair_ended", "the proof returns the code's ending")
+    } else {
+      initial[0].close()
+      pt_settle(rt)
+    }
+    lw_must(pair_jstr(pair_view(), "state") == Some("finding"), "the personal search stays open")
+    second_up[0] = true
+    rt.advance(PAIR_REDIAL_MS)
+    pt_settle(rt)
+    lw_must(pair_jstr(pair_view(), "state") == Some("code") && pt_pairing(phone).length() == 1, "the other personal device provides a code")
+    let mut first_count = 0
+    let mut second_count = 0
+    for id in attempts {
+      if id == first_base { first_count += 1 }
+      if id == second_base { second_count += 1 }
+    }
+    lw_must(first_count == 1 && second_count == 2 && attempts.length() == 3, "only the previously unreachable approver is retried")
+  }
+}
+
+// lock-pair-find.test.ts:917. The old peer cannot read the deferred personal request.
+test "b6b2b pair find: an old app refusal suggests updating only for a lock elsewhere" {
+  for variant in ["old elsewhere", "ordinary", "current elsewhere"] {
+    let elsewhere = variant != "ordinary"
+    let supports_later = variant == "current elsewhere"
+    let show_update = elsewhere && !supports_later
+    let keys = pt_keys()
+    let trusted_seed = lw_seed(471)
+    let fresh_seed = lw_seed(472)
+    let person = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+    let (w, _, fresh_host) = pp_world("b6b2b-personal-old-peer-" + variant, [person], trusted_seed, fresh_seed, safe=false)
+    let prior = pp_genesis(fresh_seed, keys.n_base, keys.n_sign)
+    if elsewhere {
+      fresh_host.id = Some(ed25519_key_id(fresh_seed))
+      pl_pin(w.fresh, [prior])
+      let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
+      let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+    }
+    let hellos : Array[base_codec::Json] = []
+    w.fresh.set_pair_host(PairHost::new(fn(_, _) -> Unit { panic("personal pairing does not request a workspace credential") }, fn(id, _, reply) -> Unit {
+      lw_must(id == lw_pub_hex(keys.a1_base), "only the suggested personal device is asked")
+      let (_, _, fresh, peer) = pt_link(w.rt, 1)
+      peer.listen(fn(message) -> Unit {
+        match message {
+          Some(hello) => {
+            hellos.push(hello)
+            let fields = [("t", base_codec::json_str("no")), ("error", base_codec::json_str("not_here"))]
+            if supports_later {
+              fields.push(("later", base_codec::json_bool(true)))
+            }
+            peer.send(base_codec::json_obj(fields))
+          }
+          None => ()
+        }
+      })
       reply(Ok(fresh))
     }))
-
-    pt_call(w.fresh, 981, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
-    pt_settle(w.rt)
-    let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([prior_chain, [person]]))
-    pt_settle(w.rt)
-    lw_must(pt_ok(pt_answer(w.fresh, 981)) && attempted == [lw_pub_hex(keys.a1_base)], "only the station's suggested approver is dialed")
-    let hello = b6b1_json_line(ends[0].sent[0])
-    lw_must(pair_jstr(hello, "label") == Some("") && !ends[0].sent[0].contains(ed25519_key_id(fresh_seed)) && pair_jtrue(base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null()), "later"), "the hello withholds the personal key until code proof")
-    let view = pt_topic(w.fresh, "adbShare", "")
-    let persons = vj_arr(base_codec::json_get(view, "personal"))
-    lw_must(persons.length() == 1, "the mounted person's lock is visible")
-    let showing = base_codec::json_get(persons[0], "pair").unwrap_or(base_codec::json_null())
-    lw_must(pair_jstr(showing, "state") == Some("code") && pair_jstr(showing, "unverifiedText").is_some(), "the public topic describes the unverified approver")
-
-    pt_call(w.fresh, 982, "adb.personalCode", "{\"code\":\"" + pt_code(w.trusted) + "\"}")
-    pt_settle(w.rt)
-    lw_must(pt_any_sent(ends[0], ed25519_key_id(fresh_seed)) && w.t_cloud.waiting() == 1, "the code proves possession before giving this device's key")
-    w.t_cloud.reply(200, base_codec::json_obj([]))
-    pt_settle(w.rt)
-    let result = pt_answer(w.fresh, 982)
-    let left = fresh_host.kv.get(personal_left_key("u-alice"))
-    if correct {
-      let wanted = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(lw_hash(previous))]))
-      lw_must(pt_ok(result) && w.fresh.personal_root() == Some(lw_hash(person)) && left == Some(wanted), "the approved lock is pinned and the previous root is durably left")
+    let params = if elsewhere { "{\"sub\":\"u-alice\",\"elsewhere\":true}" } else { "{\"sub\":\"u-alice\"}" }
+    pt_call(w.fresh, 985, "adb.personalJoin", params)
+    if elsewhere {
+      pt_settle(w.rt)
+      let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([[prior], [person]]))
+      pt_settle(w.rt)
     } else {
-      lw_must(pt_err(result) == "personal_outside" && w.fresh.personal_root() == Some(lw_hash(previous)) && left.is_none(), "a chain without the approving device keeps the original pin and records no departure")
+      pp_cloud_says(w, [person])
     }
-    lw_must(w.fresh.personal_standing() == "member", "the device remains trusted on its pinned personal lock")
+    for _ in 0..<PAIR_DIAL_TRIES {
+      w.rt.advance(PAIR_REDIAL_MS)
+      pt_settle(w.rt)
+    }
+    let started = pt_answer(w.fresh, 985)
+    let context = variant
+    lw_must(pt_ok(started) && hellos.length() > 0, context + ": the old app receives the hello (" + pt_err(started) + ", " + hellos.length().to_string() + ")")
+    let personal = base_codec::json_get(hellos[0], "personal").unwrap_or(base_codec::json_null())
+    lw_must(pair_jtrue(personal, "later") == elsewhere, "only the request to a lock elsewhere defers the key")
+    let share = pt_topic(w.fresh, "adbShare", "")
+    let people = vj_arr(base_codec::json_get(share, "personal"))
+    lw_must(people.length() == 1, "the mounted person's lock is shown")
+    let view = base_codec::json_get(people[0], "pair").unwrap_or(base_codec::json_null())
+    let update = i18n::tr(w.fresh.lang, "core-misc.personal.elsewhereOldApp")
+    let state = pair_jstr(view, "state").unwrap_or("none")
+    lw_must(state == "failed" || (!show_update && state == "none"), context + ": the refusal ends the search (" + state + ")")
+    lw_must((pair_jstr(view, "error") == Some(update)) == show_update, context + ": the update advice is specific to the deferred request")
   }
 }

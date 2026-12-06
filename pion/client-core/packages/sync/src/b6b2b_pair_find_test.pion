@@ -161,9 +161,9 @@ test "b6b2b pair find: a dial that outlasts its deadline is closed on arrival" {
   lw_must(pt_ok(pt_answer(w.fresh, 939)) && pt_signed_in(w).is_some(), "the code on the second dial signs the device in")
 }
 
-// lock-pair-find.test.ts:180, :195, :222 and :238.
+// lock-pair-find.test.ts:180, :195, :209, :222 and :238.
 test "b6b2b pair find: a pending lock read can add an approver after old devices answer" {
-  for variant in ["before", "during", "unreadable", "cancelled"] {
+  for variant in ["before", "during", "existing code", "unreadable", "cancelled"] {
     let keys = pt_keys()
     let genesis = pt_genesis(keys, PT_WS, [])
     let w = pt_world("b6b2b-find-new-head-" + variant, "u-alice", "alice@example.com", "owner", [genesis], keys)
@@ -197,9 +197,15 @@ test "b6b2b pair find: a pending lock read can add an approver after old devices
     }
     w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, _, answer) -> Unit {
       w.dials.push(id)
+      if variant == "existing code" && id == lw_pub_hex(keys.a2_base) {
+        answer(Err("away"))
+        return
+      }
       let (_, _, fresh, peer) = pt_link(w.rt, 1)
       if id == added_id {
         approver.pair_serve(lw_pub_hex(keys.n_base), peer)
+      } else if variant == "existing code" && id == lw_pub_hex(keys.a1_base) {
+        w.trusted.pair_serve(lw_pub_hex(keys.n_base), peer)
       } else {
         old_peers.push(peer)
         if variant != "during" {
@@ -213,11 +219,16 @@ test "b6b2b pair find: a pending lock read can add an approver after old devices
       answer(Ok(fresh))
     }))
     w.fresh.set_on_workspace_lock_changed(fn(ws) -> Unit { w.fresh.pair_lock_moved(ws) })
-    if variant != "during" {
+    if variant != "during" && variant != "existing code" {
       read()
     }
     pt_call(w.fresh, 945, "lock.pair", pt_ws_param(PT_WS))
     pt_settle(w.rt)
+    let code_before = if variant == "existing code" { pt_code(w.trusted) } else { "" }
+    if variant == "existing code" {
+      lw_must(pt_pair_field(w.fresh, PT_WS, "devices") == "1", "one existing code is visible")
+      read()
+    }
     if variant == "during" {
       read()
       for peer in old_peers {
@@ -225,7 +236,8 @@ test "b6b2b pair find: a pending lock read can add an approver after old devices
       }
       pt_settle(w.rt)
     }
-    lw_must(pt_ok(pt_answer(w.fresh, 945)) && pt_pair_state(w.fresh, PT_WS) == "finding", variant + ": the search remains open while the new lock is read")
+    let expected = if variant == "existing code" { "code" } else { "finding" }
+    lw_must(pt_ok(pt_answer(w.fresh, 945)) && pt_pair_state(w.fresh, PT_WS) == expected, variant + ": the search remains open while the new lock is read")
     lw_must(!w.dials.contains(added_id), variant + ": the unverified device is not dialed early")
     if variant == "cancelled" {
       pt_call(w.fresh, 946, "lock.pairCancel", pt_ws_param(PT_WS))
@@ -243,6 +255,9 @@ test "b6b2b pair find: a pending lock read can add an approver after old devices
     } else {
       lw_must(w.dials.length() == 3 && w.dials[2] == added_id && pt_pair_state(w.fresh, PT_WS) == "code", variant + ": the new device shows a code without redialing the old devices")
       lw_must(pt_pairing(approver).length() == 1, "the new approver has one prompt")
+      if variant == "existing code" {
+        lw_must(pt_pair_field(w.fresh, PT_WS, "devices") == "2" && pt_code(w.trusted) == code_before, "the verified approver adds a code without replacing the existing one")
+      }
     }
   }
 }
