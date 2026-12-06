@@ -5,7 +5,16 @@ import "mesh"
 
 // lock-own-for-all.test.ts:318. Station presence, not the workspace roster, releases the quiet begin.
 test "b6b2b own for all: a device that never said its key stops delaying creation when it stops coming" {
-  let w = ol_world("b6b2b-own-last-seen", false)
+  b6b2b_own_waiting_seen(false)
+}
+
+// lock-own-for-all.test.ts:235. Announcing a key releases the gate while the device still comes.
+test "b6b2b own for all: a recent device releases creation as it publishes its key" {
+  b6b2b_own_waiting_seen(true)
+}
+
+fn b6b2b_own_waiting_seen(publishes : Bool) -> Unit {
+  let w = ol_world("b6b2b-own-last-seen-" + publishes.to_string(), false)
   let keys = lw_keys()
   let a = lw_pub_hex(keys.a1_base)
   let b = lw_pub_hex(lw_seed(29))
@@ -21,10 +30,15 @@ test "b6b2b own for all: a device that never said its key stops delaying creatio
     ("id", lw_s(c)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")),
     ("sign_key", lw_s(ed25519_key_id(lw_seed(904)))),
   ]
-  let added = lw_entry(sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj(tablet.copy()))
+  let missing_signer = if missing == a { keys.a1_sign } else { keys.a2_sign }
+  let phone = [("id", lw_s(missing)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Other app")),
+    ("sign_key", lw_s(ed25519_key_id(missing_signer)))]
+  let removed = lw_entry(sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(missing))]))
+  let vouched = lw_entry(sign, LW_WS, 2, Some(lw_hash(removed)), 1.0, "device", form::Json::Obj(phone.copy()))
+  let added = lw_entry(sign, LW_WS, 3, Some(lw_hash(vouched)), 1.0, "device", form::Json::Obj(tablet.copy()))
   tablet.push(("person_key", lw_s(ed25519_key_id(lw_seed(903)))))
-  let said = lw_entry(lw_seed(904), LW_WS, 2, Some(lw_hash(added)), 1.0, "device", form::Json::Obj(tablet))
-  let chain = [genesis, added, said]
+  let said = lw_entry(lw_seed(904), LW_WS, 4, Some(lw_hash(added)), 1.0, "device", form::Json::Obj(tablet))
+  let chain = [genesis, removed, vouched, added, said]
   let seen = fn(id : String) -> base_codec::Json {
     base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("device", base_codec::json_str(id)), ("last_seen", base_codec::json_int(1))])
   }
@@ -34,7 +48,7 @@ test "b6b2b own for all: a device that never said its key stops delaying creatio
   }
   for station in [w.s1, w.s2] {
     station.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
-    station.routes.set("GET /lock?after=2", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=4", (200, rd_chain_answer(chain)))
     station.routes.set("GET /lock/devices", (200, list(true)))
     station.routes.set("POST /lock", (200, "{}"))
   }
@@ -42,22 +56,44 @@ test "b6b2b own for all: a device that never said its key stops delaying creatio
   pt_settle(w.rt)
   let _ = w.read()
   pt_settle(w.rt)
-  lw_must(w.s1.count("GET /lock/devices") > 0 && w.cloud.asked.length() == 0 && w.core.personal_standing() == "none", "a present device missing its key holds creation back")
+  lw_must(w.s1.count("GET /lock/devices") > 0 && w.cloud.asked.length() == 0 && w.core.personal_key().is_none() && w.core.personal_standing() == "none", "a present device missing its key holds creation back")
   let _ = w.read()
   pt_settle(w.rt)
   lw_must(w.cloud.asked.length() == 0, "a repeated read while it still comes does not create a lock")
-  for station in [w.s1, w.s2] {
-    station.routes.set("GET /lock/devices", (200, list(false)))
+  let latest = if publishes {
+    phone.push(("person_key", lw_s(ed25519_key_id(lw_seed(905)))))
+    let announced = lw_entry(missing_signer, LW_WS, 5, Some(lw_hash(said)), 2.0, "device", form::Json::Obj(phone))
+    chain.push(announced)
+    announced
+  } else {
+    said
   }
-  w.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(2, lw_hash(said), lw_hash(genesis)))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/devices", (200, list(publishes)))
+    station.routes.set("GET /lock?after=4", (200, rd_chain_answer(chain)))
+    station.routes.set("GET /lock?after=5", (200, rd_chain_answer(chain)))
+  }
+  w.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(lock_entry_seq(latest), lw_hash(latest), lw_hash(genesis)))
   w.rt.advance(1000)
   pt_settle(w.rt)
-  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "the next station read permits creation: " + w.s1.seen.join(" | ") + ", cloud requests " + w.cloud.asked.length().to_string())
+  for _ in 0..<4 {
+    if w.cloud.waiting() == 0 || w.cloud.asked[w.cloud.next].1 != "GET" {
+      break
+    }
+    let ask = w.cloud.asked[w.cloud.next]
+    let entries = if ask.2 == workspace_lock_path(LW_WS) { chain } else { [] }
+    w.cloud.reply(200, lw_chain_json(entries))
+    pt_settle(w.rt)
+  }
+  lw_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "POST" &&
+    w.cloud.asked[w.cloud.next].2 == PERSONAL_LOCK_PATH, "the next verified read permits creation")
   let _ = ol_cloud_takes(w, 12)
   pt_settle(w.rt)
   let entries = w.core.person_lock_kept_entries()
   let wrote = base_codec::json_stringify(base_codec::json_arr(entries))
-  lw_must(w.h.asked.length() == 0 && entries.length() == 2 && wrote.contains(first) && wrote.contains(c) && !wrote.contains(missing), "only devices with known keys join without a prompt")
+  let count = if publishes { 3 } else { 2 }
+  lw_must(w.h.asked.length() == 0 && entries.length() == count && wrote.contains(first) && wrote.contains(c) &&
+    wrote.contains(missing) == publishes, "only devices that published their keys join without a prompt")
 }
 
 // lock-own-for-all.test.ts:156. A is B's voucher, and B is C's voucher.
@@ -286,5 +322,52 @@ test "b6b2b own for all: a presence read cannot start a lock after the known wor
     } else {
       lw_must(w.s1.count("GET /lock/devices") >= 2, "the new head triggers a fresh presence read")
     }
+  }
+}
+
+// lock-own-for-all.test.ts:235. A genesis device keeps the first turn only while the stations see it.
+test "b6b2b own for all: an older first device is passed over only when it is no longer seen" {
+  for older_seen in [false, true] {
+    let w = ol_world("b6b2b-older-first-" + older_seen.to_string(), false)
+    let keys = lw_keys()
+    let a = lw_pub_hex(keys.a1_base)
+    let b = lw_pub_hex(lw_seed(29))
+    let (older, current, signer) = if a < b { (a, b, keys.a2_sign) } else { (b, a, keys.a1_sign) }
+    let _ = w.core.set_device_identity(current, Some(ed25519_key_id(signer)))
+    w.core.set_lock_signer(Some(b6b1_signer(signer)))
+    let genesis = lw_genesis(keys, LW_WS)
+    let row = fn(id : String) -> base_codec::Json {
+      base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("device", base_codec::json_str(id)), ("last_seen", base_codec::json_int(1))])
+    }
+    let devices = if older_seen { [row(current), row(older)] } else { [row(current)] }
+    let presence = base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr(devices))]))
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock?after=0", (200, rd_chain_answer([genesis])))
+      station.routes.set("GET /lock/devices", (200, presence))
+      station.routes.set("POST /lock", (200, "{}"))
+    }
+    let _ = b6b1_me(w.core)
+    pt_settle(w.rt)
+    let _ = w.read()
+    pt_settle(w.rt)
+    let _ = ol_cloud_takes(w, 12)
+    pt_settle(w.rt)
+    let writes : Array[String] = []
+    let mut said = false
+    for req in w.cloud.asked {
+      if req.1 == "POST" {
+        writes.push(req.2)
+        if req.2 == workspace_lock_path(LW_WS) && req.3.contains("person_key") && req.3.contains(current) {
+          said = true
+        }
+      }
+    }
+    if older_seen {
+      lw_must(w.core.personal_standing() == "none" && !writes.contains(PERSONAL_LOCK_PATH) && said, "a recent first device retains the turn and this device only announces its key")
+    } else {
+      lw_must(w.core.personal_standing() == "member" && writes.contains(PERSONAL_LOCK_PATH) && said, "this device begins and announces its key when the earlier one stops coming")
+      lw_must(w.core.person_lock_kept_entries().length() == 1, "the absent device without a key is not on the new lock")
+    }
+    lw_must(w.h.asked.length() == 0 && w.s1.count("GET /lock/devices") > 0, "both branches use station presence without a confirmation prompt")
   }
 }
