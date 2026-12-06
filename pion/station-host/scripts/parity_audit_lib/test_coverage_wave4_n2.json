@@ -74,18 +74,27 @@
     },
     {
       "ts_file": "station/test/gamepad-desktop.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_connects/src/farview_gamepad_parity_test.pion",
           "test": "parity(gamepad-desktop): dead-zone curve, parse_pad validation, DesktopPads routing, gamepadMode, and release"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/gamepad_sim_parity_test.pion",
+          "test": "parity(gamepad-desktop): LinuxPads opt-in gamepadMode, deadzone/subpixel/wheel parity, two-controller keys/mods, and exact release order"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/gamepad_sim_parity_test.pion",
+          "test": "parity(gamepad-desktop): LinuxNative and LinuxPortal final backend wire frames emit Shift+Tab (evdev 42->15->42) and numeric keycodes for python helpers"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "LinuxPads subpixel carry + mouse/key injection and opt-in setMouse(false->true->false) guard (requires World/Scope harness)"
+      "bugs_fixed": [
+        "host_connects/src/desktop_linux_pad.pion: accumulate fractional right-stick wheel before truncation (first-frame ry=1 -> dy=40, 3x ry=0.16 -> dy=1) while retaining linux evdev carry, send LB Tab with mods=8, and track held_order by first-seen controller insertion order in LinuxPads::release.",
+        "host_connects/src/desktop_frames.pion: added linux_native_ops and linux_portal_events so LinuxNative wraps modded keys with temporary modifier evdev down/up (42->15->42 for Shift+Tab) and LinuxPortal emits numeric keycode + temporary modifier frames matching linux-portal.py:495 and linux-x11.py:99."
       ],
-      "notes": "linux_pad_travel dead-zone curve, parse_pad validation, and DesktopPads routing/gamepadMode/release verified in host_connects."
+      "missing_assertions": [],
+      "notes": "linux_pad_travel dead-zone curve, parse_pad validation, DesktopPads routing, LinuxPads opt-in gamepadMode false->true->false, quarter-travel subpixel carry, immediate first-frame wheel dy=40, two-controller key/mods, and exact release order all ported and passing."
     },
     {
       "ts_file": "station/test/git-identity.test.ts",

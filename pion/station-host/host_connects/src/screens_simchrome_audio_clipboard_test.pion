@@ -141,8 +141,9 @@ test "sim-chrome: composite rendering, mask cutout, button compositeUnder, disk 
   let out0_cached = match c.picture_with(stop, 0, cache, drawer) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(out0_cached == out0 && calls.length() == 0, "disk cache hit skips PDF rendering")
 
-  // Turn 1 produces 600x300 body and 90x18 power button
+  // Turn 1 produces 600x300 body and 90x18 power button WITHOUT redrawing any PDF page (cross-rotation base cache).
   let out1 = match c.picture_with(stop, 1, cache, drawer) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(calls.length() == 0, "second rotation angle must reuse cached PDF rasters without calling draw again, got " + calls.length().to_string())
   let doc1 = match base_codec::json_parse(out1) { Ok(d) => d; Err(_) => panic("parse out1") }
   let body1_px = match sim_png_decode(base_codec::base64_decode(tab_string(doc1, "body")).unwrap_or(Bytes::new(0))) { Ok(p) => p; Err(e) => panic(e) }
   debug_assert(body1_px.width == 600 && body1_px.height == 300, "turn 1 body is 600x300")
@@ -371,4 +372,30 @@ test "WinNative: translates member ScreenInput::receive and agent computer key/w
   debug_assert(station_common::json_str_field(ak, "op") == Some("key") && station_common::json_int_field(ak, "scan") == Some(30) && station_common::json_int_field(ak, "vk") == Some(0) && station_common::json_bool_field(ak, "down") == Some(true), "agent computer KeyA translates to scan=30")
   let aw = decode_win_frame3_json(sent[1])
   debug_assert(station_common::json_str_field(aw, "op") == Some("wheel") && station_common::json_int_field(aw, "dx") == Some(0) && station_common::json_int_field(aw, "dy") == Some(-120), "agent computer scroll translates to op=wheel dy=-120")
+
+  // 6) View exit release order (`station/test/screen-input.test.ts:52-67`): mouse-up FIRST at last pointer
+  //    position, THEN modifier key-up (ControlLeft scan=29), and second release emits nothing.
+  let rel_input = ScreenInput::new()
+  sent.clear()
+  screen_exit_release(cap, rel_input)
+  debug_assert(sent.length() == 0, "empty WinNative exit release emits nothing")
+  debug_assert(rel_input.receive(cap, "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"Control\",\"code\":\"ControlLeft\",\"mods\":2}").is_ok(), "Ctrl down")
+  debug_assert(rel_input.receive(cap, "{\"t\":\"pointer\",\"kind\":\"down\",\"x\":0.1,\"y\":0.2,\"button\":2,\"buttons\":2}").is_ok(), "right button down at 0.1,0.2")
+  debug_assert(rel_input.receive(cap, "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.4,\"y\":0.5,\"button\":2,\"buttons\":2}").is_ok(), "move to 0.4,0.5")
+  sent.clear()
+  screen_exit_release(cap, rel_input)
+  debug_assert(sent.length() == 2, "exit release emits 2 frames (mouse-up then Ctrl-up), got " + sent.length().to_string())
+  let r0 = decode_win_frame3_json(sent[0])
+  let r1 = decode_win_frame3_json(sent[1])
+  debug_assert(station_common::json_str_field(r0, "op") == Some("mouse") && station_common::json_str_field(r0, "type") == Some("up") && station_common::json_int_field(r0, "button") == Some(2), "first release frame is mouse-up button=2: " + base_codec::json_stringify(r0))
+  debug_assert(station_common::json_str_field(r1, "op") == Some("key") && station_common::json_int_field(r1, "scan") == Some(29) && station_common::json_bool_field(r1, "ext") == Some(false) && station_common::json_int_field(r1, "vk") == Some(0) && station_common::json_bool_field(r1, "down") == Some(false), "second release frame is ControlLeft up scan=29: " + base_codec::json_stringify(r1))
+  sent.clear()
+  screen_exit_release(cap, rel_input)
+  debug_assert(sent.length() == 0, "second exit release emits nothing")
+  // Key released before view exit emits nothing on exit release.
+  debug_assert(rel_input.receive(cap, "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"Shift\",\"code\":\"ShiftLeft\",\"mods\":8}").is_ok(), "Shift down")
+  debug_assert(rel_input.receive(cap, "{\"t\":\"key\",\"kind\":\"up\",\"key\":\"Shift\",\"code\":\"ShiftLeft\",\"mods\":0}").is_ok(), "Shift up")
+  sent.clear()
+  screen_exit_release(cap, rel_input)
+  debug_assert(sent.length() == 0, "already-released modifier emits nothing on exit")
 }

@@ -1,4 +1,5 @@
 import "base_codec"
+import "mesh_wire"
 import "sql_db"
 import "station_cloud"
 import "station_common"
@@ -499,4 +500,65 @@ test "device local tools: stale ws_gen ToolResult is dropped across presence rec
   p.sending = 1L
   let dropped_after = p.take_tool_result("late-call", 5L, "{\"ok\":true,\"result\":{}}", 2001L, 101L)
   debug_assert(!dropped_after && p.queued.length() == 0, "post-disconnect stale ToolResult dropped on new socket")
+}
+
+test "device local tools: 6 MiB tools line reads cleanly preserving carry while admin MAX_HEAD stays capped" {
+  let max_tools_line = 12 * 1024 * 1024
+  let payload_len = 6 * 1024 * 1024
+  let big_a = Bytes::new(payload_len)
+  for i in 0..<payload_len { big_a[i] = 65.to_byte() }
+  let line_json = "{\"op\":\"fs.write\",\"args\":{\"content_base64\":\"" + big_a.to_string() + "\"}}"
+  let full = (line_json + "\n{\"rest\":1}").to_bytes()
+
+  // 1. Tools reader (12 MiB cap) reads 6 MiB line across 64 KiB chunks and keeps trailing bytes for the next line.
+  let tools_r = mesh_wire::LineStreamReader::new(max_line=max_tools_line)
+  let mut at = 0
+  let mut got : Option[base_codec::Json] = None
+  while at < full.length() {
+    let end = if at + 65536 < full.length() { at + 65536 } else { full.length() }
+    tools_r.feed(full.slice(at, end))
+    at = end
+    if got.is_none() {
+      match tools_r.try_line() {
+        Ok(Some(j)) => got = Some(j)
+        Ok(None) => ()
+        Err(_) => panic("6 MiB tools line must not fail under 12 MiB cap")
+      }
+    }
+  }
+  let parsed = match got { Some(j) => j; None => panic("expected 6 MiB line") }
+  let args = base_codec::json_get(parsed, "args").unwrap_or(base_codec::json_null())
+  debug_assert(station_common::json_str_field(args, "content_base64").unwrap_or("").length() == payload_len, "6 MiB content_base64 preserved")
+  // Trailing bytes after first newline remain intact in the carry queue and parse once terminated.
+  tools_r.feed("\n".to_bytes())
+  match tools_r.try_line() {
+    Ok(Some(rest_j)) => debug_assert(station_common::json_int_field(rest_j, "rest") == Some(1), "trailing carry preserved")
+    _ => panic("expected trailing carry line")
+  }
+
+  // 2. Default admin reader (MAX_HEAD = 16 KiB) rejects the 6 MiB line with HeadTooLarge.
+  let admin_r = mesh_wire::LineStreamReader::new()
+  admin_r.feed(full.slice(0, 65536))
+  debug_assert(admin_r.try_line() is Err(mesh_wire::WireError::HeadTooLarge(_)), "admin reader rejects oversized head")
+
+  // 3. Tools reader rejects > max_tools_line with HeadTooLarge.
+  let over_r = mesh_wire::LineStreamReader::new(max_line=max_tools_line)
+  let over = Bytes::new(max_tools_line + 2)
+  for i in 0..<over.length() { over[i] = 65.to_byte() }
+  over_r.feed(over)
+  debug_assert(over_r.try_line() is Err(mesh_wire::WireError::HeadTooLarge(_)), "tools reader rejects > 12 MiB line")
+
+  // 4. Multiple lines in one chunk decode sequentially to None.
+  let two_r = mesh_wire::LineStreamReader::new()
+  two_r.feed("{\"a\":1}\n{\"b\":2}\n".to_bytes())
+  match two_r.try_line() {
+    Ok(Some(j1)) => debug_assert(station_common::json_int_field(j1, "a") == Some(1), "first line a=1")
+    _ => panic("expected first line")
+  }
+  match two_r.try_line() {
+    Ok(Some(j2)) => debug_assert(station_common::json_int_field(j2, "b") == Some(2), "second line b=2")
+    _ => panic("expected second line")
+  }
+  two_r.mark_eof()
+  debug_assert(two_r.try_line() is Ok(None), "no third line")
 }

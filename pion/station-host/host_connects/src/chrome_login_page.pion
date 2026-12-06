@@ -6,10 +6,32 @@ pub struct LoginPageLife {
   stop : host_runtime::CancelToken
   home_at_end : Mutex[Option[String]]
   shown : Mutex[String]
+  last_url : Mutex[String]
+  url_wake : AtomicInt
 }
 
 pub fn LoginPageLife::new() -> LoginPageLife {
-  LoginPageLife::{stop:host_runtime::CancelToken::new(),home_at_end:Mutex::new(None),shown:Mutex::new("")}
+  LoginPageLife::{stop:host_runtime::CancelToken::new(),home_at_end:Mutex::new(None),shown:Mutex::new(""),last_url:Mutex::new(""),url_wake:AtomicInt::new(0)}
+}
+
+pub fn LoginPageLife::arm_url_wake(self : LoginPageLife, event : Int) -> Unit {
+  self.url_wake.store(event)
+}
+
+pub fn LoginPageLife::take_url(self : LoginPageLife) -> Option[String] {
+  let u = self.last_url.lock()
+  if u != "" { self.last_url.set("") }
+  self.last_url.unlock()
+  if u == "" { None } else { Some(u) }
+}
+
+fn LoginPageLife::notify_url(self : LoginPageLife, url : String) -> Unit {
+  if url == "" || host_runtime::cancelled(self.stop) { return }
+  let _ = self.last_url.lock()
+  self.last_url.set(url)
+  self.last_url.unlock()
+  let wake = self.url_wake.load()
+  if wake != 0 { sth_push_sys(wake.to_int64(),ptr_null(),0L) }
 }
 
 pub fn LoginPageLife::visible(self : LoginPageLife, screen : String) -> Bool {
@@ -129,8 +151,8 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
     let stop = host_runtime::CancelToken::new()
     let url = ask.url
     let ws = chrome.ws
-    let shown = ask.life.shown
-    spawn(s,fn() -> Unit { run_login_passkeys(w,ws,stop,target,url,passkeys,ready,shown) })
+    let life = ask.life
+    spawn(s,fn() -> Unit { run_login_passkeys(w,ws,stop,target,url,passkeys,ready,life) })
     self.login_tabs.set(ask.id,ChromeLoginTab::{generation:ask.generation,workspace:ask.workspace,home:ask.home,context,target,life:ask.life,stop,passkeys})
     let _ = ready.recv().unwrap_or(Err("the sign-in's browser stopped"))?
     if host_runtime::cancelled(ask.life.stop) { return Err("the sign-in has ended") }

@@ -34,6 +34,97 @@ fn SimCase::picture(self : SimCase, stop : host_runtime::CancelToken, turn : Int
   self.picture_with(stop, turn, sim_case_cache_dir(), sim_pdf_pixels)
 }
 
+struct SimCaseBaseButton {
+  name : String
+  up : SimPixels
+  down : Option[SimPixels]
+}
+
+struct SimCaseBase {
+  frame : SimPixels
+  buttons : Array[SimCaseBaseButton]
+}
+
+let SIM_CASE_BASE_CACHE : Mutex[Map[String, SimCaseBase]] = Mutex::new(Map::new())
+let SIM_CASE_RENDER_LOCK : Mutex[Int] = Mutex::new(0)
+
+fn SimCase::base_cache_key(self : SimCase, cache_dir : String) -> String {
+  let mtime = sim_case_mtime_tag(self.chrome_json)
+  cache_dir + "\x00" + SIM_CHROME_CACHE_WAY + "\x00" + self.key + "\x00" + mtime
+}
+
+fn SimCase::render_base_with(
+  self : SimCase,
+  stop : host_runtime::CancelToken,
+  cache_dir : String,
+  draw : (String, Int, Int) -> Result[SimPixels, String],
+) -> Result[SimCaseBase, String] {
+  let bkey = self.base_cache_key(cache_dir)
+  if cache_dir != "" {
+    let cache = SIM_CASE_BASE_CACHE.lock()
+    let hit = cache.get(bkey)
+    SIM_CASE_BASE_CACHE.unlock()
+    if let Some(base) = hit { return Ok(base) }
+  }
+  let _ = SIM_CASE_RENDER_LOCK.lock()
+  if cache_dir != "" {
+    let cache = SIM_CASE_BASE_CACHE.lock()
+    let hit = cache.get(bkey)
+    SIM_CASE_BASE_CACHE.unlock()
+    if let Some(base) = hit {
+      SIM_CASE_RENDER_LOCK.unlock()
+      return Ok(base)
+    }
+  }
+  let built : Result[SimCaseBase, String] = fn() -> Result[SimCaseBase, String] {
+    if host_runtime::cancelled(stop) { return Err("screen rendering was cancelled") }
+    let scale = if self.frame.width > 700.0 { 2.0 } else { 3.0 }
+    let (width,height) = (sim_round(self.frame.width*scale),sim_round(self.frame.height*scale))
+    let frame = SimPixels::blank(width,height)?
+    let (x,y) = (sim_round(self.body.x*scale),sim_round(self.body.y*scale))
+    let (w,h) = (sim_round(self.body.size.width*scale),sim_round(self.body.size.height*scale))
+    if self.composite != "" {
+      let image = draw(self.composite,w,h)?
+      frame.paint(image,x,y,w,h)
+    } else {
+      frame.paint_case_parts_with(stop,self.slices,x,y,w,h,scale,draw)?
+    }
+    if host_runtime::cancelled(stop) { return Err("screen rendering was cancelled") }
+    let (sx,sy) = (sim_round(self.screen.x*scale),sim_round(self.screen.y*scale))
+    let (sw,sh) = (sim_round(self.screen.size.width*scale),sim_round(self.screen.size.height*scale))
+    let mask = if self.mask != "" { Some(draw(self.mask,sw,sh)?) } else { None }
+    frame.cut(mask,sx,sy,sw,sh)
+    if let Some(sensor) = sim_pdf_size(self.sensor) {
+      let (width,height) = (sim_round(sensor.width*scale),sim_round(sensor.height*scale))
+      let image = draw(self.sensor,width,height)?
+      frame.paint(image,sx+sim_round((sw-width).to_double()/2.0),sy,width,height)
+    }
+    let buttons : Array[SimCaseBaseButton] = []
+    for b in self.buttons {
+      if host_runtime::cancelled(stop) { return Err("screen rendering was cancelled") }
+      let (width,height) = (sim_round(b.rect.size.width*scale),sim_round(b.rect.size.height*scale))
+      let up = draw(b.up,width,height)?
+      let down = if b.down != "" {
+        let d = draw(b.down,width,height)?
+        if b.under { d.paint(up,0,0,width,height) }
+        Some(d)
+      } else { None }
+      buttons.push(SimCaseBaseButton::{ name: b.name, up, down })
+    }
+    Ok(SimCaseBase::{ frame, buttons })
+  }()
+  if let Ok(base) = built {
+    if cache_dir != "" {
+      let cache = SIM_CASE_BASE_CACHE.lock()
+      if cache.length() >= 32 { cache.clear() }
+      cache.set(bkey, base)
+      SIM_CASE_BASE_CACHE.unlock()
+    }
+  }
+  SIM_CASE_RENDER_LOCK.unlock()
+  built
+}
+
 fn SimCase::picture_with(self : SimCase, stop : host_runtime::CancelToken, turn : Int, cache_dir : String, draw : (String, Int, Int) -> Result[SimPixels, String]) -> Result[String,String] {
   let t = ((turn % 4) + 4) % 4
   let stem = self.cache_stem(t)
@@ -44,37 +135,14 @@ fn SimCase::picture_with(self : SimCase, stop : host_runtime::CancelToken, turn 
       if base_codec::json_parse(text) is Ok(_) { return Ok(text) }
     }
   }
-  let scale = if self.frame.width > 700.0 { 2.0 } else { 3.0 }
-  let (width,height) = (sim_round(self.frame.width*scale),sim_round(self.frame.height*scale))
-  let frame = SimPixels::blank(width,height)?
-  let (x,y) = (sim_round(self.body.x*scale),sim_round(self.body.y*scale))
-  let (w,h) = (sim_round(self.body.size.width*scale),sim_round(self.body.size.height*scale))
-  if self.composite != "" {
-    let image = draw(self.composite,w,h)?
-    frame.paint(image,x,y,w,h)
-  } else {
-    frame.paint_case_parts_with(stop,self.slices,x,y,w,h,scale,draw)?
-  }
+  let base = self.render_base_with(stop, cache_dir, draw)?
   if host_runtime::cancelled(stop) { return Err("screen rendering was cancelled") }
-  let (sx,sy) = (sim_round(self.screen.x*scale),sim_round(self.screen.y*scale))
-  let (sw,sh) = (sim_round(self.screen.size.width*scale),sim_round(self.screen.size.height*scale))
-  let mask = if self.mask != "" { Some(draw(self.mask,sw,sh)?) } else { None }
-  frame.cut(mask,sx,sy,sw,sh)
-  if let Some(sensor) = sim_pdf_size(self.sensor) {
-    let (width,height) = (sim_round(sensor.width*scale),sim_round(sensor.height*scale))
-    let image = draw(self.sensor,width,height)?
-    frame.paint(image,sx+sim_round((sw-width).to_double()/2.0),sy,width,height)
-  }
-  let body = frame.png(t)?
+  let body = base.frame.png(t)?
   let buttons : Array[(String,base_codec::Json)] = []
-  for b in self.buttons {
+  for b in base.buttons {
     if host_runtime::cancelled(stop) { return Err("screen rendering was cancelled") }
-    let (width,height) = (sim_round(b.rect.size.width*scale),sim_round(b.rect.size.height*scale))
-    let up = draw(b.up,width,height)?
-    let fields = [input_word("up",up.png(t)?)]
-    if b.down != "" {
-      let down = draw(b.down,width,height)?
-      if b.under { down.paint(up,0,0,width,height) }
+    let fields = [input_word("up",b.up.png(t)?)]
+    if let Some(down) = b.down {
       fields.push(input_word("down",down.png(t)?))
     }
     buttons.push((b.name,base_codec::json_obj(fields)))
