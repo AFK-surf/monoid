@@ -11,7 +11,14 @@ fn sim_search_chat_row(c : SimChatRow) -> base_codec::Json {
   base_codec::json_arr([
     base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id),
     th, base_codec::json_int64(c.last_active), base_codec::json_str(c.json),
+    match c.pinned_at { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() },
+    base_codec::json_int(c.unread),
   ])
+}
+
+fn sim_chat_title_matches(c : SimChatRow, query : String) -> Bool {
+  let title = present::cj_text(search_decode(c.json), "title").unwrap_or(c.id)
+  vault_core::js_lower(title).contains(vault_core::js_lower(query))
 }
 
 fn search_sim_words(text : String, words : base_codec::Json) -> Bool {

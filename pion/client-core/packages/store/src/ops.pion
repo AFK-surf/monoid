@@ -58,12 +58,14 @@ pub fn sql_search_messages_all() -> String {
   "SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(text), lower(?)) > 0 ORDER BY at DESC, seq DESC LIMIT ?"
 }
 
+let SEARCH_CHAT_TITLE_FILTER : String = "(?2 = '' OR instr(lower(coalesce(json_extract(c.json, '$.title'), c.id)), lower(?2)) > 0)"
+
 /// Indexed chat search bounded by `chat_recent` (`archived = 0`, ordered by `pinned_at DESC, last_active DESC`).
 pub fn sql_search_chats() -> String {
   "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json " +
   "FROM chat AS c " +
   "WHERE c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = '' OR instr(lower(coalesce(json_extract(c.json, '$.title'), c.id)), lower(?2)) > 0) " +
+  "AND " + SEARCH_CHAT_TITLE_FILTER + " " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?3"
 }
 
@@ -89,6 +91,8 @@ pub struct SearchChatHit {
   pub thread : Option[Int]
   pub last_active : Int64
   pub json : String
+  pub pinned_at : Option[Int64]
+  pub unread : Option[Int]
 }
 
 /// Persist a local draft for `(station, chat)`.
@@ -309,6 +313,10 @@ fn search_chat_hits(rows : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sq
           Some(v) => Some(v.to_int())
           None => None
         }
+        let unread = match sql::col_opt_int64(r, 7) {
+          Some(n) => Some(n.to_int())
+          None => None
+        }
         out.push(SearchChatHit::{
           station: sql::col_text(r, 0),
           archived: sql::col_int(r, 1),
@@ -316,6 +324,7 @@ fn search_chat_hits(rows : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sq
           thread: th,
           last_active: sql::col_int64(r, 4),
           json: sql::col_text(r, 5),
+          pinned_at: sql::col_opt_int64(r, 6), unread,
         })
       }
       sql::SqlResult::Ok(out)

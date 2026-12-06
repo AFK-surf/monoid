@@ -345,15 +345,11 @@ fn ClientCore::merge_search(
             }
             None => seen_messages.set(key, messages.length())
           }
-          let chat = match store::get_chat_by_thread(self.db, brief.address, thread.to_int()) {
-            sql::SqlResult::Ok(Some(row)) => {
-              let record = search_decode(row.json)
-              let active = search_n(record, "lastActiveAt").to_int64()
-              views::search_message_chat(
-                brief, briefs.length() > 1, row.id, thread.to_int(), record, active, self.viewer_marks, lang,
-                now_ms=self.rt.now(),
-              )
-            }
+          let chat = match store::search_chat_thread(self.db, brief.address, thread.to_int()) {
+            Some(row) => views::search_message_chat(
+              brief, briefs.length() > 1, row.id, thread.to_int(), search_decode(row.json), row.last_active,
+              self.viewer_marks, lang, now_ms=self.rt.now(), pinned_at=row.pinned_at, unread=row.unread,
+            )
             _ => search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang)
           }
           let fields = search_marked(search_text(hit, "text"), words)

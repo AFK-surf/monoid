@@ -23,11 +23,25 @@ pub fn sql_search_listed_recent() -> String {
 }
 
 pub fn sql_search_chat_target() -> String {
-  "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
+  "SELECT station, archived, id, thread, last_active, json FROM chat AS c " +
+  "WHERE station = ?1 AND archived = 0 AND id = ?3 AND " + SEARCH_CHAT_TITLE_FILTER
 }
 
-pub fn search_chat_target(db : sql::Sql, station : String, id : String) -> Option[SearchChatHit] {
-  match search_chat_hits(db.all(sql_search_chat_target(), params=[base_codec::json_str(station), base_codec::json_str(id)])) {
+pub fn search_chat_target(db : sql::Sql, station : String, id : String, query : String = "") -> Option[SearchChatHit] {
+  search_chat_first(db.all(sql_search_chat_target(), params=[base_codec::json_str(station), base_codec::json_str(query), base_codec::json_str(id)]))
+}
+
+pub fn sql_search_chat_thread() -> String {
+  "SELECT station, archived, id, thread, last_active, json, pinned_at, unread FROM chat INDEXED BY chat_thread " +
+  "WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
+}
+
+pub fn search_chat_thread(db : sql::Sql, station : String, thread : Int) -> Option[SearchChatHit] {
+  search_chat_first(db.all(sql_search_chat_thread(), params=[base_codec::json_str(station), base_codec::json_int(thread)]))
+}
+
+fn search_chat_first(rows : sql::SqlResult[Array[Array[base_codec::Json]]]) -> Option[SearchChatHit] {
+  match search_chat_hits(rows) {
     sql::SqlResult::Ok(hits) if hits.length() > 0 => Some(hits[0])
     _ => None
   }

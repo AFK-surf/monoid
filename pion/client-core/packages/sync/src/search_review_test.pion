@@ -3,11 +3,15 @@ import "effect"
 import "present"
 import "store"
 
-fn review_search_row(core : ClientCore, station : String, id : String, thread : Int, archived : Int, doc : String) -> Unit {
+fn review_search_row(
+  core : ClientCore, station : String, id : String, thread : Int, archived : Int, doc : String,
+  unread : Int = 0, pinned_at : Option[Int64] = None,
+) -> Unit {
   let _ = core.db.run(sql_chat_upsert(), params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(archived), base_codec::json_int(thread),
     base_codec::json_int(thread), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(thread),
-    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    match pinned_at { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() },
+    base_codec::json_int(unread), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
     base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(doc),
   ])
 }
@@ -109,11 +113,12 @@ test "search review: shareIn opens the older result shown by the picker" {
   let rt = effect::Runtime::new()
   let core = dp_core(rt, HeldStation::new())
   let station = OPS_WS + "/st1"
-  for n in 0..<500 {
-    review_search_row(core, station, "newer-" + n.to_string(), 100 + n, 0, "{\"title\":\"Other chat\"}")
+  for n in 0..<499 {
+    review_search_row(core, station, "newer-" + n.to_string(), 100 + n, 0, "{\"title\":\"Project backlog\"}")
   }
-  review_search_row(core, station, "older", 1, 0, "{\"title\":\"Unique destination\",\"session\":\"old-session\",\"thread\":1}")
-  let view = dp_value(dp_sub(core, 1, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"query\":\"Unique destination\""))
+  review_search_row(core, station, "newer-match", 600, 0, "{\"title\":\"Project unique notes\"}")
+  review_search_row(core, station, "older", 1, 0, "{\"title\":\"Project unique\",\"session\":\"old-session\",\"thread\":1}")
+  let view = dp_value(dp_sub(core, 1, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"query\":\"unique\""))
   ss_must(dp_s(view).contains("\"id\":\"older\""), "older result is offered by the picker")
   let opened = ak_ok(core, 2, "shareIn.open", "{\"scope\":\"" + OPS_WS + "\",\"source\":\"A note https://example.org/shared\",\"station\":\"" + station + "\",\"id\":\"older\"}")
   ss_must(present::cj_text(opened, "key") == Some(station + ":old-session"), "opens the exact selection")
@@ -122,11 +127,13 @@ test "search review: shareIn opens the older result shown by the picker" {
   let reopened = dp_value(dp_sub(core, 4, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\""))
   let choices = present::cj_arr(reopened, "items")
   ss_must(choices.length() > 0 && present::cj_text(choices[0], "id") == Some("older"), "the next share pins the older destination")
-  review_search_row(core, station, "newer-match", 600, 0, "{\"title\":\"Unique destination two\"}")
-  let matching = dp_value(dp_sub(core, 5, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"Unique destination\""))
+  let matching = dp_value(dp_sub(core, 5, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"unique\""))
   let matching_choices = present::cj_arr(matching, "items")
   ss_must(matching_choices.length() == 2 && present::cj_text(matching_choices[0], "id") == Some("older"), "a matching filter still puts the kept chat first")
-  let other = dp_value(dp_sub(core, 6, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"Other chat\""))
+  let broad = dp_value(dp_sub(core, 6, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"Project\""))
+  let broad_choices = present::cj_arr(broad, "items")
+  ss_must(broad_choices.length() > 1 && present::cj_text(broad_choices[0], "id") == Some("older"), "the 501st match is pinned before limiting the filtered view")
+  let other = dp_value(dp_sub(core, 7, "shareIn", ",\"scope\":\"" + OPS_WS + "\",\"source\":\"https://example.org/next\",\"query\":\"nomatch\""))
   ss_must(!dp_s(present::cj_at(other, "items")).contains("\"id\":\"older\""), "a different filter does not offer the kept chat")
   ss_must(present::cj_text(present::cj_at(other, "kept"), "id") == Some("older"), "a different filter still reports the remembered chat")
   core.stop()
@@ -141,7 +148,7 @@ test "search review: local and station messages keep their authors, snippets and
   let raw = "{\"id\":\"" + OPS_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":[{\"email\":\"lin@example.com\",\"name\":\"Lin\"}]}"
   let _ = store::upsert_workspace(core.db, OPS_WS, raw)
   core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { rt.now() })
-  review_search_row(core, station, "local", 10, 0, "{\"title\":\"Deployment Notes\",\"session\":\"run\",\"thread\":10,\"agents\":[],\"connect\":\"slack-1\",\"origin\":{\"channel\":\"C123\",\"channelName\":\"deployments\",\"teamName\":\"Engineering\"},\"last\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"plan **deploy**\"}}")
+  review_search_row(core, station, "local", 10, 0, "{\"title\":\"Deployment Notes\",\"session\":\"run\",\"thread\":10,\"agents\":[],\"connect\":\"slack-1\",\"origin\":{\"channel\":\"C123\",\"channelName\":\"deployments\",\"teamName\":\"Engineering\"},\"last\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"plan **deploy**\"}}", unread=1, pinned_at=Some(7000L))
   db.entries.set(station + " 10", [(1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\"}")])
   db.said.push((station, 10, 1, 1, 1000L, "plan deploy"))
   db.said.push((station, 10, 2, 2, 1100L, "deploy without a cached entry"))
@@ -155,7 +162,8 @@ test "search review: local and station messages keep their authors, snippets and
   let visible = present::cj_arr(present::cj_arr(sidebar, "days")[0], "items")[0]
   ss_must(present::cj_text(result_chat, "originText") == Some("Slack · Engineering · #deployments"), "message chat projects the raw origin")
   ss_must(present::cj_text(present::cj_at(result_chat, "last"), "preview") == Some("plan deploy"), "message chat projects the raw preview")
-  for field in ["id", "title", "agents", "thread", "last", "originKind", "originText"] {
+  ss_must(present::cj_true(visible, "unread") && present::cj_true(visible, "pinned"), "the sidebar uses the unread and pin columns")
+  for field in ["id", "title", "agents", "thread", "last", "originKind", "originText", "unread", "pinned"] {
     ss_must(dp_s(present::cj_at(result_chat, field)) == dp_s(present::cj_at(visible, field)), "search and sidebar agree on " + field)
   }
   let before = review_count_search_reads(db, store::sql_search_listed_messages())
@@ -172,7 +180,7 @@ test "search review: local and station messages keep their authors, snippets and
     if search_n(message, "seq") == 4.0 {
       saw_remote = true
       let chat = present::cj_at(message, "chat")
-      for field in ["id", "title", "agents", "thread", "last", "originKind", "originText"] {
+      for field in ["id", "title", "agents", "thread", "last", "originKind", "originText", "unread", "pinned"] {
         ss_must(dp_s(present::cj_at(chat, field)) == dp_s(present::cj_at(visible, field)), "station result and sidebar agree on " + field)
       }
     }
