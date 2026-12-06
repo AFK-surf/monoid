@@ -408,8 +408,8 @@ fn ClientCore::vault_roster_handoff(
         Some(p) if p.cap.workspace == ws && self.vault_roster_key_live(p) => {
           if p.awaiting_commit {
             if p.attempted.length() > 0 && !p.advanced && p.targets.contains(added) { pending.push(p) }
-          } else if !p.giving {
-            // An already authorized grant can still be waiting for its own box certificate.
+          } else {
+            // A compatible admission preserves pending targets, including a grant whose receipt is still out.
             grants.set(p.cap.vault_id, p)
           }
         }

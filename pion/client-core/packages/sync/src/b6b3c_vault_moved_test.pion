@@ -370,7 +370,16 @@ test "vault B6b-3c: the carried workspace still works before the root log says i
 }
 
 test "vault B6b-3c: a vault survives actual handover and rekeys after the existing teammate leaves" {
-  let w = hf_setup("b6b3c-vault-across-handover", early=true, build="0.2.9300")
+  b6b3c_vault_actual_handover("waiting-for-cert")
+}
+
+test "vault B6b-3c R4: a compatible admission keeps a queued or in-flight grant" {
+  b6b3c_vault_actual_handover("queued")
+  b6b3c_vault_actual_handover("in-flight")
+}
+
+fn b6b3c_vault_actual_handover(when : String) -> Unit {
+  let w = hf_setup("b6b3c-vault-across-handover-" + when, early=true, build="0.2.9300")
   let core = w.core
   let a = VtStation::new()
   let b = VtStation::new()
@@ -440,6 +449,27 @@ test "vault B6b-3c: a vault survives actual handover and rekeys after the existi
   }
   vt_must(found, "the teammate's phone is in force from its signed personal log")
   let first_cap = core.vault_cap(LW_WS, vid)
+  let prompt_before_giving = host.asked.length()
+  let cert = vs_cert(friend_sign, friend_id, 62, 2000)
+  let give_first = fn() -> Unit {
+    a.boxes.push(cert)
+    core.station_memory_told(addr, "vault-box", cert)
+    let _ = w.rt.run_ready()
+  }
+  let release = if when == "queued" { r2_hold_give(core, vid) } else { fn() -> Unit {} }
+  if when != "waiting-for-cert" {
+    let first = r2_some(core.vault.roster_keys.get(LW_WS + "/" + vid), when + ": missing first pending target before its cert")
+    if when == "in-flight" {
+      for st in [a, b] { st.hold_request = Some("PUT /vault/vaults") }
+    }
+    give_first()
+    vt_must(first.active && first.giving, when + ": the first grant still has its turn outstanding")
+    if when == "in-flight" {
+      vt_must((a.held.length() > 0 && vault_keyed_to(vk_station_vault(a, vid), friend_id, vs_box_of(62))) ||
+        (b.held.length() > 0 && vault_keyed_to(vk_station_vault(b, vid), friend_id, vs_box_of(62))),
+        "the station commits the first grant and holds its receipt")
+    }
+  }
   let second_sign = lw_seed(171)
   let second_id = lw_pub_hex(lw_seed(172))
   member_log.push(lw_entry(w.bob.seed, "person:r2", member_log.length(), Some(lw_hash(member_log[member_log.length() - 1])),
@@ -456,18 +486,27 @@ test "vault B6b-3c: a vault survives actual handover and rekeys after the existi
   a.boxes.push(second)
   core.station_memory_told(addr, "vault-box", second)
   let _ = w.rt.run_ready()
-  let after_second = vk_station_vault(a, vid)
-  vt_must(vault_keyed_to(after_second, second_id, vs_box_of(66)) && !vk_devices(after_second).contains(friend_id),
-    "the tablet gets a key while the earlier phone's certificate is still missing")
-  let key_in_hand = core.vault_kept_key(LW_WS, vk_station_vault(a, vid)).is_some()
-  let prompt_before_giving = host.asked.length()
-  let cert = vs_cert(friend_sign, friend_id, 62, 2000)
-  a.boxes.push(cert)
-  core.station_memory_told(addr, "vault-box", cert)
-  let _ = w.rt.run_ready()
+  if when == "waiting-for-cert" {
+    let after_second = vk_station_vault(a, vid)
+    vt_must(vault_keyed_to(after_second, second_id, vs_box_of(66)) && !vk_devices(after_second).contains(friend_id),
+      "the tablet gets a key while the earlier phone's certificate is still missing")
+    give_first()
+  } else {
+    let current = r2_some(core.vault.roster_keys.get(LW_WS + "/" + vid), "the second admission must preserve the outstanding grant")
+    vt_must(current.targets.contains((friend_id, "r2")) && current.targets.contains((second_id, "r2")),
+      "both independently admitted targets remain pending")
+    let reads = a.count("GET /vault/vaults") + b.count("GET /vault/vaults")
+    for st in [a, b] { st.hold_request = None; vr_release(w.rt, st.held) }
+    release()
+    let _ = w.rt.run_ready()
+    if when == "in-flight" {
+      vt_must((a.count("GET /vault/vaults") + b.count("GET /vault/vaults")) > reads, "the committed grant is reread after ignoring its old receipt")
+    }
+  }
   let after_both = vk_station_vault(a, vid)
   vt_must(vault_keyed_to(after_both, friend_id, vs_box_of(62)) && vault_keyed_to(after_both, second_id, vs_box_of(66)) &&
-    host.asked.length() == prompt_before_giving, "the first app's delayed certificate still obtains its own wrap after the second grant; key in hand " + key_in_hand.to_string())
+    host.asked.length() == prompt_before_giving, "both devices receive wraps without a second unlock")
+  if when != "waiting-for-cert" { return }
   let _ = vt_ok(vt_call(core, 85, "vault.lock", args + "}"))
   let moved_log = core.lock_kept_entries_for(LW_WS)
   let removal = form::Json::Obj([

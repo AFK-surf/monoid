@@ -189,6 +189,7 @@ fn ClientCore::vault_give_k(
   expected : Option[String] = None,
   may : Option[() -> Bool] = None,
   committed : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit {},
+  attempted : (String, base_codec::Json) -> Unit = fn(_ : String, _ : base_codec::Json) -> Unit {},
 ) -> Unit {
   let ep = self.account_epoch
   let live = may.unwrap_or(fn() -> Bool { self.vault_owns_key(ws, id, epoch, key) })
@@ -257,7 +258,8 @@ fn ClientCore::vault_give_k(
           }
           Err(e) => k(Err(e))
         }
-      }, fence=fn() -> Option[protocol::CoreError] { if live() { None } else { Some(self.vault_stale()) } })
+      }, attempted=fn(host : String) -> Unit { attempted(host, next) },
+      fence=fn() -> Option[protocol::CoreError] { if live() { None } else { Some(self.vault_stale()) } })
     }
   }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
