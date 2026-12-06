@@ -456,15 +456,16 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       json: p_str(p, 15),
     })
     changed = 1
-  } else if stmt == store::sql_chat_window() {
-    let limit = p_int(p, 6)
+  } else if stmt == store::sql_chat_window() || stmt == store::sql_chat_unread_window() || stmt == store::sql_chat_window_unread_project() {
+    let unread_only = stmt != store::sql_chat_window()
+    let limit = if stmt == store::sql_chat_window_unread_project() { p_int(p, 8) } else { p_int(p, 6) }
     for i in 0..<self.chat_order.length() {
       if rows.length() >= limit {
         break
       }
       match self.chats.get(self.chat_order[i]) {
         Some(c) => {
-          if c.archived == 0 {
+          if c.archived == 0 && (!unread_only || c.unread == 1) {
             let pj = match c.pinned_at {
               Some(ts) => base_codec::json_int64(ts)
               None => base_codec::json_null()
@@ -1029,7 +1030,55 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     self.thread_reads.set(st + ":" + th.to_string(), (read_seq, unread))
     changed = 1
   } else if stmt == store::sql_chat_set_unread() {
-    changed = 1
+    let read_up_to = p_int(p, 0)
+    let st = p_str(p, 1)
+    let th = p_int(p, 2)
+    for ck in self.chats.keys() {
+      match self.chats.get(ck) {
+        Some(c) if c.station == st && c.archived == 0 && c.thread == Some(th) && c.unread == 1 => {
+          let last_seq_opt = match base_codec::json_parse(c.json) {
+            base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "last") {
+              Some(lm) => match j_opt_u64(lm, "seq") {
+                Some(v) => Some(v.to_int())
+                None => None
+              }
+              None => None
+            }
+            base_codec::JsonParseResult::Err(_) => None
+          }
+          let covered = match last_seq_opt {
+            Some(ls) => read_up_to >= ls
+            None => true
+          }
+          if covered {
+            let next_tone = match c.tone {
+              Some("done") => None
+              other => other
+            }
+            let next_json = match base_codec::json_parse(c.json) {
+              base_codec::JsonParseResult::Ok(cj) => base_codec::json_stringify(j_without_keys(cj, ["unread"]))
+              base_codec::JsonParseResult::Err(_) => c.json
+            }
+            self.chats.set(ck, SimChatRow::{
+              station: c.station,
+              archived: c.archived,
+              id: c.id,
+              ord: c.ord,
+              thread: c.thread,
+              session: c.session,
+              pinned_at: c.pinned_at,
+              last_active: c.last_active,
+              unread: 0,
+              tone: next_tone,
+              asks: c.asks,
+              json: next_json,
+            })
+            changed += 1
+          }
+        }
+        _ => ()
+      }
+    }
   } else if stmt == store::sql_pref_put() {
     if self.fail_pref_key.length() > 0 && p_str(p, 1) == self.fail_pref_key {
       return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })

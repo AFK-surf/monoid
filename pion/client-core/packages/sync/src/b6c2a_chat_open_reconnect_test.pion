@@ -137,26 +137,50 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       return inner.answer(op, args)
     }
     if stmt == store::sql_chat_set_unread() {
-      let un = p_int(p, 0)
+      let read_up_to = p_int(p, 0)
       let st = p_str(p, 1)
       let th = p_int(p, 2)
       for ck in inner.chats.keys() {
         match inner.chats.get(ck) {
-          Some(c) if c.station == st && c.archived == 0 && c.thread == Some(th) => {
-            inner.chats.set(ck, SimChatRow::{
-              station: c.station,
-              archived: c.archived,
-              id: c.id,
-              ord: c.ord,
-              thread: c.thread,
-              session: c.session,
-              pinned_at: c.pinned_at,
-              last_active: c.last_active,
-              unread: un,
-              tone: c.tone,
-              asks: c.asks,
-              json: c.json,
-            })
+          Some(c) if c.station == st && c.archived == 0 && c.thread == Some(th) && c.unread != 0 => {
+            let last_seq_opt = match base_codec::json_parse(c.json) {
+              base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "last") {
+                Some(lm) => match j_opt_u64(lm, "seq") {
+                  Some(v) => Some(v.to_int())
+                  None => None
+                }
+                None => None
+              }
+              base_codec::JsonParseResult::Err(_) => None
+            }
+            let covered = match last_seq_opt {
+              Some(ls) => read_up_to >= ls
+              None => true
+            }
+            if covered {
+              let next_tone = match c.tone {
+                Some("done") => None
+                other => other
+              }
+              let next_json = match base_codec::json_parse(c.json) {
+                base_codec::JsonParseResult::Ok(cj) => base_codec::json_stringify(j_without_keys(cj, ["unread"]))
+                base_codec::JsonParseResult::Err(_) => c.json
+              }
+              inner.chats.set(ck, SimChatRow::{
+                station: c.station,
+                archived: c.archived,
+                id: c.id,
+                ord: c.ord,
+                thread: c.thread,
+                session: c.session,
+                pinned_at: c.pinned_at,
+                last_active: c.last_active,
+                unread: 0,
+                tone: next_tone,
+                asks: c.asks,
+                json: next_json,
+              })
+            }
           }
           _ => ()
         }

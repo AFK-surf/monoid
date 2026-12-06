@@ -410,9 +410,9 @@ pub fn ClientCore::read_thread_reconciled(
         }
         match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => {
+          sql::SqlResult::Ok((eff_read, eff_unread)) => {
             self.mark_thread_rows_dirty(st, thread)
-            self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
+            self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
             return sql::SqlResult::Ok(())
           }
         }
@@ -425,15 +425,15 @@ pub fn ClientCore::read_thread_reconciled(
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+      let (eff_read, eff_unread) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Ok(pair) => pair
       }
-      self.viewer_marks.set_read(st, thread, read_seq)
+      self.viewer_marks.set_read(st, thread, eff_read)
       self.mark_thread_rows_dirty(st, thread)
-      self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
+      self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
       match on_settled {
-        Some(cb) => cb(Ok(read_seq))
+        Some(cb) => cb(Ok(eff_read))
         None => ()
       }
       return sql::SqlResult::Ok(())
@@ -564,27 +564,16 @@ fn ClientCore::pump_read_thread_k(
             }
             base_codec::JsonParseResult::Err(_) => target
           }
-          let conf_now = match self.read_recovery.confirmed_reads.get(mk) {
+          let target_conf = match self.read_recovery.confirmed_reads.get(mk) {
             Some(prev_conf) if prev_conf > returned_n => prev_conf
             _ => returned_n
           }
-          let rem_unread = match store::get_thread(self.db, st, thread) {
-            sql::SqlResult::Ok(Some(rec)) => match rec.last {
-              Some(last_n) if conf_now < last_n => {
-                let diff = last_n - conf_now
-                match rec.unread {
-                  Some(u) if u >= 0 && u < diff => u
-                  _ => diff
-                }
-              }
-              _ => 0
-            }
-            _ => 0
-          }
-          // Atomically persist `thread.read`, `chat.unread`, and `shared_mark` in a single `Burst` tx (`store::update_thread_read`)
-          // and verify `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters (`R4 P1-1`).
-          match store::update_thread_read(self.db, st, thread, conf_now, rem_unread) {
-            sql::SqlResult::Ok(_) => {
+          // Atomically reconcile monotonic `thread.read`/`thread.unread`, boolean `chat.unread` (`0/1` per `last.seq`),
+          // and monotonic `shared_mark` in a single `Burst` tx (`store::update_thread_read`, `R5 P1-1/P1-2/P2-1`),
+          // verifying `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters.
+          match store::update_thread_read(self.db, st, thread, target_conf, 0) {
+            sql::SqlResult::Ok((eff_read, eff_unread)) => {
+              let conf_now = if eff_read > target_conf { eff_read } else { target_conf }
               self.read_recovery.confirmed_reads.set(mk, conf_now)
               self.read_recovery.attend_failed.remove(rk)
               match self.read_recovery.queued_target.get(rk) {
@@ -599,9 +588,10 @@ fn ClientCore::pump_read_thread_k(
                 }
               }
               self.mark_thread_rows_dirty(st, thread)
-              self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, conf_now, rem_unread))
+              self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, conf_now, eff_unread))
               self.push_read_affected_subs(st, ws, thread=thread)
-              self.settle_read_waiters_up_to(rk, target, Ok(returned_n))
+              let settled_n = if conf_now > returned_n { conf_now } else { returned_n }
+              self.settle_read_waiters_up_to(rk, target, Ok(settled_n))
             }
             sql::SqlResult::Err(sql_e) => {
               let sql_err = protocol::CoreError::{ code: "sql_error", message: sql_e.to_string() }

@@ -852,3 +852,357 @@ test "b6c2a R4 P1-1: chat.read(5) hitting 503 leaves SQLite at 2, detaching tran
   core.stop()
   let _ = rt.run_ready()
 }
+
+// ── R5 P1-1: Partial `chat.read(seq=5)` on `last=10` keeps boolean `chat.unread = 1` (`unread: true` filter hit) until `chat.read(seq=10)` ──
+
+test "b6c2a R5 P1-1: partial chat.read(seq=5) on thread(last=10) updates thread.unread=5 while keeping boolean chat.unread=1 and unread:true filter hit until chat.read(seq=10)" {
+  let rt = effect::Runtime::new()
+  let sim_db = B6c2aSql::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "r5-p1-1") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let st = "ws/s1"
+  let chat_doc = "{\"workspace\":\"ws\",\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Partial Read Chat\",\"mine\":true,\"unread\":true,\"mineOf\":[{\"email\":\"alice@example.com\"}],\"said\":{\"n\":10,\"other\":10,\"author\":\"bot\",\"authorKind\":\"agent\"},\"lastActiveAt\":1795460000000,\"last\":{\"seq\":10,\"ts\":\"10.0\",\"text\":\"msg-10\",\"author\":\"bot\",\"authorKind\":\"agent\"}}"
+  let puts : Array[Int] = []
+  let tr = StationTransport::{
+    request_k: fn(method_name, path, _h, body, k) -> Unit {
+      if path == "/changed/shared" || path == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if path == "/overview" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"id\":\"s1\",\"name\":\"s1\",\"online\":true}".to_bytes() }))
+        return
+      }
+      if method_name == "PUT" && path == "/threads/7/read" {
+        let n = match base_codec::json_parse(bytes_to_str(body)) {
+          base_codec::JsonParseResult::Ok(j) => match j_opt_u64(j, "n") { Some(v) => v.to_int(); None => -1 }
+          base_codec::JsonParseResult::Err(_) => -1
+        }
+        puts.push(n)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: ("{\"n\":" + n.to_string() + "}").to_bytes() }))
+        return
+      }
+      if path.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: "{\"reads\":{\"7\":2},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}".to_bytes(),
+        }))
+        return
+      }
+      if path.starts_with("/chats?shared=1") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: ("[" + chat_doc + "]").to_bytes() }))
+        return
+      }
+      if path.starts_with("/threads") {
+        let body_s = "[" + b6c2a_rst_thread_view_str(7, 10, 2, 8) + "]"
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body_s.to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+
+  let wire_frames : Array[String] = []
+  let latest_unread_chats : Array[String] = [""]
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let _ = b6c2a_r3_mount_ws_stations(db, "ws", ["s1"])
+  let _ = store::upsert_station_doc(db, st, "overview", "{\"id\":\"s1\",\"name\":\"s1\",\"online\":true}", confirmed=Some(1000L))
+  core.set_wire_sink(fn(txt : String, _b : Option[Bytes]) -> Unit {
+    wire_frames.push(txt)
+    if txt.contains("\"id\":401") {
+      latest_unread_chats[0] = txt
+    }
+  })
+  core.attach_station_transport(st, tr, workspace="ws")
+  b6c2a_cor_seed_entries(db, st, 7, 1, 10)
+  b6c2a_r3_seed_thread(db, st, 7, 10, 2, 8)
+  core.start()
+  b6c2a_r3_pump(rt, 60)
+
+  // Subscribe to public `chats` with `unread: true` -> row `k1` is present before partial read.
+  let sub_init = match core.handle_wire("{\"id\":401,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"unread\":true}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6c2a_r3_must(sub_init.contains("\"k1\""), "R5 P1-1: unread:true list initially contains k1")
+
+  // Partial read `chat.read(seq=5)` on `last=10` -> `200 {"n": 5}`:
+  // `thread.read == 5`, `thread.unread == 5`, `chat.unread == 1` (boolean, NEVER `5`), and `unread: true` STILL hits `k1`!
+  let _ = core.handle_wire("{\"id\":402,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":5}}")
+  b6c2a_r3_pump(rt, 30)
+  let th_after_5 = match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(rec)) => rec
+    _ => panic("missing thread 7")
+  }
+  let chat_after_5 = match sim_db.inner.chats.get(st + ":0:k1") {
+    Some(c) => c
+    None => panic("missing chat k1")
+  }
+  b6c2a_r3_must(th_after_5.read == Some(5) && th_after_5.unread == Some(5), "R5 P1-1: partial read updated thread.read=5 and thread.unread=5")
+  b6c2a_r3_must(chat_after_5.unread == 1 && chat_after_5.tone == Some("done"), "R5 P1-1: partial read kept boolean chat.unread=1 (not 5!) and tone='done'")
+  let unread_after_5 = match core.router.refresh_sub_force(401L) {
+    Some((_, ev)) => (protocol::encode_core_event(ev)).0
+    None => latest_unread_chats[0]
+  }
+  b6c2a_r3_must(unread_after_5.contains("\"k1\""), "R5 P1-1: public chats(unread:true) filter still contains k1 after partial read(5) < last(10)")
+
+  // Full read `chat.read(seq=10)` -> `200 {"n": 10}` clears `chat.unread = 0`, clears `tone = 'done' -> None`, and drops `k1` from `unread: true`!
+  let _ = core.handle_wire("{\"id\":403,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":10}}")
+  b6c2a_r3_pump(rt, 30)
+  let th_after_10 = match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(rec)) => rec
+    _ => panic("missing thread 7 after 10")
+  }
+  let chat_after_10 = match sim_db.inner.chats.get(st + ":0:k1") {
+    Some(c) => c
+    None => panic("missing chat k1 after 10")
+  }
+  b6c2a_r3_must(th_after_10.read == Some(10) && th_after_10.unread == Some(0), "R5 P1-1: full read updated thread.read=10 and thread.unread=0")
+  b6c2a_r3_must(chat_after_10.unread == 0 && chat_after_10.tone.is_none(), "R5 P1-1: full read cleared chat.unread=0 and tone='done'->None")
+  let unread_after_10 = match core.router.refresh_sub_force(401L) {
+    Some((_, ev)) => (protocol::encode_core_event(ev)).0
+    None => latest_unread_chats[0]
+  }
+  b6c2a_r3_must(!unread_after_10.contains("\"k1\""), "R5 P1-1: public chats(unread:true) no longer contains k1 after full read(10)")
+  b6c2a_r3_must(puts.length() == 2 && puts[0] == 5 && puts[1] == 10, "R5 P1-1: sent PUT(5) and PUT(10)")
+  core.stop()
+  let _ = rt.run_ready()
+}
+
+// ── R5 P1-2: Late `200 { n: 5 }` never regresses `thread.read` or `shared_mark` already advanced to `8` ──
+
+fn b6c2a_r5_run_late_put_non_regression(advance_via_shared_mark : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim_db = B6c2aSql::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, if advance_via_shared_mark { "r5-p1-2-mark" } else { "r5-p1-2-thread" }) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let st = "ws/s1"
+  let held_puts : Array[(Int, (effect::Exit[HttpReply]) -> Unit)] = []
+  let tr = StationTransport::{
+    request_k: fn(method_name, path, _h, body, k) -> Unit {
+      if path == "/changed/shared" || path == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if method_name == "PUT" && path == "/threads/7/read" {
+        let n = match base_codec::json_parse(bytes_to_str(body)) {
+          base_codec::JsonParseResult::Ok(j) => match j_opt_u64(j, "n") { Some(v) => v.to_int(); None => -1 }
+          base_codec::JsonParseResult::Err(_) => -1
+        }
+        held_puts.push((n, k))
+        return
+      }
+      if path.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: "{\"reads\":{\"7\":2},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}".to_bytes(),
+        }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+
+  let wire_frames : Array[String] = []
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let _ = b6c2a_r3_mount_ws_stations(db, "ws", ["s1"])
+  core.set_wire_sink(fn(txt : String, _b : Option[Bytes]) -> Unit { wire_frames.push(txt) })
+  core.attach_station_transport(st, tr, workspace="ws")
+  b6c2a_cor_seed_entries(db, st, 7, 1, 10)
+  b6c2a_r3_seed_thread(db, st, 7, 10, 2, 8)
+  core.start()
+  b6c2a_r3_pump(rt, 50)
+
+  // Dispatch `chat.read(seq=5)` and hold `PUT(5)` in flight.
+  let _ = core.handle_wire("{\"id\":501,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":5}}")
+  b6c2a_r3_pump(rt, 20)
+  b6c2a_r3_must(held_puts.length() == 1 && held_puts[0].0 == 5, "R5 P1-2: PUT(5) held in flight")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2), "R5 P1-2: confirmed_reads still at 2 while PUT(5) is in flight")
+
+  // While `PUT(5)` is in flight, a newer station summary / mark advances SQLite to `8` (without updating `confirmed_reads`).
+  if advance_via_shared_mark {
+    let _ = db.run("INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)", params=[
+      base_codec::json_str(st), base_codec::json_str("read"), base_codec::json_str("7"), base_codec::json_str("8"),
+    ])
+  } else {
+    b6c2a_r3_seed_thread(db, st, 7, 10, 8, 2)
+  }
+
+  // Late `PUT(5)` returns `200 {"n": 5}` -> MUST preserve monotonic `8` across `thread.read`, `shared_mark`, and `confirmed_reads`!
+  let put_cb = held_puts[0].1
+  put_cb(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":5}".to_bytes() }))
+  b6c2a_r3_pump(rt, 30)
+
+  let th_after = match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(rec)) => rec
+    _ => panic("missing thread 7")
+  }
+  let sm_after = sim_db.inner.shared_marks.get(st + ":read:7")
+  b6c2a_r3_must(th_after.read == Some(8) && th_after.unread == Some(2), "R5 P1-2: SQLite thread.read/unread stayed at 8/2 (never regressed to 5)")
+  b6c2a_r3_must(sm_after == Some("8"), "R5 P1-2: SQLite shared_mark is '8' (never regressed to '5')")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8) && core.effective_read_position(st, 7) == Some(8), "R5 P1-2: confirmed_reads & effective_read_position advanced monotonically to 8")
+  let mut saw_501_8 = false
+  for f in wire_frames {
+    if f.contains("\"id\":501") && f.contains("\"read\":8") {
+      saw_501_8 = true
+    }
+  }
+  b6c2a_r3_must(saw_501_8, "R5 P1-2: waiter settled with monotonic read:8")
+  core.stop()
+  let _ = rt.run_ready()
+}
+
+test "b6c2a R5 P1-2: late 200 PUT(5) never regresses SQLite thread.read or shared_mark already advanced to 8" {
+  b6c2a_r5_run_late_put_non_regression(false)
+  b6c2a_r5_run_late_put_non_regression(true)
+}
+
+// ── R5 P2-1: Single-shot `SELECT` error inside `update_thread_read` `Burst` tx rolls back cleanly without clearing unread or advancing `confirmed_reads` ──
+
+test "b6c2a R5 P2-1: single-shot SELECT failure inside update_thread_read Burst tx surfaces sql_error without clearing unread or advancing confirmed_reads, and succeeds on retry" {
+  let rt = effect::Runtime::new()
+  let base_sql = B6c2aSql::new(rt)
+  let fail_next_thread_select : Array[Bool] = [false]
+  let select_failures_injected : Array[Int] = [0]
+  let wrapped_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" && fail_next_thread_select[0] {
+        let stmt = match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if stmt == store::sql_thread_one() {
+          fail_next_thread_select[0] = false
+          select_failures_injected[0] = select_failures_injected[0] + 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected 1-shot SELECT failure" })
+        }
+      }
+      (base_sql.answer_fn)(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(wrapped_sh, "r5-p2-1") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let st = "ws/s1"
+  let held_puts : Array[(Int, (effect::Exit[HttpReply]) -> Unit)] = []
+  let tr = StationTransport::{
+    request_k: fn(method_name, path, _h, body, k) -> Unit {
+      if path == "/changed/shared" || path == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if method_name == "PUT" && path == "/threads/7/read" {
+        let n = match base_codec::json_parse(bytes_to_str(body)) {
+          base_codec::JsonParseResult::Ok(j) => match j_opt_u64(j, "n") { Some(v) => v.to_int(); None => -1 }
+          base_codec::JsonParseResult::Err(_) => -1
+        }
+        held_puts.push((n, k))
+        return
+      }
+      if path.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/json")],
+          body: "{\"reads\":{\"7\":2},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}".to_bytes(),
+        }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+
+  let wire_frames : Array[String] = []
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let _ = b6c2a_r3_mount_ws_stations(db, "ws", ["s1"])
+  core.set_wire_sink(fn(txt : String, _b : Option[Bytes]) -> Unit { wire_frames.push(txt) })
+  core.attach_station_transport(st, tr, workspace="ws")
+  b6c2a_cor_seed_entries(db, st, 7, 1, 10)
+  b6c2a_r3_seed_thread(db, st, 7, 10, 2, 8)
+  let chat_doc = "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Fault Test Chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":1795460000000,\"last\":{\"seq\":10,\"ts\":\"10.0\",\"text\":\"msg-10\",\"author\":\"bot\",\"authorKind\":\"agent\"}}"
+  let _ = db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(st), base_codec::json_str("k1"), base_codec::json_int(0), base_codec::json_num(1.0),
+    base_codec::json_int(7), base_codec::json_str("k1"), base_codec::json_null(), base_codec::json_int64(1795460000000L),
+    base_codec::json_null(), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
+    base_codec::json_str("done"), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_str(chat_doc), base_codec::json_null(), base_codec::json_int(0),
+  ])
+  core.start()
+  b6c2a_r3_pump(rt, 50)
+
+  // Step 1: Send `chat.read(seq=10)`, arm 1-shot `SELECT` failure (while `UPDATE`/`INSERT` stay completely healthy!), and deliver `200 {"n": 10}`.
+  let _ = core.handle_wire("{\"id\":601,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":10}}")
+  b6c2a_r3_pump(rt, 20)
+  b6c2a_r3_must(held_puts.length() == 1 && held_puts[0].0 == 10, "R5 P2-1: first PUT(10) dispatched")
+  fail_next_thread_select[0] = true
+  let cb1 = held_puts[0].1
+  cb1(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":10}".to_bytes() }))
+  b6c2a_r3_pump(rt, 20)
+
+  let mut saw_601_sql_err = false
+  for f in wire_frames {
+    if f.contains("\"id\":601") && f.contains("\"sql_error\"") {
+      saw_601_sql_err = true
+    }
+  }
+  let th_after_fail = match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(rec)) => rec
+    _ => panic("missing thread 7")
+  }
+  let chat_after_fail = match base_sql.inner.chats.get(st + ":0:k1") {
+    Some(c) => c
+    None => panic("missing chat k1")
+  }
+  b6c2a_r3_must(select_failures_injected[0] == 1 && saw_601_sql_err, "R5 P2-1: 1-shot SELECT failure surfaced sql_error to caller")
+  b6c2a_r3_must(th_after_fail.read == Some(2) && th_after_fail.unread == Some(8), "R5 P2-1: thread.read/unread stayed at 2/8 when SELECT failed")
+  b6c2a_r3_must(chat_after_fail.unread == 1, "R5 P2-1: chat.unread stayed 1 (NOT prematurely cleared)")
+  b6c2a_r3_must(base_sql.inner.shared_marks.get(st + ":read:7") != Some("10"), "R5 P2-1: shared_mark NOT written when SELECT failed")
+  b6c2a_r3_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(2), "R5 P2-1: confirmed_reads stayed at 2 (NOT advanced)")
+
+  // Step 2: Retry `chat.read(seq=10)` -> 1-shot fault is gone, so `PUT(10)` runs again and commits cleanly!
+  let _ = core.handle_wire("{\"id\":602,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":10}}")
+  b6c2a_r3_pump(rt, 20)
+  b6c2a_r3_must(held_puts.length() == 2 && held_puts[1].0 == 10, "R5 P2-1: retry dispatched second PUT(10)")
+  let cb2 = held_puts[1].1
+  cb2(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{\"n\":10}".to_bytes() }))
+  b6c2a_r3_pump(rt, 20)
+
+  let mut saw_602_ok = false
+  for f in wire_frames {
+    if f.contains("\"id\":602") && f.contains("\"read\":10") {
+      saw_602_ok = true
+    }
+  }
+  let th_after_ok = match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(rec)) => rec
+    _ => panic("missing thread 7 after retry")
+  }
+  let chat_after_ok = match base_sql.inner.chats.get(st + ":0:k1") {
+    Some(c) => c
+    None => panic("missing chat k1 after retry")
+  }
+  b6c2a_r3_must(saw_602_ok && th_after_ok.read == Some(10) && th_after_ok.unread == Some(0) && chat_after_ok.unread == 0 && base_sql.inner.shared_marks.get(st + ":read:7") == Some("10") && core.read_recovery.confirmed_reads.get(st + ":7") == Some(10), "R5 P2-1: retry succeeded and persisted read=10, unread=0, chat.unread=0, shared_mark='10'")
+  core.stop()
+  let _ = rt.run_ready()
+}
