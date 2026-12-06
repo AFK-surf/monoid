@@ -940,8 +940,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               if owner.stopping.get(key) == Some(turn) {
                 let _ = owner.stopping.remove(key)
                 let _ = owner.nudging.remove(key)
-                counter.changed(key)
+                let usage_gen = counter.changed_seq(key)
                 match finish_stopped(w,engine,db,data,key,turn) { Err(e) => io_eprintln(w,e); _ => () }
+                cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                 group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
                 remoting.events.end_live(key)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

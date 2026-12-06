@@ -74,16 +74,18 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
   let mut waits = false
   for spec in specs {
     match had.get(spec.name) {
-      Some(old) if old.conn.kind == spec.kind && old.conn.url == spec.url && !old.failed => {
+      Some(old) if old.conn.kind == spec.kind && old.conn.url == spec.url && !old.failed && !old.conn.is_dead() => {
         let _ = old.conn.headers.lock()
         old.conn.headers.set(spec.headers)
         old.conn.headers.unlock()
+        match old.conn.sse { Some(s) => s.update_headers(spec.headers); None => () }
         if !old.settled { waits = true }
         next.set(spec.name, old)
         continue
       }
       Some(old) => {
         host_runtime::cancel(old.conn.stop)
+        match old.conn.sse { Some(s) => s.close(); None => () }
         let _ = self.submit(old.conn, CmftMcpWork::Close, None)
       }
       None => ()
@@ -95,6 +97,7 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
   for name in had.keys() {
     if !next.contains(name) {
       host_runtime::cancel(had[name].conn.stop)
+      match had[name].conn.sse { Some(s) => s.close(); None => () }
       let _ = self.submit(had[name].conn, CmftMcpWork::Close, None)
     }
   }
@@ -108,6 +111,7 @@ fn CmftState::drop(self : CmftState, key : String) -> Unit {
     Some(m) => {
       for name in m.keys() {
         host_runtime::cancel(m[name].conn.stop)
+        match m[name].conn.sse { Some(s) => s.close(); None => () }
         let _ = self.submit(m[name].conn, CmftMcpWork::Close, None)
       }
     }
@@ -123,7 +127,10 @@ fn CmftState::drop(self : CmftState, key : String) -> Unit {
 fn CmftState::stop_all(self : CmftState) -> Unit {
   for key in self.servers.keys() {
     let m = self.servers[key]
-    for name in m.keys() { host_runtime::cancel(m[name].conn.stop) }
+    for name in m.keys() {
+      host_runtime::cancel(m[name].conn.stop)
+      match m[name].conn.sse { Some(s) => s.close(); None => () }
+    }
   }
   self.servers.clear()
   self.waking.clear()
@@ -166,13 +173,23 @@ fn CmftState::settle_outcomes(self : CmftState, now_mono : Int64) -> (Bool, Arra
     let m = self.servers[key]
     for name in m.keys() {
       let srv = m[name]
-      if srv.conn.changed.load() != 0 && srv.settled {
+      if srv.conn.changed.load() != 0 && srv.settled && !srv.failed && !srv.conn.is_dead() {
         srv.conn.changed.store(0)
         let _ = self.submit(srv.conn, CmftMcpWork::Relist, None)
       }
       let got = srv.conn.outcome.lock()
       srv.conn.outcome.set(None)
       srv.conn.outcome.unlock()
+      if srv.conn.is_dead() {
+        srv.tools = []
+        srv.settled = true
+        srv.failed = true
+        match got {
+          Some(Err(e)) => errs.push("comma: a session's MCP server " + name + " did not answer (" + key + "): " + e)
+          _ => ()
+        }
+        continue
+      }
       match got {
         Some(Ok(tools)) => {
           srv.tools = match base_codec::json_parse(tools) { Ok(Arr(xs)) => xs; _ => [] }
@@ -183,7 +200,7 @@ fn CmftState::settle_outcomes(self : CmftState, now_mono : Int64) -> (Bool, Arra
             self.reopen_pending.push(key)
           }
         }
-        Some(Err(e)) => { srv.settled = true; srv.failed = true; errs.push("comma: a session's MCP server " + name + " did not answer (" + key + "): " + e) }
+        Some(Err(e)) => { srv.tools = []; srv.settled = true; srv.failed = true; errs.push("comma: a session's MCP server " + name + " did not answer (" + key + "): " + e) }
         None => ()
       }
     }
@@ -222,6 +239,7 @@ fn CmftState::tools(self : CmftState, key : String) -> Array[(String, String, St
   let m = match self.servers.get(key) { Some(m) => m; None => return out }
   for name in m.keys() {
     let srv = m[name]
+    if srv.failed || srv.conn.is_dead() { continue }
     let names : Array[String] = []
     for t in srv.tools { names.push(field(t, "name")) }
     for it__ in station_tools::exported_tool_names(name, names) { let (orig, exported) = it__;
@@ -276,6 +294,7 @@ fn cmft_call(db : sql_db::Db, owner : TurnOwner, key : String, rid : String, too
   for it__ in owner.cmft.tools(key) { let (exported, server, orig, _) = it__;
     if exported != tool { continue }
     let srv = owner.cmft.servers[key][server]
+    if srv.failed || srv.conn.is_dead() { return Some(Some(text_result("MCP server " + server + " is closed", true))) }
     match owner.cmft.turns.get(key) { Some(t) => t.tool_calls = t.tool_calls + 1; None => () }
     let meta = match cmft_call_meta(db, owner, key) { Some(m) => Some(base_codec::json_stringify(m)); None => None }
     if owner.cmft.submit(srv.conn, CmftMcpWork::Call(orig, base_codec::json_stringify(args), meta, rid), Some(done)) { return Some(None) }
