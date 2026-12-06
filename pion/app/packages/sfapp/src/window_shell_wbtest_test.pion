@@ -14,10 +14,13 @@ import "ui"
 // its own from the whole window's viewer keeping its 移回主窗口 as the person switches to another account of theirs.
 
 ///|
-/// What a source's calls were (their names and what they said), the made-up core answering each as before.
-fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_compat::MbtJson) -> sfbase::Source {
+/// What a source's calls were (their names and what they said), the made-up core answering each as before but
+/// `later`'s, held in `held` till the test answers them; each answer in the shell that asked it, as the app's own
+/// source has them (sfbase's shell_answers).
+fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_compat::MbtJson, held? : Array[() -> Unit]) -> sfbase::Source {
   let said = said.unwrap_or(mbt_compat::MbtJson::Null)
-  sfbase::Source::{
+  let held = held.unwrap_or([])
+  sfbase::shell_answers(sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
@@ -32,9 +35,13 @@ fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_
     },
     call: fn(name, params, done) {
       calls.push((name, params.stringify()))
-      (base.call)(name, params, done)
+      if name == "later" {
+        held.push(fn() { done(Ok(mbt_compat::MbtJson::Null)) })
+      } else {
+        (base.call)(name, params, done)
+      }
     },
-  }
+  })
 }
 
 ///|
@@ -136,6 +143,20 @@ test "大屏, at 60 and 120 frames a second: two windows each the app whole, one
     let own_first = (first.0, first.1.length(), first.2)
     if in_second != [own_second, own_second, own_second] { panic("\{at}: the second's binding read another shell (\{in_second.length()} reads)") }
     if in_first != [own_first, own_first, own_first] { panic("\{at}: the first's binding read another shell (\{in_first.length()} reads)") }
+    // each window tells the core its own attention, settled: the first's without a window, the second's by its id, no
+    // frame telling it again once nothing changes
+    let focus = fn() { mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.focus" }) }
+    t.run_for(ui::move_most_ms)
+    let settled = focus().length()
+    t.run_for(1000.0)
+    if focus().length() != settled { panic("\{at}: client.focus told \{focus().length() - settled} times more in a second at rest") }
+    let firsts = mbt_compat::arr_filter(focus(), fn(c) { !c.1.contains("\"window\"") })
+    let seconds = mbt_compat::arr_filter(focus(), fn(c) { c.1.contains("\"window\"") })
+    if seconds.length() == 0 || !mbt_compat::arr_iter(seconds).all(fn(c) { c.1.contains("\"workspace\":\"" + other + "\"") }) { panic("\{at}: the second's attention not told by its id and its workspace") }
+    match mbt_compat::arr_last(firsts) {
+      Some(c) => if !c.1.contains("\"workspace\":\"" + first.0 + "\"") { panic("\{at}: the first's attention told another workspace: \{c.1}") }
+      None => panic("\{at}: the first told no attention")
+    }
     // the second switches its workspace: the first's untouched through its wait and after, the prefs and the host's
     // cold start told nothing
     t.in_window(wid, fn() { sfbase::switch_workspace_to(src, first.0) })
@@ -239,4 +260,89 @@ test "大屏 on Windows: a chat's picture sent to a window of its own from the w
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
   }
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: what the core answers later comes in the window that asked it: an answer to the second's call opens its page in the second, the first's stack untouched" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    new_run()
+    let calls : Array[(String, String)] = []
+    let held : Array[() -> Unit] = []
+    let src = ws_calls(sffixture::fixture("home"), calls, held=held)
+    let t = ws_tester(src, fps)
+    let wid = sfbase::open_workspace_window("ws2")
+    if wid <= 0 { panic("\{at}: no window opened") }
+    t.run_for(ui::move_most_ms)
+    let first = ws_seen(t, src, 0)
+    let second = ws_seen(t, src, wid)
+    // asked in the second, answered between frames with the first window in place, as the core's answers come
+    t.in_window(wid, fn() { (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") }) })
+    if held.length() != 1 { panic("\{at}: not held") }
+    (held[0])()
+    t.run_for(ui::move_most_ms)
+    let now0 = ws_seen(t, src, 0)
+    let kind = fn(p : sfbase::Page) -> String {
+      match p {
+        .Home => "home"
+        .Chat(_) => "chat"
+        .NewChat => "new"
+        .Settings => "settings"
+        .Setting(_) => "setting"
+        .Place(x) => "place:" + x
+        _ => "other"
+      }
+    }
+    let kinds = mbt_compat::arr_map(now0.1, kind).join(",")
+    let kinds0 = mbt_compat::arr_map(first.1, kind).join(",")
+    if now0 != first { panic("\{at}: the second's answer opened its page in the first (\{kinds0} -> \{kinds}, ws \{first.0}->\{now0.0}, pages \{first.1.length()}->\{now0.1.length()}, settings \{now0.1.contains(.Settings)}, folded \{first.2}->\{now0.2}, second pages \{ws_seen(t, src, wid).1.length()})") }
+    if ws_seen(t, src, wid).1 == second.1 { panic("\{at}: the second's answer opened nothing there") }
+    // asked in the first, answered with the second in place: the first's
+    held.clear()
+    (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") })
+    let opened = ws_seen(t, src, wid)
+    t.in_window(wid, fn() { (held[0])() })
+    t.run_for(ui::move_most_ms)
+    if ws_seen(t, src, wid) != opened { panic("\{at}: the first's answer opened its page in the second") }
+    if ws_seen(t, src, 0).1 == first.1 { panic("\{at}: the first's answer opened nothing there") }
+    t.close_window_beside(wid)
+    t.run_for(ui::move_most_ms)
+  }
+}
+
+///|
+test "大屏: a page alone opened from a workspace's own window is of that window's shell, the first's once that window closes; the first window gone, the process's loops go on in the other" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let said = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+  let src = ws_calls(sffixture::fixture("home"), calls, said=said)
+  let t = ws_tester(src, 60.0)
+  t.set_window_beside_size(2, 880.0, 580.0)
+  let wid = sfbase::open_workspace_window("ws2")
+  if wid <= 0 { panic("no window opened") }
+  t.run_for(ui::move_most_ms)
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws2/st1", terminal: "term-1", watch: false, cwd: "" })
+  let opened = mbt_compat::ref_new(false)
+  t.in_window(wid, fn() { opened.v = sfbase::open_window(term) })
+  t.run_for(ui::move_most_ms)
+  if !opened.v { panic("no window for the terminal") }
+  let alone = match mbt_compat::arr_iter(t.windows_beside()).find_first(fn(w) { w.0 != wid }) {
+    Some(w) => w.0
+    None => panic("the terminal's window not open")
+  }
+  if sfbase::window_shell_of(alone) != wid { panic("the terminal's window not of the shell it was opened from") }
+  // the first window gone (a desktop running on with a workspace's own window): its loops the other's
+  if !sfbase::process_host_is(0) || sfbase::process_host_is(wid) { panic("the host not the first") }
+  sfbase::window_shell_first_closed()
+  if sfbase::process_host_is(0) || !sfbase::process_host_is(wid) { panic("the host not handed to the second") }
+  let shown = mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length()
+  t.in_window(wid, fn() { sfbase::open_setting("about") })
+  t.run_for(ui::move_most_ms)
+  if mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length() == shown { panic("the second, the host now, tells nothing of what it shows") }
+  // the workspace's own window closed: the terminal's window the first's from now on, never a shell let go of
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  if sfbase::window_shell_of(alone) != 0 { panic("the terminal's window left of a closed shell") }
+  t.close_window_beside(alone)
+  t.run_for(ui::move_most_ms)
 }

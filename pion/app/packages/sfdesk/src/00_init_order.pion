@@ -328,10 +328,10 @@ let filter_box : ui::Style = ui::css("w=S8 h=S8 radius=Full align=ACenter justif
 pub let context : ContextMenu = context_new()
 
 // origin: context_menu.mbt:63:1:51:51
-let context_menus : signals::Signal[Array[Int]] = signals::signal([])
+let context_menus : signals::Ref[signals::Signal[Array[Int]]] = mbt_compat::ref_new(signals::signal([]))
 
 // origin: context_menu.mbt:67:1:42:42
-let context_now : signals::Signal[Int] = signals::signal(0)
+let context_now : signals::Ref[signals::Signal[Int]] = mbt_compat::ref_new(signals::signal(0))
 
 // origin: context_menu.mbt:71:1:43:43
 let context_said : signals::Signal[Int] = signals::signal(0)
@@ -1423,12 +1423,10 @@ let rail_bar_down : Double = 8.0
 
 // origin: rail_overlays_node.mbt:35:1:60:60
 // origin-probes: mbt_len_probe=36:5,36:19
-let rail_menus : signals::Signal[Array[RailMenuOpening]] = signals::signal_by([], same=fn(a, b) {
-  a.length() == b.length() && mbt_compat::arr_iter(a).zip(mbt_compat::arr_iter(b)).all(fn(p) { p.0.n == p.1.n })
-})
+let rail_menus : signals::Ref[signals::Signal[Array[RailMenuOpening]]] = mbt_compat::ref_new(rail_menus_new())
 
 // origin: rail_overlays_node.mbt:41:1:44:44
-let rail_menu_now : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let rail_menu_now : signals::Ref[signals::Signal[Int]] = mbt_compat::ref_new(signals::signal(0, same=fn(a, b) { a == b }))
 
 // origin: rail_overlays_node.mbt:46:1:40:59
 let rail_menus_gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()

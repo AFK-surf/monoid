@@ -542,6 +542,10 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
       Option::None => ()
     }
   }
+  // (the first page, the splash over it and the window held till then: the app's start, its host shell's alone)
+  if !sfbase::process_host_is(ui::current_window_id()) {
+    return
+  }
   // the first page built with what it shows, the pictures the device holds in it decoded as it drew them (a likeness
   // in a picture's place for the frame or two its decoding takes is not shown): shown from this frame
   if first_waiting.v {
@@ -677,23 +681,29 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
 /// before it lays anything out), its lines set as a browser's or not and the places' faces given the host (sfbase's
 /// faces). So the first frame measures its words once, in what they are drawn in, never in the system's face and lines
 /// and then all of them again as the old frame says otherwise; the old frame saying the same after it does nothing.
-fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool) -> Unit {
+fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, host? : () -> Bool) -> Unit {
   let words_set = match words_set { Some(__mbt_v) => __mbt_v, None => true }
+  // (the prefs' look the process's own: told by its host shell alone, sfbase's process_host_is)
+  let host = host.unwrap_or(fn() { true })
 
   // (what is chosen here before the core answers read with the prefs, as 实验性功能's switches are: 外观's 深色 and its
   // accent pressed on a page made as nodes take at once, no old frame built to read them)
   root.reacts(fn() {
+    if !host() {
+      return None
+    }
     let p = src.topic("prefs", mbt_compat::ordered_map_new()).get().value
     let sys = ui::system_dark()
-    (
+    Some((
       p,
       sys,
       settings::dark(p, sys),
       settings::pref_from(p, "accent") + "/" + settings::pref_from(p, "groundTint"),
       settings::pref_from(p, "glass"),
       settings::pref_from(p, "glassFrost"),
-    )
+    ))
   }, fn(a) {
+    guard a is Some(a) else { return }
     sfbase::appearance_from_prefs(a.0, a.1) |> ignore
     sf::set_shortcuts(sfdesk::tip_keys(src))
   })
@@ -777,7 +787,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   }
   // (how it looks and what it is set in, told first of all, before any page of nodes is made: app_looks_told; its shell
   // as its own width lays it out, each window's)
-  app_looks_told(root, src)
+  app_looks_told(root, src, host=fn() { sfbase::process_host_is(wid) })
   if first {
     // (the source the sheets show what they show of, said before one is put up: sheet.mbt)
     sheet_src.v = Some(src)

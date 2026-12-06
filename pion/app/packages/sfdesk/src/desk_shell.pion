@@ -91,75 +91,81 @@ fn context_new() -> ContextMenu {
 ///|
 /// The shell in place's wide made what `from` holds (its shell's, put back: window_shell.pion).
 fn wide_put(from : WideFrame) -> Unit {
-  wide.side_w = from.side_w
-  wide.folded = from.folded
-  wide.edge_held = from.edge_held
-  wide.peeking = from.peeking
-  wide.crowded = from.crowded
-  wide.peek_next = from.peek_next
-  wide.peek_top = from.peek_top
-  wide.side_place = from.side_place
-  wide.side_key = from.side_key
-  wide.kept_w = from.kept_w
-  wide.kept_folded = from.kept_folded
-  wide.in_bar = from.in_bar
-  wide.closed = from.closed
-  wide.brand_h = from.brand_h
-  wide.band = from.band
-  wide.mark = from.mark
-  wide.bar_pl = from.bar_pl
-  wide.bar_ml = from.bar_ml
-  wide.bar_mr = from.bar_mr
-  wide.landed = from.landed
-  wide.rail_menu = from.rail_menu
-  wide.rail_drag = from.rail_drag
-  wide.editing = from.editing
-  wide.attention_open = from.attention_open
-  wide.jobs_open = from.jobs_open
-  wide.keys_open = from.keys_open
-  wide.tape = from.tape
-  wide.tape_at = from.tape_at
-  wide.tape_ask = from.tape_ask
-  wide.tape_chat = from.tape_chat
-  wide.tape_panel = from.tape_panel
-  wide.tape_last_side = from.tape_last_side
-  wide.tape_pull = from.tape_pull
-  wide.tape_drag = from.tape_drag
-  wide.tape_backing = from.tape_backing
-  wide.tape_back_x0 = from.tape_back_x0
-  wide.tape_back_last = from.tape_back_last
-  wide.tape_back_v = from.tape_back_v
-  wide.tape_pick = from.tape_pick
+  // (every field: the literal names them all, so a field added to WideFrame fails to build here till it is put too)
+  let all = WideFrame::{ side_w: from.side_w, folded: from.folded, edge_held: from.edge_held, peeking: from.peeking, crowded: from.crowded, peek_next: from.peek_next, peek_top: from.peek_top, side_place: from.side_place, side_key: from.side_key, kept_w: from.kept_w, kept_folded: from.kept_folded, in_bar: from.in_bar, closed: from.closed, brand_h: from.brand_h, band: from.band, mark: from.mark, bar_pl: from.bar_pl, bar_ml: from.bar_ml, bar_mr: from.bar_mr, landed: from.landed, rail_menu: from.rail_menu, rail_drag: from.rail_drag, editing: from.editing, attention_open: from.attention_open, jobs_open: from.jobs_open, keys_open: from.keys_open, tape: from.tape, tape_at: from.tape_at, tape_ask: from.tape_ask, tape_chat: from.tape_chat, tape_panel: from.tape_panel, tape_last_side: from.tape_last_side, tape_pull: from.tape_pull, tape_drag: from.tape_drag, tape_backing: from.tape_backing, tape_back_x0: from.tape_back_x0, tape_back_last: from.tape_back_last, tape_back_v: from.tape_back_v, tape_pick: from.tape_pick }
+  wide.side_w = all.side_w
+  wide.folded = all.folded
+  wide.edge_held = all.edge_held
+  wide.peeking = all.peeking
+  wide.crowded = all.crowded
+  wide.peek_next = all.peek_next
+  wide.peek_top = all.peek_top
+  wide.side_place = all.side_place
+  wide.side_key = all.side_key
+  wide.kept_w = all.kept_w
+  wide.kept_folded = all.kept_folded
+  wide.in_bar = all.in_bar
+  wide.closed = all.closed
+  wide.brand_h = all.brand_h
+  wide.band = all.band
+  wide.mark = all.mark
+  wide.bar_pl = all.bar_pl
+  wide.bar_ml = all.bar_ml
+  wide.bar_mr = all.bar_mr
+  wide.landed = all.landed
+  wide.rail_menu = all.rail_menu
+  wide.rail_drag = all.rail_drag
+  wide.editing = all.editing
+  wide.attention_open = all.attention_open
+  wide.jobs_open = all.jobs_open
+  wide.keys_open = all.keys_open
+  wide.tape = all.tape
+  wide.tape_at = all.tape_at
+  wide.tape_ask = all.tape_ask
+  wide.tape_chat = all.tape_chat
+  wide.tape_panel = all.tape_panel
+  wide.tape_last_side = all.tape_last_side
+  wide.tape_pull = all.tape_pull
+  wide.tape_drag = all.tape_drag
+  wide.tape_backing = all.tape_backing
+  wide.tape_back_x0 = all.tape_back_x0
+  wide.tape_back_last = all.tape_back_last
+  wide.tape_back_v = all.tape_back_v
+  wide.tape_pick = all.tape_pick
 }
 
 ///|
 /// The shell in place's archive_side made what `from` holds (its shell's, put back: window_shell.pion).
 fn archive_side_put(from : ArchiveSide) -> Unit {
-  archive_side.q = from.q
-  archive_side.limit = from.limit
-  archive_side.last = from.last
-  archive_side.last_ws = from.last_ws
-  archive_side.note = from.note
-  archive_side.landed = from.landed
+  // (every field: the literal names them all, so a field added to ArchiveSide fails to build here till it is put too)
+  let all = ArchiveSide::{ q: from.q, limit: from.limit, last: from.last, last_ws: from.last_ws, note: from.note, landed: from.landed }
+  archive_side.q = all.q
+  archive_side.limit = all.limit
+  archive_side.last = all.last
+  archive_side.last_ws = all.last_ws
+  archive_side.note = all.note
+  archive_side.landed = all.landed
 }
 
 ///|
 /// The shell in place's context made what `from` holds (its shell's, put back: window_shell.pion).
 fn context_put(from : ContextMenu) -> Unit {
-  context.open = from.open
-  context.window = from.window
-  context.x = from.x
-  context.y = from.y
-  context.link = from.link
-  context.image = from.image
-  context.field = from.field
-  context.field_can = from.field_can
-  context.words = from.words
-  context.share = from.share
-  context.share_link = from.share_link
-  context.share_words = from.share_words
-  context.share_key = from.share_key
-  context.share_excerpt = from.share_excerpt
+  // (every field: the literal names them all, so a field added to ContextMenu fails to build here till it is put too)
+  let all = ContextMenu::{ open: from.open, window: from.window, x: from.x, y: from.y, link: from.link, image: from.image, field: from.field, field_can: from.field_can, words: from.words, share: from.share, share_link: from.share_link, share_words: from.share_words, share_key: from.share_key, share_excerpt: from.share_excerpt }
+  context.open = all.open
+  context.window = all.window
+  context.x = all.x
+  context.y = all.y
+  context.link = all.link
+  context.image = all.image
+  context.field = all.field
+  context.field_can = all.field_can
+  context.words = all.words
+  context.share = all.share
+  context.share_link = all.share_link
+  context.share_words = all.share_words
+  context.share_key = all.share_key
+  context.share_excerpt = all.share_excerpt
 }
 
 ///|
@@ -212,50 +218,56 @@ fn tape_goes_new() -> TapeGoes {
 
 ///|
 fn fold_goes_put(from : FoldGoes) -> Unit {
-  fold_goes.way = from.way
-  fold_goes.glass = from.glass
-  fold_goes.from = from.from
-  fold_goes.to = from.to
-  fold_goes.was = from.was
-  fold_goes.shift = from.shift
-  fold_goes.said = from.said
-  fold_goes.left_tape = from.left_tape
-  fold_goes.node = from.node
-  fold_goes.parts = from.parts
-  fold_goes.page_id = from.page_id
-  fold_goes.made = from.made
-  fold_goes.shown = from.shown
-  fold_goes.ready = from.ready
-  fold_goes.most = from.most
-  fold_goes.press_laid_w = from.press_laid_w
-  fold_goes.shown_look = from.shown_look
+  // (every field: the literal names them all, so a field added to FoldGoes fails to build here till it is put too)
+  let all = FoldGoes::{ way: from.way, glass: from.glass, from: from.from, to: from.to, was: from.was, shift: from.shift, said: from.said, left_tape: from.left_tape, node: from.node, parts: from.parts, page_id: from.page_id, made: from.made, shown: from.shown, ready: from.ready, most: from.most, press_laid_w: from.press_laid_w, shown_look: from.shown_look }
+  fold_goes.way = all.way
+  fold_goes.glass = all.glass
+  fold_goes.from = all.from
+  fold_goes.to = all.to
+  fold_goes.was = all.was
+  fold_goes.shift = all.shift
+  fold_goes.said = all.said
+  fold_goes.left_tape = all.left_tape
+  fold_goes.node = all.node
+  fold_goes.parts = all.parts
+  fold_goes.page_id = all.page_id
+  fold_goes.made = all.made
+  fold_goes.shown = all.shown
+  fold_goes.ready = all.ready
+  fold_goes.most = all.most
+  fold_goes.press_laid_w = all.press_laid_w
+  fold_goes.shown_look = all.shown_look
 }
 
 ///|
 fn tape_goes_put(from : TapeGoes) -> Unit {
-  tape_goes.way = from.way
-  tape_goes.x = from.x
-  tape_goes.page = from.page
-  tape_goes.col = from.col
-  tape_goes.behind = from.behind
-  tape_goes.rest = from.rest
-  tape_goes.end_due = from.end_due
-  tape_goes.last_side = from.last_side
-  tape_goes.said = from.said
-  tape_goes.pull_x0 = from.pull_x0
-  tape_goes.node = from.node
-  tape_goes.parts = from.parts
-  tape_goes.panel_of = from.panel_of
-  tape_goes.shown_side_of = from.shown_side_of
-  tape_goes.room_of = from.room_of
-  tape_goes.ready = from.ready
-  tape_goes.most = from.most
+  // (every field: the literal names them all, so a field added to TapeGoes fails to build here till it is put too)
+  let all = TapeGoes::{ way: from.way, x: from.x, page: from.page, col: from.col, behind: from.behind, rest: from.rest, end_due: from.end_due, last_side: from.last_side, said: from.said, pull_x0: from.pull_x0, node: from.node, parts: from.parts, panel_of: from.panel_of, shown_side_of: from.shown_side_of, room_of: from.room_of, ready: from.ready, most: from.most }
+  tape_goes.way = all.way
+  tape_goes.x = all.x
+  tape_goes.page = all.page
+  tape_goes.col = all.col
+  tape_goes.behind = all.behind
+  tape_goes.rest = all.rest
+  tape_goes.end_due = all.end_due
+  tape_goes.last_side = all.last_side
+  tape_goes.said = all.said
+  tape_goes.pull_x0 = all.pull_x0
+  tape_goes.node = all.node
+  tape_goes.parts = all.parts
+  tape_goes.panel_of = all.panel_of
+  tape_goes.shown_side_of = all.shown_side_of
+  tape_goes.room_of = all.room_of
+  tape_goes.ready = all.ready
+  tape_goes.most = all.most
 }
 
 ///|
 fn page_wait_put(to : PageWait, from : PageWait) -> Unit {
-  to.shown = from.shown
-  to.due = from.due
+  // (every field: the literal names them all, so a field added to PageWait fails to build here till it is put too)
+  let all = PageWait::{ shown: from.shown, due: from.due }
+  to.shown = all.shown
+  to.due = all.due
 }
 
 ///|
@@ -291,6 +303,17 @@ fn desk_shell_kept() -> Unit {
   desk_kept_map(board_kept_chat)
   desk_kept_map(tape_chat_entries)
   desk_kept_map(tape_bars)
+  // (the sidebar's and its attention's nodes as made, a chat's jobs' wait, the rail's and the right click's menus open)
+  sfbase::shell_kept_ref(side_made, fn() { Option::None })
+  sfbase::shell_kept_ref(side_attention, fn() { Option::None })
+  sfbase::shell_kept_ref(chat_jobs_wait, fn() { Option::None })
+  sfbase::shell_kept_ref(rail_menus, rail_menus_new)
+  sfbase::shell_kept_ref(rail_menu_now, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
+  sfbase::shell_kept_ref(rail_menu_count, fn() { 0 })
+  desk_kept_map(rail_menus_gone)
+  sfbase::shell_kept_ref(context_menus, fn() { signals::signal([]) })
+  sfbase::shell_kept_ref(context_now, fn() { signals::signal(0) })
+  desk_kept_map(context_menus_gone)
 }
 
 ///|

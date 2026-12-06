@@ -784,20 +784,14 @@ let add_people_label : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibo
 let add_people_said : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Full, leading=.L6)
 
 // origin: sheet.mbt:11:1:54:61
-let panels_core : signals::Signal[Option[(String, Core)]] = signals::signal_by(Option::None, same=fn(a, b) {
-  match (a, b) {
-    (None, None) => true
-    (Some((x, _)), Some((y, _))) => x == y
-    _ => false
-  }
-})
+pub let panels_core : signals::Ref[signals::Signal[Option[(String, Core)]]] = mbt_compat::ref_new(panels_core_new())
 
 // origin: sheet.mbt:20:1:9:37
 let __mbt_init_sheet_mbt_1 : Unit = {
   // (a run begins with none: a run before it of the same workspace's, its core another's, is not this one's, and the
   // same workspace's is told to none again; till 2026-11-11 only the app's reset let it go, so a Tester made without
   // it (a program with no app: sfpages', sfdesk's) read the core of the one before it)
-  ui::on_reset(fn() { panels_core.set(Option::None) })
+  ui::on_reset(fn() { panels_core.v.set(Option::None) })
 }
 
 // origin: sheet.mbt:49:1:45:64

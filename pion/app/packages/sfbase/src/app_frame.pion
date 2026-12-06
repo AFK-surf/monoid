@@ -455,7 +455,8 @@ pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[S
 /// focused, workspace}`), as the host says of that window alone (@ui.window_visible_of, window_focused_of): its own,
 /// never the first window's nor another's (attend is the first's). Only a change is told.
 pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
-  guard wid > 0 && !src.read_only && window_here_page(wid) is Some(_) else { return }
+  // (a page alone's window, or a workspace's own: window_shell.pion)
+  guard wid > 0 && !src.read_only && (window_here_page(wid) is Some(_) || window_shell_of(wid) == wid) else { return }
   let visible = ui::window_visible_of(wid)
   let focused = ui::window_focused_of(wid)
   if mbt_compat::ordered_map_get_mapkey(window_attention, wid) == Some((visible, focused, workspace)) {

@@ -1682,7 +1682,6 @@ pub struct DriveAt {
 pub fn reset() -> Unit {
   // (the first window's shell in place, no other's: window_shell.pion)
   window_shells_reset()
-  window_ws_pin.v = ""
   back_hold_reset()
   restart_interrupted_gone.clear(loc="src/sfbase/pages.mbt:1668:3-1668:35@stillfail")
   workspace_stations_known.clear()

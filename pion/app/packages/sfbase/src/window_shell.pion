@@ -110,6 +110,22 @@ fn shell_follow_window() -> Unit {
 }
 
 ///|
+/// What a window left keeps of the shells (ui's window_kept's `take`): the shell in place as it was left, put back as
+/// it comes again. Not its own shell blindly: a window left while another shell is in place for an act of that one's
+/// (an answer that shell asked, a binding of its tree: in_shell, shell_enter) comes back inside that act, which goes on
+/// in that shell; one let go of meanwhile, the window's own.
+fn shell_take() -> () -> Unit {
+  let sid = shell_in.v
+  fn() {
+    if shell_live(sid) {
+      shell_use(sid)
+    } else {
+      shell_follow_window()
+    }
+  }
+}
+
+///|
 /// A reactive computation's enter (signals' register_reactive_context) for one made in shell `sid`: that shell put in
 /// place for its run where another is, the one before put back after.
 fn shell_enter(sid : Int) -> () -> Unit {
@@ -171,8 +187,8 @@ fn window_shell_inherit(wid : Int) -> Unit {
 }
 
 ///|
-/// Window `wid` closed (@ui.when_window_closed): its shell let go of where it was its own, the process host handed to
-/// another shell where it was the host.
+/// Window `wid` closed (@ui.when_window_closed): its shell let go of where it was its own (the windows of a page alone
+/// opened from it the first window's from then on), the process host handed to another shell where it was the host.
 fn window_shell_gone(wid : Int) -> Unit {
   match mbt_compat::ordered_map_get_mapkey(window_shells, wid) {
     Some(sid) if sid == wid => {
@@ -183,15 +199,91 @@ fn window_shell_gone(wid : Int) -> Unit {
       shell_slots.remove(sid)
       shell_enters.remove(sid)
       shell_leaves.remove(sid)
+      // (what it told the core of its attention let go of: app_frame.pion)
+      focus_window_closed(wid)
+      // (a page alone opened from it acts on the first window's stack from now on, never on a shell let go of)
+      let orphans : Array[Int] = []
+      { let it = collections::ordered_map_iter_lazy(window_shells); while true { match (it.next)() { Some((w, s)) => { if s == sid && w != wid { orphans.push(w) } }, None => break } } }
+      for w in orphans {
+        window_shells.remove(w)
+      }
       if process_host.untracked() == sid {
-        let mut next = 0
-        { let it = collections::ordered_map_iter_lazy(shells_open); while true { match (it.next)() { Some((s, _)) => { if next == 0 { next = s } }, None => break } } }
-        process_host.set(next)
+        process_host_hand_on(sid)
       }
     }
     _ => ()
   }
   window_shells.remove(wid)
+}
+
+///|
+/// The process's host handed on from shell `from` (its window closing): to the first window's while it is there, else
+/// to the oldest shell open. Each host_reacts of the new host's tree runs once with what it reads then (the prefs'
+/// language, the station updates' restart guarded by its own queue, what the core is told the app shows: what it is now).
+fn process_host_hand_on(from : Int) -> Unit {
+  let mut next = if from != 0 && !first_shell_gone.v { 0 } else { -1 }
+  if next < 0 {
+    { let it = collections::ordered_map_iter_lazy(shells_open); while true { match (it.next)() { Some((s, _)) => { if next < 0 && s != from { next = s } }, None => break } } }
+  }
+  process_host.set(if next < 0 { 0 } else { next })
+}
+
+///|
+/// The first window closed while another window is the app whole (a desktop that keeps running with a workspace's own
+/// window: Phase 3B's): the process's host handed to that one, its loops going on there.
+pub fn window_shell_first_closed() -> Unit {
+  first_shell_gone.v = true
+  if process_host.untracked() == 0 {
+    process_host_hand_on(0)
+  }
+}
+
+///|
+/// `f` done in shell `sid` (one open; else in the shell in place): what a window's own act left to be done later (an
+/// answer of the core's) done in the window that asked it, whichever window is in place as it comes.
+pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
+  if shell_in.v == sid {
+    f()
+    return
+  }
+  let leave = shell_enter(sid)
+  f()
+  leave()
+}
+
+///|
+/// `f` to be called later (an answer of the core's, a stream's value) done in the shell in place now, the one that asks.
+/// An answer nobody reads stays as it is (unread_answer).
+pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
+  let sid = shell_in.v
+  fn(x) {
+    if shell_in.v == sid {
+      f(x)
+    } else {
+      in_shell(sid, fn() { f(x) })
+    }
+  }
+}
+
+///|
+/// `src` whose answers (its calls', its reads', its streams' values) each come in the shell that asked them
+/// (shell_answer): an answer that opens a page opens it in the window it was asked from.
+pub fn shell_answers(src : Source) -> Source {
+  Source::{
+    ..src,
+    call: fn(name, params, done) {
+      (src.call)(name, params, if unread_answer(done) { done } else { shell_answer(done) })
+    },
+    call_bytes: fn(name, params, bytes, done) {
+      (src.call_bytes)(name, params, bytes, if unread_answer(done) { done } else { shell_answer(done) })
+    },
+    read_bytes: fn(name, params, done) { (src.read_bytes)(name, params, shell_answer(done)) },
+    read_going: fn(name, params, on_value, done) { (src.read_going)(name, params, shell_answer(on_value), shell_answer(done)) },
+    stream: fn(name, params, bytes, on_value, done) {
+      let told = shell_answer(fn(a : (mbt_compat::MbtJson, Option[Bytes])) { on_value(a.0, a.1) })
+      (src.stream)(name, params, bytes, fn(v, b) { told((v, b)) }, shell_answer(done))
+    },
+  }
 }
 
 ///|
@@ -203,6 +295,8 @@ pub fn window_shells_reset() -> Unit {
   shell_slots.clear()
   shell_enters.clear()
   shell_leaves.clear()
+  window_ws_pin.v = ""
+  first_shell_gone.v = false
   process_host.set(0)
 }
 

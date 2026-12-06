@@ -7878,11 +7878,13 @@ let shell_enter_first : () -> (() -> Unit) = fn() { shell_enter(0) }
 
 let window_ws_pin : signals::Ref[String] = mbt_compat::ref_new("")
 
+let first_shell_gone : signals::Ref[Bool] = mbt_compat::ref_new(false)
+
 let process_host : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 let __mbt_init_window_shell : Unit = {
   // (the shell in place follows the window in place, and a computation's run its own shell: window_shell.pion)
-  ui::window_kept(fn() { shell_follow_window }, shell_follow_window)
+  ui::window_kept(shell_take, shell_follow_window)
   ui::when_window_closed(window_shell_gone)
   signals::register_reactive_context(shell_capture)
   // (each shell's own: its stack, the workspace in view and its pin, its menu's and switches' state; its toast is each
@@ -7910,6 +7912,13 @@ let __mbt_init_window_shell : Unit = {
   shell_kept_ref(window_ws_pin, fn() { "" })
   shell_kept_ref(shell, bare_shell)
   shell_kept_ref(window_tall, fn() { window_tall.v })
+  // (what the settings put up draw with, and how the frame lays them out: the shell's own width's)
+  shell_kept_ref(settings::panels_core, settings::panels_core_new)
+  shell_kept_ref(settings::wide, fn() { settings::wide.v })
+  shell_kept_ref(settings::wide_deep, fn() { settings::wide_deep.v })
+  shell_kept_ref(settings::status_top, fn() { settings::status_top.v })
+  shell_kept_ref(settings::nav_foot, fn() { settings::nav_foot.v })
+  shell_kept_ref(settings::bar_room, fn() { settings::bar_room.v })
   // (a workspace switch waiting: workspace_switch.pion)
   shell_kept_ref(switch_asked, switch_asked_new)
   shell_kept_ref(switch_leaving_ws, fn() { "" })
