@@ -241,8 +241,6 @@ export interface OperationParams {
   "admin.revokeKey": { id: string };
   "admin.hubSet": { url?: string | null | undefined; mode?: string | null | undefined };
   "admin.hubRotateKey": {  };
-  "admin.hubRotateReportToken": {  };
-  "admin.hubRotateWakeToken": {  };
   "admin.workspaceSetHub": { workspace: string; enabled: boolean };
 }
 
@@ -498,8 +496,6 @@ export function bindCloudOperations(call: Call) {
     adminRevokeKey: <T = unknown>(params: OperationParams["admin.revokeKey"]) => call("admin.revokeKey", params) as Promise<T>,
     adminHubSet: <T = unknown>(params: OperationParams["admin.hubSet"] = {}) => call("admin.hubSet", params) as Promise<T>,
     adminHubRotateKey: <T = unknown>(params: OperationParams["admin.hubRotateKey"] = {}) => call("admin.hubRotateKey", params) as Promise<T>,
-    adminHubRotateReportToken: <T = unknown>(params: OperationParams["admin.hubRotateReportToken"] = {}) => call("admin.hubRotateReportToken", params) as Promise<T>,
-    adminHubRotateWakeToken: <T = unknown>(params: OperationParams["admin.hubRotateWakeToken"] = {}) => call("admin.hubRotateWakeToken", params) as Promise<T>,
     adminWorkspaceSetHub: <T = unknown>(params: OperationParams["admin.workspaceSetHub"]) => call("admin.workspaceSetHub", params) as Promise<T>,
   };
 }
