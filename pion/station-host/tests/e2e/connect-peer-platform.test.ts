@@ -498,17 +498,35 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "post", args: [{ channel: "oc_fixture", threadTs: "omt_review", replyTo: "om_chosen" }, "Update <at id=ou_fixture></at>", [], null] });
   const mentionMd = JSON.parse(JSON.parse(plat.calls.slice(beforeMention).find((c) => c.path.endsWith("/om_chosen/reply"))!.body).content).zh_cn.content[0][0].text;
   assert.equal(mentionMd, 'Update <at user_id="ou_fixture"></at>');
-  // R8 P1-5 & R9 P2: Slack api("files.info") returns files refs, and Slack standsAt replaces & clears previous status via chat.delete.
+  // R8 P1-5 & R9 P2: Slack api("files.info") returns files refs, and Slack standsAt says where the thread stands only under the bot's
+  // own newest message (chat.update), never in a message of its own, taking the line before back first.
   const slFileApi = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "api", args: ["files.info", { file: "FREVIEW" }], whole: true });
   assert.deepEqual(slFileApi.result?.result?.files?.map((f: any) => f.id), ["FREVIEW"]);
   const beforeStands = plat.calls.length;
-  for (const st of [{ kind: "need", words: "Please review" }, { kind: "done", words: "Finished" }, null]) {
-    assert.ok(!(await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "standsAt", args: [{ channel: "CREVIEW", threadTs: "17700.1" }, st] })).error);
-  }
-  assert.deepEqual(
-    plat.calls.slice(beforeStands).filter((c) => ["/api/chat.postMessage", "/api/chat.update", "/api/chat.delete"].includes(c.path)).map((c) => c.path.slice(5)),
-    ["chat.postMessage", "chat.delete", "chat.postMessage", "chat.delete"],
-  );
+  const standsThread = { channel: "CREVIEW", threadTs: "17700.1" };
+  const standsAt = async (st: unknown) => assert.ok(!(await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "standsAt", args: [standsThread, st] })).error);
+  // Nothing of the bot's in the thread: nothing is said.
+  await standsAt({ kind: "done", words: "Finished" });
+  assert.ok(!(await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "post", args: [standsThread, "Built", [], null] })).error);
+  const call = async (op: string, args: unknown[]) => assert.ok(!(await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op, args })).error);
+  const blocksOf = (c: { form: URLSearchParams }) => c.form.get("blocks") ?? "";
+  await standsAt({ kind: "need", words: "Please review" });
+  // The bot's message edited keeps the line under it; working again takes the line back.
+  const builtTs = plat.calls.slice(beforeStands).find((c) => c.path === "/api/chat.update")!.form.get("ts")!;
+  await call("edit", [standsThread, builtTs, "Built again"]);
+  await call("working", [standsThread, "17700.1", "Thinking", null]);
+  await standsAt({ kind: "done", words: "Finished" });
+  await standsAt(null);
+  const standsCalls = plat.calls.slice(beforeStands).filter((c) => ["/api/chat.postMessage", "/api/chat.update", "/api/chat.delete"].includes(c.path));
+  assert.deepEqual(standsCalls.map((c) => c.path.slice(5)), ["chat.postMessage", "chat.update", "chat.update", "chat.update", "chat.update", "chat.update"]);
+  assert.ok(standsCalls.slice(1).every((c) => c.form.get("ts") === builtTs), "all in place on the bot's message");
+  assert.match(blocksOf(standsCalls[1]!), /Please review/);
+  assert.match(blocksOf(standsCalls[2]!), /Built again/);
+  assert.match(blocksOf(standsCalls[2]!), /Please review/, "the edit keeps the line under it");
+  assert.match(blocksOf(standsCalls[3]!), /Built again/);
+  assert.doesNotMatch(blocksOf(standsCalls[3]!), /Please review/, "working again takes the line back");
+  assert.match(blocksOf(standsCalls[4]!), /Finished/);
+  assert.doesNotMatch(blocksOf(standsCalls[5]!), /Finished|Please review/);
   // R9 P1-6: Feishu flat DM follow-up options card sends single POST keeping established thread_ts (no PATCH override).
   const flatBegun = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "begin", args: ["ou_flat", "First", "", [], null] });
   const flatThread = flatBegun.result.result.thread;
@@ -552,12 +570,16 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
 
   // R17 P2: Slack `missing_scope` fallback adds & removes eyes on the SAME reply message `100.09` (never root `100.01`).
   const beforeMiss = plat.calls.length;
+  // The work moving on to a newer message takes the eyes off the one before first: none left behind.
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CMISS", threadTs: "100.01" }, "100.09", "Thinking", null] });
+  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CMISS", threadTs: "100.01" }, "100.10", "Running", null] });
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CMISS", threadTs: "100.01" }, null, "", null] });
   const rxCalls = plat.calls.slice(beforeMiss).filter((c) => c.path === "/api/reactions.add" || c.path === "/api/reactions.remove");
   assert.deepEqual(rxCalls.map((c) => [c.path, new URLSearchParams(c.body).get("timestamp")]), [
     ["/api/reactions.add", "100.09"],
     ["/api/reactions.remove", "100.09"],
+    ["/api/reactions.add", "100.10"],
+    ["/api/reactions.remove", "100.10"],
   ]);
 
   // R17 P2: Feishu background turn (no trigger messageTs) sends 0 requests; turn that spoke updates card via PUT (no DELETE).
