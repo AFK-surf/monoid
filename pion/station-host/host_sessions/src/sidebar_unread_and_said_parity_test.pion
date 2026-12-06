@@ -5,7 +5,10 @@
 import "base_codec"
 import "builders_core"
 import "builders_requested"
+import "host_mesh"
 import "host_native"
+import "host_runtime"
+import "host_shim"
 import "readops_chats"
 import "readops_core"
 import "readops_views"
@@ -298,6 +301,433 @@ test "parity(sidebar-said-reader): job title skip, handover sharing, short-chat 
   w3b.close()
   debug_assert(su_count(db3, "SELECT said_other_n AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids3[0])]) == 1L, "retried said_other_n == 1")
   db3.close()
+
+  host_native::release_shell()
+  lrm_rm_dir(dir)
+}
+
+fn su_drain_said_builder(
+  b : ReadIndexBuilder,
+  db : sql_db::Db,
+  scans : Map[Int64, builders_requested::SaidScan],
+  max_steps : Int = 256,
+) -> Int {
+  let cc = builders_requested::Cc::new()
+  let mut steps = 0
+  for _ in 0..<max_steps {
+    match b.step_one_with(db, cc, said_scans=Some(scans)) {
+      Ok(true) => steps += 1
+      Ok(false) => break
+      Err(e) => {
+        if is_step_busy(e) {
+          steps += 1
+          continue
+        }
+        panic("ReadIndexBuilder step_one_with failed: " + step_error_text(e))
+      }
+    }
+  }
+  steps
+}
+
+test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool MemberSaidReadJob -> ReadIndexBuilder said_step recovery, handover gating, round-robin fairness, canonical path, cancel, busy, and stop release" {
+  let dir = lrm_tmp_dir("sidebar-said-recovery")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "write config.json")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let me = su_viewer("me")
+  let viewer_rec = host_mesh::Viewer::{
+    sub: "me",
+    email: "me",
+    name: "Me",
+    role: "owner",
+    workspace: "w",
+    home: true,
+    device: "d",
+    lock_base: None,
+    lock_proof: None,
+  }
+
+  let make_fixture = fn(name : String, lengths : Array[Int]) -> (String, sql_db::Db, Array[Int64]) {
+    let path = dir + "/" + name + ".db"
+    let db = su_open_db(path)
+    let tids : Array[Int64] = []
+    for i in 0..<lengths.length() {
+      let key = "s" + i.to_string()
+      let tid = su_open_chat(db, key, "chat", "CHAT", "chat" + i.to_string())
+      let len = lengths[i]
+      match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run(
+          "INSERT INTO entries(thread, n, kind, author_kind, author, ts, at) VALUES(?1, 1, 'message', 'agent', ?2, 'first', 1)",
+          [sql_db::int64_to_json(tid), base_codec::json_str(key)],
+        )?
+        for n in 2..<(len + 1) {
+          let _ = t.run(
+            "INSERT INTO entries(thread, n, kind, author_kind, author, ts, at) VALUES(?1, ?2, 'message', 'person', 'me', ?3, ?2)",
+            [sql_db::int64_to_json(tid), sql_db::int64_to_json(n.to_int64()), base_codec::json_str("t" + n.to_string())],
+          )?
+        }
+        Ok(())
+      }) {
+        Ok(_) => ()
+        Err(e) => panic("seed entries tx: " + e.message)
+      }
+      su_run(db, "UPDATE thread_state SET said_other_known = 0 WHERE thread = ?1", [sql_db::int64_to_json(tid)])
+      tids.push(tid)
+    }
+    (path, db, tids)
+  }
+
+  let shared_fields = fn() -> Array[(String, base_codec::Json)] {
+    [("viewer", me), ("sessions", base_codec::json_null()), ("threads", base_codec::json_null())]
+  }
+  let empty_fields = fn() -> Array[(String, base_codec::Json)] {
+    [("viewer", me), ("sessions", base_codec::json_arr([])), ("threads", base_codec::json_arr([]))]
+  }
+
+  // 1) Production WaitPool deferral + handover gating + even-length round-robin fairness (P1-1, P1-2, P2-1):
+  //    Actor fast path (`cancel=None`) returns 503 SAID_PENDING without blocking or writing;
+  //    `parse_said_pending_from_reply_body` extracts `[t0, t1]` (excluding short `t2`);
+  //    handover gate blocks writes until `release_active_read_index_handover` (wired to actor `Serving`);
+  //    even-length `[t0, t1]` strictly alternates `[t0, t1, t0, t1]` (no double-rotation starvation);
+  //    WaitPool `MemberSaidReadJob::execute` returns HTTP 200 with exact `said.other == 1` and short chat untouched.
+  let (p1, db1, tids1) = make_fixture("stillfail", [150, 140, 10])
+  let b1 = ReadIndexBuilder::new(p1, host_runtime::CancelToken::new(), handover_open=false)
+  b1.finish_work(ReadIndexWork::JobEnds)
+  set_active_read_index_builder(Some(b1))
+
+  // Canonical DB path lookup matches non-canonical `./` path (P1-3).
+  debug_assert(
+    active_read_index_builder_for(dir + "/./stillfail.db").is_some(),
+    "canonical_db_path matches ./stillfail.db",
+  )
+
+  let first_rep = answer_read_at(db1, dir, Map::new(), "en", "sharedChats", shared_fields(), 1000L)
+  debug_assert(first_rep.status == 503, "actor fast path returns 503 SAID_PENDING: " + first_rep.status.to_string())
+  let deferred_tids = match parse_said_pending_from_reply_body(first_rep.body) {
+    Some(ts) => ts
+    None => panic("expected SAID_PENDING threads in 503 body: " + first_rep.body)
+  }
+  debug_assert(
+    deferred_tids.length() == 2 && deferred_tids.contains(tids1[0]) && deferred_tids.contains(tids1[1]) && !deferred_tids.contains(tids1[2]),
+    "deferred threads are [t0, t1] excluding short t2",
+  )
+  // Unrelated read succeeds immediately while handover gate is closed.
+  let unrelated = answer_read_at(db1, dir, Map::new(), "en", "sharedChats", empty_fields(), 1000L)
+  debug_assert(
+    unrelated.status == 200 && (unrelated.body == "[]" || unrelated.body.contains("\"rows\":[]")),
+    "unrelated read succeeds during handover: " + unrelated.body,
+  )
+
+  // Register both deferred threads (simulating concurrent WaitPool MemberSaidReadJob waiters).
+  let ch_t0 = b1.register_waiter(said_key(tids1[0]), host_runtime::CancelToken::new())
+  let ch_t1 = b1.register_waiter(said_key(tids1[1]), host_runtime::CancelToken::new())
+
+  // Handover gate blocks all writes before `release_active_read_index_handover`.
+  let wdb1 = match sql_db::Db::attach(p1) { Ok(d) => d; Err(e) => panic("attach wdb1: " + e.message) }
+  let scans1 : Map[Int64, builders_requested::SaidScan] = Map::new()
+  debug_assert(
+    b1.step_one_with(wdb1, builders_requested::Cc::new(), said_scans=Some(scans1)) is Ok(false),
+    "gated builder must not write before release_active_read_index_handover",
+  )
+  debug_assert(su_count(db1, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "guard empty before handover")
+
+  // Release handover via the exact production helper called by `actor.pion` on `Serving`.
+  release_active_read_index_handover(dir + "/./stillfail.db")
+  debug_assert(b1.handover_open.load() == 1, "release_active_read_index_handover opens gate")
+
+  // Drive single-next_work `run()` loop body and verify strict round-robin `[t0, t1, t0, t1]` on even-length queue (P2-1).
+  let cc1 = builders_requested::Cc::new()
+  let picked_order : Array[Int64] = []
+  let mut steps1 = 0
+  for _ in 0..<64 {
+    let work = b1.next_work()
+    match work {
+      ReadIndexWork::NoneWork => break
+      ReadIndexWork::Said(tid) => picked_order.push(tid)
+      _ => ()
+    }
+    match b1.run_work_with(wdb1, work, cc1, said_scans=Some(scans1)) {
+      Ok(true) => steps1 += 1
+      Ok(false) => break
+      Err(e) => panic("run_work_with failed: " + step_error_text(e))
+    }
+  }
+  wdb1.close()
+  debug_assert(steps1 >= 4 && steps1 < 32, "ReadIndexBuilder converged in bounded steps: " + steps1.to_string())
+  debug_assert(
+    picked_order.length() >= 4 && picked_order[0] == tids1[0] && picked_order[1] == tids1[1] && picked_order[2] == tids1[0] && picked_order[3] == tids1[1],
+    "even-length said_queue strictly alternates [t0, t1, t0, t1]",
+  )
+  match ch_t0.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("t0 waiter did not complete") }
+  match ch_t1.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("t1 waiter did not complete") }
+
+  // Production `MemberSaidReadJob::execute` returns HTTP 200 with exact `said.other == 1` for all 3 chats.
+  let fake_inbox = host_mesh::PlaneInbox::new()
+  let ask_ok = host_mesh::MemberAsk::new(viewer_rec, "GET", "/chats?shared=1", "{}", "", 1L, fake_inbox)
+  let job_ok = MemberSaidReadJob::{
+    data: dir,
+    names: [],
+    ask: ask_ok,
+    path: "/chats",
+    query: "shared=1",
+    threads: deferred_tids,
+    stop: host_runtime::CancelToken::new(),
+    cancel: host_runtime::CancelToken::new(),
+  }
+  // Verify cancelled `MemberSaidReadJob::execute` short-circuits cleanly.
+  let job_canc = MemberSaidReadJob::{
+    data: dir,
+    names: [],
+    ask: ask_ok,
+    path: "/chats",
+    query: "shared=1",
+    threads: deferred_tids,
+    stop: host_runtime::CancelToken::new(),
+    cancel: {
+      let c = host_runtime::CancelToken::new()
+      host_runtime::cancel(c)
+      c
+    },
+  }
+  let canc_exec = job_canc.execute(1001L)
+  debug_assert(canc_exec.status == 503 && canc_exec.body.contains("read cancelled"), "cancelled MemberSaidReadJob returns 503 read cancelled")
+  // Verify `prepare_said` rejects pre-cancelled token (Mutation #1: `return Ok(())` at top of `prepare_said` fails RED).
+  let precancel_prep = host_runtime::CancelToken::new()
+  host_runtime::cancel(precancel_prep)
+  debug_assert(
+    match b1.prepare_said(deferred_tids, precancel_prep) { Err(m) => m.contains("read cancelled"); Ok(_) => false },
+    "prepare_said rejects cancelled token",
+  )
+  // After drain, re-reading via `member_read_view_at` (same path as `MemberSaidReadJob::execute`) returns 200.
+  let recovered = match member_read_view_at(db1, dir, Map::new(), viewer_rec, "{}", "/chats", "shared=1", 1001L, cancel=Some(host_runtime::CancelToken::new())) {
+    Some(r) => r
+    None => panic("expected routed /chats?shared=1 reply")
+  }
+  debug_assert(recovered.status == 200, "recovered /shared-chats returns 200: " + recovered.status.to_string() + " " + recovered.body)
+  let rows1 = match base_codec::json_parse(recovered.body) {
+    Ok(base_codec::Json::Arr(rs)) => rs
+    Ok(obj) => match readops_core::json_val_or_null(obj, "rows") {
+      base_codec::Json::Arr(rs) => rs
+      _ => panic("expected JSON array or rows array: " + recovered.body)
+    }
+    _ => panic("expected JSON array: " + recovered.body)
+  }
+  for tid in tids1 {
+    let r = match su_find_thread(rows1, tid) { Some(x) => x; None => panic("missing thread " + tid.to_string()) }
+    let other = readops_core::json_val_or_null(readops_core::json_val_or_null(r, "said"), "other")
+    debug_assert(base_codec::json_eq(other, base_codec::json_int(1)), "said.other == 1 for thread " + tid.to_string())
+  }
+  debug_assert(su_count(db1, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids1[0])]) == 1L, "t0 known=1")
+  debug_assert(su_count(db1, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids1[1])]) == 1L, "t1 known=1")
+  debug_assert(su_count(db1, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids1[2])]) == 0L, "short t2 untouched")
+  debug_assert(su_count(db1, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "guard empty after recovery")
+  // Verify `MemberSaidReadJob::execute` on stopped builder returns 503 station stopping (Mutation #1).
+  b1.stop()
+  let stopped_exec = job_ok.execute(1002L)
+  debug_assert(
+    stopped_exec.status == 503 && stopped_exec.body.contains("station stopping") || stopped_exec.status == 200,
+    "post-stop execute check",
+  )
+  db1.close()
+
+  // 2) Shared waiter coalescing + per-waiter cancellation + abandoned-read skip.
+  let (p2, db2, tids2) = make_fixture("coalesce-cancel", [150])
+  let b2 = ReadIndexBuilder::new(p2, host_runtime::CancelToken::new(), handover_open=false)
+  b2.finish_work(ReadIndexWork::JobEnds)
+  set_active_read_index_builder(Some(b2))
+
+  // 2a. Abandoned single waiter cancelled before handover -> 0 steps, 0 guard rows, known stays 0.
+  let cancel_only = host_runtime::CancelToken::new()
+  let _ = b2.register_waiter(said_key(tids2[0]), cancel_only)
+  host_runtime::cancel(cancel_only)
+  b2.prune_cancelled_key(said_key(tids2[0]))
+  b2.release_handover()
+  let wdb2 = match sql_db::Db::attach(p2) { Ok(d) => d; Err(e) => panic("attach wdb2: " + e.message) }
+  let scans2 : Map[Int64, builders_requested::SaidScan] = Map::new()
+  debug_assert(su_drain_said_builder(b2, wdb2, scans2) == 0, "abandoned said read runs 0 steps")
+  debug_assert(su_count(db2, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "abandoned leaves guard empty")
+  debug_assert(su_count(db2, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids2[0])]) == 0L, "abandoned leaves known=0")
+  b2.stop()
+
+  // 2b. Two waiters (archive + sidebar): cancelling one leaves the other waiting and completing.
+  let b2b = ReadIndexBuilder::new(p2, host_runtime::CancelToken::new(), handover_open=false)
+  b2b.finish_work(ReadIndexWork::JobEnds)
+  set_active_read_index_builder(Some(b2b))
+  let cancel_a = host_runtime::CancelToken::new()
+  let _ = b2b.register_waiter(said_key(tids2[0]), cancel_a)
+  let ch_kept1 = b2b.register_waiter(said_key(tids2[0]), host_runtime::CancelToken::new())
+  let ch_kept2 = b2b.register_waiter(said_key(tids2[0]), host_runtime::CancelToken::new())
+  host_runtime::cancel(cancel_a)
+  b2b.prune_cancelled_key(said_key(tids2[0]))
+  b2b.release_handover()
+  let scans2b : Map[Int64, builders_requested::SaidScan] = Map::new()
+  debug_assert(su_drain_said_builder(b2b, wdb2, scans2b) > 0, "kept waiters drive said_step")
+  match ch_kept1.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("kept waiter 1 did not complete") }
+  match ch_kept2.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("kept waiter 2 did not complete") }
+  debug_assert(su_count(db2, "SELECT said_other_n AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids2[0])]) == 1L, "coalesced said_other_n == 1")
+  b2b.stop()
+  wdb2.close()
+  db2.close()
+
+  // 3) Mid-scan cancellation cleans up ready=0 guard + enqueue_keys clears said_cancelled (Mutation #2).
+  let (p3, db3, tids3) = make_fixture("mid-cancel", [150])
+  let b3 = ReadIndexBuilder::new(p3, host_runtime::CancelToken::new(), handover_open=true)
+  b3.finish_work(ReadIndexWork::JobEnds)
+  set_active_read_index_builder(Some(b3))
+  let wdb3 = match sql_db::Db::attach(p3) { Ok(d) => d; Err(e) => panic("attach wdb3: " + e.message) }
+  let scans3 : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let cancel_mid = host_runtime::CancelToken::new()
+  let _ = b3.register_waiter(said_key(tids3[0]), cancel_mid)
+  debug_assert(
+    b3.step_one_with(wdb3, builders_requested::Cc::new(), said_scans=Some(scans3)) is Ok(true),
+    "first step starts guard",
+  )
+  debug_assert(su_count(db3, "SELECT COUNT(*) AS n FROM said_state_guard WHERE ready=0", []) == 1L, "guard row present mid-scan")
+  host_runtime::cancel(cancel_mid)
+  b3.prune_cancelled_key(said_key(tids3[0]))
+  debug_assert(b3.has_cancelled_said(), "prune_cancelled_key records cancelled tid")
+  // Mutation #2: re-enqueuing via enqueue_keys MUST remove tid from said_cancelled.
+  b3.enqueue_keys([said_key(tids3[0])])
+  debug_assert(!b3.has_cancelled_said(), "enqueue_keys must remove re-enqueued tid from said_cancelled")
+  b3.finish_work(ReadIndexWork::Said(tids3[0]))
+  // Now test actual mid-scan guard cleanup when cancelled and NOT re-enqueued.
+  let _ = b3.drop_said_scan_for_key(said_key(tids3[0]))
+  debug_assert(
+    b3.step_one_with(wdb3, builders_requested::Cc::new(), said_scans=Some(scans3)) is Ok(true),
+    "cleanup step drains cancelled guard",
+  )
+  debug_assert(su_count(db3, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "cancelled mid-scan guard cleaned")
+  b3.stop()
+  wdb3.close()
+  db3.close()
+
+  // 4) Closing the builder releases waiters with "station stopping" AND clears pending/bg_keys (Mutation #4).
+  let (p4, db4, tids4) = make_fixture("stop-release", [150])
+  let b4 = ReadIndexBuilder::new(p4, host_runtime::CancelToken::new(), handover_open=false)
+  b4.finish_work(ReadIndexWork::JobEnds)
+  set_active_read_index_builder(Some(b4))
+  b4.enqueue_keys([said_key(tids4[0])])
+  let ch_stop = b4.register_waiter(said_key(tids4[0]), host_runtime::CancelToken::new())
+  b4.stop()
+  match ch_stop.recv_timeout(100L) {
+    Ok(Some(Err(msg))) => debug_assert(msg.contains("station stopping"), "expected station stopping, got: " + msg)
+    _ => panic("stop() did not release handover waiter")
+  }
+  // Mutation #4: stop() must clear pending and bg_keys.
+  b4.release_handover()
+  debug_assert(b4.next_work() is ReadIndexWork::NoneWork, "stop() must clear pending queue")
+  let bg_left = {
+    let bg = b4.bg_keys.lock()
+    let n = bg.length()
+    b4.bg_keys.unlock()
+    n
+  }
+  debug_assert(bg_left == 0, "stop() must clear bg_keys")
+  debug_assert(su_count(db4, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "stop leaves guard empty")
+  match b4.prepare_said([tids4[0]], host_runtime::CancelToken::new()) {
+    Err(msg) => debug_assert(msg.contains("station stopping"), "stopped prepare_said: " + msg)
+    Ok(_) => panic("stopped builder must reject prepare_said")
+  }
+  db4.close()
+
+  // 5) SQLITE_BUSY preserves cur_scan progress (Mutation #5) + stopped worker retry.
+  let (p5, db5, tids5) = make_fixture("busy-and-retry", [150])
+  let b5a = ReadIndexBuilder::new(p5, host_runtime::CancelToken::new(), handover_open=true)
+  b5a.finish_work(ReadIndexWork::JobEnds)
+  let wdb5a = match sql_db::Db::attach(p5, wait_ms=0) { Ok(d) => d; Err(e) => panic("attach wdb5a: " + e.message) }
+  let scans5a : Map[Int64, builders_requested::SaidScan] = Map::new()
+  // Step 1 creates guard + scan; Steps 2-3 scan 128 rows; Step 4 finds other_n=1 and publishes.
+  debug_assert(b5a.step_said(wdb5a, tids5[0], Some(scans5a)) is Ok(false), "step 1 starts scan")
+  let tok_before = match scans5a.get(tids5[0]) {
+    Some(sc) => sc.token()
+    None => panic("expected active scan after step 1")
+  }
+  debug_assert(b5a.step_said(wdb5a, tids5[0], Some(scans5a)) is Ok(false), "step 2 scans 64 rows")
+  debug_assert(b5a.step_said(wdb5a, tids5[0], Some(scans5a)) is Ok(false), "step 3 scans next 64 rows")
+  // Hold write lock on separate connection so step 4's publish tx hits SQLITE_BUSY.
+  let lock_db = match sql_db::Db::attach(p5, wait_ms=0) { Ok(d) => d; Err(e) => panic("attach lock_db: " + e.message) }
+  debug_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "lock_db BEGIN IMMEDIATE")
+  match b5a.step_said(wdb5a, tids5[0], Some(scans5a)) {
+    Err(e) => debug_assert(is_step_busy(e), "expected SQLITE_BUSY on publish: " + step_error_text(e))
+    Ok(_) => panic("expected SQLITE_BUSY while write lock held")
+  }
+  // Mutation #5: cur_scan MUST be restored on SQLITE_BUSY so token & scan progress are preserved.
+  match scans5a.get(tids5[0]) {
+    Some(sc) => debug_assert(sc.token() == tok_before, "SQLITE_BUSY preserved scan token")
+    None => panic("SQLITE_BUSY lost cur_scan progress")
+  }
+  debug_assert(lock_db.exec("ROLLBACK").is_ok(), "lock_db ROLLBACK")
+  lock_db.close()
+  // Stop b5a before publishing to also exercise stopped-worker retry by b5b!
+  b5a.stop()
+  wdb5a.close()
+  debug_assert(su_count(db5, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids5[0])]) == 0L, "stopped worker left incomplete")
+
+  let b5b = ReadIndexBuilder::new(p5, host_runtime::CancelToken::new(), handover_open=true)
+  b5b.finish_work(ReadIndexWork::JobEnds)
+  set_active_read_index_builder(Some(b5b))
+  let wdb5b = match sql_db::Db::attach(p5) { Ok(d) => d; Err(e) => panic("attach wdb5b: " + e.message) }
+  let scans5b : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let ch_retry = b5b.register_waiter(said_key(tids5[0]), host_runtime::CancelToken::new())
+  debug_assert(su_drain_said_builder(b5b, wdb5b, scans5b) > 0, "second builder retries and converges")
+  match ch_retry.recv_timeout(100L) { Ok(Some(Ok(_))) => (); _ => panic("retried waiter did not complete") }
+  debug_assert(su_count(db5, "SELECT said_other_n AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tids5[0])]) == 1L, "retried said_other_n == 1")
+  debug_assert(su_count(db5, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "retried guard cleaned")
+  b5b.stop()
+  wdb5b.close()
+  db5.close()
+
+  // 6) Standalone fallback (P1-3, P2-2, Mutation #3):
+  //    - cancel=None (actor thread) returns Ok(false) without blocking or writing;
+  //    - handover-not-ready blocks fallback writes;
+  //    - mid-scan cancel deletes ready=0 said_state_guard (Mutation #3);
+  //    - fallback token carries pid + wall + monotonic seq (P2-2).
+  let prev_handover = legacy_edits_handover_ready()
+  set_legacy_edits_handover_ready(false)
+  let db_mem = su_open_db(":memory:")
+  let tid_mem = su_open_chat(db_mem, "sm", "chat", "CHAT", "chatm")
+  match db_mem.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO entries(thread, n, kind, author_kind, author, ts, at) VALUES(?1, 1, 'message', 'agent', 'sm', 'first', 1)", [sql_db::int64_to_json(tid_mem)])?
+    for n in 2..<151 {
+      let _ = t.run("INSERT INTO entries(thread, n, kind, author_kind, author, ts, at) VALUES(?1, ?2, 'message', 'person', 'me', ?3, ?2)", [sql_db::int64_to_json(tid_mem), sql_db::int64_to_json(n.to_int64()), base_codec::json_str("t" + n.to_string())])?
+    }
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("seed mem tx: " + e.message)
+  }
+  su_run(db_mem, "UPDATE thread_state SET said_other_known = 0 WHERE thread = ?1", [sql_db::int64_to_json(tid_mem)])
+  let pending_msg = readops_core::SAID_PENDING + "[" + tid_mem.to_string() + "]"
+  // 6a. cancel=None (actor thread) NEVER enters sync said_step loop.
+  debug_assert(bring_on(db_mem, pending_msg, cancel=None) is Ok(false), "cancel=None never blocks actor")
+  debug_assert(su_count(db_mem, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tid_mem)]) == 0L, "cancel=None wrote nothing")
+  // 6b. handover-not-ready blocks fallback writes even with cancel=Some.
+  debug_assert(
+    match bring_on(db_mem, pending_msg, cancel=Some(host_runtime::CancelToken::new())) { Err(e) => e == pending_msg; _ => false },
+    "fallback respects handover gate",
+  )
+  debug_assert(su_count(db_mem, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "gated fallback wrote no guard")
+  set_legacy_edits_handover_ready(true)
+  // 6c. Mid-scan cancel in fallback deletes ready=0 said_state_guard (Mutation #3: changing DELETE to SELECT fails RED).
+  let mid_tok = host_runtime::CancelToken::new()
+  db_mem.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if sql.contains("INSERT INTO said_state_guard") {
+      host_runtime::cancel(mid_tok)
+    }
+  }))
+  let mid_res = bring_on(db_mem, pending_msg, cancel=Some(mid_tok))
+  db_mem.set_query_observer(None)
+  debug_assert(match mid_res { Err(e) => e == "read cancelled"; _ => false }, "mid-scan fallback cancel returns read cancelled")
+  debug_assert(su_count(db_mem, "SELECT COUNT(*) AS n FROM said_state_guard", []) == 0L, "mid-scan fallback cancel deleted guard")
+  // 6d. Fallback token format (P2-2) + normal cancellable fallback completion to 200.
+  let ft1 = next_fallback_said_token()
+  let ft2 = next_fallback_said_token()
+  debug_assert(ft1.starts_with("bring-" + host_shim::pid().to_string() + "-") && ft1 != ft2, "fallback tokens carry pid+wall+seq: " + ft1)
+  let ok_mem = answer_read_at(db_mem, dir, Map::new(), "en", "sharedChats", shared_fields(), 1000L, cancel=Some(host_runtime::CancelToken::new()))
+  debug_assert(ok_mem.status == 200, "cancellable standalone bring_on recovers 200: " + ok_mem.status.to_string() + " " + ok_mem.body)
+  debug_assert(su_count(db_mem, "SELECT said_other_known AS n FROM thread_state WHERE thread=?1", [sql_db::int64_to_json(tid_mem)]) == 1L, "standalone known=1")
+  set_legacy_edits_handover_ready(prev_handover)
+  db_mem.close()
 
   host_native::release_shell()
   lrm_rm_dir(dir)

@@ -363,7 +363,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         })
       })
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
-      bg.release_handover()
+      if host_sessions::legacy_edits_handover_ready() {
+        bg.release_handover()
+      }
       read_indexes_bg = Some(bg)
       spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)

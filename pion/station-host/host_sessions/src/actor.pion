@@ -361,6 +361,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         card_outcomes_ready = next_outcomes
         if serving {
           set_legacy_edits_handover_ready(true)
+          release_active_read_index_handover(data + "/stillfail.db")
           if wait_ms < 0L || card_wait < wait_ms { wait_ms = card_wait }
         }
         let signin_due = signin_values_delay(owner,now_tick)
@@ -518,6 +519,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,owner,key,serving)
             Some(Serving) => {
               serving = true
+              set_legacy_edits_handover_ready(true)
+              release_active_read_index_handover(data + "/stillfail.db")
               remoting.start(s)
               let now_serve = clock_now_ms(w)
               expire_next_at = next_expire_archived_at(
