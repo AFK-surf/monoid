@@ -385,7 +385,7 @@ fn PeerTransport::new() -> PeerTransport {
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
 fn background_peer_method(method : String) -> Bool {
   method.starts_with("lock.") || method.starts_with("memory.") || method.starts_with("ways.") || method.starts_with("stationMarks.") ||
-  method == "meshScopes.exchange" || method == "meshRelays.exchange"
+  method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "sched.policy"
 }
 
 fn priority_peer_method(method : String) -> Bool {

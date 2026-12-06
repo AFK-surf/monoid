@@ -62,3 +62,7 @@ test "a sample read before PUT /scheduling/station never says the older over it;
 }
 
 fn hd_field(j : base_codec::Json, key : String) -> String { match base_codec::json_get(j, key) { Some(Str(s)) => s; _ => "" } }
+
+test "sched.policy keeps the stations level by itself: it takes the syncs' own exchanges, never a person's" {
+  hd_must(background_peer_method("sched.policy") && !background_peer_method("login.call") && !priority_peer_method("sched.policy"), "a sync")
+}
