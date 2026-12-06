@@ -68,11 +68,20 @@ fn Remoting::ask_colab(self : Remoting, ws : Option[String], host : String, name
   self.ask(Some(workspace),host,base_codec::json_obj(fields),bytes,done)
 }
 
-fn colab_command(w : World, data : String, assets : String, place : base_codec::Json, command : String, cwd : String, ports : Array[Int], lost_file : String) -> Result[String,String] {
+fn colab_command(data : String, assets : String, place : base_codec::Json, command : String, cwd : String, ports : Array[Int], lost_file : String) -> Result[String,String] {
   let ws = field(place,"workspace")
-  let home = home_workspace(w,data)
-  let cfg = disk_json(w,data+"/config.json")?
-  let profiles = usable_colab_profiles(w,data,cfg)
+  let home = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) if matches_null(prop(j, "removed_at")) => optional(field(j, "workspace"))
+      _ => None
+    }
+    Err(_) => None
+  }
+  let cfg = match station_sys::read_file_strict(data + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+    Err(_) => return Err("cannot read config.json")
+  }
+  let profiles = usable_colab_profiles(data,cfg)
   let accounts : Array[host_upkeep::ColabAccount] = []
   for item in profiles {
     let (profile,auth) = item
@@ -95,7 +104,7 @@ fn colab_command(w : World, data : String, assets : String, place : base_codec::
     ("back",base_codec::json_arr(values(prop(place,"back")))),("bridge",base_codec::json_str(assets+"/sandbox-bridge.mjs")),
   ])
   let node = nodepath::join("/",[assets,"..",if station_sys::os_name() == "win32" { "node/node.exe" } else { "node/bin/node" }])
-  if !fs_exists(w,node) || !fs_exists(w,assets+"/colab-sandbox.mjs") { return Err("the station release's Colab worker is unavailable") }
+  if station_sys::stat_raw(node).is_none() || station_sys::stat_raw(assets+"/colab-sandbox.mjs").is_none() { return Err("the station release's Colab worker is unavailable") }
   let args : Array[String] = []
   for arg in [node,assets+"/colab-sandbox.mjs","run",base_codec::json_stringify(spec)] { args.push(sh_quote(arg)) }
   Ok(args.join(" "))

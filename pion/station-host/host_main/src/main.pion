@@ -187,7 +187,18 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
       }
       (None, None) => ()
     }
-    mcp = tcp_listen(w, "127.0.0.1", 0)
+    if pipe != None || ctrl_opt != None {
+      // Launcher-proxied entrance (Windows named pipe or control fd): bind any ephemeral local port.
+      mcp = tcp_listen(w, "127.0.0.1", 0)
+    } else {
+      // Standalone station (no launcher): match station/src/sessions/agents.ts:1227-1246.
+      let home_dir = env_get(w, "HOME").unwrap_or("")
+      let mcp_ports = standalone_mcp_ports(data, home_dir)?
+      for cand in mcp_ports {
+        let fd = tcp_listen(w, "127.0.0.1", cand)
+        if fd >= 0 { mcp = fd; break }
+      }
+    }
     api = tcp_listen(w, "127.0.0.1", 0)
   }
   // (the station's listeners and its launcher's channel, never held by an agent it starts)
@@ -549,4 +560,35 @@ extern "C" fn host_rss_bytes() -> Int64
 
 fn health(w : World, pid : String, ver : String) -> String {
   "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + ",\"relayConflict\":false}"
+}
+
+fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
+  let named_mcp = match station_sys::read_file_strict(data + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => match base_codec::json_get(j, "http") {
+        Some(h) => match base_codec::json_get(h, "port") {
+          Some(base_codec::Json::Null) | None => None
+          Some(_) => match station_common::json_int_field(h, "port") {
+            Some(p) if p >= 0 && p < 65536 => Some(p)
+            _ => return Err("invalid http.port in config.json")
+          }
+        }
+        None => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+  let remembered_mcp = match station_sys::read_file_strict(station_ops::mcp_port_file(data)) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => match station_common::json_int_field(j, "port") {
+        Some(p) if p > 0 && p < 65536 => Some(p)
+        _ => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+  let is_own = home_dir != "" && station_ops::own_data(data, home_dir)
+  Ok(station_ops::ports_to_try(named_mcp, remembered_mcp, 4750, is_own))
 }

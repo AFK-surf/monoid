@@ -535,7 +535,7 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let sb = sandbox_place.unwrap_or(base_codec::json_null())
   let use_colab = colab_name(self.colab_boxes(field(sb,"workspace")),field(sb,"sandbox")).is_some()
   let command = if use_colab {
-    colab_command(self.w,self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
+    colab_command(self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
   } else {
     resolve_job_spawn_command(self.data,self.exe,self.assets+"/sandbox-bridge.mjs",self.door,exit,j,sandbox_place)
   }
