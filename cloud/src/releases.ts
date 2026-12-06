@@ -34,7 +34,7 @@ export async function cachedRelease(
   file: string,
   load: () => Promise<Response>,
 ): Promise<Response> {
-  if (!isImmutableRelease(file) || request.headers.has("range") || (request.method !== "GET" && request.method !== "HEAD")) return load();
+  if (!VERSIONED.test(file) || request.headers.has("range") || (request.method !== "GET" && request.method !== "HEAD")) return load();
   const cache = typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
   if (!cache) return load();
   const url = new URL(request.url);
