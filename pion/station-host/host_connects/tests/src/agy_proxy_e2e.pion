@@ -1,6 +1,7 @@
 import "host_runtime"
 import "host_sessions"
 import "net"
+import "station_sys"
 
 // Deterministic live-loopback integration tests for the pure-Pion Antigravity CONNECT proxy server
 // (`host_sessions::agy_proxy_start`) and its `stillfail-station-pion agy-upstream-proxy` CLI wrapper.
@@ -666,23 +667,33 @@ fn test_agy_proxy_early_half_close_and_backpressure_rst(w : World) -> Result[Uni
       return
     }
     let _ = rst_trigger.send(())
-    // Wait for upstream to send TCP RST; on Linux epoll, EPOLLERR|EPOLLHUP fires immediately even with
-    // events=0; on macOS kqueue, EVFILT_READ/EVFILT_WRITE are both EV_DISABLE while client.paused && up.pending()==0,
-    // so writing 1 byte from c2 enables EV_WRITE on up.fd while c.client.paused remains true and delivers EV_ERR.
+    // Wait for upstream to send TCP RST.
     if !proxy_wait_cond(w, proxy, fn() -> Bool { rst_sent.load() == 1 }) {
       tcp_close(w, c2); proxy.close(w); host_runtime::cancel(stop_up)
       fail_now("upstream did not send RST")
       return
     }
-    proxy.sync()
-    if proxy.active_connections() > 0 {
-      let _ = tcp_write(w, c2, "x")
-      proxy.sync()
+    let dropped = if station_sys::os_name() == "darwin" {
+      // On macOS kqueue, EVFILT_READ and EVFILT_WRITE are both EV_DISABLE while client.paused && up.pending() == 0.
+      // Probe with 1 byte from c2 every ~10ms (c2 never reads, so c.client.paused stays true): the first probe
+      // elicits an unconditional in-window RST from the closed peer port even if the initial SO_LINGER RST was
+      // RFC-5961 challenged under zero receive window, and once the loopback RST arrives on up.fd, the next
+      // probe hits EPIPE/ECONNRESET on up.drain and drops the tunnel cleanly.
+      let mut ok = false
+      for i in 0..<400 {
+        proxy.sync()
+        if proxy.active_connections() == 0 { ok = true; break }
+        if i % 5 == 0 {
+          let _ = tcp_write(w, c2, "x")
+        }
+        sleep_ms(w, 2)
+      }
+      ok
+    } else {
+      // On Linux epoll, EPOLLERR|EPOLLHUP fires immediately even with events=0 (no client writes needed).
+      proxy_wait_cond(w, proxy, fn() -> Bool { proxy.active_connections() == 0 })
     }
-    if proxy.active_connections() > 0 {
-      let _ = tcp_write(w, c2, "y")
-    }
-    if !proxy_wait_cond(w, proxy, fn() -> Bool { proxy.active_connections() == 0 }) {
+    if !dropped {
       let rem_active = proxy.active_connections()
       let rem_paused = proxy.paused_halves()
       let was_rst = rst_sent.load()
