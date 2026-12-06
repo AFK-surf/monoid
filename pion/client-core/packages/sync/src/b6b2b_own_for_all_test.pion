@@ -1,5 +1,6 @@
 import "base_codec"
 import "form"
+import "lock"
 import "mesh"
 
 // lock-own-for-all.test.ts:318. Station presence, not the workspace roster, releases the quiet begin.
@@ -59,7 +60,7 @@ test "b6b2b own for all: a device that never said its key stops delaying creatio
   lw_must(w.h.asked.length() == 0 && entries.length() == 2 && wrote.contains(first) && wrote.contains(c) && !wrote.contains(missing), "only devices with known keys join without a prompt")
 }
 
-// lock-own-for-all.test.ts:156 and :456. A is B's voucher, and B is C's voucher.
+// lock-own-for-all.test.ts:156. A is B's voucher, and B is C's voucher.
 test "b6b2b own for all: a signed workspace approval lineage puts both devices on the quiet personal lock" {
   let w = ol_world("b6b2b-own-lineage", false)
   let keys = lw_keys()
@@ -85,6 +86,7 @@ test "b6b2b own for all: a signed workspace approval lineage puts both devices o
   for st in [w.s1, w.s2] {
     st.routes.set("GET /lock?after=0", (200, rd_chain_answer(chain)))
     st.routes.set("GET /lock?after=3", (200, rd_chain_answer(chain)))
+    st.routes.set("GET /lock?after=999999999", (200, "{\"takes\":[\"person\"]}"))
     st.routes.set("POST /lock", (200, "{}"))
   }
   w.s2.routes.remove("GET /lock/person")
@@ -106,7 +108,40 @@ test "b6b2b own for all: a signed workspace approval lineage puts both devices o
     lw_must(wrote.contains(id), "the signed personal log names the device")
   }
   lw_must(wrote.contains(ed25519_key_id(keys.a2_sign)) && wrote.contains(ed25519_key_id(c_sign)), "the log preserves both workspace signers")
+  let root = lw_hash(codec_to_form(ours[0]))
+  let binds : Array[form::Json] = []
+  for i in 0..<w.cloud.asked.length() {
+    if w.cloud.asked[i].1 == "POST" && w.cloud.asked[i].2 != PERSONAL_LOCK_PATH {
+      for entry in lw_posted_entries(w.cloud.asked[i].3) {
+        if form_str(entry, "kind") == Some("person") {
+          binds.push(entry)
+        }
+      }
+    }
+  }
+  lw_must(binds.length() == 1, "the workspace commits one binding")
+  let binding = binds[0]
+  let binding_body = form::json_field(Some(binding), "body")
+  let bound_root = match form::json_field(binding_body, "person") { Some(form::Json::Str(value)) => value; _ => "" }
+  lw_must(bound_root == root, "the binding names the new personal root")
+  let signed_chain = w.core.lock_kept_entries().copy()
+  if lock_entry_seq(signed_chain[signed_chain.length() - 1]) < lock_entry_seq(binding) {
+    signed_chain.push(binding)
+  }
+  let head = lock_entry_seq(binding)
+  for st in [w.s1, w.s2] {
+    st.routes.set("GET /lock?after=" + head.to_string(), (200, rd_chain_answer(signed_chain)))
+    st.routes.set("GET /lock?after=" + (head - 1).to_string(), (200, rd_chain_answer(signed_chain)))
+  }
+  w.core.workspace_lock_told("u-alice", LW_WS, lock_head_json(head, lw_hash(binding), lw_hash(gen)))
+  w.rt.advance(1000)
+  pt_settle(w.rt)
   let live_chain = w.core.lock_kept_entries()
+  let bound = match lock::fold(live_chain, Some(1.0), native_lock_crypto()) {
+    Ok(state) => state.persons.get("u-alice") == Some(root)
+    Err(_) => false
+  }
+  lw_must(bound, "the verified workspace chain binds the new personal root: " + live_chain.length().to_string() + ", station: " + w.s1.seen.join(" | "))
   let log : Array[form::Json] = []
   for entry in ours {
     log.push(codec_to_form(entry))
