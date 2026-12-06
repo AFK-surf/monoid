@@ -48,13 +48,24 @@ fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, St
   out
 }
 
-fn ClientCore::forget_drawn_named(self : ClientCore, prefix : String) -> Unit {
+fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> Map[String, Bool] {
+  let touched : Map[String, Bool] = Map::new()
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     for facts in [page.draw.opened, page.draw.linked] {
-      for key in facts.keys() { if key.starts_with(prefix) { facts.remove(key) } }
+      for key in facts.keys() {
+        if key.starts_with(prefix) {
+          facts.remove(key)
+          touched.set(page_key, true)
+        }
+      }
     }
   }
+  touched
+}
+
+fn ClientCore::forget_drawn_named(self : ClientCore, prefix : String) -> Unit {
+  let _ = self.forget_drawn_named_pages(prefix)
 }
 
 fn ClientCore::forget_drawn_workspace(self : ClientCore, ws : String) -> Unit {
@@ -74,12 +85,57 @@ fn ClientCore::forget_drawn_stations(self : ClientCore, ws : String) -> Unit {
 }
 
 pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Array[String]) -> Unit {
+  let touched = self.forget_drawn_chats_pages(st, ids)
+  self.stash_pending_drawn_pages(st, touched)
+}
+
+fn ClientCore::stash_pending_drawn_pages(self : ClientCore, st : String, touched : Map[String, Bool]) -> Unit {
+  let ks = touched.keys()
+  if ks.length() == 0 {
+    return
+  }
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let bkey = if canon.length() > 0 { canon } else { st }
+  let bucket = match self.pending_drawn_pages_by_station.get(bkey) {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      self.pending_drawn_pages_by_station.set(bkey, m)
+      m
+    }
+  }
+  for pk in ks {
+    bucket.set(pk, true)
+  }
+}
+
+fn ClientCore::take_pending_drawn_pages(self : ClientCore, st : String) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  for bkey in [st, canon] {
+    if bkey.length() == 0 {
+      continue
+    }
+    match self.pending_drawn_pages_by_station.get(bkey) {
+      Some(m) => {
+        for pk in m.keys() {
+          out.set(pk, true)
+        }
+        self.pending_drawn_pages_by_station.remove(bkey)
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Array[String]) -> Map[String, Bool] {
   self.rows_memo.archive_counts.remove(st)
   let prefix = st + "\u{1}"
   if ids.length() == 0 {
-    self.forget_drawn_named(prefix)
-    return
+    return self.forget_drawn_named_pages(prefix)
   }
+  let touched : Map[String, Bool] = Map::new()
   let changed : Map[String, Bool] = Map::new()
   let params : Array[base_codec::Json] = []
   for id in ids {
@@ -98,6 +154,7 @@ pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Arra
         let hit = facts.get(key).unwrap_or(None)
         if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
           facts.remove(key)
+          touched.set(page_key, true)
           continue
         }
         // A listed direct ID precedes every session match.
@@ -109,13 +166,20 @@ pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Arra
               for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v,true); None => () } }
               sessions = Some(names)
             }
-            sql::SqlResult::Err(_) => { self.forget_drawn_named(prefix); return }
+            sql::SqlResult::Err(_) => return self.forget_drawn_named_pages(prefix)
           }
         }
-        match sessions { Some(names) if names.contains(asked) => facts.remove(key); _ => () }
+        match sessions {
+          Some(names) if names.contains(asked) => {
+            facts.remove(key)
+            touched.set(page_key, true)
+          }
+          _ => ()
+        }
       }
     }
   }
+  touched
 }
 
 fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : String, name : Option[String]) -> Unit {
@@ -193,18 +257,29 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
       let files = present::hw_arr(m, "attachments")
       if files.length() > 0 {
         let owned = files.copy()
+        let mut files_changed = false
         for j in 0..<files.length() {
           let path = present::hw_str(files[j], "path")
-          let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
-          owned[j] = present::cj_with(files[j], "owner", base_codec::json_str(owner))
           let p = path.unwrap_or("")
+          if p.length() > 0 && present::hw_str(files[j], "upload").is_none() {
+            match self.upload_of(station, p) {
+              Some(uid) if uid.length() > 0 => {
+                owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid))
+                files_changed = true
+              }
+              _ => ()
+            }
+          }
+          let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
+          owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner))
+          files_changed = true
           if p.length() == 0 { continue }
           let name = views::chat_file_name(p)
           let key = station + "\u{1}" + owner + "\u{1}" + name
           let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
           let kept = match was {
             Some(b) => b
-            None => match self.db.all("SELECT 1 FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind IN ('thumb','poster') LIMIT 1", [kj_str(station), kj_str(owner), kj_str(name)]) {
+            None => match self.db.all(FILE_KEPT_HAS, [kj_str(station), kj_str(owner), kj_str(name)]) {
               sql::SqlResult::Ok(rs) => rs.length() > 0
               sql::SqlResult::Err(e) => if e.to_string().contains("no such table") { false } else { continue }
             }
@@ -212,7 +287,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           held.set(key, kept)
           if kept { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
         }
-        item = present::cj_with(item, "attachments", base_codec::json_arr(owned))
+        if files_changed { item = present::cj_with(item, "attachments", base_codec::json_arr(owned)) }
       }
       if field == "messages" && refs[i].length() > 0 {
         let chats : Array[base_codec::Json] = []

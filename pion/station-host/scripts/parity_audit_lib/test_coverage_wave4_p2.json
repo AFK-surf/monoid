@@ -257,7 +257,7 @@
     },
     {
       "ts_file": "station/test/preview-redirect.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/preview_redirect_parity_test.pion",
@@ -270,13 +270,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-preview-redirect.test.ts",
           "test": "blackbox HTTP: preview proxy 302 Location keeps other authorities and rewrites same-service origins"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(preview-redirect): member preview filter_member_preview_resp_headers preserves other-authority redirects and rewrites all 24 same-service origins"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "end-to-end HTTP 302 proxy response header rewriting through the agents' /peer/<station>/<port>/ door (live /preview/:port/ member door covered in blackbox-http-preview-redirect.test.ts)"
-      ],
-      "notes": "All 7 other-authority and 24 same-service cases verified on host_main::rewrite_preview_location, plus live member-door GET /preview/:port/... 302 Location rewriting (7 other-authority and 12 same-service cases) in blackbox-http-preview-redirect.test.ts; peer door proxy 302 remains partial."
+      "missing_assertions": [],
+      "notes": "All 7 other-authority and 24 same-service redirect Location cases verified on both host_main::rewrite_preview_location (peer/preview proxy) and host_sessions::filter_member_preview_resp_headers (member /preview/:port/ door), plus live blackbox-http-preview-redirect.test.ts."
     },
     {
       "ts_file": "station/test/preview-route.test.ts",

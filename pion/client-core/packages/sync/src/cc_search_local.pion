@@ -60,9 +60,25 @@ fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws
   held
 }
 
-fn ClientCore::search_chat_state(self : ClientCore, topic : protocol::Topic, ws : String, briefs : Array[views::StationBrief], defer_messages : Bool) -> LocalSearch {
+fn ClientCore::search_chat_state(
+  self : ClientCore,
+  topic : protocol::Topic,
+  ws : String,
+  briefs : Array[views::StationBrief],
+  defer_messages : Bool,
+  opened : Array[(String, String)] = [],
+  scope_ok : Bool = true,
+) -> LocalSearch {
   let held = self.search_local_state(topic, ws, defer_messages=defer_messages)
-  let parts = [base_codec::json_str(self.lang)]
+  let parts : Array[base_codec::Json] = [
+    base_codec::json_int64(self.db.write_generation()),
+    base_codec::json_str(self.lang),
+    base_codec::json_bool(scope_ok),
+  ]
+  for pair in opened {
+    parts.push(base_codec::json_str(pair.0))
+    parts.push(base_codec::json_str(pair.1))
+  }
   for brief in briefs {
     parts.push(base_codec::json_str(brief.address))
     parts.push(base_codec::json_str(brief.name))
@@ -74,6 +90,44 @@ fn ClientCore::search_chat_state(self : ClientCore, topic : protocol::Topic, ws 
     held.chat_matches = None
   }
   held
+}
+
+fn ClientCore::search_picker_chat_matches(
+  self : ClientCore,
+  state : LocalSearch,
+  briefs : Array[views::StationBrief],
+  words : Array[String],
+  exclude : String,
+  limit : Int,
+  opened : Array[(String, String)],
+) -> sql::SqlResult[Array[store::SearchChatHit]] {
+  match state.chat_matches {
+    Some(rows) => return sql::SqlResult::Ok(rows)
+    None => ()
+  }
+  let stations : Array[String] = []
+  for brief in briefs { stations.push(brief.address) }
+  if stations.length() == 0 {
+    state.chat_matches = Some([])
+    return sql::SqlResult::Ok([])
+  }
+  let eligible = fn(doc : base_codec::Json) -> Bool {
+    let led = match base_codec::json_get(doc, "opener") {
+      Some(op) => present::cj_true(op, "led")
+      None => false
+    }
+    !led && (words.length() > 0 || !present::cj_true(doc, "hidden"))
+  }
+  match views::listed_search_hits(
+    self.db, briefs, stations, words, exclude, limit, self.lang,
+    eligible=eligible, opened=opened, filter_empty_eligible=true,
+  ) {
+    sql::SqlResult::Ok(rows) => {
+      state.chat_matches = Some(rows)
+      sql::SqlResult::Ok(rows)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 fn ClientCore::search_chat_matches(
@@ -145,7 +199,10 @@ fn ClientCore::with_local_search_messages(
   }
   let hits = match held.hits {
     Some(rows) => rows
-    None => match store::search_listed_messages(self.db, stations, words, topic_text(topic, "exclude"), limit + 1) {
+    None => match store::search_listed_messages(
+      self.db, stations, words, topic_text(topic, "exclude"), limit + 1,
+      exclude_led=(topic.name == "chatSearch"),
+    ) {
       sql::SqlResult::Ok(rows) => {
         held.hits = Some(rows)
         rows

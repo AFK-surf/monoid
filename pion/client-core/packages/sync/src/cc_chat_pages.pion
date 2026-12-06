@@ -19,15 +19,80 @@ import "views"
 /// (`topics.ts` `#wholes`), by `station \u{1} thread` (and `\u{1}letters`); whether what they show changed.
 pub struct ChatPagesState {
   wholes : Map[String, Int]
+  things_cards : Map[Int64, Map[String, (Int, Option[base_codec::Json])]]
   mut touched : Bool
+  mut outline_midnight_at : Int64
+  mut outline_midnight_turn : Int
 }
 
 pub fn ChatPagesState::new() -> ChatPagesState {
-  ChatPagesState::{ wholes: Map::new(), touched: false }
+  ChatPagesState::{ wholes: Map::new(), things_cards: Map::new(), touched: false, outline_midnight_at: 0L, outline_midnight_turn: 0 }
 }
 
 fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.wholes.clear()
+  self.things_cards.clear()
+  self.outline_midnight_at = 0L
+  self.outline_midnight_turn += 1
+}
+
+fn ChatPagesState::drop_sub(self : ChatPagesState, id : Int64) -> Unit {
+  self.things_cards.remove(id)
+}
+
+fn ChatPagesState::saw_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Bool {
+  match self.things_cards.get(id) {
+    Some(m) => match m.get(lp_tkey) {
+      Some((g, _)) => g == gen
+      None => false
+    }
+    None => false
+  }
+}
+
+fn ChatPagesState::kept_things_card(self : ChatPagesState, id : Int64, lp_tkey : String, gen : Int) -> Option[base_codec::Json] {
+  match self.things_cards.get(id) {
+    Some(m) => match m.get(lp_tkey) {
+      Some((g, Some(card))) if g == gen => Some(card)
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn ChatPagesState::mark_things_card(
+  self : ChatPagesState,
+  id : Int64,
+  lp_tkey : String,
+  gen : Int,
+  card : Option[base_codec::Json],
+) -> Unit {
+  match self.things_cards.get(id) {
+    Some(m) => {
+      let next_card = match card {
+        Some(c) => Some(c)
+        None => match m.get(lp_tkey) {
+          Some((g, prev)) if g == gen => prev
+          _ => None
+        }
+      }
+      m.set(lp_tkey, (gen, next_card))
+    }
+    None => {
+      let m : Map[String, (Int, Option[base_codec::Json])] = Map::new()
+      m.set(lp_tkey, (gen, card))
+      self.things_cards.set(id, m)
+    }
+  }
+}
+
+fn ChatPagesState::forget_card_key(self : ChatPagesState, lp_tkey : String) -> Unit {
+  for id in self.things_cards.keys() {
+    match self.things_cards.get(id) {
+      Some(m) => m.remove(lp_tkey)
+      None => ()
+    }
+  }
 }
 
 fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]) -> Unit {
@@ -41,6 +106,21 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
   }
   for k in gone {
     self.wholes.remove(k)
+  }
+  for id in self.things_cards.keys() {
+    match self.things_cards.get(id) {
+      Some(m) => {
+        for tk in m.keys() {
+          for st in stations {
+            if tk.contains("\"station\":" + base_codec::json_stringify(base_codec::json_str(st))) {
+              m.remove(tk)
+              break
+            }
+          }
+        }
+      }
+      None => ()
+    }
   }
 }
 
@@ -403,9 +483,38 @@ fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic 
     }
     sql::SqlResult::Err(_) => []
   }
+  let now_ms = self.choose_now()
   let p = self.page_people(st, [], base_codec::json_null())
-  let v = present::chat_outline_value(people, p.viewer, p.slack_users, held, of, whole, self.choose_now(), self.utc_offset_min, self.lang)
+  let v = present::chat_outline_value(people, p.viewer, p.slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang)
+  self.arm_chat_outline_midnight_wake(now_ms)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatOutlineView", v), None))
+}
+
+fn ClientCore::arm_chat_outline_midnight_wake(self : ClientCore, now_ms : Int64) -> Unit {
+  let day_ms = 86400000L
+  let shifted = now_ms + self.utc_offset_min.to_int64() * 60000L
+  let mut rem = shifted % day_ms
+  if rem < 0L {
+    rem = rem + day_ms
+  }
+  let wait = day_ms - rem
+  let target = now_ms + wait
+  if self.chat_page_reads.outline_midnight_at == target && target > now_ms {
+    return
+  }
+  self.chat_page_reads.outline_midnight_at = target
+  self.chat_page_reads.outline_midnight_turn += 1
+  let turn = self.chat_page_reads.outline_midnight_turn
+  let ep = self.account_epoch
+  let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
+  self.rt.after_with(delay, fn() -> Unit {
+    if self.account_epoch != ep || self.chat_page_reads.outline_midnight_turn != turn {
+      return
+    }
+    self.chat_page_reads.outline_midnight_at = 0L
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatOutline" })
+    self.device_touch("chatOutline")
+  }, true, "chatOutline:midnight")
 }
 
 /// The `chatLetters` topic (`#chatLetters`).
@@ -460,7 +569,8 @@ fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int)
   Some((match base_codec::json_get(view, "title") { Some(t) => t; None => base_codec::json_str("") }, messages, whole, view))
 }
 
-/// The `chatThings` topic (`#chatThings`): a pull request as found in the chat (no card of a link is read here).
+/// The `chatThings` topic (`views.ts:5683-5695` `#chatThings`): merges `linkPreview` PR cards (`github_pull_request`)
+/// before filtering by `q`, triggering `card_shown` for unheld PR URLs.
 fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let (st, th) = match self.page_chat(id, topic) {
     Ok(c) => c
@@ -471,7 +581,60 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let q = topic_text(topic, "q")
-  let v = present::chat_things_value(title, whole, messages, q, fn(p : base_codec::Json) -> base_codec::Json { p }, self.choose_now(), self.utc_offset_min, self.lang)
+  let pull_fn = fn(p : base_codec::Json) -> base_codec::Json {
+    let url = match base_codec::json_get(p, "url") {
+      Some(base_codec::Json::Str(u)) if u.length() > 0 => u
+      _ => return p
+    }
+    let kept_key = link_preview_key(url)
+    let lp_topic = protocol::Topic::{
+      name: "linkPreview",
+      params: [("station", base_codec::json_str(st)), ("url", base_codec::json_str(url))],
+    }
+    let lp_tkey = protocol::topic_key(lp_topic)
+    let gen = self.station_gen(st)
+    let live_opt = self.card_now(st, kept_key)
+    let card_opt = match live_opt {
+      Some(c) => {
+        self.chat_page_reads.mark_things_card(id, lp_tkey, gen, Some(c))
+        Some(c)
+      }
+      None => match self.chat_page_reads.kept_things_card(id, lp_tkey, gen) {
+        Some(c) => Some(c)
+        None => {
+          if !self.card_in_flight_now(st, lp_tkey) &&
+          !self.card_error_now(st, lp_tkey) &&
+          !self.chat_page_reads.saw_things_card(id, lp_tkey, gen) {
+            self.chat_page_reads.mark_things_card(id, lp_tkey, gen, None)
+            self.card_shown(lp_topic)
+          }
+          None
+        }
+      }
+    }
+    let card = match card_opt {
+      Some(c) => c
+      None => return p
+    }
+    if cj_string(card, "kind") != Some("github_pull_request") {
+      return p
+    }
+    let mut out = present::cj_with(p, "title", base_codec::json_str(cj_string(card, "title").unwrap_or("")))
+    match cj_string(card, "state") {
+      Some(s) => out = present::cj_with(out, "state", base_codec::json_str(s))
+      None => ()
+    }
+    match base_codec::json_get(card, "checks") {
+      Some(base_codec::Json::Obj(fs)) => out = present::cj_with(out, "checks", base_codec::Json::Obj(fs))
+      _ => ()
+    }
+    match base_codec::json_get(card, "updatedAt") {
+      Some(base_codec::Json::Num(n, _)) if n > 0.0 => out = present::cj_with(out, "updatedAt", base_codec::json_int64(n.to_int64()))
+      _ => ()
+    }
+    out
+  }
+  let v = present::chat_things_value(title, whole, messages, q, pull_fn, self.choose_now(), self.utc_offset_min, self.lang)
   Some(protocol::CoreEvent::Value(id, self.page_shaped("ChatThingsView", v), None))
 }
 

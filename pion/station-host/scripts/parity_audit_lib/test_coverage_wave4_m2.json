@@ -430,22 +430,11 @@
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion",
-          "test": "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes"
-        },
-        {
-          "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
-          "test": "moved and carried_to path remapping"
-        }
-      ],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion", "test": "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes"}, {"file": "pion/station/packages/builders_replica/src/builders_replica_test.pion", "test": "moved and carried_to path remapping"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "importRows and importHandedUsage SQLite DB rewrite of Windows source paths, and placeSoon placing Windows-origin carry files under real reader"
-      ],
-      "notes": "Cross-OS Windows/POSIX moved_path and carried_to prefix rewriting verified in both station_store and builders_replica."
+      "missing_assertions": [],
+      "notes": "Verified moved_path, carried_to, import_rows_tx, import_usage_in_tx, and builders_replica::carry_place rewriting Windows-origin source paths onto local dataDir."
     },
     {
       "ts_file": "station/test/cursor.test.ts",

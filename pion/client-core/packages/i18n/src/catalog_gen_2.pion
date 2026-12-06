@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.host.disk_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("磁盘"), zh_tw: CatalogEntry::Plain("磁碟"), en: CatalogEntry::Plain("Disk"), ja: CatalogEntry::Plain("ディスク"), ko: CatalogEntry::Plain("디스크") })
+    "core-views.present.host.disk_total" => Some(LangEntries::{ zh: CatalogEntry::Plain("总磁盘 {size}"), zh_tw: CatalogEntry::Plain("總磁碟 {size}"), en: CatalogEntry::Plain("of {size}"), ja: CatalogEntry::Plain("総ディスク {size}"), ko: CatalogEntry::Plain("총 디스크 {size}") })
     "core-views.present.host.disk_value" => Some(LangEntries::{ zh: CatalogEntry::Plain("剩余 {free} / {total}"), zh_tw: CatalogEntry::Plain("剩餘 {free} / {total}"), en: CatalogEntry::Plain("{free} free / {total}"), ja: CatalogEntry::Plain("空き {free} / {total}"), ko: CatalogEntry::Plain("{free} 여유 / {total}") })
     "core-views.present.host.egress" => Some(LangEntries::{ zh: CatalogEntry::Plain("出口 {place}"), zh_tw: CatalogEntry::Plain("出口 {place}"), en: CatalogEntry::Plain("Egress {place}"), ja: CatalogEntry::Plain("出口 {place}"), ko: CatalogEntry::Plain("출구 {place}") })
     "core-views.present.host.gpu_idle" => Some(LangEntries::{ zh: CatalogEntry::Plain("{gpu} 空闲率"), zh_tw: CatalogEntry::Plain("{gpu} 閒置率"), en: CatalogEntry::Plain("{gpu} idle"), ja: CatalogEntry::Plain("{gpu} アイドル率"), ko: CatalogEntry::Plain("{gpu} 유휴율") })
@@ -1401,8 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.session.openerNotTold" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法将本轮结果告知创建此对话的 agent：{error}"), zh_tw: CatalogEntry::Plain("無法將本輪結果告知建立此對話的 agent：{error}"), en: CatalogEntry::Plain("Couldn't tell the agent that opened this chat how this turn ended: {error}"), ja: CatalogEntry::Plain("このチャットを作成した agent にこのターンの結果を通知できませんでした: {error}"), ko: CatalogEntry::Plain("이 대화를 연 agent에게 이번 차례의 종료 결과를 알리지 못했습니다: {error}") })
     "station.session.to" => Some(LangEntries::{ zh: CatalogEntry::Plain("发给 {to}："), zh_tw: CatalogEntry::Plain("傳給 {to}："), en: CatalogEntry::Plain("To {to}:"), ja: CatalogEntry::Plain("{to} 宛て:"), ko: CatalogEntry::Plain("{to}(으)로:") })
     "station.share.borrowedEdit" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 Profile 由其他 station 分享，请在其所在的 station 上修改"), zh_tw: CatalogEntry::Plain("此 Profile 由其他 station 分享，請在其所在的 station 上修改"), en: CatalogEntry::Plain("This Profile is shared from another station; edit it on that station"), ja: CatalogEntry::Plain("この Profile は別の station から共有されています。元の station 上で編集してください"), ko: CatalogEntry::Plain("이 Profile은 다른 station에서 공유되었습니다. 해당 station에서 수정하세요") })
-    "station.share.hostOffline" => Some(LangEntries::{ zh: CatalogEntry::Plain("登录该账号的 station {host} 无响应，暂时无法使用"), zh_tw: CatalogEntry::Plain("登入該帳號的 station {host} 無回應，暫時無法使用"), en: CatalogEntry::Plain("{host}, the station signed in to this account, isn't responding; it's unavailable right now"), ja: CatalogEntry::Plain("このアカウントにサインインしている station {host} が応答していないため、現在利用できません"), ko: CatalogEntry::Plain("이 계정에 로그인된 station {host}이(가) 응답하지 않아 지금 사용할 수 없습니다") })
-    "station.share.managersOnly" => Some(LangEntries::{ zh: CatalogEntry::Plain("只有 workspace 管理员能分享"), zh_tw: CatalogEntry::Plain("只有 workspace 管理員能分享"), en: CatalogEntry::Plain("Only workspace admins can share"), ja: CatalogEntry::Plain("共有できるのはワークスペース管理者のみです"), ko: CatalogEntry::Plain("워크스페이스 관리자만 공유할 수 있습니다") })
     _ => catalog_entries_3(key)
   }
 }
