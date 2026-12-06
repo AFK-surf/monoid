@@ -61,7 +61,7 @@ fn ClientCore::vault_missing(
             still = true
           }
         }
-        if !still && vault_cert_owners(lock, had, true).contains(c.1) {
+        if !still && self.vault_cert_owners(lock, had, true).contains(c.1) {
           out.push(c)
         }
       }
@@ -104,7 +104,7 @@ fn ClientCore::vault_freshened(self : ClientCore, h : VaultHeldEdit, lock : vaul
         continue
       }
     }
-    if vault::cert_ok(lock, Some(codec_to_form(cert)), false, native_vault_crypto()).is_none() {
+    if vault::cert_ok(lock, Some(codec_to_form(cert)), false, self.vault_verify_crypto()).is_none() {
       keys.push(k)
       continue
     }
@@ -186,6 +186,7 @@ fn ClientCore::vault_give_k(
   box_key : Option[String],
   cap : VaultCapability,
   k : (Result[Int, protocol::CoreError]) -> Unit,
+  expected : Option[String] = None,
 ) -> Unit {
   let ep = self.account_epoch
   self.vault_giving_k(ws, id, fn(end : () -> Unit) -> Unit {
@@ -211,7 +212,8 @@ fn ClientCore::vault_give_k(
         return
       }
     }
-    if !vault_can_manage(lock, v, me) || vj_num(v, "epoch") != epoch {
+    if !vault_can_manage(lock, v, me) || vj_num(v, "epoch") != epoch ||
+    (expected.is_some() && expected != Some(vj_sig(v))) {
       k(Ok(0))
       return
     }
@@ -996,7 +998,7 @@ fn ClientCore::vault_carry_now_k(self : ClientCore, ws : String, vid : String, k
       return
     }
   }
-  if vj_true(v, "deleted") || !vault_trusted(lock, v) || !vault_members(v).contains(me) || !vault_keyed_to_device(v, device) {
+  if vj_true(v, "deleted") || !self.vault_trusted(lock, v) || !vault_members(v).contains(me) || !vault_keyed_to_device(v, device) {
     k(0)
     return
   }
@@ -1014,7 +1016,7 @@ fn ClientCore::vault_carry_now_k(self : ClientCore, ws : String, vid : String, k
     match (b, key_of(vj_num(i, "epoch"))) {
       (Some(bv), Some(old)) =>
       match self.vault_took_as(ws, bv) {
-        Some(was) => if vault_item_trusted(was, bv, i) { todo.push((i, old)) }
+        Some(was) => if self.vault_item_trusted(was, bv, i) { todo.push((i, old)) }
         None => ()
       }
       _ => ()

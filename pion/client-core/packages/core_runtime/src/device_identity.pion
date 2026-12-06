@@ -813,8 +813,13 @@ fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Uni
     return
   }
   // (the vaults' page reads the same view of this device: `vaults` is projected from the lock's)
-  if sess.core.set_device_identity(identity.base_id(), identity.signer_id()) {
+  let changed = sess.core.set_device_identity(identity.base_id(), identity.signer_id())
+  let vault_changed = note_vault_signer_from_host(sess.core, identity)
+  if changed {
+    sess.core.vault_identity_ready()
     emit_topic_refresh(sess, "lock")
+  }
+  if changed || vault_changed {
     emit_topic_refresh(sess, "vaults")
   }
 }

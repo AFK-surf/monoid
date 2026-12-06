@@ -311,7 +311,7 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
     let vouched = self.vault_certs(h, lock)
     for f in h.map("vaults") {
       let v = f.1
-      if vj_true(v, "deleted") || !vault_asked_for(h, f.0) || !vault_trusted(lock, v) || !vault_can_manage(lock, v, me_sub) {
+      if vj_true(v, "deleted") || !vault_asked_for(h, f.0) || !self.vault_trusted(lock, v) || !vault_can_manage(lock, v, me_sub) {
         continue
       }
       if !vault_keyed_to(v, me_device, vj_text(mine, "box")) {
@@ -432,7 +432,7 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
   let unread = self.vault_lock_unread(ws)
   let lock = self.vault_lock_of(ws)
   let me = match lock {
-    Ok(l) => self.vault_me(ws, l)
+    Ok(l) => self.vault_me_shown(ws, l)
     Err(_) => None
   }
   let untrusted = lock is Err(_) || (me.is_none() && !(!self.vault_safe(ws) && self.personal_standing() == "none"))
@@ -494,17 +494,17 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
   if untrusted {
     return if save { ans("noKey", []) } else { ans("noKey", [("lasts", lasts_of(ws, r))]) }
   }
-  let here = self.vault_here(ws, h, l)
+  let here = self.vault_here(ws, h, l, shown=true)
   if save {
     let changes = match r {
       Some(q) => base_codec::json_get(q, "describe").is_some() || base_codec::json_get(q, "remove").is_some()
       None => false
     }
     if changes {
-      return ans(if vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
+      return ans(if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
     }
     let device = match here.me { Some((d, _)) => Some(d); None => None }
-    let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
+    let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if self.vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
     let extra : Array[(String, base_codec::Json)] = []
     if a == "approve" {
       match vault_save_targets(here) {
@@ -517,7 +517,7 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
     }
     return ans(a, extra)
   }
-  ans(if vault_no_key(here, h, r, false) { "noKey" } else { "approve" }, [("lasts", lasts_of(ws, r))])
+  ans(if self.vault_no_key(here, h, r, false) { "noKey" } else { "approve" }, [("lasts", lasts_of(ws, r))])
 }
 
 /// The vaults a secret may be kept in on this device, where more than one is keyed here (`keyedTargets`).

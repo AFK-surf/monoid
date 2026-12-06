@@ -935,6 +935,7 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
       me.length() == 0 || lock_trusts_in(st, next, me),
       sec_changed,
       [],
+      vault_roster=vault_moved_roster_change(prev, next, me),
     )
   }
   self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, match next {

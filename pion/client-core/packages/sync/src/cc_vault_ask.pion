@@ -217,36 +217,32 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
         return
       }
     }
-    let invalid = vault_err("invalid_params", "vault")
-    let verified = fn(id : String) -> Option[base_codec::Json] {
-      match self.vault_held(ws) {
-        Ok(x) =>
-        match VaultHeldEdit::of(x).get_in("vaults", id) {
-          Some(v) => if !vj_true(v, "deleted") && vault_members(v).contains(sub) && self.vault_read_as(ws, lock, v, Some(device)).is_some() { Some(v) } else { None }
-          None => None
-        }
-        Err(_) => None
-      }
-    }
-    match vault_id {
-      Some(id) => if verified(id).is_none() {
-        k(Err(invalid))
+    let held = match self.vault_held(ws) {
+      Ok(x) => VaultHeldEdit::of(x)
+      Err(e) => {
+        k(Err(e))
         return
       }
-      None => ()
     }
-    let unkeyed_for = fn(pub_key : String) -> Array[base_codec::Json] {
+    let invalid = vault_err("invalid_params", "vault")
+    let verified = fn(h : VaultHeldEdit, id : String) -> Option[base_codec::Json] {
+      match h.get_in("vaults", id) {
+        Some(v) if !vj_true(v, "deleted") && vault_members(v).contains(sub) &&
+        self.vault_read_as(ws, lock, v, Some(device)).is_some() => Some(v)
+        _ => None
+      }
+    }
+    if vault_id is Some(id) && verified(held, id).is_none() {
+      k(Err(invalid))
+      return
+    }
+    let unkeyed_for = fn(h : VaultHeldEdit, pub_key : String) -> Array[base_codec::Json] {
       let out : Array[base_codec::Json] = []
-      match self.vault_held(ws) {
-        Ok(x) => {
-          for f in VaultHeldEdit::of(x).map("vaults") {
-            match verified(f.0) {
-              Some(v) => if !vault_keyed_to(v, device, pub_key) { out.push(v) }
-              None => ()
-            }
-          }
+      for f in h.map("vaults") {
+        match verified(h, f.0) {
+          Some(v) if !vault_keyed_to(v, device, pub_key) => out.push(v)
+          _ => ()
         }
-        Err(_) => ()
       }
       out
     }
@@ -255,10 +251,17 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
         k(Err(self.vault_stale()))
         return
       }
+      let held_now = match self.vault_held(ws) {
+        Ok(x) => VaultHeldEdit::of(x)
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+      }
       let target = match vault_id {
-        Some(id) => verified(id)
+        Some(id) => verified(held_now, id)
         None => {
-          let un = unkeyed_for(pub_key)
+          let un = unkeyed_for(held_now, pub_key)
           if un.length() > 1 {
             k(Err(invalid))
             return
@@ -299,13 +302,6 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
             self.vault.ask_fallback.push(gen_key)
             self.vault_touched(ws)
           }
-        }
-      }
-      let held_now = match self.vault_held(ws) {
-        Ok(x) => VaultHeldEdit::of(x)
-        Err(e) => {
-          k(Err(e))
-          return
         }
       }
       match to {
@@ -357,13 +353,7 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
         }
       }
     }
-    let here = match self.vault_held(ws) {
-      Ok(x) => vault_box_for(VaultHeldEdit::of(x), lock, device, sub)
-      Err(e) => {
-        k(Err(e))
-        return
-      }
-    }
+    let here = self.vault_box_for(held, lock, device, sub)
     match (here, self.vault.box) {
       (Some(c), Some(Some(pub_key))) => if vj_field(c, "box") == Some(pub_key) {
         asked(pub_key, None)
@@ -388,9 +378,18 @@ fn ClientCore::vault_ask_k(self : ClientCore, ws : String, vault_id : Option[Str
         k(Err(self.vault_stale()))
         return
       }
-      if vault_id.is_none() && unkeyed_for(pub_key).length() > 1 {
-        k(Err(invalid))
-        return
+      if vault_id.is_none() {
+        match self.vault_held(ws) {
+          Ok(x) if unkeyed_for(VaultHeldEdit::of(x), pub_key).length() > 1 => {
+            k(Err(invalid))
+            return
+          }
+          Err(e) => {
+            k(Err(e))
+            return
+          }
+          _ => ()
+        }
       }
       self.vault_certify_k(ws, lock, device, sub, ok, fn(c : Result[Array[String], protocol::CoreError]) -> Unit {
         match c {
@@ -449,7 +448,7 @@ fn vault_approvers_of(lock : vault::LockView, vouched : Array[(base_codec::Json,
 fn ClientCore::vault_set_up_here(self : ClientCore, ws : String, lock : vault::LockView, device : String, sub : String) -> Bool {
   match (self.vault_held(ws), self.vault.box) {
     (Ok(x), Some(Some(pub_key))) =>
-    match vault_box_for(VaultHeldEdit::of(x), lock, device, sub) {
+    match self.vault_box_for(VaultHeldEdit::of(x), lock, device, sub) {
       Some(c) => vj_field(c, "box") == Some(pub_key)
       None => false
     }
@@ -488,6 +487,17 @@ fn ClientCore::vault_read_on_admission(self : ClientCore, ws : String) -> Unit {
   self.vault.came_read.set(ws, true)
   for address in reached {
     self.vault_read_station(address, false)
+  }
+}
+
+/// The signer finished loading after the vaults had already
+/// come in (TypeScript vaultReady). Reuse their ordinary auto-setup path.
+pub fn ClientCore::vault_identity_ready(self : ClientCore) -> Unit {
+  if !self.vault_able() || self.device_sign_key.is_none() {
+    return
+  }
+  for ws in self.membership.known_workspaces() {
+    self.vault_auto_box(ws)
   }
 }
 
@@ -584,7 +594,7 @@ fn ClientCore::vault_on_elsewhere(self : ClientCore, ws : String, lock : vault::
     }
   }
   for f in h.map("vaults") {
-    if !vj_true(f.1, "deleted") && vault_members(f.1).contains(sub) && (vault_trusted(lock, f.1) || self.vault_waiting_as(ws, lock, f.1).is_some()) {
+    if !vj_true(f.1, "deleted") && vault_members(f.1).contains(sub) && (self.vault_trusted(lock, f.1) || self.vault_waiting_as(ws, lock, f.1).is_some()) {
       return true
     }
   }
@@ -777,7 +787,7 @@ fn ClientCore::vault_hide_prompt(self : ClientCore, ws : String, device : String
   let owned = fn(c : base_codec::Json, asks : Bool) -> Bool {
     match (sub, lock) {
       (Some(s), Some(l)) =>
-      if asks { vault_core::ask_owners(l, codec_to_form(c), false).contains(s) } else { vault_cert_owners(l, c, false).contains(s) }
+      if asks { vault_core::ask_owners(l, codec_to_form(c), false).contains(s) } else { self.vault_cert_owners(l, c, false).contains(s) }
       _ => true
     }
   }

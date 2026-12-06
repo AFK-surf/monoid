@@ -88,9 +88,9 @@ fn tk_admin(lock : vault::LockView, sub : String) -> Bool {
 }
 
 /// The members whose own devices a box certificate is of (`certOwners`): none where the rules do not take it.
-pub fn cert_owners(lock : vault::LockView, cert : form::Json, ever : Bool) -> Array[String] {
+pub fn cert_owners(lock : vault::LockView, cert : form::Json, ever : Bool, checks : vault::Crypto = vault_crypto()) -> Array[String] {
   let out : Array[String] = []
-  if vault::cert_ok(lock, Some(cert), ever, vault_crypto()).is_some() {
+  if vault::cert_ok(lock, Some(cert), ever, checks).is_some() {
     return out
   }
   let device = match tk_text(Some(cert), "device") {

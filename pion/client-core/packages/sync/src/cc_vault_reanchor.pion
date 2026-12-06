@@ -32,7 +32,7 @@ fn ClientCore::vault_untrusted_own(self : ClientCore, ws : String, lock : vault:
       for f in VaultHeldEdit::of(x).map("vaults") {
         let v = f.1
         if !vj_true(v, "deleted") && !vault_is_ws(v) && vj_text(v, "owner") == sub && vj_field(v, "recovery").is_some() &&
-        !vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none() {
+        !self.vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none() {
           return true
         }
       }
@@ -76,12 +76,12 @@ fn ClientCore::vault_verified_roots(self : ClientCore, ws : String, sub : String
 /// the lock its items are read by.
 fn ClientCore::vault_prev_lock(self : ClientCore, ws : String, roots : Array[(String, vault::LockView)], bv : base_codec::Json) -> Option[(vault::LockView, vault::LockView)] {
   match self.vault_took_as(ws, bv) {
-    Some(l) => if vault_trusted(l, bv) { return Some((l, l)) }
+    Some(l) => if self.vault_trusted(l, bv) { return Some((l, l)) }
     None => ()
   }
   let fv = codec_to_form(bv)
   for x in roots {
-    if vault_trusted(x.1, bv) {
+    if self.vault_trusted(x.1, bv) {
       return Some((x.1, x.1))
     }
     match vault_core::signed_by_current(x.1, fv) {
@@ -98,7 +98,7 @@ fn ClientCore::vault_reanchor_target(self : ClientCore, ws : String, lock : vaul
   match my_root {
     Some(root) =>
     !self.vault_safe(ws) && vault_hex64(root) && !vj_true(v, "deleted") && !vault_is_ws(v) && vj_text(v, "owner") == sub &&
-    vault_members(v).contains(sub) && vj_field(v, "recovery").is_some() && !vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none()
+    vault_members(v).contains(sub) && vj_field(v, "recovery").is_some() && !self.vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none()
     None => false
   }
 }
@@ -368,7 +368,7 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
           continue
         }
         for a in r.roots {
-          if vault_trusted(a.1, f.1) && !direct.contains(a.0) {
+          if self.vault_trusted(a.1, f.1) && !direct.contains(a.0) {
             direct.push(a.0)
           }
         }
@@ -765,7 +765,7 @@ fn ClientCore::vault_reanchor_put_k(
             }
             let taken = match cur {
               Some(c) =>
-              if vault_trusted(r.lock, c) && vj_num(c, "epoch") >= next_epoch {
+              if self.vault_trusted(r.lock, c) && vj_num(c, "epoch") >= next_epoch {
                 match vj_field(c, "recovery") {
                   Some(seal) => match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, vj_num(c, "epoch"))) { Ok(x) => Some((c, x)); Err(_) => None }
                   None => None
@@ -1094,7 +1094,7 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
       return
     }
   }
-  match vault::item_ok(slock, codec_to_form(sv), None, codec_to_form(it), true, native_vault_crypto()) {
+  match vault::item_ok(slock, codec_to_form(sv), None, codec_to_form(it), true, self.vault_verify_crypto()) {
     Some(why) => {
       let mut teammate = false
       for mm in vault_members(sv) {

@@ -458,7 +458,7 @@ fn vault_lacks(h : VaultHeldEdit, items_of : (String) -> Array[(String, base_cod
 }
 
 /// The stations vault `id` may be written on, in the order tried (`writeHosts`): those holding it that the workspace
-/// lists now, the ones reached first, each by id within; `at` alone where none of them holds it.
+/// lists now, online first, then reachable, then down, each by id within; `at` alone where none of them holds it.
 fn ClientCore::vault_write_hosts(self : ClientCore, ws : String, id : String) -> Array[String] {
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
@@ -481,15 +481,26 @@ fn ClientCore::vault_write_hosts(self : ClientCore, ws : String, id : String) ->
     }
   }
   vault_sort(there)
-  let up : Array[String] = []
+  let online : Array[String] = []
+  let reachable : Array[String] = []
   let down : Array[String] = []
   for s in there {
-    if self.stars_reached(ws + "/" + s) { up.push(s) } else { down.push(s) }
+    let address = ws + "/" + s
+    if self.station_down(address) || !self.stars_reached(address) {
+      down.push(s)
+    } else if self.station_link_told(address) is Some(link) && link.state == "online" {
+      online.push(s)
+    } else {
+      reachable.push(s)
+    }
+  }
+  for s in reachable {
+    online.push(s)
   }
   for s in down {
-    up.push(s)
+    online.push(s)
   }
-  up
+  online
 }
 
 /// Where vault `id` is written from this device (`hostOf`).

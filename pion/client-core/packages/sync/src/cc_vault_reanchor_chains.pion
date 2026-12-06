@@ -665,7 +665,7 @@ fn vault_succ_before(a : VaultSuccNode, b : VaultSuccNode, depth : Map[String, I
 /// theirs, with them in it and sealed to words.
 fn ClientCore::vault_replace_candidate(self : ClientCore, ws : String, lock : vault::LockView, sub : String, my_root : Option[String], h : VaultHeldEdit, v : base_codec::Json) -> Bool {
   let root = match my_root { Some(r) => r; None => return false }
-  if self.vault_safe(ws) || !vault_hex64(root) || vault_trusted(lock, v) || self.vault_waiting_as(ws, lock, v).is_some() ||
+  if self.vault_safe(ws) || !vault_hex64(root) || self.vault_trusted(lock, v) || self.vault_waiting_as(ws, lock, v).is_some() ||
   vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !vault_members(v).contains(sub) || vj_field(v, "recovery").is_none() {
     return false
   }
@@ -774,7 +774,7 @@ fn ClientCore::vault_pre_replace(self : ClientCore, ws : String, sub : String, m
     let fv = codec_to_form(f.1)
     let mut takes = false
     for l in preds {
-      if vault_trusted(l, f.1) || vault_core::signed_by_current(l, fv).is_some() {
+      if self.vault_trusted(l, f.1) || vault_core::signed_by_current(l, fv).is_some() {
         takes = true
       }
     }
@@ -789,7 +789,7 @@ fn ClientCore::vault_pre_replace(self : ClientCore, ws : String, sub : String, m
 /// written again, nor marked as never to be, or a read of a station that failed (`hasUnfinishedReanchor`).
 fn ClientCore::vault_unfinished_reanchor(self : ClientCore, ws : String, lock : vault::LockView, sub : String, my_root : Option[String], h : VaultHeldEdit, v : base_codec::Json) -> Bool {
   let root = match my_root { Some(r) => r; None => return false }
-  if self.vault_safe(ws) || !vault_hex64(root) || vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !vault_trusted(lock, v) {
+  if self.vault_safe(ws) || !vault_hex64(root) || vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !self.vault_trusted(lock, v) {
     return false
   }
   let id = vj_text(v, "id")

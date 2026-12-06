@@ -678,11 +678,11 @@ fn ClientCore::vault_backfill_joins(self : ClientCore, address : String, known :
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
   }
-  match vault_box_for(h, lock, device, sub) {
+  match self.vault_box_for(h, lock, device, sub) {
     Some(mine) => if self.vault.box != Some(vj_field(mine, "box")) { return }
     None => return
   }
-  let mine_box = match vault_box_for(h, lock, device, sub) { Some(c) => vj_text(c, "box"); None => "" }
+  let mine_box = match self.vault_box_for(h, lock, device, sub) { Some(c) => vj_text(c, "box"); None => "" }
   let said_joins = match known { Some(r) => r.joins; None => [] }
   let said_dismisses = match known { Some(r) => r.dismisses; None => [] }
   for f in h.map("joins") {
@@ -754,7 +754,7 @@ fn ClientCore::vault_backfill_asks(self : ClientCore, address : String, known : 
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
   }
-  let mine_box = match vault_box_for(h, lock, device, sub) {
+  let mine_box = match self.vault_box_for(h, lock, device, sub) {
     Some(c) => if self.vault.box == Some(vj_field(c, "box")) { vj_text(c, "box") } else { return }
     None => return
   }
@@ -1190,7 +1190,7 @@ fn ClientCore::vault_request_join_ready(self : ClientCore, ws : String, vid : St
           return
         }
       }
-      let box_cert = vault_box_for(cur, lock, device, sub)
+      let box_cert = self.vault_box_for(cur, lock, device, sub)
       let prev = vault_verified_join_at(lock, cur, vid, sub)
       let floor = vault_join_dismiss_floor(lock, cur, None, vid, sub)
       let mut at = self.vault_now_s()
@@ -1248,7 +1248,7 @@ fn ClientCore::vault_request_join_ready(self : ClientCore, ws : String, vid : St
         k(Ok(answer(o)))
       })
     }
-    match vault_box_for(h0, lock, device, sub) {
+    match self.vault_box_for(h0, lock, device, sub) {
       Some(c) => if vj_field(c, "box") == Some(pub_key) {
         send()
         return

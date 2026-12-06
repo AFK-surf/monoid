@@ -544,7 +544,7 @@ fn ClientCore::vault_create_k(
       return
     }
     for f in h.map("vaults") {
-      if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && vault_trusted(lock, f.1) {
+      if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && self.vault_trusted(lock, f.1) {
         k(Err(vault_err("vault_exists", "a workspace vault already exists")))
         return
       }
@@ -596,7 +596,7 @@ fn ClientCore::vault_create_k(
     Some(xs) => {
       let devs : Array[String] = []
       for c in xs {
-        if !vault_cert_owners(lock, c, false).contains(sub) {
+        if !self.vault_cert_owners(lock, c, false).contains(sub) {
           k(Err(vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.notTrusted", []))))
           return
         }
@@ -674,7 +674,7 @@ fn ClientCore::vault_create_k(
           match self.vault_held(ws) {
             Ok(x) => {
               for f in VaultHeldEdit::of(x).map("vaults") {
-                if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && vault_trusted(lock, f.1) {
+                if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && self.vault_trusted(lock, f.1) {
                   k(Err(vault_err("vault_exists", "a workspace vault already exists")))
                   return
                 }
@@ -1024,7 +1024,7 @@ fn ClientCore::vault_delete_k(self : ClientCore, ws : String, id : String, k : (
     self.ask_person_k(i18n::tr(self.lang, "core-misc.vault.reason.delete", [("name", vj_text(v, "name"))]), fn(a : Result[Unit, protocol::CoreError]) -> Unit {
       match a {
         Ok(_) => go()
-        Err(e) => k(Err(vault_err("vault_refused", e.message)))
+        Err(e) => k(Err(if e.code == "lock_refused" { vault_err("vault_refused", e.message) } else { e }))
       }
     })
   } else {
@@ -1438,7 +1438,8 @@ fn ClientCore::vault_open_found_k(self : ClientCore, ws : String, lock : vault::
       k(Err(self.vault_stale()))
       return
     }
-    if !vault_item_trusted(lock, v, i) || vj_num(i, "epoch") != vj_num(v, "epoch") {
+    self.vault_give_unsealed_soon(ws, v, cap)
+    if !self.vault_item_trusted(lock, v, i) || vj_num(i, "epoch") != vj_num(v, "epoch") {
       k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
       return
     }

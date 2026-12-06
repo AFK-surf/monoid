@@ -48,12 +48,12 @@ fn pp_world(name : String, chain : Array[form::Json], t_pseed : Bytes, n_pseed :
   (w, th, nh)
 }
 
-test "personal pair: the preview matches the personal and workspace vaults handed to the new device" {
+fn pp_vault_handover(landing : String) -> Unit {
   let keys = pt_keys()
   let tp = lw_seed(901)
   let np = lw_seed(902)
   let g = pp_genesis(tp, keys.a1_base, keys.a1_sign)
-  let (w, _, _) = pp_world("pp-dual-vaults", [g], tp, np, safe=false)
+  let (w, personal_host, _) = pp_world("pp-dual-vaults-" + landing, [g], tp, np, safe=false)
   let addr = PT_WS + "/" + PT_ST
   let params = "{\"workspace\":\"" + PT_WS + "\""
   let roster = params + ",\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"name\":\"Alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + PT_ST + "\",\"name\":\"Station\"}]}"
@@ -72,7 +72,9 @@ test "personal pair: the preview matches the personal and workspace vaults hande
   let fresh_host = VtHost::new()
   fresh_host.secure.set("vault-box", lw_seed(63))
   fresh_host.storage.set("vault-box-pub", vs_box_of(63).to_bytes())
-  w.fresh.set_vault_host(fresh_host.host())
+  if landing != "legacy" {
+    w.fresh.set_vault_host(fresh_host.host())
+  }
   st.boxes.push(vs_signed(keys.a1_sign, vault_core::tag_box, [
     ("v", form::Json::Num(1.0)), ("ws", lw_s(PT_WS)), ("device", lw_s(lw_pub_hex(keys.a1_base))),
     ("box", lw_s(vt_box_pub())), ("at", form::Json::Num(100.0)),
@@ -88,6 +90,23 @@ test "personal pair: the preview matches the personal and workspace vaults hande
   let team_item = item(team, 5)
   let _ = vt_ok(vt_call(w.trusted, 6, "vault.lock", params + "}"))
   let before = trusted_host.asked.length()
+  let personal_before = personal_host.asked.length()
+  let orig = vj_num(vk_station_vault(st, personal), "seq")
+  if landing != "normal" {
+    personal_host.extras.set(VAULT_BOX_KEY, vt_box_priv())
+  }
+  let put = "PUT /vault/vaults"
+  let copy = put + "?copy=1"
+  let received_before = st.count(copy) + st.count(put)
+  if landing == "refusal" {
+    for route in [put, copy] {
+      st.routes.set(route, (409, "{\"error\":\"station has the previous lock\",\"code\":\"vault_invalid\"}"))
+    }
+  }
+  if landing == "silent" {
+    st.silent_requests.push(put)
+    st.hold_before_request = Some(copy)
+  }
   let _ = vt_ok(vt_call(w.fresh, 7, "client.device", "{\"app\":\"desktop\",\"build\":\"12345\"}"))
   pt_call(w.fresh, 10, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   pp_cloud_says(w, [g])
@@ -97,7 +116,11 @@ test "personal pair: the preview matches the personal and workspace vaults hande
   let prompt = pending[0]
   let preview = vj_arr(base_codec::json_get(prompt, "handoverVaults"))
   pp_must(vj_text(prompt, "build") == "12345", "the prompt shows the new device's build")
-  pp_must(vj_true(prompt, "willSign") && preview.length() == 2 && vj_text(preview[0], "id") == personal && vj_text(preview[1], "id") == team, "preview includes both vaults: " + base_codec::json_stringify(prompt))
+  if landing == "legacy" {
+    pp_must(vj_true(prompt, "willSign") && preview.length() == 0, "a legacy hello offers personal pairing without vault handover")
+  } else {
+    pp_must(vj_true(prompt, "willSign") && preview.length() == 2 && vj_text(preview[0], "id") == personal && vj_text(preview[1], "id") == team, "preview includes both vaults: " + base_codec::json_stringify(prompt))
+  }
   pt_call(w.fresh, 11, "adb.personalCode", "{\"code\":\"" + pt_code(w.trusted) + "\"}")
   pt_settle(w.rt)
   while w.t_cloud.waiting() > 0 {
@@ -108,11 +131,64 @@ test "personal pair: the preview matches the personal and workspace vaults hande
     w.n_cloud.reply(503, base_codec::json_obj([]))
     pt_settle(w.rt)
   }
-  pp_must(pt_ok(pt_answer(w.fresh, 11)), "pairing approved")
-  pp_must(trusted_host.asked.length() == before + 1, "both vaults use the same box key read")
+  pp_must(pt_ok(pt_answer(w.fresh, 11)), "pairing approved: " + landing)
+  pp_must(personal_host.asked.length() == personal_before + 1, "the person confirms pairing once")
+  if landing == "legacy" {
+    pp_must(trusted_host.asked.length() == before &&
+      st.count(copy) + st.count(put) == received_before &&
+      vj_num(vk_station_vault(st, personal), "seq") == orig, "pairing a legacy device neither reads the box nor changes the vault")
+    return
+  }
+  let expected_reads = if landing == "normal" { 1 } else { 0 }
+  pp_must(trusted_host.asked.length() == before + expected_reads, "the combined prompt reads the box without a second ask")
+  for core in [w.trusted, w.fresh] {
+    let held = match core.vault_held(PT_WS) {
+      Ok(x) => VaultHeldEdit::of(x).get_in("vaults", personal).unwrap_or(base_codec::json_null())
+      Err(_) => panic("personal vault was not saved")
+    }
+    pp_must(vj_num(held, "seq") == orig + 1L && vault_keyed_to(held, w.fresh.device_id, vs_box_of(63)),
+      "both devices save the next signed version and wrap before waiting on a station")
+  }
+  if landing != "normal" {
+    pp_must(vj_num(vk_station_vault(st, personal), "seq") == orig, "the station has not taken the new version yet")
+    pp_must(st.count(copy) + st.count(put) > received_before, "the propagation write reached the test's station gate")
+  }
+  let page = vt_ok(vt_call(w.fresh, 13, "vault.state", params + "}"))
+  pp_must(vj_true(page, "canSign") && vj_true(page, "setUp"), "the fresh device is ready without an extra setup or key request")
+  let mut keyed = 0
+  for row in vj_arr(base_codec::json_get(page, "vaults")) {
+    if vj_true(row, "keyed") && [personal, team].contains(vj_text(row, "id")) { keyed += 1 }
+  }
+  pp_must(keyed == 2, "both vaults are keyed immediately")
   for pair in [(personal, personal_item), (team, team_item)] {
     let opened = vt_ok(vt_call(w.fresh, 12, "vault.open", params + ",\"vault\":\"" + pair.0 + "\",\"item\":\"" + pair.1 + "\"}"))
     pp_must(base_codec::json_stringify(opened).contains("fixture-value"), "new device opens the item it was handed")
+  }
+  if landing == "refusal" {
+    st.routes.remove(put)
+    st.routes.remove(copy)
+    w.trusted.vault_station_opened(addr)
+  } else if landing == "silent" {
+    st.silent_requests.clear()
+    st.hold_before_request = None
+    vr_release(w.rt, st.held)
+  }
+  pt_settle(w.rt)
+  pp_must(vj_num(vk_station_vault(st, personal), "seq") == orig + 1L, "the station later takes the version both devices saved")
+
+}
+
+test "personal pair: the preview matches the personal and workspace vaults handed to the new device" {
+  pp_vault_handover("normal")
+}
+
+test "vault B6b-3c: legacy personal pairing asks for the signer alone" {
+  pp_vault_handover("legacy")
+}
+
+test "vault B6b-3c: personal pairing saves both wraps before a station catches up or answers" {
+  for landing in ["refusal", "silent"] {
+    pp_vault_handover(landing)
   }
 }
 

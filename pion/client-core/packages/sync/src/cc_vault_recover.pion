@@ -434,7 +434,7 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
   let ok = fn() -> Bool { self.account_epoch == epoch && self.membership.effective_sub() == sub && self.vault_person_root(ws, sub) == root0 }
   let mine = fn() -> Option[base_codec::Json] {
     match self.vault_held(ws) {
-      Ok(x) => vault_box_for(VaultHeldEdit::of(x), lock, device, sub)
+      Ok(x) => self.vault_box_for(VaultHeldEdit::of(x), lock, device, sub)
       Err(_) => None
     }
   }
@@ -552,7 +552,7 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
       return
     }
   }
-  let trusted = vault_trusted(r.lock, v)
+  let trusted = self.vault_trusted(r.lock, v)
   // (one a prior root of the person's own lock signed: re-anchored on the root pinned, #9914)
   let reanchor = self.vault_reanchor_target(r.ws, r.lock, r.sub, r.root, v)
   let waits = !reanchor && !trusted && self.vault_waiting_as(r.ws, r.lock, v).is_some()
@@ -701,7 +701,7 @@ fn ClientCore::vault_recover_one(
     }
     return
   }
-  if self.vault_waiting_as(r.ws, r.lock, v).is_some() && !vault_trusted(r.lock, v) {
+  if self.vault_waiting_as(r.ws, r.lock, v).is_some() && !self.vault_trusted(r.lock, v) {
     if r.waited.is_none() {
       r.waited = Some(v)
     }
