@@ -370,10 +370,18 @@ test "runtime-migration-bounded parity: non-rewriting column add, original_runti
     Ok(_) => ()
     Err(e) => panic("simulate predecessor db4: " + e.message)
   }
+  let old4_srow = match old4.first("SELECT * FROM sessions WHERE key = 's'", []) { Ok(Some(r)) => r; _ => panic("missing session s on predecessor db4") }
+  let old4_srcs = match readops_core::runtime_session_sources(old4, base_codec::json_str("s"), old4_srow) {
+    Ok(xs) => xs
+    Err(e) => panic("predecessor runtime_session_sources failed: " + readops_core::read_error_message(e))
+  }
+  debug_assert(old4_srcs.length() == 2 && old4_srcs[0].id == "old" && old4_srcs[0].runtime == "claude" && old4_srcs[1].id == "new" && old4_srcs[1].runtime == "codex", "predecessor runtime_session_sources keeps claude/codex without sessions.original_runtime")
   match readops_core::original_runtime(old4, base_codec::json_str("s")) {
     Ok(Str(rt)) => debug_assert(rt == "claude", "predecessor original_runtime via runtime_sessions_ordered: " + rt)
     _ => panic("predecessor original_runtime failed")
   }
+  debug_assert(match readops_local::session_of_runtime(old4, "claude", "old") { Ok(Some(k)) => k == "s"; _ => false }, "predecessor session_of_runtime matches claude without sessions.original_runtime")
+  debug_assert(match readops_local::session_of_runtime(old4, "codex", "old") { Ok(None) => true; _ => false }, "predecessor session_of_runtime rejects codex without sessions.original_runtime")
   old4.close()
   let up4 = match sql_db::Db::attach(p4, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(up4) { Ok(_) => (); Err(e) => panic(e.message) }

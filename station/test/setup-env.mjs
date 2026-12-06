@@ -1,5 +1,5 @@
 import { afterEach, beforeEach } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { leftRunning } from "./left-running.ts";
@@ -21,11 +21,28 @@ if (!process.env.STILLFAIL_PION_READER?.trim()) process.env.STILLFAIL_PION_READE
 // Each run its own temporary directory, named to every test file's process (they inherit it from the runner, which
 // makes it) and removed when the run ends: leftover files in a shared directory slow tests that list its parent. Short,
 // under /tmp, for the sockets made in it (104 bytes on macOS).
+function makeWritableTree(p) {
+  let st;
+  try { st = lstatSync(p); } catch { return; }
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    try { chmodSync(p, (st.mode & 0o777) | 0o700); } catch {}
+    let entries;
+    try { entries = readdirSync(p); } catch { return; }
+    for (const name of entries) makeWritableTree(join(p, name));
+  } else {
+    try { chmodSync(p, (st.mode & 0o777) | 0o600); } catch {}
+  }
+}
+
 if (!process.env.STILLFAIL_TEST_TMP) {
   const own = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "sft-") : "/tmp/sft-");
   process.env.STILLFAIL_TEST_TMP = own;
   process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
-  process.on("exit", () => rmSync(own, { recursive: true, force: true, maxRetries: 3 }));
+  process.on("exit", () => {
+    makeWritableTree(own);
+    rmSync(own, { recursive: true, force: true, maxRetries: 3 });
+  });
 }
 
 // What a test file started is gone when it ends. The runner waits for the end of each file's output, and a process

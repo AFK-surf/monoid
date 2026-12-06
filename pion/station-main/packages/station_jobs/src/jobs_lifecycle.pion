@@ -245,7 +245,7 @@ pub fn JobManager::relaunch(
       // Non-remote process gone without exit file (machine restarted): relaunch in persistent mode.
       job.pgid = None
       job.restarts = job.restarts + 1
-      match self.spawn_job_record(job, now_ms, false) {
+      match self.spawn_job_record(job, now_ms, false, restarted=true) {
         Ok(_) => {
           relaunched.push(job.id)
           self.tell_job(job, job_named(job) + " was started again after restart.")
@@ -465,7 +465,7 @@ pub fn JobManager::tick_restarts(self : JobManager, now_ms : Int64) -> Array[Str
           Some(due) => {
             if now_ms >= due && !self.active_by_job.contains(job.id) && !self.followed_jobs.contains(job.id) {
               job.next_restart_at = None
-              match self.spawn_job_record(job, now_ms, false) {
+              match self.spawn_job_record(job, now_ms, false, restarted=true) {
                 Ok(_) => restarted.push(job.id)
                 Err(_) => ()
               }
