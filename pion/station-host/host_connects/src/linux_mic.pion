@@ -147,6 +147,23 @@ fn pulse_serve_mic(w : World, stop : host_runtime::CancelToken, state : Mutex[Li
   pulse_unload_mic(w,ids)
 }
 
+fn pulse_mic_apply_packet(state : LinuxMicFlow, kind : Int, payload : String) -> (LinuxMicFlow, Bool) {
+  if kind == 22 && payload.length() == 1 {
+    let shared = payload == "\x01"
+    return (LinuxMicFlow::{..state,shared,pcm:if shared { state.pcm } else { "" }}, false)
+  }
+  if kind == 23 && state.shared && state.feed.is_some() {
+    let pcm = screen_mic_pcm(payload,state.epoch)
+    if pcm != "" {
+      let data = state.pcm+pcm
+      let most = 9600
+      let samples = if data.length() > most { data.slice(data.length()-most,data.length()) } else { data }
+      return (LinuxMicFlow::{..state,pcm:samples}, true)
+    }
+  }
+  (state, false)
+}
+
 fn linux_mic_port(w : World, children : Scope, seat : Mutex[Option[LinuxMicLease]]) -> LinuxMicPort {
   let flow = Mutex::new(empty_linux_mic())
   let mut lease : Option[LinuxMicLease] = None
@@ -176,18 +193,10 @@ fn linux_mic_port(w : World, children : Scope, seat : Mutex[Option[LinuxMicLease
   let packet = fn(kind : Int, payload : String) -> Unit {
     if !(lease is Some(current) && !host_runtime::cancelled(current.stop)) { return }
     let state = flow.lock()
-    if kind == 22 && payload.length() == 1 {
-      let shared = payload == "\x01"
-      flow.set(LinuxMicFlow::{..state,shared,pcm:if shared { state.pcm } else { "" }})
-    } else if kind == 23 && state.shared && state.feed.is_some() {
-      let pcm = screen_mic_pcm(payload,state.epoch)
-      if pcm != "" {
-        let data = state.pcm+pcm
-        let most = 9600
-        let samples = if data.length() > most { data.slice(data.length()-most,data.length()) } else { data }
-        flow.set(LinuxMicFlow::{..state,pcm:samples})
-        if let Some(feed) = state.feed { let _ = feed.wake.try_send(true) }
-      }
+    let (next, wake) = pulse_mic_apply_packet(state, kind, payload)
+    flow.set(next)
+    if wake {
+      if let Some(feed) = next.feed { let _ = feed.wake.try_send(true) }
     }
     flow.unlock()
   }

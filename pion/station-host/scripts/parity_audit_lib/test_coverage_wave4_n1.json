@@ -55,13 +55,45 @@
         {
           "file": "pion/station-main/packages/station_devices/src/device_tools_test.pion",
           "test": "device_tools: 32-process cap evicts oldest exited process and rejects when all 32 are running"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: access levels (off/read/full), workspace mismatch, and unknown_op through PresenceTools::handle"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout kill, and invalid_request"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list (sorted + symlink), fs.stat, not_found"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: path protection blocks station data, symlinks, traversal, profiles, and logins while allowing siblings"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: runtime.probe discovers runtimes, versions, signed_in, and handles failing stubs"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: session.status reads real SQLite turns and session.start/say validate args and unavailability"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: stale ws_gen ToolResult is dropped across presence reconnect or workspace switch"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: 6 MiB tools line reads cleanly preserving carry while admin MAX_HEAD stays capped"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live process exec/timeout/1 MiB cap and live file write/append/read-parts/list/stat end-to-end tool dispatch assertions in host_devices"
+        "Mesh comma/tools/1 ALPN stream listener (host_mesh/src/bind_options.pion:16 currently closes comma/tools/1; PresenceTools::handle and 12 MiB LineStreamReader are verified)"
       ],
-      "notes": "Access gating, protected paths, ring buffer, cursor format, and 32-process cap covered in station_devices."
+      "notes": "PresenceTools::handle access levels, exec/1MiB/timeout, fs.write/append/read/list/stat, path protection, runtime.probe, session.status/start/say, 6 MiB tools line vs admin MAX_HEAD transport limit, and live process.start/write/tail/stop (host_mesh/integration/src/presence_tools_it.pion) are verified; kept partial solely for mesh comma/tools/1 ALPN listener gap."
     },
     {
       "ts_file": "station/test/devices-screens-elevation-main-thread.test.ts",
@@ -486,12 +518,19 @@
     {
       "ts_file": "station/test/farview.test.ts",
       "status": "partial",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-chat Farview tab layout per viewer, browser tool/screen bridge, and full 24-case lifecycle (BrowserManager FV_STATE_DIR env + URL pass-through + host.json port covered in pion/station-host/host_connects/tests/src/main.pion:192)"
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(farview): browser_engine honors install presence, saved per-chat engine with session verification, and config engine/sessions allowlist"
+        }
       ],
-      "notes": "Farview FV_STATE_DIR, URL pass-through, and host.json port startup are tested in pion/station-host/host_connects/tests/src/main.pion:192; remaining tab layout and screen bridge cases remain deferred."
+      "bugs_fixed": [
+        "host_connects/src/farview_config.pion: replaced broken Array[Json]::contains with explicit Str match loop in browser_engine so config.sessions allowlist no longer leaks Farview to unlisted chats."
+      ],
+      "missing_assertions": [
+        "Fake-host chunked IPC reading, per-chat Farview tab layout per viewer, browser tool/screen bridge, and full 24-case lifecycle (station/test/farview.test.ts)"
+      ],
+      "notes": "Farview FV_STATE_DIR, URL pass-through, host.json port startup, and browser_engine config.sessions allowlist + per-chat persisted engine are verified; fake-host chunked reading, per-viewer tab layout, and screen bridge remain partial."
     },
     {
       "ts_file": "station/test/fb39-warm-auth-concurrency.test.ts",

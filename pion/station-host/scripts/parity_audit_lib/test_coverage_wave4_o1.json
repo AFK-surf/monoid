@@ -13,13 +13,17 @@
         {
           "file": "pion/station-host/host_connects/src/linux_mic_demand_test.pion",
           "test": "PulseAudio cleanup accepts only the exact station module names"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
+          "test": "parity(linux-mic): virtual mic demand epoch, share toggle, 9600B (100ms) backpressure drop, and 3840B chunk drain"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/linux-mic.test.ts:154-264 (virtual sink/source lifecycle, 100ms pipe backpressure drop, and live virtual mic demand)"
+        "Live PulseAudio pactl/pacat virtual sink/source lifecycle and linux_mic_port adapter wiring (requires running PulseAudio/PipeWire daemon)"
       ],
-      "notes": "PulseAudio JSON/text recorder selection and exact station module cleanup are verified in host_connects/src/linux_mic_demand_test.pion; live virtual sink/source lifecycle remains."
+      "notes": "PulseAudio JSON/text recorder selection, exact station module cleanup, demand epoch transitions, share toggle, 9600B (100ms) backpressure cap, and 3840B chunk drain are verified; live pactl/pacat adapter lifecycle remains partial."
     },
     {
       "ts_file": "station/test/linux-portal.test.ts",
@@ -36,18 +40,19 @@
         {
           "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
           "test": "parity(linux-portal): framed LinuxPortal wire carries ready, picture, JPEG frame, and refuses input_error"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
+          "test": "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_connects/src/desktop_linux_session.pion: added linux_access_help parity for Linux desktop failure vs pending consent."
       ],
       "missing_assertions": [
-        "accessShown Linux access guidance text (station/test/linux-portal.test.ts:20-25)",
-        "Live Python portal helper subprocess consent/refusal/simultaneous-PID teardown (station/test/linux-portal.test.ts:53-134)",
-        "desktopEnvironment subprocess discovery and X11 stale XAUTHORITY stripping (station/test/linux-portal.test.ts:144-161)",
-        "LinuxDesktop/LinuxNativeDesktop H264 helper spawn and frame streaming (station/test/linux-portal.test.ts:163-177, 212-300)"
+        "Live Python portal helper subprocess consent/refusal/teardown, desktopEnvironment command adapter wiring, and LinuxNativeDesktop H264 helper spawn (requires Linux desktop session)"
       ],
-      "notes": "Linux access help, logind graphical session discovery, Wayland/X11 env isolation, and DesktopFrames LinuxPortal framed protocol verified in host_connects (alongside existing screen_input_test.pion)."
+      "notes": "Logind graphical session discovery, resolve_linux_display_env stale XAUTHORITY stripping and Wayland/X11 isolation, and DesktopFrames LinuxPortal framed protocol are verified; live helper subprocesses remain partial."
     },
     {
       "ts_file": "station/test/linux-screen-tools.test.ts",

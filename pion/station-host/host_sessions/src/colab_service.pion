@@ -46,8 +46,8 @@ fn default_colab_urls() -> ColabUrls {
   }
 }
 
-fn colab_urls_for(w : World) -> ColabUrls {
-  match env_get(w, "STILLFAIL_COLAB_ORIGIN") {
+fn colab_urls_env() -> ColabUrls {
+  match station_sys::env_get("STILLFAIL_COLAB_ORIGIN") {
     Some(raw) if raw.trim() != "" => {
       let base = trim_trailing_slashes(raw.trim())
       ColabUrls::{
@@ -59,6 +59,10 @@ fn colab_urls_for(w : World) -> ColabUrls {
     }
     _ => default_colab_urls()
   }
+}
+
+fn colab_urls_for(_w : World) -> ColabUrls {
+  colab_urls_env()
 }
 
 struct ColabAuth {
@@ -313,12 +317,27 @@ fn colab_expiry_iso(expires_in : Option[Double], now_ms : Int64) -> Option[Strin
   }
 }
 
-fn read_colab_auth_disk(home : String) -> Option[ColabAuth] {
-  let bytes = match station_sys::read_file_strict(home + "/" + COLAB_AUTH_FILE) { Ok(b) => b; Err(_) => return None }
-  let raw = match base_codec::json_parse(bytes.to_string()) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+let COLAB_AUTH_LOCK : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn colab_auth_gen(home : String) -> Int64 {
+  let gens = COLAB_AUTH_LOCK.lock()
+  let g = gens.get(home).unwrap_or(0L)
+  COLAB_AUTH_LOCK.unlock()
+  g
+}
+
+fn read_colab_auth_disk(home : String) -> Result[Option[ColabAuth], String] {
+  let bytes = match station_sys::read_file_strict(home + "/" + COLAB_AUTH_FILE) {
+    Ok(b) => b
+    Err(station_sys::StrictReadErr::NotFound) => return Ok(None)
+    Err(station_sys::StrictReadErr::PermissionDenied) => return Err("cannot read " + COLAB_AUTH_FILE + ": permission denied")
+    Err(station_sys::StrictReadErr::TooLarge) => return Err("cannot read " + COLAB_AUTH_FILE + ": file too large")
+    Err(station_sys::StrictReadErr::Other) => return Err("cannot read " + COLAB_AUTH_FILE + ": I/O error")
+  }
+  let raw = match base_codec::json_parse(bytes.to_string()) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return Ok(None) }
   let token = field(raw, "token")
   let refresh_token = field(raw, "refresh_token")
-  if token == "" && refresh_token == "" { return None }
+  if token == "" && refresh_token == "" { return Ok(None) }
   let scopes = colab_parse_scopes(prop(raw, "scopes"))
   let expiry_raw = field(raw, "expiry")
   let expiry = if expiry_raw != "" { Some(expiry_raw) } else { None }
@@ -327,7 +346,7 @@ fn read_colab_auth_disk(home : String) -> Option[ColabAuth] {
   let token_uri_raw = field(raw, "token_uri")
   let client_id_raw = field(raw, "client_id")
   let client_secret_raw = field(raw, "client_secret")
-  Some(ColabAuth::{
+  Ok(Some(ColabAuth::{
     token: token,
     refresh_token: refresh_token,
     token_uri: if token_uri_raw != "" { token_uri_raw } else { default_colab_urls().token_uri },
@@ -336,14 +355,10 @@ fn read_colab_auth_disk(home : String) -> Option[ColabAuth] {
     scopes: scopes,
     expiry: expiry,
     email: email,
-  })
+  }))
 }
 
-fn read_colab_auth(_w : World, home : String) -> Option[ColabAuth] {
-  read_colab_auth_disk(home)
-}
-
-fn write_colab_auth(home : String, auth : ColabAuth) -> Bool {
+fn write_colab_auth_unlocked(home : String, auth : ColabAuth) -> Bool {
   let _ = station_sys::mkdir_p(home)
   let scope_items : Array[base_codec::Json] = []
   for s in auth.scopes { scope_items.push(base_codec::json_str(s)) }
@@ -362,6 +377,50 @@ fn write_colab_auth(home : String, auth : ColabAuth) -> Bool {
   let content = base_codec::json_stringify(obj) + "\n"
   let path = home + "/" + COLAB_AUTH_FILE
   station_sys::write_file_atomic(path, content.to_bytes(), 384)
+}
+
+fn write_colab_auth(home : String, auth : ColabAuth) -> Bool {
+  let gens = COLAB_AUTH_LOCK.lock()
+  let ok = write_colab_auth_unlocked(home, auth)
+  if ok {
+    gens.set(home, gens.get(home).unwrap_or(0L) + 1L)
+  }
+  COLAB_AUTH_LOCK.unlock()
+  ok
+}
+
+// Atomic CAS writeback for OAuth token refresh: refuses to overwrite disk if a newer
+// sign-in / re-login bumped the per-home generation or replaced `refresh_token` while
+// this refresh HTTP call was in flight. Returns `Ok(None)` if written, `Ok(Some(newer))`
+// if superseded by newer credentials, or `Err(msg)` on disk I/O failure.
+fn write_colab_auth_if_unchanged(
+  home : String,
+  expected_gen : Int64,
+  expected_refresh_token : String,
+  next : ColabAuth,
+) -> Result[Option[ColabAuth], String] {
+  let gens = COLAB_AUTH_LOCK.lock()
+  let cur_gen = gens.get(home).unwrap_or(0L)
+  let disk = read_colab_auth_disk(home)
+  let superseded = match disk {
+    Ok(Some(cur)) => cur_gen != expected_gen || cur.refresh_token != expected_refresh_token
+    Ok(None) => true
+    Err(_) => true
+  }
+  if superseded {
+    COLAB_AUTH_LOCK.unlock()
+    return match disk {
+      Ok(Some(cur)) => Ok(Some(cur))
+      Ok(None) => Err("colab credentials were removed during refresh")
+      Err(e) => Err("failed to persist refreshed colab credentials: " + e)
+    }
+  }
+  let ok = write_colab_auth_unlocked(home, next)
+  if ok {
+    gens.set(home, cur_gen + 1L)
+  }
+  COLAB_AUTH_LOCK.unlock()
+  if ok { Ok(None) } else { Err("failed to persist refreshed colab credentials") }
 }
 
 fn colab_http_ask(w : World, stop : host_runtime::CancelToken) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
@@ -448,9 +507,11 @@ fn ensure_colab_token_with(
   force_refresh : Bool,
   ask : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> ColabTokenResult {
+  let start_gen = colab_auth_gen(home)
   let auth = match read_colab_auth_disk(home) {
-    Some(a) => a
-    None => return ColabTokenResult::TokenErr(true, "no credentials")
+    Ok(Some(a)) => a
+    Ok(None) => return ColabTokenResult::TokenErr(true, "no credentials")
+    Err(e) => return ColabTokenResult::TokenErr(false, e)
   }
   if !force_refresh && auth.token != "" && !colab_token_expired(auth.expiry, now_ms) {
     return ColabTokenResult::TokenOk(auth.token, auth)
@@ -488,10 +549,11 @@ fn ensure_colab_token_with(
     scopes: if granted.length() > 0 { granted } else { auth.scopes },
     expiry: next_exp,
   }
-  if !write_colab_auth(home, next) {
-    return ColabTokenResult::TokenErr(false, "failed to persist refreshed colab credentials")
+  match write_colab_auth_if_unchanged(home, start_gen, auth.refresh_token, next) {
+    Ok(None) => ColabTokenResult::TokenOk(next.token, next)
+    Ok(Some(newer)) => ColabTokenResult::TokenOk(newer.token, newer)
+    Err(e) => ColabTokenResult::TokenErr(false, e)
   }
-  ColabTokenResult::TokenOk(next.token, next)
 }
 
 fn colab_strip_xssi(raw : String) -> String {
@@ -591,8 +653,9 @@ fn colab_check_ask(
   ask : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> base_codec::Json {
   let auth = match read_colab_auth_disk(home) {
-    Some(a) => a
-    None => return base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.profile.signedOut", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
+    Ok(Some(a)) => a
+    Ok(None) => return base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.profile.signedOut", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
+    Err(e) => return base_codec::json_obj([("state", base_codec::json_str("failed")), ("detail", base_codec::json_str(e)), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])
   }
   if auth.scopes.length() > 0 && !auth.scopes.contains(COLAB_REQUIRED_SCOPE) {
     return base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str(words.tr("station.colab.missingScope", []))), ("models", base_codec::json_null()), ("checkedAt", base_codec::json_int64(now_ms))])

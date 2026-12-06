@@ -13,6 +13,10 @@ import "station_sys"
 // All disk I/O, credential persistence, home rename, and `config.json` updates run off-actor on `WaitPool`.
 
 fn interactive_tr(words : Option[host_upkeep::Words], key : String, args : Array[(String, String)]) -> String {
+  if key == "" {
+    for kv in args { if kv.0 == "error" { return kv.1 } }
+    return ""
+  }
   match words {
     Some(w) => w.tr(key, args)
     None => station_ops::tr(station_ops::lang_of(None), key, args)
@@ -75,24 +79,6 @@ fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : Profil
   }
 }
 
-fn ProfileLogins::launch_interactive_login(
-  self : ProfileLogins,
-  w : World,
-  id : String,
-  runtime : String,
-  provider : String,
-  home : String,
-  fresh : Bool,
-  workspace : String = "",
-  words : Option[host_upkeep::Words] = None,
-) -> host_http::Reply {
-  let resolved_words = match words {
-    Some(ws) => Some(ws)
-    None => Some(host_upkeep::config_lang(w, self.data))
-  }
-  self.launch_interactive_login_with(id, runtime, provider, home, fresh, cursor_urls(w), workspace=workspace, words=resolved_words)
-}
-
 fn ProfileLogins::launch_interactive_login_with(
   self : ProfileLogins,
   id : String,
@@ -103,6 +89,7 @@ fn ProfileLogins::launch_interactive_login_with(
   curls : CursorUrls,
   workspace : String = "",
   words : Option[host_upkeep::Words] = None,
+  colab_urls : Option[ColabUrls] = None,
 ) -> host_http::Reply {
   let kind = match interactive_kind_of(provider, runtime) {
     Some(k) => k
@@ -126,6 +113,13 @@ fn ProfileLogins::launch_interactive_login_with(
       Ok(hs) => ("needs_approval", Some(hs.url), hs.uuid, hs.verifier, 1000L, now + 1000L, false)
       Err(e) => return said(500, "cannot start Cursor sign-in: " + e)
     }
+    Colab => match generate_colab_pkce() {
+      Ok(pkce) => {
+        let auth_url = colab_authorize_url(colab_urls.unwrap_or(default_colab_urls()), pkce.state, pkce.code_challenge, None)
+        ("needs_code", Some(auth_url), pkce.state, pkce.code_verifier, 0L, 0L, false)
+      }
+      Err(e) => return said(500, "cannot start Colab sign-in: " + e)
+    }
     Console | Kimi | Copilot => ("starting", None, "", "", 5000L, 0L, true)
   }
   self.next_run_id += 1L
@@ -135,6 +129,7 @@ fn ProfileLogins::launch_interactive_login_with(
   let p = ProfileLogin::{
     id,
     runtime,
+    service: if kind is Colab { COLAB_SERVICE_ID } else { "" },
     home,
     fresh,
     workspace,
@@ -176,7 +171,7 @@ fn ProfileLogins::launch_interactive_login_with(
   self.pending.set(id, p)
   self.interactive.set(id, st)
   match kind {
-    Cursor => ()
+    Cursor | Colab => ()
     Console | Kimi | Copilot => {
       if !self.submit_interactive(LoginDeviceStart(id, run_id, provider, home, cancel)) {
         let _ = self.pending.remove(id)
@@ -246,6 +241,7 @@ fn ProfileLogins::on_interactive_polled(
         Console | Kimi | Copilot => {
           if slow_down { st.poll_interval_ms = st.poll_interval_ms + 5000L }
         }
+        Colab => ()
       }
       st.in_flight = false
       st.next_poll_at = now + st.poll_interval_ms
@@ -309,7 +305,7 @@ fn ProfileLogins::on_interactive_finished(
       st.next_poll_at = 0L
       p.state = "done"
       p.error = None
-      let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi => false }
+      let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi | Colab => false }
       let _ = self.interactive.remove(id)
       match settled {
         Created(pid) => {

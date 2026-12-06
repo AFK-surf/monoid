@@ -43,7 +43,7 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   let r404 = pl.open_browser("missing-id")
   debug_assert(r404.status == 404, "unknown login browser must 404")
   let p = ProfileLogin::{
-    id: "l1", runtime: "claude", home: "/tmp/h1", fresh: true, workspace: "ws1", state: "starting",
+    id: "l1", runtime: "claude", service: "", home: "/tmp/h1", fresh: true, workspace: "ws1", state: "starting",
     url: None, user_code: None, error: None, started_at: 1L, expires_at: 1000L,
     created: None, create_error: None, child: None, event_id: 1L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, output: "",
