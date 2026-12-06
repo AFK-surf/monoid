@@ -506,13 +506,34 @@
     },
     {
       "ts_file": "station/test/launcher-events.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "launcherEventOf field whitelist/level fallback, reportLauncherEvents single-consumption + unlink, and recordNodeCrash/reportNodeCrash 4000-char cap"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_main/src/launcher_events_parity_test.pion",
+          "test": "parity(launcher-events): each event is said once at its level, and the file is gone"
+        },
+        {
+          "file": "pion/station-host/host_main/src/launcher_events_parity_test.pion",
+          "test": "parity(launcher-events): no file or no run dir says nothing"
+        },
+        {
+          "file": "pion/station-host/host_main/src/launcher_events_parity_test.pion",
+          "test": "parity(launcher-events): malformed lines are passed over and file removed"
+        },
+        {
+          "file": "pion/station-host/host_main/src/launcher_events_parity_test.pion",
+          "test": "parity(launcher-events): field whitelist, hung diagnostics, and level fallback"
+        },
+        {
+          "file": "pion/station-host/host_main/src/launcher_events_parity_test.pion",
+          "test": "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup"
+        }
       ],
-      "notes": "Launcher recovery event log reader (station/src/ops/launcher-events.ts) is not yet ported to Pion host_main."
+      "bugs_fixed": [
+        "pion/station-host/host_main/src/launcher_events.pion + main.pion: ported launcher event and node crash reporting, wired record_node_crash on fatal station exit in main.pion, and verified complete HUNG (13 fields) and diag (8 fields incl. pcpu) schemas."
+      ],
+      "missing_assertions": [],
+      "notes": "All 12 test blocks of station/test/launcher-events.test.ts ported and verified with atomic rename+unlink and 0600 mode checks."
     },
     {
       "ts_file": "station/test/left-behind-job-bounded.test.ts",

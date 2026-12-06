@@ -396,6 +396,15 @@ test "router: what is kept of profiles, station and stationPart(profiles) holds 
       _ => panic("first: no delta")
     }
     ft_must(json_equal(apply_keyed(kept, ops), full), topic.name + ": the delta puts back manages, machineLogins, logins and login")
+    let offline = ft_token_of(ft_wire(r, "{\"id\":2,\"unsubscribe\":true,\"keep\":true}"))
+    vals[0] = kept
+    let cold = ft_wire(r, "{\"id\":3,\"subscribe\":" + topic_text + ",\"keyed\":true,\"have\":\"" + offline + "\"}")
+    ft_must(cold.contains("\"same\":true") && !cold.contains("\"delta\""),
+      topic.name + ": an offline answer without credentials matches the retained value: " + cold)
+    let cached = base_codec::json_stringify(kept)
+    for field in ["machineLogins", "logins", "manages", "login"] {
+      ft_must(!cached.contains("\"" + field + "\""), topic.name + ": a retained value has no " + field)
+    }
   }
 }
 

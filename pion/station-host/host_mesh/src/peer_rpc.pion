@@ -206,6 +206,7 @@ fn Sink::match_score(self : Sink, method : String) -> Int {
   for m in self.methods {
     if m == method { return 1000000 + m.length() }
     if m.ends_with(".") && method.starts_with(m) && m.length() > best { best = m.length() }
+    if m == "" && best < 0 { best = 0 }
   }
   best
 }

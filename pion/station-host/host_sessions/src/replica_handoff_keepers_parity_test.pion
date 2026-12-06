@@ -1,0 +1,61 @@
+// Parity test for `station/test/replica-handoff.test.ts` multi-station keeper selection:
+// Verifies `order_handoff_keepers` selects the newest complete keeper copy over higher-ranked stale keepers,
+// breaks ties by `to` then `here` then `ranked`, and places unreached/incomplete keepers last.
+
+import "station_replica"
+
+test "parity(replica-handoff): multi-station keeper ordering selects newest copy over stale higher-ranked keeper" {
+  let ws = "ws-handoff"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let here = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let k1 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let k2 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let k3 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let roster = [origin, here, k1, k2, k3]
+  let ranked_list = station_replica::ranked(ws, origin, roster)
+  // Pick the highest-ranked remote keeper as stale and the lowest-ranked keeper as newest:
+  let mut stale_keeper = k1
+  let mut newest_keeper = k3
+  for s in ranked_list {
+    if s != here {
+      stale_keeper = s
+      break
+    }
+  }
+  for s in ranked_list {
+    if s != here && s != stale_keeper {
+      newest_keeper = s
+    }
+  }
+  let mut missing_keeper = ""
+  for s in ranked_list {
+    if s != here && s != stale_keeper && s != newest_keeper {
+      missing_keeper = s
+    }
+  }
+
+  let held : Map[String, Option[(Int64, Int64)]] = Map::new()
+  held.set(here, Some((100L, 10L)))
+  held.set(stale_keeper, Some((100L, 20L)))
+  held.set(newest_keeper, Some((200L, 50L)))
+  held.set(missing_keeper, None)
+
+  let order = order_handoff_keepers(here, ws, origin, roster, fn(st : String) -> Option[(Int64, Int64)] {
+    held.get(st).unwrap_or(None)
+  })
+  debug_assert(order.length() == 4, "all 4 candidate keepers ordered")
+  // 1st: newest_keeper (made=200, to=50) wins even though it is lowest-ranked!
+  debug_assert(order[0].0 == newest_keeper, "newest keeper selected first: " + order[0].0)
+  // 2nd: stale_keeper (made=100, to=20) beats here (made=100, to=10) on `to`
+  debug_assert(order[1].0 == stale_keeper, "higher `to` selected second: " + order[1].0)
+  // 3rd: here (made=100, to=10)
+  debug_assert(order[2].0 == here, "here selected third: " + order[2].0)
+  // 4th: missing_keeper (None -> -1, -1) placed last
+  debug_assert(order[3].0 == missing_keeper, "unreached/empty keeper placed last: " + order[3].0)
+
+  // Equal (made, to) tie-break: `here` comes before any remote keeper!
+  let tied = order_handoff_keepers(here, ws, origin, roster, fn(_st : String) -> Option[(Int64, Int64)] {
+    Some((300L, 42L))
+  })
+  debug_assert(tied[0].0 == here, "here wins exact (made, to) tie")
+}

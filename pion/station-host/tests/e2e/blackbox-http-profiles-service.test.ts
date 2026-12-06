@@ -7,6 +7,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
@@ -31,11 +33,47 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
 
+  let revokeColab = false;
+  const colabMock = createServer((req, res) => {
+    const url = req.url ?? "";
+    if (req.method === "POST" && url.startsWith("/token")) {
+      res.setHeader("content-type", "application/json");
+      if (revokeColab) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ error: "invalid_grant", error_description: "Token has been expired or revoked." }));
+        return;
+      }
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        access_token: "ya29.refreshed-e2e-token",
+        expires_in: 3600,
+        scope: "openid https://www.googleapis.com/auth/colaboratory",
+      }));
+      return;
+    }
+    if (req.method === "GET" && url.startsWith("/tun/m/ccu-info")) {
+      res.setHeader("content-type", "application/json");
+      if (revokeColab) {
+        res.writeHead(401);
+        res.end("unauthorized");
+        return;
+      }
+      res.writeHead(200);
+      res.end(`)]}'\n${JSON.stringify({ currentBalance: 2489.95, consumptionRateHourly: 10.05, assignmentsCount: 1 })}`);
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => colabMock.listen(0, "127.0.0.1", () => resolve()));
+  const colabOrigin = `http://127.0.0.1:${(colabMock.address() as AddressInfo).port}`;
+
   const station = await launch(a.data, a.app, {
     PATH: binOf("a-reply"),
     FAKE_OUT: fresh("out"),
     FAKE_STATION: "a",
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+    STILLFAIL_COLAB_ORIGIN: colabOrigin,
   });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
@@ -98,17 +136,31 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
     assert.equal(chk0.status, 200, chk0.text);
     assert.equal(chk0.json.state, "login", chk0.text);
 
-    // 4. Write colab-auth.json into profile home -> POST /profiles/colab-svc/check transitions to state: "ok".
+    // 4. Write refresh-token-only colab-auth.json -> POST /profiles/colab-svc/check refreshes token & returns state: "ok",
+    //    and POST /profiles/colab-svc/quota returns state: "ok" with windows: [] and credits balance.
     mkdirSync(join(a.data, "homes/colab-svc"), { recursive: true });
     writeFileSync(join(a.data, "homes/colab-svc/colab-auth.json"), JSON.stringify({ refresh_token: "rt-fixture" }));
     const chk1 = await ask(owner, "POST", "/profiles/colab-svc/check", {});
     assert.equal(chk1.status, 200, chk1.text);
     assert.equal(chk1.json.state, "ok", chk1.text);
 
-    // 5. POST /profiles/colab-svc/quota -> state: "unsupported" (never falls through to codex/claude).
     const quota = await ask(owner, "POST", "/profiles/colab-svc/quota", {});
     assert.equal(quota.status, 200, quota.text);
-    assert.equal(quota.json.state, "unsupported", quota.text);
+    assert.equal(quota.json.state, "ok", quota.text);
+    assert.deepEqual(quota.json.windows, []);
+    assert.deepEqual(quota.json.credits, { hasCredits: true, unlimited: false, balance: "2489.95 CU" });
+
+    // 5. Revoked refresh-token-only colab-auth.json -> check returns state: "login", quota returns state: "unavailable" + signedOut: true.
+    revokeColab = true;
+    writeFileSync(join(a.data, "homes/colab-svc/colab-auth.json"), JSON.stringify({ refresh_token: "rt-revoked" }));
+    const chkRevoked = await ask(owner, "POST", "/profiles/colab-svc/check", {});
+    assert.equal(chkRevoked.status, 200, chkRevoked.text);
+    assert.equal(chkRevoked.json.state, "login", chkRevoked.text);
+
+    const quotaRevoked = await ask(owner, "POST", "/profiles/colab-svc/quota", {});
+    assert.equal(quotaRevoked.status, 200, quotaRevoked.text);
+    assert.equal(quotaRevoked.json.state, "unavailable", quotaRevoked.text);
+    assert.equal(quotaRevoked.json.signedOut, true, quotaRevoked.text);
 
     // 6. POST /profiles/colab-svc/login-token -> 400 (claude-only refusal); unknown profile -> 404.
     assert.equal((await ask(owner, "POST", "/profiles/colab-svc/login-token", { token: "sk-ant-oat01-ABCDEFGH1234567890_valid" })).status, 400);
@@ -116,5 +168,6 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
+    await new Promise<void>((resolve) => colabMock.close(() => resolve()));
   }
 });

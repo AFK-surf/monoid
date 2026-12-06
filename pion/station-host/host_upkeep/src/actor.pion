@@ -15,6 +15,7 @@ pub struct Patrol {
   pub colab_profiles : () -> base_codec::Json
   pub node : String
   pub colab_script : String
+  pub relay_conflict : () -> Bool
   pub error : (String) -> Unit
 }
 
@@ -111,11 +112,15 @@ fn patrol(w : World,t : host_runtime::CancelToken,config : UpkeepConfig,p : Patr
     Ok(r) => r; Err(e) => { db.close(); let _ = ready.send(Err(e)); return }
   }
   let cadence = ArchiveCadence::new(clock_now_ms(w))
+  let forewarn = Forewarn::new()
   let _ = ready.send(Ok(()))
   while !host_runtime::cancelled(t) {
     match poll.wait(w,60000) { Err(e) => { (p.error)(e); break }; Ok(_) => () }
     if host_runtime::cancelled(t) { break }
     let now = clock_now_ms(w)
+    for warn in forewarn.look(forewarn_look_at(config.data, (p.relay_conflict)()), now) {
+      (p.error)(forewarn_format_warning(warn))
+    }
     for use in (p.active)() {
       if host_runtime::cancelled(t) { break }
       match quota.consider(w,use.key,use.workspace,now,p.working,p.warn_quota) { Err(e) => (p.error)(e); Ok(_) => () }

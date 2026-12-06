@@ -1,0 +1,95 @@
+// Parity tests for `station/test/main-thread-waits.test.ts` (real multi-connection SQLite
+// write-lock yield via production `station_store::try_now_db` and `PRAGMA busy_timeout` restoration).
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn mtw_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn mtw_lengths_rows(db : sql_db::Db) -> Array[(String, Int64)] {
+  let rows = db.all("SELECT session, n FROM transcript_lengths ORDER BY session", []).unwrap_or([])
+  let out : Array[(String, Int64)] = []
+  for r in rows {
+    out.push((text_column(r, "session"), station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)))
+  }
+  out
+}
+
+fn mtw_pairs_eq(a : Array[(String, Int64)], b : Array[(String, Int64)]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false }
+  }
+  true
+}
+
+fn mtw_upsert_try(db : sql_db::Db, pairs : Array[(String, Int64)]) -> Result[Unit, sql_db::SqlError] {
+  let arr : Array[base_codec::Json] = []
+  for pair in pairs {
+    arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1)]))
+  }
+  let payload = base_codec::json_stringify(base_codec::json_arr(arr))
+  station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    let _ = db.run(
+      "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n",
+      [base_codec::json_str(payload)],
+    )?
+    Ok(())
+  })
+}
+
+test "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY under external write lock and succeeds once unlocked" {
+  let dir = station_sys::tmpdir() + "/mtw-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mtw_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let path = dir + "/store.sqlite"
+
+  let store = match station_store::Store::open(path) {
+    Ok(s) => s
+    Err(e) => panic("open: " + e.message)
+  }
+  let locker = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach locker: " + e.message)
+  }
+
+  // 1. Seed initial lengths while unlocked.
+  mtw_assert(mtw_upsert_try(store.db, [("s0", 1L), ("s1", 1L)]).is_ok(), "initial flush succeeds")
+  mtw_assert(mtw_pairs_eq(mtw_lengths_rows(store.db), [("s0", 1L), ("s1", 1L)]), "seeded s0=1, s1=1")
+
+  // 2. Hold SQLite write lock from second connection (`locker.tx` holds BEGIN IMMEDIATE).
+  let locked_ok = locker.tx(fn(lt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match mtw_upsert_try(store.db, [("s0", 10L), ("s1", 20L)]) {
+      Err(e) => mtw_assert(sql_db::is_busy(e), "try_now_db returns SQLITE_BUSY under lock")
+      Ok(_) => panic("expected SQLITE_BUSY under external write lock")
+    }
+    mtw_assert(mtw_pairs_eq(mtw_lengths_rows(lt), [("s0", 1L), ("s1", 1L)]), "DB unchanged while locked")
+    Ok(())
+  })
+  mtw_assert(locked_ok.is_ok(), "locker tx committed cleanly")
+
+  // 3. After locker releases write lock, retry persists all lengths cleanly.
+  mtw_assert(mtw_upsert_try(store.db, [("s0", 55L), ("s1", 49L), ("s2", 7L)]).is_ok(), "retry flush succeeds after unlock")
+  mtw_assert(
+    mtw_pairs_eq(mtw_lengths_rows(store.db), [("s0", 55L), ("s1", 49L), ("s2", 7L)]),
+    "all deferred lengths persisted",
+  )
+
+  // Verify PRAGMA busy_timeout was restored after try_now_db.
+  let bt = match store.db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "timeout")).unwrap_or(-1L)
+    _ => -1L
+  }
+  mtw_assert(bt > 0L, "PRAGMA busy_timeout restored after try_now_db")
+
+  locker.close()
+  store.close()
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}

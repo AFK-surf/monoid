@@ -71,6 +71,7 @@ struct LockReadPart {
   mut reading : Bool
   waiting : Array[(LockReadOut) -> Unit]
   heads : Map[String, Option[LockHeadSaid]]
+  probes : Map[String, String]
   carried : Map[String, Bool]
   shown : Map[String, Bool]
   forks : Map[String, Bool]
@@ -126,7 +127,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0 }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0 }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -420,6 +421,47 @@ fn lock_form_entries(j : Option[base_codec::Json]) -> Array[form::Json] {
 /// One station's answer of a read (`readLockOnce`'s ask of `id`): `GET /lock?after=`, then what it needs of it (the
 /// chain whole where it parts or begins elsewhere, the devices that came, what a moved chain is made of), each asked
 /// only while the read's fence stands. None where it answered nothing that counts.
+fn ClientCore::lock_probe_old(self : ClientCore, ws : String, id : String) -> Bool {
+  match self.lock_writes.reads.get(ws) {
+    Some(p) if p.probes.get(id) == Some("old") => return true
+    _ => ()
+  }
+  match self.lock_writes.drafts.get(ws) {
+    Some(d) => d.probes.get(id) == Some("old")
+    None => false
+  }
+}
+
+fn ClientCore::tell_lock_view_changed(self : ClientCore, ws : String) -> Unit {
+  match self.lock_slot_state(ws) {
+    Some(state) => self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, state.members.length()))
+    None => self.outbox.tell(CoreEvent::LockUpdated(ws, "", 0.0, 0))
+  }
+}
+
+fn ClientCore::note_lock_probe(self : ClientCore, ws : String, id : String, read_no : Int, outdated : Bool) -> Unit {
+  let p = self.lock_read_part(ws)
+  if p.read_nos.get(id) != Some(read_no) {
+    return
+  }
+  let old = self.lock_probe_old(ws, id)
+  if outdated { p.probes.set(id, "old") } else { p.probes.remove(id) }
+  match self.lock_writes.drafts.get(ws) {
+    Some(d) => {
+      let draft_old = d.probes.get(id) == Some("old")
+      if draft_old != outdated {
+        // A normal read detects compatibility. The draft still decides which root the station has.
+        if outdated { d.probes.set(id, "old") } else { d.probes.remove(id) }
+        self.lock_writes.draft_touched = true
+      }
+    }
+    None => ()
+  }
+  if old != outdated {
+    self.tell_lock_view_changed(ws)
+  }
+}
+
 fn ClientCore::lock_read_ask_k(
   self : ClientCore,
   f : LockReadFence,
@@ -469,6 +511,13 @@ fn ClientCore::lock_read_ask_k(
       return
     }
     lock_note_reached(p, id, said)
+    let old = match said {
+      StationSaid::Answered(status, raw) => lock_station_old(status, raw, "")
+      StationSaid::NoAnswer(why) => lock_station_old(0, base_codec::json_obj([]), why)
+    }
+    if old {
+      self.note_lock_probe(ws, id, read_no, true)
+    }
     let j = match mv_ok(said) {
       Some(j) => j
       None => {
@@ -516,6 +565,9 @@ fn ClientCore::lock_read_ask_k(
         k(None)
         return
       }
+    }
+    if !old {
+      self.note_lock_probe(ws, id, read_no, was.moved && !ready)
     }
     p.heads.set(id, head)
     if serves.contains("forks") {
@@ -1005,12 +1057,8 @@ pub fn ClientCore::lock_station_read_stands(self : ClientCore, address : String)
   if p.stood.get(id).is_none() || p.unreachable.get(id).is_some() {
     return false
   }
-  // (found behind as the draft asked it, `probes`' `old`: read again)
-  match self.lock_writes.drafts.get(ws) {
-    Some(d) => if d.probes.get(id) == Some("old") {
-      return false
-    }
-    None => ()
+  if self.lock_probe_old(ws, id) {
+    return false
   }
   match p.heads.get(id) {
     Some(h) => same_head_said(h, self.lock_was(ws).head)

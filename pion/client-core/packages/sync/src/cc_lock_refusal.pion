@@ -351,6 +351,21 @@ fn ClientCore::lock_out_text(self : ClientCore, ws : String) -> Option[String] {
   Some(i18n::tr(self.lang, "core-misc.lock.out", [("name", name), ("time", time)]))
 }
 
+fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : String, version : Option[String], moved : Bool) -> Bool {
+  match self.station_link_told(ws + "/" + id) {
+    Some(link) if link.old == Some("station") => return true
+    _ => ()
+  }
+  if self.lock_probe_old(ws, id) {
+    return true
+  }
+  let floor = if moved { MOVED_FROM_BUILD } else { OLDEST_STATION }
+  match build_of(version) {
+    Some(build) => build >= BUILD_COUNTED_FROM && build < floor
+    None => false
+  }
+}
+
 fn ClientCore::project_lock_with_refusals(
   self : ClientCore,
   ws : String,
@@ -364,35 +379,19 @@ fn ClientCore::project_lock_with_refusals(
     None => false
   }
   let versions : Map[String, String] = Map::new()
-  let mut floor = OLDEST_STATION
-  match effective {
+  let moved = match effective {
     Some(e) if e.safe_mode => {
-      if e.moved {
-        floor = MOVED_FROM_BUILD
-      }
       for station in list_workspace_stations(self.db, ws) {
         match station.version {
           Some(v) => versions.set(station.id, v)
           None => ()
         }
       }
+      e.moved
     }
-    _ => ()
+    _ => false
   }
-  let too_old = fn(id : String) -> Bool {
-    match self.station_link_told(ws + "/" + id) {
-      Some(link) if link.old == Some("station") => return true
-      _ => ()
-    }
-    match self.lock_writes.drafts.get(ws) {
-      Some(draft) if draft.probes.get(id) == Some("old") => return true
-      _ => ()
-    }
-    match build_of(versions.get(id)) {
-      Some(build) => build >= BUILD_COUNTED_FROM && build < floor
-      None => false
-    }
-  }
+  let too_old = fn(id : String) -> Bool { self.station_outdated_for_lock(ws, id, versions.get(id), moved) }
   let metadata = if self.can_read_workspace(ws) {
     match self.lock_was(ws).seen {
       Some(base_codec::Json::Arr(devices)) => Some(devices)

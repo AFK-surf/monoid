@@ -393,6 +393,7 @@ pub fn ClientCore::switch_account_db(
   self.extra_sync.clear()
 
   // Atomically switch every DB holder to `new_db`.
+  self.adb_save_pending_grants()
   self.db = new_db
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_db)
@@ -477,6 +478,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.extra_events.clear()
   self.extra_sync.clear()
 
+  self.adb_save_pending_grants()
   self.db = new_mem_db
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_mem_db)

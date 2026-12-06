@@ -399,7 +399,7 @@ fn delete_session_locked(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
     }
   }
 
-  let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new() }
+  let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
   match st.delete_session(key) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
