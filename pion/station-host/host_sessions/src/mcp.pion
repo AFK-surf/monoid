@@ -180,6 +180,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         if !mcp_tool_hidden_for_session(isolated, d.name) { visible.push(d) }
       }
       let cmft_tools = owner.cmft.tools(session)
+      if cmft_tools.length() == 0 { owner.cmft.note_empty_list(session) } else { owner.cmft.clear_empty_list(session) }
       match owner.mcp {
         // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
         Some(m) => {

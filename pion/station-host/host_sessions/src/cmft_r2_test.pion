@@ -537,3 +537,44 @@ test "CMFT R3 P1-2: counter read failure or slow wait never emits fake final usa
   }
   db.close()
 }
+
+test "cmft_state_reopens_after_empty_tools_list_recovers" {
+  let state = CmftState::new()
+  let key = "channel:c:comma-2:cmft:router:reopen-test"
+  let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }
+  state.mount(key, [spec], 1000L)
+  // Simulate fail-open tools/list while server has 0 tools yet (e.g. failed handshake).
+  debug_assert(state.tools(key).length() == 0, "0 tools before settle")
+  state.note_empty_list(key)
+  debug_assert(state.take_reopen().length() == 0, "no reopen before tools arrive")
+
+  // Simulate failed handshake -> has_failed becomes true, no reopen yet.
+  let srv = state.servers[key]["cft"]
+  let _ = srv.conn.outcome.lock()
+  srv.conn.outcome.set(Some(Err("handshake timeout")))
+  srv.conn.outcome.unlock()
+  let (_, errs1) = state.settle_outcomes(1100L)
+  debug_assert(errs1.length() == 1, "failed handshake logs one error")
+  debug_assert(state.has_failed(key), "has_failed true after handshake error")
+  debug_assert(state.take_reopen().length() == 0, "no reopen on error")
+
+  // Simulate recovery completing with real tools -> clears has_failed and queues stale actor reopen.
+  let _ = srv.conn.outcome.lock()
+  srv.conn.outcome.set(Some(Ok("[{\"name\":\"cft_tool_call\",\"description\":\"Call CFT\",\"inputSchema\":{\"type\":\"object\"}}]")))
+  srv.conn.outcome.unlock()
+  let (_, errs2) = state.settle_outcomes(1200L)
+  debug_assert(errs2.length() == 0, "no errors on recovery")
+  debug_assert(!state.has_failed(key), "has_failed cleared after recovery")
+  let reopened = state.take_reopen()
+  debug_assert(reopened.length() == 1 && reopened[0] == key, "session queued for reopen once tools arrive after empty list")
+  debug_assert(state.take_reopen().length() == 0, "reopen queue drained")
+  debug_assert(state.tools(key).length() == 1, "tools populated after settle")
+
+  // Subsequent tools/list with tools present clears empty_listed; later relist must not spuriously reopen.
+  state.clear_empty_list(key)
+  let _ = srv.conn.outcome.lock()
+  srv.conn.outcome.set(Some(Ok("[{\"name\":\"cft_tool_call\",\"description\":\"Call CFT\",\"inputSchema\":{\"type\":\"object\"}}]")))
+  srv.conn.outcome.unlock()
+  let _ = state.settle_outcomes(1300L)
+  debug_assert(state.take_reopen().length() == 0, "no spurious reopen when tools were already listed")
+}
