@@ -1174,6 +1174,31 @@ const connectsPartOf = (v: Value | undefined): J => {
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
 /// overviewSettings): made of those alone.
 const SETTINGS_PARTS = new Set(["automaticDecisions", "archiving"]);
+/// The parts of a station's overview its page or model picker asks alone (`stationPart`) that live in its kept
+/// profiled slice (data.ts overviewProfiled): made of that slice alone so volatile overview ticks (counts, chat
+/// turns, connects) never clone and decorate the full overview.
+const PROFILED_PARTS = new Set(["profiles", "machineLogins"]);
+
+const AGENT_OVERVIEW_FIELDS = ["profiles", "connects", "modelMakers", "contextCaps", "disk"] as const;
+const agentOverviewCache = new WeakMap<object, J>();
+const agentOverviewOf = (v: Value | undefined): J => {
+  if (v === undefined || !("ok" in v)) return undefined;
+  const o = v.ok;
+  if (!isObject(o)) return o;
+  const immutable = Object.isFrozen(o);
+  if (immutable) {
+    const cached = agentOverviewCache.get(o);
+    if (cached !== undefined) return cached;
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of AGENT_OVERVIEW_FIELDS) {
+    if (k in o) out[k] = (o as Record<string, unknown>)[k];
+  }
+  if (!immutable) return out;
+  const kept = Object.freeze(out);
+  agentOverviewCache.set(o, kept);
+  return kept;
+};
 
 /// What the views are put together with: the core's store and data, and what the accounts say of a workspace.
 export type ViewsEnv = {
@@ -2677,10 +2702,16 @@ export class Views implements Owner {
         const stations = this.#stationsOr(view.scope as string);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
         if (!stations.some((s) => s.address === view.station)) return { ok: null };
-        // (the automatic decisions and archiving of what is kept of them beside the overview, made as the whole makes
-        // them: never the whole)
+        // (the automatic decisions and archiving of what is kept of them beside the overview, and profiles / machine
+        // logins of its profiled slice, made as the whole makes them: never the whole)
         const parts = this.#stationShownOf(view.station as string);
-        return { ok: get(SETTINGS_PARTS.has(view.part as string) ? parts.settings.get() : parts.full.get(), view.part as string) ?? null };
+        const part = view.part as string;
+        const shown = SETTINGS_PARTS.has(part)
+          ? parts.settings.get()
+          : PROFILED_PARTS.has(part)
+            ? (parts.unreadable.get() ? null : parts.profile.get())
+            : parts.full.get();
+        return { ok: get(shown, part) ?? null };
       }
       case "profiles": {
         // What goes out is the rows (ProfileRow), shaped here beside the value the list made (conform.ts shapedBeside, as
@@ -6418,7 +6449,9 @@ export class Views implements Owner {
     }
     const now = this.#core.host.nowMs();
     const session = present.session(get(detail, "session") ?? null);
-    const overview = forChat ? this.#chatOverviewFor(station, str(get(session, "profile"))) : this.ok({ topic: "overview", station });
+    const overview = forChat
+      ? this.#chatOverviewFor(station, str(get(session, "profile")))
+      : this.#core.store.select({ topic: "overview", station }, agentOverviewOf);
     const connect = present.connect(find(get(overview, "connects"), get(session, "connect")));
     const profile = present.profile(find(get(overview, "profiles"), get(session, "profile")));
     const runnable = runnableOn(overview, session, now);
@@ -6445,7 +6478,7 @@ export class Views implements Owner {
       ...(fastText !== null ? { fastText } : {}),
       connect,
       profile,
-      ...(forChat ? {} : { profiles: runnableOn(overview, session, now), choices: choices(overview, session, now) }),
+      ...(forChat ? {} : { profiles: runnable, choices: choices(overview, session, now) }),
       account,
       attention: attention(overview, session, now),
       since,
