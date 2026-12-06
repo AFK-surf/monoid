@@ -16,16 +16,17 @@ struct AgyState {
 }
 
 fn install_agy_hook_with(assets : String, home : String, node_exec : String, os_name : String) -> Result[Unit,String] {
-  let sep = if os_name == "windows" { "\\" } else { "/" }
-  let dir = nodepath::join(sep, [station_drivers::agy_gemini_dir(home, sep), "config"])
-  let path = nodepath::join(sep, [dir, "hooks.json"])
+  let fs_sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let cmd_sep = if os_name == "win32" || os_name == "windows" { "\\" } else { "/" }
+  let dir = nodepath::join(fs_sep, [station_drivers::agy_gemini_dir(home, fs_sep), "config"])
+  let path = nodepath::join(fs_sep, [dir, "hooks.json"])
   let existing_raw : Option[String] = match station_sys::read_file_strict(path) {
     Ok(bytes) => Some(bytes.to_string())
     Err(_) => None
   }
-  let repo_hook = nodepath::join(sep, [assets, "repo-rules-hook.mjs"])
-  let stop_hook = nodepath::join(sep, [assets, "agy-stop-hook.mjs"])
-  let node = station_drivers::hook_node(repo_hook, fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }, node_exec, sep)
+  let repo_hook = nodepath::join(cmd_sep, [assets, "repo-rules-hook.mjs"])
+  let stop_hook = nodepath::join(cmd_sep, [assets, "agy-stop-hook.mjs"])
+  let node = station_drivers::hook_node(repo_hook, fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }, node_exec, cmd_sep)
   let merged = station_drivers::merge_agy_hooks_json(existing_raw, node, repo_hook, stop_hook, os_name)
   let text = base_codec::json_stringify(merged) + "\n"
   match existing_raw {
@@ -35,14 +36,6 @@ fn install_agy_hook_with(assets : String, home : String, node_exec : String, os_
   if !station_sys::mkdir_p(dir) { return Err("cannot create Agy config directory") }
   if !station_sys::write_file_atomic(path, text.to_bytes()) { return Err("cannot store Agy hooks") }
   Ok(())
-}
-
-fn install_agy_hook(assets : String, home : String) -> Result[Unit,String] {
-  let node_exec = match station_sys::env_get("STILLFAIL_NODE") {
-    Some(p) if p.trim() != "" => p.trim()
-    _ => "node"
-  }
-  install_agy_hook_with(assets, home, node_exec, station_sys::os_name())
 }
 
 extern "C" fn host_agent_exit_handle(pid : Int) -> Int

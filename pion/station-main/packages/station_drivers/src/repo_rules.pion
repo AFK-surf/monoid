@@ -38,10 +38,14 @@ pub fn hook_command(node : String, file : String, args : Array[String]) -> Strin
   station_common::join_strings(words, " ") + " 2>/dev/null || true"
 }
 
+fn is_windows_os(os_name : String) -> Bool {
+  os_name == "win32" || os_name == "windows"
+}
+
 /// Hook command as Antigravity CLI runs it (`sh -c` on Unix, `cmd /c` on Windows),
 /// emitting `{}` on stdout when the station's files are missing.
 pub fn agy_hook_command(node : String, file : String, os_name : String) -> String {
-  if os_name == "windows" {
+  if is_windows_os(os_name) {
     "call " + cmd_quote(node) + " " + cmd_quote(file) + " 2>nul || echo {}"
   } else {
     posix_quote(node) + " " + posix_quote(file) + " 2>/dev/null || printf '{}'"
