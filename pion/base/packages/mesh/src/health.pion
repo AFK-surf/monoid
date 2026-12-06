@@ -229,10 +229,7 @@ fn Mesh::race_k(
   let start_dial = fn() -> Unit {
     race.dial = Some(
       self.fibers.fork_named("mesh race dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        let tp = match race.span.traceparent {
-          Some(s) => s
-          None => ""
-        }
+        let tp = race.span.traceparent_at_send
         self.dial_all_k(
           place,
           old.credentials,

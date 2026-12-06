@@ -200,6 +200,7 @@ fn ClientCore::station_file_request(
       self.status_end(waiting[0], n)
     }
   }
+  let headers = self.trace_call_headers(headers)
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
@@ -361,7 +362,7 @@ fn ClientCore::station_file_stream(
   let span = self.file_exchange_trace(st, method_name, path)
   let streams = match self.station_streams_of(st, on_wire_bytes=fn(n : Int) -> Unit {
     match span {
-      Some(trace) if !trace.ended => trace.wire_bytes += n.to_int64()
+      Some(trace) if !trace.span.ended => trace.wire_bytes += n.to_int64()
       _ => ()
     }
   }) {
@@ -421,12 +422,17 @@ fn ClientCore::station_file_stream(
       fibers[0].interrupt()
     }
   }
+  let headers = if span.is_none() { self.trace_call_headers(headers) } else { headers }
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let sent = match span {
+      Some(trace) => station_trace_headers(headers, trace.span, live=self.client_reports.may_send_sampled(trace.span.generation))
+      None => headers
+    }
     read_within_k(
       streams,
       method_name,
       path,
-      headers,
+      sent,
       Bytes::new(0),
       fn(s : Int, h : Array[(String, String)]) -> Unit {
         if over[0] {

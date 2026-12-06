@@ -138,6 +138,7 @@ fn ClientCore::wire_station_hooks(
         return
       }
       // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
+      self.client_reports.begin_station_read(station)
       let heard_epoch = events.heard_reading()
       if self.is_station_admitted_for_pending(station) {
         if self.membership.has_pending_auth_confirm(target_ws) {
@@ -178,6 +179,7 @@ fn ClientCore::wire_station_hooks(
   events.set_missed_hook(fn() -> Unit {
     self.invalidate_all_chat_peeks_for_station(station)
     // (read afresh: where the device is written down again once its lists are, `snapshot`'s `reading`)
+    self.client_reports.begin_station_read(station)
     let heard_epoch = events.heard_reading()
     self.read_shared_list(sync, heard_epoch)
     // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)

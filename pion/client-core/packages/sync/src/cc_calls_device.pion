@@ -49,6 +49,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         }
         None => ()
       }
+      if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
+        self.stop_client_reporting()
+      }
       // (what is brought after everything else goes by these two: looked at again only as they change)
       match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {
         (None, None) => ()
@@ -217,6 +220,18 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   }
   let app_changed = self.device_app != app
   self.device_app = app
+  self.device_os = if app == "web" {
+    "browser"
+  } else if app == "ios" || app == "android" {
+    app
+  } else {
+    match os_s {
+      "macOS" => "macos"
+      "Windows" => "windows"
+      "Linux" => "linux"
+      _ => self.device_os
+    }
+  }
   self.adb_sync()
   self.device_build = build
   self.build_said.build = build

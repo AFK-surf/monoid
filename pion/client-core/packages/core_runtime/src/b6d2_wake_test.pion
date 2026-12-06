@@ -85,7 +85,7 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
   rw_must(wake_attr(attrs, "resumed") == "true" && wake_attr(attrs, "end") == "\"event\"", "resumed with an event")
   rw_must(wake_attr(attrs, "opened_ms") == "500" && wake_attr(attrs, "event_ms") == "500", "open and event timing")
   rw_must(wake_attr(attrs, "requests") != "0" && wake_attr(attrs, "bytes") != "0", "completed HTTP fanout")
-  rw_must(wake_attr(attrs, "path") == "\"relay\"" && wake_attr(attrs, "via") == "\"relay.example.com\"", "transport path")
+  rw_must(wake_attr(attrs, "path") == "\"relay\"" && wake_attr(attrs, "via") == "\"relay\"", "only the transport category")
   stop_runtime_session(sess)
 }
 

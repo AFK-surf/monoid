@@ -127,6 +127,7 @@ fn ClientCore::station_bytes_k(
   let epoch = self.account_epoch
   let stands = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) }
   let headers = if bulk { [("content-type", "application/octet-stream"), ("stillfail-bulk", "1")] } else { [("content-type", "application/octet-stream")] }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !stands() || self.write_refused(st).is_some() {
       fk(effect::Exit::Succeeded(()))

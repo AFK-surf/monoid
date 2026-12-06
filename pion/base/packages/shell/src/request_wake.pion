@@ -234,22 +234,17 @@ fn Shell::waking_fetch_k(
   self : Shell,
   wakes : RequestWakes,
   args : base_codec::Json,
-  bytes : Option[Bytes],
-  called : (Int64) -> Unit,
+  ask : ((effect::Exit[Answer]) -> Unit) -> Unit,
   k : (effect::Exit[Answer]) -> Unit,
 ) -> Unit {
   let method_name = wake_ascii_lower(field_opt_str(args, "method").unwrap_or(""))
   let hedge = method_name == "get" || method_name == "head" || has_request_hedge(args, wakes.hedge_header)
   if hedge {
-    wakes.hedged_k(self.rt.now(), fn(done : (effect::Exit[Answer]) -> Unit) -> Unit {
-      self.call_raw_k("fetch", args, done, bytes, called)
-    }, k)
+    wakes.hedged_k(self.rt.now(), ask, k)
     return
   }
   let once = fn(done : (effect::Exit[Answer]) -> Unit) -> Unit {
-    wakes.unless_dropped_k(self.rt.now(), fn(answer : (effect::Exit[Answer]) -> Unit) -> Unit {
-      self.call_raw_k("fetch", args, answer, bytes, called)
-    }, done)
+    wakes.unless_dropped_k(self.rt.now(), ask, done)
   }
   once(fn(ex : effect::Exit[Answer]) -> Unit {
     match ex {
@@ -269,7 +264,9 @@ fn Shell::waking_call_k(
   k : (effect::Exit[Answer]) -> Unit,
 ) -> Unit {
   if op == "fetch" {
-    self.waking_fetch_k(wakes, args, bytes, called, k)
+    self.waking_fetch_k(wakes, args, fn(done : (effect::Exit[Answer]) -> Unit) -> Unit {
+      self.call_raw_k(op, args, done, bytes, called)
+    }, k)
     return
   }
   let now = self.rt.now()

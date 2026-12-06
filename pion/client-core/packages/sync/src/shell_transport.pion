@@ -17,7 +17,7 @@ fn strip_trailing_slash(s : String) -> String {
   }
 }
 
-fn join_base_url(base_url : String, path : String) -> String {
+pub fn join_base_url(base_url : String, path : String) -> String {
   let base = strip_trailing_slash(base_url)
   if path.length() == 0 {
     base

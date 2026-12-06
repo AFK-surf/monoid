@@ -337,12 +337,11 @@ fn delete_local_session(
 }
 
 fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[String, String] {
-  if owner.rooms.held(key) { return Err("workspace maintenance in progress") }
-  if !owner.rooms.start(key, true) {
+  if !owner.rooms.try_begin_close(key) {
     return Err("workspace maintenance in progress")
   }
   let res = delete_session_locked(w, db, jobs, owner, key)
-  owner.rooms.end(key)
+  owner.rooms.finish_close(key)
   res
 }
 

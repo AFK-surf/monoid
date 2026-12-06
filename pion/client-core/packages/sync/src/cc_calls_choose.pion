@@ -181,6 +181,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     }
     fk(effect::Exit::Succeeded(()))
   }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named("choose:" + st + ":" + name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
       k(Err(match self.write_refused(st) { Some(e) => e; None => self.gate_err() }))
