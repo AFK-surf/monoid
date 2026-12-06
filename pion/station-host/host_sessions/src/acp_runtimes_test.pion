@@ -1,9 +1,11 @@
 import "base_codec"
+import "host_http"
+import "host_runtime"
 import "station_drivers"
 import "station_sys"
 
 fn acp_run_for(runtime : String, home : String, asked : String, effort : String, instructions : String) -> AcpRun {
-  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],calls:0,last_call:"",windows:Map::new()}
+  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],calls:0,last_call:"",windows:Map::new()}
 }
 
 fn launch_of(kind : station_drivers::RuntimeKind, env : Array[(String,String)]) -> station_drivers::DriverLaunchSpec {
@@ -272,4 +274,200 @@ test "AgyState proxy reset signals advance monotonically, ignore malformed paylo
   debug_assert(!p_default.agy_fast_reset, "agy_fast_reset defaults to false")
   debug_assert(p_on.agy_fast_reset, "agy_fast_reset true when opted in")
   debug_assert(!p_off.agy_fast_reset, "agy_fast_reset false when toggled off")
+}
+
+test "Antigravity CLI opened gates ListExperiments on consumer subscriptions while retries remain, degrades when retries exhaust, and reads --log-file from direct or proxied args" {
+  debug_assert(agy_log_file_from_args(["acp", "--gemini-dir", "/g", "--log-file", "/s/acp.log"]) == Some("/s/acp.log"), "direct args")
+  debug_assert(agy_log_file_from_args(["agy-upstream-proxy", "--verified", "--", "agy", "acp", "--log-file", "C:\\s\\acp.log"]) == Some("C:\\s\\acp.log"), "proxied Windows args")
+  debug_assert(agy_log_file_from_args(["acp", "--gemini-dir", "/g"]) is None, "absent --log-file")
+
+  let dir = scratch("acp-agy-exp")
+  debug_assert(station_sys::mkdir_p(dir), "made")
+  let log_path = station_drivers::agy_log_file(dir, "/")
+  let offered = json_of("{\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}")
+  let consumer_retry = AcpRun::{ ..acp_run_for("agy", "/h", "gemini-4-neon", "high", ""), agy_log: Some(log_path), agy_consumer: true, agy_retry_experiments: true }
+
+  // Fail-open when acp.log is absent.
+  match consumer_retry.opened("a1", offered) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "missing acp.log must fail open: " + e)
+  }
+  // Unrecovered post-auth ListExperiments EOF on consumer subscription while retries remain -> retryable network error.
+  debug_assert(station_sys::write_file_atomic(log_path, "E1206 14:10:52.849 39 errorreport.go:282] Failed to poll ListExperiments: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments\": EOF\n".to_bytes()), "wrote failed log")
+  match consumer_retry.opened("a1", offered) {
+    Err(e) => debug_assert(e == AGY_NO_EXPERIMENTS_ERR && agy_retryable_open_error(e), "failed experiments must return AGY_NO_EXPERIMENTS_ERR: " + e)
+    Ok(_) => debug_assert(false, "failed ListExperiments must trigger retry while retries remain")
+  }
+  // Once retries exhaust with non-empty catalog (agy_retry_experiments = false), open anyway instead of hard-failing.
+  let consumer_fallback = AcpRun::{ ..consumer_retry, agy_retry_experiments: false }
+  match consumer_fallback.opened("a1", offered) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "exhausted retries with models loaded must open anyway: " + e)
+  }
+  // Non-consumer profiles (API key / Vertex / GCP company) skip the ListExperiments gate even with retries enabled.
+  let non_consumer = AcpRun::{ ..consumer_retry, agy_consumer: false }
+  match non_consumer.opened("a1", offered) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "non-consumer profile must not fail on ListExperiments: " + e)
+  }
+  // Once Mendel loads, opened() succeeds even on consumer retry attempt.
+  debug_assert(station_sys::write_file_atomic(log_path, "E1206 14:10:52.849 39 errorreport.go:282] Failed to poll ListExperiments: EOF\nI1206 14:11:53.858 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true\n".to_bytes()), "wrote recovered log")
+  match consumer_retry.opened("a1", offered) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "recovered experiments must succeed: " + e)
+  }
+}
+
+fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bool) -> WarmTurn {
+  let inbox_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
+  let inbox = match inbox_r { Ok(m) => m; Err(e) => panic(e) }
+  let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let sessions = match sessions_r { Ok(m) => m; Err(e) => panic(e) }
+  let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+  let input = RunnerInput::{
+    compact: false,
+    resume: "",
+    mcp_url: "http://127.0.0.1:9000/mcp",
+    credential: "tok",
+    profile_home: "/h",
+    model: "gemini-4-neon",
+    effort: "",
+    instructions: "",
+    data: data,
+    key: key,
+    turn: turn,
+    inbox: inbox,
+    sessions: sessions,
+    events: events,
+    stop: host_runtime::CancelToken::new(),
+  }
+  WarmTurn::{ input: input, prompt: if warm_only { "" } else { "hello" }, warm_only: warm_only }
+}
+
+test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only turns, fresh stateDir/log per attempt, and leave cancellation" {
+  let data = scratch("acp-agy-retry")
+  let key = "chat:retry-test"
+  let id0 = "00000000-0000-4000-8000-000000000000"
+  let dir0 = station_drivers::agy_state_dir(data, key, id0, "/")
+  let log0 = station_drivers::agy_log_file(dir0, "/")
+  let spec0 = station_drivers::DriverLaunchSpec::{
+    ..launch_of(station_drivers::RuntimeKind::Agy, [("STILLFAIL_AGY_STATE_DIR", dir0)]),
+    args: ["acp", "--gemini-dir", "/g", "--log-file", log0],
+  }
+
+  // 1. Cold retry: fails attempts 0 & 1 with retryable open errors, waits [1000, 2000], uses fresh stateDir/log each attempt.
+  let ids1 = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+  let mut id1_i = 0
+  let waits1 : Array[Int] = []
+  let seen_dirs1 : Array[String] = []
+  let seen_logs1 : Array[String] = []
+  let cleaned_dirs1 : Array[String] = []
+  let cold_first = warm_turn_for_test(data, key, "turn-cold", false)
+  let (res1, ex1, active1) = run_agy_spawn_retries(
+    spec0,
+    data,
+    key,
+    cold_first,
+    fn() -> Bool { false },
+    fn() -> Bool { false },
+    fn() -> String { let v = ids1[id1_i]; id1_i = id1_i + 1; v },
+    fn(ms : Int) -> Bool { waits1.push(ms); true },
+    fn(_a : Int, _e : String, _w : Int, s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {
+      let d = station_drivers::env_get(s.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+      cleaned_dirs1.push(d)
+      remove_agy_state_dir(data, key, Some(d))
+    },
+    fn(attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
+      debug_assert(turn.input.turn == "turn-cold" && !turn.warm_only, "cold turn preserved")
+      let d = station_drivers::env_get(attempt_spec.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+      let l = agy_log_file_from_args(attempt_spec.args).unwrap_or("")
+      seen_dirs1.push(d)
+      seen_logs1.push(l)
+      if attempt == 0 {
+        debug_assert(can_retry, "attempt 0 can retry")
+        debug_assert(station_sys::mkdir_p(d), "made dir0")
+        debug_assert(station_sys::write_file_atomic(l, "Failed to poll ListExperiments: EOF\n".to_bytes()), "wrote log0")
+        (WarmSessionResult::RetryOpen(AGY_NO_EXPERIMENTS_ERR, turn), true)
+      } else if attempt == 1 {
+        debug_assert(can_retry, "attempt 1 can retry")
+        (WarmSessionResult::RetryOpen(AGY_NO_CATALOG_ERR, turn), true)
+      } else {
+        (WarmSessionResult::Done(Ok(())), true)
+      }
+    },
+    sep="/",
+  )
+  debug_assert(res1 is Ok(()) && ex1 && active1.input.turn == "turn-cold", "cold retry succeeded")
+  debug_assert(waits1.length() == 2 && waits1[0] == 1000 && waits1[1] == 2000, "cold retry used AGY_CATALOG_RETRY_MS")
+  debug_assert(seen_dirs1.length() == 3 && seen_dirs1[0] != seen_dirs1[1] && seen_dirs1[1] != seen_dirs1[2] && seen_dirs1[0] != seen_dirs1[2], "distinct stateDir per attempt")
+  debug_assert(seen_logs1[0] != seen_logs1[1] && seen_logs1[1] != seen_logs1[2], "distinct --log-file per attempt")
+  debug_assert(cleaned_dirs1.length() == 2 && station_sys::lstat_raw_err(dir0) is Err(_), "post-exit cleanup removed attempt 0 stateDir and acp.log")
+
+  // Windows path separator parity on retry spec rewrite.
+  let win_spec0 = station_drivers::DriverLaunchSpec::{
+    ..launch_of(station_drivers::RuntimeKind::Agy, [("STILLFAIL_AGY_STATE_DIR", "C:\\data\\run\\agy-state\\agy-k\\" + id0)]),
+    args: ["acp", "--log-file", "C:\\data\\run\\agy-state\\agy-k\\" + id0 + "\\acp.log"],
+  }
+  let win_spec1 = agy_spec_for_attempt(win_spec0, "C:\\data", key, 1, fn() -> String { ids1[0] }, sep="\\")
+  let win_dir1 = station_drivers::env_get(win_spec1.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+  let win_log1 = agy_log_file_from_args(win_spec1.args).unwrap_or("")
+  debug_assert(win_dir1.ends_with("\\" + ids1[0]) && win_log1 == win_dir1 + "\\acp.log", "Windows retry uses backslash separator: " + win_log1)
+
+  // 2. Pre-warmed (warm_only) path: attempt 0 consumes warm_only `first` and returns real `req` in RetryOpen;
+  //    attempt 1 retries with `req` (warm_only=false), never re-running or double-releasing stale `first`.
+  let warm_first = warm_turn_for_test(data, key, "", true)
+  let real_req = warm_turn_for_test(data, key, "turn-real", false)
+  let seen_turns2 : Array[String] = []
+  let seen_warm_only2 : Array[Bool] = []
+  let (res2, _ex2, active2) = run_agy_spawn_retries(
+    spec0,
+    data,
+    key,
+    warm_first,
+    fn() -> Bool { false },
+    fn() -> Bool { false },
+    fn() -> String { "33333333-3333-4333-8333-333333333333" },
+    fn(_ms : Int) -> Bool { true },
+    fn(_a : Int, _e : String, _w : Int, _s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {},
+    fn(attempt : Int, turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+      seen_turns2.push(turn.input.turn)
+      seen_warm_only2.push(turn.warm_only)
+      if attempt == 0 {
+        (WarmSessionResult::RetryOpen(AGY_NO_EXPERIMENTS_ERR, real_req), true)
+      } else {
+        (WarmSessionResult::Done(Ok(())), true)
+      }
+    },
+    sep="/",
+  )
+  debug_assert(res2 is Ok(()), "warm_only retry succeeded on attempt 1")
+  debug_assert(seen_turns2.length() == 2 && seen_turns2[0] == "" && seen_turns2[1] == "turn-real", "attempt 1 retried with real req, not stale warm_only first")
+  debug_assert(seen_warm_only2[0] && !seen_warm_only2[1], "attempt 1 ran as non-warm_only real turn")
+  debug_assert(active2.input.turn == "turn-real", "active_turn carries real req")
+
+  // 3. Shutdown/handover (`leave`) cancellation during retry wait after warm_only interrupts immediately and returns `req` as active_turn.
+  let warm_first3 = warm_turn_for_test(data, key, "", true)
+  let real_req3 = warm_turn_for_test(data, key, "turn-leaving", false)
+  let mut leaving = false
+  let (res3, _ex3, active3) = run_agy_spawn_retries(
+    spec0,
+    data,
+    key,
+    warm_first3,
+    fn() -> Bool { false },
+    fn() -> Bool { leaving },
+    fn() -> String { "44444444-4444-4444-8444-444444444444" },
+    fn(_ms : Int) -> Bool { leaving = true; false },
+    fn(_a : Int, _e : String, _w : Int, _s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {},
+    fn(_attempt : Int, _turn : WarmTurn, _s : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+      (WarmSessionResult::RetryOpen(AGY_NO_EXPERIMENTS_ERR, real_req3), true)
+    },
+    sep="/",
+  )
+  match res3 {
+    Err(e) => debug_assert(e == "station stopped", "leave cancel reports station stopped: " + e)
+    Ok(_) => debug_assert(false, "leave cancel must fail retry")
+  }
+  debug_assert(active3.input.turn == "turn-leaving", "cancelled retry reports Ended on real req, never stale warm_only first")
 }

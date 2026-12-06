@@ -204,6 +204,27 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
   Ok(removed)
 }
 
+// Post-pack upkeep sweeps shared by `run_archive_upkeep_if_due` and `run_archive_upkeep_if_due_locked`:
+// removes orphaned left-segment `.zst.tmp` files and segments legacy single-frame `.jsonl.zst` transcripts.
+fn ArchiveCadence::run_archive_upkeep_post_steps(
+  self : ArchiveCadence,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  do_wait : (Int) -> Bool = fn(_ : Int) -> Bool { true },
+  segment_bytes : Int = SEGMENT_BYTES_DEFAULT,
+) -> Result[Int, String] {
+  let _ = self.drop_left_packed_tmp(t, db, data)
+  segment_histories(
+    t,
+    db,
+    data,
+    fn(key : String) -> Result[Array[String], String] { archived_session_transcripts(db, data, key) },
+    do_wait=do_wait,
+    segment_bytes=segment_bytes,
+  )
+}
+
 pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,now : Int64,ttl : Int64,owner : SessionMaintenance) -> Result[Int,String] {
   let fields = state_fields(w,data)?
   let state = base_codec::json_obj(fields)
@@ -211,7 +232,7 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World
   if now-self.started < 60000L || now-last < 600000L { return Ok(0) }
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner)
   let measured = clean_idle(w,t,db,data,now,owner)
-  let _ = self.drop_left_packed_tmp(t,db,data)
+  let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t))
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))?
   Ok(packed? + measured?)
@@ -226,7 +247,7 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due_locked(self : ArchiveCadence,w 
   if now-self.started < 60000L || now-last < 600000L { return Ok(false) }
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner)
   let measured = clean_idle_custom(w,t,db,data,now,86400000L,16,owner,lock,None)
-  let _ = self.drop_left_packed_tmp(t,db,data)
+  let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t))
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = lock.lock()
   let saved = save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))

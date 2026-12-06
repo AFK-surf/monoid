@@ -146,24 +146,49 @@ test "parity(search-scope-lifecycle): scopePending signaling, handover gating, a
   }
   debug_assert(b.next_work() is NoneWork, "handover gate blocks SearchScope")
 
-  // 2. Release handover -> SearchScope prepares search_scope_threads; next query does NOT signal scopePending (building=false).
+  // 2. Foreground-write priority pause via real actor.pion::run_member_fg_guarded holds SearchScope
+  //    even after handover opens (station/test/search-scope-lifecycle.test.ts:156-160).
   b.release_handover()
+  run_member_fg_guarded(path, "POST", fn() -> Unit {
+    debug_assert(b.next_work() is NoneWork, "fg write priority pauses background SearchScope")
+    // Even if a worker already picked SearchScope before fg_writes incremented, run_work_with rechecks
+    // fg_writes after taking bg_busy and yields immediately (backfill.ts:17-20).
+    let yielded = match b.run_work_with(db, ReadIndexWork::SearchScope, builders_requested::Cc::new()) {
+      Ok(did) => !did
+      Err(_) => false
+    }
+    debug_assert(yielded && !b.is_bg_busy(), "run_work_with rechecks fg_writes and yields cleanly")
+    let r_fg = sbg_run_search(db, dir, "mine", "{\"query\":\"needle\",\"kinds\":[\"chat\"],\"limit\":10}")
+    let k_fg = sbg_hit_keys(r_fg)
+    debug_assert(k_fg.length() == 1 && k_fg[0] == "c:1", "foreground write does not hold up fallback search")
+  })
+  // GET does NOT pause background work.
+  run_member_fg_guarded(path, "GET", fn() -> Unit {
+    debug_assert(!(b.next_work() is NoneWork), "GET read does not pause background SearchScope")
+  })
+
+  // 3. Release foreground write -> SearchScope prepares search_scope_threads; next query does NOT signal scopePending (building=false).
   sbg_drain(b, db)
+  debug_assert(!b.is_bg_busy(), "bg_busy cleared after SearchScope drain")
   let refs1 = match db.first("SELECT refs FROM search_scope_threads WHERE kind=1 AND ws='mine' AND thread=1", []) { Ok(Some(r)) => int_column(r, "refs"); _ => 0L }
   debug_assert(refs1 == 1L, "thread 1 indexed in search_scope_threads for mine")
   let r2 = sbg_run_search(db, dir, "mine", "{\"query\":\"needle\",\"kinds\":[\"chat\"],\"limit\":10}")
   debug_assert(prop(r2, "building") is Bool(false), "scopePending NOT signaled once prepared")
   debug_assert(b.next_work() is NoneWork, "no redundant SearchScope enqueued when already prepared")
 
-  // 3. Move session 's' to 'away': dirty table marks scope stale, query returns [] via fallback and re-enqueues repair.
-  debug_assert(db.exec("UPDATE sessions SET ws='away' WHERE key='s'").is_ok(), "move s to away")
-  let dirty_cnt = match db.first("SELECT COUNT(*) AS n FROM search_scope_sessions_dirty", []) { Ok(Some(r)) => int_column(r, "n"); _ => 0L }
-  debug_assert(dirty_cnt > 0L, "session move dirtied search_scope_sessions_dirty")
-  let r3 = sbg_run_search(db, dir, "mine", "{\"query\":\"needle\",\"kinds\":[\"chat\"],\"limit\":10}")
-  debug_assert(sbg_hit_keys(r3).length() == 0, "fallback returns [] when session moved to away")
-  debug_assert(prop(r3, "building") is Bool(true), "dirty session re-enqueues SearchScope repair")
+  // 4. Pause background repair via real actor.pion::run_member_fg_guarded before invalidating session 's' (lines 179-186).
+  run_member_fg_guarded(path, "PUT", fn() -> Unit {
+    debug_assert(!b.is_bg_busy(), "background worker idle while fg write holds priority")
+    debug_assert(db.exec("UPDATE sessions SET ws='away' WHERE key='s'").is_ok(), "move s to away")
+    let dirty_cnt = match db.first("SELECT COUNT(*) AS n FROM search_scope_sessions_dirty", []) { Ok(Some(r)) => int_column(r, "n"); _ => 0L }
+    debug_assert(dirty_cnt > 0L, "session move dirtied search_scope_sessions_dirty")
+    let r3 = sbg_run_search(db, dir, "mine", "{\"query\":\"needle\",\"kinds\":[\"chat\"],\"limit\":10}")
+    debug_assert(sbg_hit_keys(r3).length() == 0, "fallback returns [] when session moved to away while repair waits")
+    debug_assert(prop(r3, "building") is Bool(true), "dirty session re-enqueues SearchScope repair")
+    debug_assert(b.next_work() is NoneWork, "repair stays paused while fg write priority is held")
+  })
 
-  // 4. Drain repair -> removes thread 1 from 'mine', next query returns [] with building=false.
+  // 5. Drain repair -> removes thread 1 from 'mine', next query returns [] with building=false.
   sbg_drain(b, db)
   let refs_after = match db.first("SELECT COUNT(*) AS n FROM search_scope_threads WHERE kind=1 AND ws='mine'", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
   debug_assert(refs_after == 0L, "repaired search_scope_threads removes thread 1 from mine")

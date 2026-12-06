@@ -400,7 +400,7 @@ jobs:
   # rig_tunnel.mjs), host integration contract suites (host_connects/tests, host_devices/tests/integration,
   # host_mesh/integration, host_vault/tests rebox), and black-box HTTP/member-door suites (run-node-http-blackbox.mjs),
   # apart from station-host's build, unit tests and CLI cases, which with them ran up to its 3 minutes (a slow runner's
-  # setting up alone took 111 s). Split in eleven shards (faults-0/1, moves, copy handoffs, live handover/regressions +
+  # setting up alone took 111 s). Split in twelve shards (faults-0/1, moves-0/1, copy handoffs, live handover/regressions +
   # peers/rig_tunnel, integration contracts, and blackbox-0/1/2/3/4), each building the host on its own CAS slot (seeded from
   # station-host-engines', which builds the same host, until main has saved it). What the host does not do yet is named
   # and skipped: Comma's and Feishu's sockets.
@@ -428,13 +428,18 @@ jobs:
               pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
               pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/hub-fanout-sleep.test.ts
               pion/station-host/tests/e2e/drive-transfers-stations.test.ts pion/station-host/tests/e2e/rescue.test.ts
-          - shard: moves
-            pass: 33
+          - shard: moves-0
+            pass: 20
+            files: >-
+              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connect-peer-rpcs.test.ts
+              pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
+              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
+              pion/station-host/tests/e2e/connect-peer-platform.test.ts
+          - shard: moves-1
+            pass: 13
             files: >-
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
-              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts pion/station-host/tests/e2e/comma-relay.test.ts
-              pion/station-host/tests/e2e/connect-directory.test.ts pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connect-peer-platform.test.ts
           - shard: copies
             pass: 5
             files: pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts

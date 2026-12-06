@@ -164,3 +164,42 @@ test "default-visibility parity: joining existing chat skips begun/listing, and 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "default-visibility parity: choose_new_with asks tier+listed in one Jev request, non-tier listing is unheld, and Comma Worker vs Router visibility" {
+  let jev = DecisionConfig::{ provider: "jev", endpoint: "http://127.0.0.1:1/systemone", model: "jev-latest", api_key: "", session_header: false, threshold: 0.85 }
+  let asked : Array[base_codec::Json] = []
+  let mock_jev = fn(body : base_codec::Json) -> Result[base_codec::Json, String] {
+    asked.push(body)
+    let st = field(body, "state")
+    let hide_it = st.contains("nightly")
+    let listed_ans = if hide_it {
+      base_codec::json_obj([("type", base_codec::json_str("choice")), ("probabilities", base_codec::json_obj([("hide", base_codec::json_num(0.95)), ("show", base_codec::json_num(0.05))]))])
+    } else {
+      base_codec::json_obj([("type", base_codec::json_str("choice")), ("probabilities", base_codec::json_obj([("show", base_codec::json_num(0.95)), ("hide", base_codec::json_num(0.05))]))])
+    }
+    let tier_ans = base_codec::json_obj([("type", base_codec::json_str("choice")), ("probabilities", base_codec::json_obj([("high", base_codec::json_num(0.95)), ("medium", base_codec::json_num(0.03)), ("low", base_codec::json_num(0.02))]))])
+    Ok(base_codec::json_obj([("answers", base_codec::json_obj([(TIER_QUESTION, tier_ans), (LISTED_QUESTION, listed_ans)]))]))
+  }
+  // 1. Auto connect with tiers asks BOTH tier & listed in 1 Jev request (station/test/default-visibility.test.ts:335-353).
+  let (t1, d1, _w1, h1) = choose_new_with(Some(jev), "<@UBOT> nightly design check", true, true, mock_jev)
+  dh_check(asked.length() == 1 && t1 == "high" && d1 && h1, "nightly -> high & hidden in 1 request")
+  let q1 = prop(asked[0], "questions")
+  dh_check(!(prop(q1, TIER_QUESTION) is Null) && !(prop(q1, LISTED_QUESTION) is Null), "both tier and listed in single Jev request")
+  let (t2, d2, _w2, h2) = choose_new_with(Some(jev), "<@UBOT> design it please", true, true, mock_jev)
+  dh_check(asked.length() == 2 && t2 == "high" && d2 && !h2, "non-nightly -> high & shown")
+
+  // 2. Auto connect without tiers asks ONLY listed, first message not held (lines 355-372).
+  let (t3, d3, _w3, h3) = choose_new_with(Some(jev), "<@UBOT> nightly report", false, true, mock_jev)
+  dh_check(asked.length() == 3 && t3 == "medium" && !d3 && h3, "non-tier auto asks listed only and hides")
+  let q3 = prop(asked[2], "questions")
+  dh_check((prop(q3, TIER_QUESTION) is Null) && !(prop(q3, LISTED_QUESTION) is Null), "only listed in non-tier Jev request")
+
+  // 3. Comma connect hide keeps Workers hidden, never Router (lines 376-399).
+  let cfg_comma = match base_codec::json_parse("{\"connects\":[{\"id\":\"comma-v\",\"kind\":\"comma\",\"defaultVisibility\":\"hide\"}]}") { Ok(j) => j; Err(_) => panic("cfg") }
+  dh_check(connect_visibility(cfg_comma, "comma-v", true) == "hide", "Comma Worker obeys defaultVisibility=hide")
+  dh_check(connect_visibility(cfg_comma, "comma-v", false) == "show", "Comma Router is always shown")
+
+  // 4. Provider failure fails open to medium & shown (no crash, not hidden).
+  let (t4, d4, w4, h4) = choose_new_with(Some(jev), "nightly sync", true, true, fn(_b : base_codec::Json) -> Result[base_codec::Json, String] { Err("HTTP 500") })
+  dh_check(t4 == "medium" && !d4 && w4 == "HTTP 500" && !h4, "provider 500 fails open to medium & shown")
+}

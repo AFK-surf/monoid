@@ -1140,6 +1140,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         _ => ()
       }
+      let ex = station_http_outcome(ex)
       match (self.send_reports, ex) {
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status >= 200 && reply.status < 300 => r.send_ack(send, rt.now())
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status != 409 => r.send_failed(send, rt.now())

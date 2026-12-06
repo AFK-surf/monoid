@@ -48,6 +48,8 @@ pub struct ReadIndexBuilder {
   said_token_seq : AtomicInt
   search_scope_turn : AtomicInt
   handover_open : AtomicInt
+  fg_writes : AtomicInt
+  bg_busy : AtomicInt
   woken : AtomicInt
   wake : Channel[Bool]
   stop : host_runtime::CancelToken
@@ -79,7 +81,7 @@ fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
 fn clear_active_read_index_builder(db_path : String) -> Unit {
   let want = canonical_db_path(db_path)
   let cur = READ_INDEX_BUILDER_SLOT.lock()
-  if cur.length() > 0 && canonical_db_path(cur[0].db_path) == want {
+  if cur.length() > 0 && cur[0].db_path == want {
     cur.clear()
   }
   READ_INDEX_BUILDER_SLOT.unlock()
@@ -96,7 +98,7 @@ fn active_read_index_builder_for(db_path : String) -> Option[ReadIndexBuilder] {
   if db_path == "" { return None }
   let want = canonical_db_path(db_path)
   let cur = READ_INDEX_BUILDER_SLOT.lock()
-  let out = if cur.length() > 0 && canonical_db_path(cur[0].db_path) == want {
+  let out = if cur.length() > 0 && cur[0].db_path == want {
     Some(cur[0])
   } else {
     None
@@ -109,6 +111,23 @@ fn release_active_read_index_handover(db_path : String) -> Unit {
   match active_read_index_builder_for(db_path) {
     Some(b) if b.handover_open.load() == 0 => b.release_handover()
     _ => ()
+  }
+}
+
+fn begin_active_fg_write(db_path : String) -> Option[ReadIndexBuilder] {
+  match active_read_index_builder_for(db_path) {
+    Some(b) => {
+      b.begin_fg_write()
+      Some(b)
+    }
+    None => None
+  }
+}
+
+fn end_active_fg_write(fg : Option[ReadIndexBuilder]) -> Unit {
+  match fg {
+    Some(b) => b.end_fg_write()
+    None => ()
   }
 }
 
@@ -132,6 +151,8 @@ pub fn ReadIndexBuilder::new(
     said_token_seq: AtomicInt::new(0),
     search_scope_turn: AtomicInt::new(0),
     handover_open: AtomicInt::new(if handover_open { 1 } else { 0 }),
+    fg_writes: AtomicInt::new(0),
+    bg_busy: AtomicInt::new(0),
     woken: AtomicInt::new(0),
     wake: Channel::new(1),
     stop: host_runtime::CancelToken::new(),
@@ -533,6 +554,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                 }
                 None => if p.contains(KEY_SESSION_DIR) {
                   ReadIndexWork::SessionDir
+                } else if self.fg_writes.load() > 0 {
+                  ReadIndexWork::NoneWork
                 } else if p.contains(KEY_JOB_ENDS) {
                   ReadIndexWork::JobEnds
                 } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
@@ -635,6 +658,17 @@ fn ReadIndexBuilder::run_work_with(
     NoneWork => return Ok(cleaned)
     _ => ()
   }
+  let is_bg_lane = match work {
+    JobEnds | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyLogin | SearchScope | SessionListAudit => true
+    _ => false
+  }
+  if is_bg_lane {
+    self.bg_busy.store(1)
+    if self.fg_writes.load() > 0 {
+      self.bg_busy.store(0)
+      return Ok(false)
+    }
+  }
   let stepped = match work {
     SessionList => builders_index::session_list_step(db, limit=64)
     ArchiveMarks => {
@@ -693,6 +727,9 @@ fn ReadIndexBuilder::run_work_with(
     SearchScope => self.step_search_scope(db)
     SessionListAudit => self.step_session_list_audit(db)
     NoneWork => Ok(true)
+  }
+  if is_bg_lane {
+    self.bg_busy.store(0)
   }
   match stepped {
     Ok(true) => {

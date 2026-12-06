@@ -726,7 +726,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
         k(effect::Exit::Succeeded(()))
         return
       }
-      match ex {
+      match station_http_outcome(ex) {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(_) => {
           // (the station may have made it before its connection went: it knows this request by its client key)

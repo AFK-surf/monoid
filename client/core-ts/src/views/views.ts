@@ -1508,6 +1508,11 @@ export class Views implements Owner {
   readonly #chatWindows = new Map<string, number>();
   /// The latest chats' things read (`#things`), by station and thread, with what they were read from.
   readonly #thingsKept = new Map<string, Derived<{ messages: J[]; things: ReturnType<typeof thingsOf>; whole: boolean; title: unknown } | null>>();
+  /// Opened sub-chats list (`#opened`), by `(lang, brand, station, opened entries signature)`: a computed tracking only
+  /// those sub-chats, their move redirects, and their stations' list so parent-chat streaming (`entry` log or row edits
+  /// leaving `opened` intact) costs zero SQLite queries and preserves the exact `opened` array reference.
+  readonly #openedKept = new Map<string, Derived<J[]>>();
+  readonly #openedSig = new WeakMap<object, string>();
   /// Names of the sessions shown in live rates, recomputed only when the underlying chat or session changes.
   readonly #rateNames = new Map<string, Derived<{ title: string | null; model: string | null; chat: string | null }>>();
   /// A chat's outline's rows (`outlineRows`), by the message each was made of, and what else it was made with.
@@ -4487,11 +4492,45 @@ export class Views implements Owner {
   /// a card, done), its mark; one in its station's archive said so. Ordered by priority (failed, need/block, at work or
   /// waiting on its own work, ended, archived), newest created first within the same priority. Ended is done and also
   /// an agent stopped without saying so (idle, aborted): the app folds all of them away together (`subchat_is_done`).
+  #openedKey(rawOpened: readonly unknown[]): string {
+    const hit = this.#openedSig.get(rawOpened);
+    if (hit !== undefined) return hit;
+    let sig = String(rawOpened.length);
+    for (let i = 0; i < rawOpened.length; i++) {
+      const o = rawOpened[i];
+      const st = str(get(o, "station")) ?? "";
+      const se = str(get(o, "session")) ?? "";
+      const ti = str(get(o, "title")) ?? "";
+      const led = get(o, "led") === true ? "1" : "0";
+      sig += `;${st.length}:${st},${se.length}:${se},${ti.length}:${ti},${led}`;
+    }
+    this.#openedSig.set(rawOpened, sig);
+    return sig;
+  }
+
   #opened(station: string, raw: J): J[] {
-    // (the archived ones shown by their titles alone: archived, none of their marks or lines is shown)
-    return this.#openedEntries(station, raw, { archivedRecords: false })
-      .sort((a, b) => this.#openedRank(a.item) - this.#openedRank(b.item) || b.idx - a.idx)
-      .map((x) => x.item);
+    const rawOpened = arr(get(raw, "opened"));
+    if (rawOpened.length === 0) return [];
+    const key = `${lang()}\u0000${brand.name()}\u0000${station}\u0000${this.#openedKey(rawOpened)}`;
+    let kept = this.#openedKept.get(key);
+    if (kept === undefined) {
+      // (hold only `opened`, not the whole parent row, so superseded parent rows can be collected)
+      const snap: J = { opened: rawOpened };
+      let prev: J[] | undefined;
+      kept = computed(() =>
+        timed("chat.opened", () => {
+          // (the archived ones shown by their titles alone: archived, none of their marks or lines is shown)
+          const next = this.#openedEntries(station, snap, { archivedRecords: false })
+            .sort((a, b) => this.#openedRank(a.item) - this.#openedRank(b.item) || b.idx - a.idx)
+            .map((x) => x.item);
+          return prev !== undefined && equal(prev, next) ? prev : (prev = sharedValue(next));
+        }),
+      );
+    }
+    this.#openedKept.delete(key);
+    this.#openedKept.set(key, kept);
+    if (this.#openedKept.size > 16) this.#openedKept.delete(this.#openedKept.keys().next().value!);
+    return kept.get();
   }
 
   /// Filtered sub-chats and opened chats of a chat (`chatSubchats` topic): matches title, state line, local SQLite
@@ -5631,7 +5670,7 @@ export class Views implements Owner {
     if (openers.length > 0) view.openers = openers;
     // the chats it opened, each where it stands, for its bar's list of them
     const openedRow = row ?? archivedRow;
-    const opened = openedRow !== undefined ? timed("chat.opened", () => this.#opened(station, openedRow)) : [];
+    const opened = openedRow !== undefined ? this.#opened(station, openedRow) : [];
     if (opened.length > 0) {
       view.opened = opened;
       view.openedText = t("core-views.opened", { n: opened.length });
@@ -6616,7 +6655,7 @@ export class Views implements Owner {
     const where = isObject(origin) ? this.#whereIn(station, agents, surface, strOf(origin, "channel"), strOf(origin, "channelName"), strOf(origin, "threadTs"), undefined, get(origin, "links")) : null;
     const opener = row !== undefined ? this.#opener(station, row) : null;
     const openers = row !== undefined ? this.#openers(station, row) : [];
-    const opened = row !== undefined ? timed("chat.opened", () => this.#opened(station, row)) : [];
+    const opened = row !== undefined ? this.#opened(station, row) : [];
     return {
       ok: {
         me: this.me(ofAddress(station)),

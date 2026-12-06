@@ -301,25 +301,46 @@ export class Said {
   }
 }
 
-/// The builders nobody waits on: what the station drives itself, a batch at a time (MbBackfill's kinds), the export
-/// of the chats' copies, and a directory's size measured on disk (sessions/footprint.ts). Every other builder answers a request as it is asked (a search, the vault's uses, the usage
-/// page, a live session found, the outflow's chats), or holds the backfill permit for its batch as a read waits on it
-/// (read/requested-builder.ts), or is waited on by a person (a restore, the mesh's): under PRIO_DARWIN_BG's throttled IO
-/// on a busy Mac each would take many times as long, holding up the person or the permit.
-const BACKGROUND_BUILDERS = new Set(["replica-export", "footprint", "session-backfill", "post-blocks", "session-counts", "usage-counter", "usage-retire", "signin-save"]);
+/// Non-interactive builders that never acquire SQLite write locks on `stillfail.db` (`replica-export`, `footprint`):
+/// safe under `platform.backgrounded` (`taskpolicy -b` = `PRIO_DARWIN_BG` + `IOPOL_THROTTLE` on macOS, `ionice` + `nice`
+/// on Linux) so their disk scans yield to foreground work without write-lock priority inversion.
+const BACKGROUND_BUILDERS = new Set(["replica-export", "footprint"]);
 
-/// Whether the program with `args` is the station's background work by default: a builder of BACKGROUND_BUILDERS
+/// Non-interactive background builders that acquire `BEGIN IMMEDIATE` write locks on `stillfail.db` (`MbBackfill` and
+/// `usage-counter`): yield CPU via `platform.lowered(..., 10)` (`nice -n 10`) instead of `platform.backgrounded`.
+/// Under macOS `taskpolicy -b` (`PRIO_DARWIN_BG` + `IOPOL_THROTTLE`), a process holding SQLite's cross-process WAL
+/// write lock has no kernel priority inheritance and can stall hundreds of times slower under heavy load, blocking
+/// foreground main-thread writes until `database is locked`.
+const LOWERED_BUILDERS = new Set(["usage-cache", "usage-counter", "usage-retire", "session-backfill", "post-blocks", "session-counts", "signin-save"]);
+
+/// CPU nice step used for SQLite-writing background builders (`platform.lowered`).
+export const BUILDER_NICE = 10;
+
+/// Whether the program with `args` is disk-background work by default: a builder of BACKGROUND_BUILDERS
 /// (`--builder <kind>`). The readers that answer devices as they ask (`--data`, `--serve`, `--sessions`) are not.
 export function backgroundByDefault(args: readonly string[]): boolean {
   const at = args.indexOf("--builder");
   return at >= 0 && BACKGROUND_BUILDERS.has(args[at + 1] ?? "");
 }
 
-/// What is spawned for the program `binary` with `args`: under platform.backgrounded when it is background work
-/// (`background`, else backgroundByDefault), so the builders scanning the database and the disk on their own yield the
-/// CPU and the disk to the station's foreground and the agents'; as it is otherwise.
-export function mbSpawned(binary: string, args: string[], options: { background?: boolean } = {}): [string, string[]] {
-  return (options.background ?? backgroundByDefault(args)) ? platform.backgrounded(binary, args) : [binary, args];
+/// Whether the program with `args` is a SQLite-writing background builder by default: a builder of LOWERED_BUILDERS
+/// (`--builder <kind>`), run with lowered CPU priority (`nice`) without `PRIO_DARWIN_BG` / `IOPOL_THROTTLE`.
+export function loweredByDefault(args: readonly string[]): boolean {
+  const at = args.indexOf("--builder");
+  return at >= 0 && LOWERED_BUILDERS.has(args[at + 1] ?? "");
+}
+
+/// What is spawned for the program `binary` with `args`:
+/// - `platform.backgrounded` when `options.background === true` or `backgroundByDefault(args)` (unless opted out);
+/// - `platform.lowered(..., BUILDER_NICE)` when `options.lowered === true` or `loweredByDefault(args)` (unless opted out);
+/// - `[binary, args]` otherwise.
+export function mbSpawned(binary: string, args: string[], options: { background?: boolean; lowered?: boolean } = {}): [string, string[]] {
+  if (options.background === true) return platform.backgrounded(binary, args);
+  if (options.lowered === true) return platform.lowered(binary, args, BUILDER_NICE);
+  if (options.background === false) return [binary, args];
+  if (backgroundByDefault(args)) return platform.backgrounded(binary, args);
+  if (options.lowered !== false && loweredByDefault(args)) return platform.lowered(binary, args, BUILDER_NICE);
+  return [binary, args];
 }
 
 /// The most of what is written to a program's stdin that it has not read yet, which Node keeps: a program that stopped
@@ -381,14 +402,15 @@ export class MbProcess extends EventEmitter {
   constructor(
     binary: string,
     args: string[],
-    options: { background?: boolean; stdinMost?: number; engine?: TelemetryEngine; mode?: string; jsonLinesOnly?: boolean; maxLineBytes?: number } = {},
+    options: { background?: boolean; lowered?: boolean; stdinMost?: number; engine?: TelemetryEngine; mode?: string; jsonLinesOnly?: boolean; maxLineBytes?: number } = {},
   ) {
     super();
     const identity = classifyProgram(binary, args);
     this.engine = options.engine ?? identity.engine;
     this.mode = options.mode ?? identity.mode;
-    const background = options.background ?? backgroundByDefault(args);
-    const [command, given] = mbSpawned(binary, args, { background });
+    const background = options.background === true || options.lowered === true
+      || (options.background !== false && (backgroundByDefault(args) || (options.lowered !== false && loweredByDefault(args))));
+    const [command, given] = mbSpawned(binary, args, { background: options.background, lowered: options.lowered });
     this.#wrapped = command !== binary;
     this.#args = args;
     this.#stdinMost = options.stdinMost ?? STDIN_MOST;
@@ -618,8 +640,9 @@ export class MbBackfill extends EventEmitter {
   }
 
   #spawn(binary: string) {
-    // (a backfill is the station's own, nobody waiting on it: the system's background work, whatever its kind)
-    const proc = new MbProcess(binary, this.#args, { background: true });
+    // Backfills write to `stillfail.db` under `BEGIN IMMEDIATE` and hold the backfill permit: lower CPU priority
+    // (`nice -n 10`) without macOS `PRIO_DARWIN_BG` / `IOPOL_THROTTLE` so they never invert SQLite write locks.
+    const proc = new MbProcess(binary, this.#args, { lowered: true });
     this.#process = proc;
     proc.on("message", (result: { done: boolean; error?: string }) => {
       if (this.#askedAt > 0) {

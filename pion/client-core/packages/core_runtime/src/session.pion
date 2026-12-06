@@ -39,6 +39,17 @@ struct DesiredMeshStation {
   relays : Array[String]
 }
 
+struct AccountRoutes {
+  transports : Array[sync::MeshStationTransport]
+  hub : Option[sync::HubClientPool]
+  mesh : Option[sync::StationMesh]
+}
+
+struct SignOutRoutes {
+  mut pending : Int
+  mut detached : Option[AccountRoutes]
+}
+
 struct RuntimeSession {
   device_writes : DeviceWrites
   dir : String
@@ -58,6 +69,7 @@ struct RuntimeSession {
   runtime_subs : Array[RuntimeSub]
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
+  sign_out_routes : Map[Int64, SignOutRoutes]
   mut hub_pool : Option[sync::HubClientPool]
   /// The one mesh every station's transport is on (`mesh-wire.ts` `meshWire`, `mesh_attach.pion`), made as the first is
   /// attached; closed only as the session stops or its ephemeral caches are let go of, never by a station's transport.
@@ -181,19 +193,67 @@ fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
   }
 }
 
+fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
+  let transports : Array[sync::MeshStationTransport] = []
+  for addr in sess.mesh_transports.keys() {
+    transports.push(sess.mesh_transports[addr])
+  }
+  sess.mesh_transports.clear()
+  AccountRoutes::{ transports, hub: take_hub_pool(sess), mesh: take_station_mesh(sess) }
+}
+
+fn AccountRoutes::close(self : AccountRoutes) -> Unit {
+  for tr in self.transports {
+    tr.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+  }
+  if self.hub is Some(hub) { hub.close() }
+  if self.mesh is Some(mesh) { mesh.close_k(fn(_ : effect::Exit[Unit]) -> Unit {}) }
+}
+
+fn close_sign_out_routes(sess : RuntimeSession, epoch : Int64) -> Unit {
+  if sess.sign_out_routes.get(epoch) is Some(entry) {
+    sess.sign_out_routes.remove(epoch)
+    if entry.detached is Some(routes) {
+      entry.detached = None
+      routes.close()
+    }
+  }
+}
+
+/// A withdrawal captures the mounted transports before its first storage read.
+/// Multiple sign-outs for the same mount share its routes until the last withdrawal finishes.
+fn withdraw_sign_out_k(sess : RuntimeSession, sub : String, k : () -> Unit) -> Unit {
+  if sess.core.db_account_sub != Some(sub) {
+    sess.core.prereg_withdraw_k(sub, k)
+    return
+  }
+  let epoch = sess.core.account_epoch
+  let entry = match sess.sign_out_routes.get(epoch) {
+    Some(entry) => entry
+    None => {
+      let entry = SignOutRoutes::{ pending: 0, detached: None }
+      sess.sign_out_routes.set(epoch, entry)
+      entry
+    }
+  }
+  entry.pending += 1
+  sess.core.prereg_withdraw_k(sub, fn() -> Unit {
+    entry.pending -= 1
+    if entry.pending == 0 { close_sign_out_routes(sess, epoch) }
+    k()
+  })
+}
+
+fn retire_sign_out_routes(sess : RuntimeSession) -> Unit {
+  if sess.sign_out_routes.get(sess.core.account_epoch) is Some(entry) {
+    entry.detached = Some(take_account_routes(sess))
+  }
+}
+
 fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
   sess.core.pair_let_go()
-  let mkeys = sess.mesh_transports.keys()
-  for i in 0..<mkeys.length() {
-    match sess.mesh_transports.get(mkeys[i]) {
-      Some(ctrl) => ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
-      None => ()
-    }
-  }
-  sess.mesh_transports.clear()
-  clear_hub_pool(sess)
-  close_station_mesh(sess)
+  take_account_routes(sess).close()
   sess.autodialed.clear()
   autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
@@ -295,20 +355,13 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.live_sync_enabled = false
   sess.desired_live_sync = false
   sess.desired_mesh_stations.clear()
-  let mkeys = sess.mesh_transports.keys()
-  for i in 0..<mkeys.length() {
-    let st = mkeys[i]
-    match sess.mesh_transports.get(st) {
-      Some(ctrl) => {
-        sess.core.detach_station_transport(st)
-        ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
-      }
-      None => ()
-    }
+  for addr in sess.mesh_transports.keys() {
+    sess.core.detach_station_transport(addr)
   }
-  sess.mesh_transports.clear()
-  clear_hub_pool(sess)
-  close_station_mesh(sess)
+  take_account_routes(sess).close()
+  for epoch in sess.sign_out_routes.keys() {
+    close_sign_out_routes(sess, epoch)
+  }
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
   ws_confirm_let_go(sess)
@@ -385,6 +438,7 @@ fn new_runtime_session(
     runtime_subs: [],
     md_stores: Map::new(),
     mesh_transports: Map::new(),
+    sign_out_routes: Map::new(),
     hub_pool: None,
     station_mesh: None,
     station_mesh_gen: 0,

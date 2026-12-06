@@ -91,6 +91,12 @@ fn hang_summary_worst_page(by_page : Array[(String, Int, Int, Int, Int)]) -> Str
 }
 
 ///|
+fn hang_summary_should_send(s : ui::HangSummary) -> Bool {
+  let hangs = s.stalls + s.late + s.blocking
+  s.stalls > 0 || hangs >= 3 || s.gpu.dropped >= 3 || s.gpu.over_120 >= 5
+}
+
+///|
 fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> mbt_compat::MbtJson {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
@@ -103,9 +109,25 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> mbt_comp
     ("blocking", mbt_compat::MbtJson::Number(s.blocking.to_double(), Option::None)),
     ("moved_over_8", mbt_compat::MbtJson::Number(hang_bands_over_8(s.moved).to_double(), Option::None)),
     ("moved_laid_over_8", mbt_compat::MbtJson::Number(hang_bands_over_8(s.moved_laid).to_double(), Option::None)),
+    ("gpu_frames", mbt_compat::MbtJson::Number(s.gpu.timed.to_double(), Option::None)),
+    ("gpu_over_8", mbt_compat::MbtJson::Number(s.gpu.over_120.to_double(), Option::None)),
+    ("gpu_over_16", mbt_compat::MbtJson::Number(s.gpu.over_60.to_double(), Option::None)),
+    ("gpu_over_24", mbt_compat::MbtJson::Number(s.gpu.over_hang.to_double(), Option::None)),
     ("gpu_dropped", mbt_compat::MbtJson::Number(s.gpu.dropped.to_double(), Option::None)),
     ("gpu_max_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.gpu.worst_ms), Option::None)),
   ])
+  let (arranged, win_w, win_h) = ui::journal_arranged_now()
+  if arranged != "" {
+    attrs.set("layout", mbt_compat::MbtJson::String(arranged))
+  }
+  if win_w > 0.0 && win_h > 0.0 {
+    attrs.set("win_w", mbt_compat::MbtJson::Number(mbt_compat::double_round(win_w), Option::None))
+    attrs.set("win_h", mbt_compat::MbtJson::Number(mbt_compat::double_round(win_h), Option::None))
+  }
+  let hz = hostapi::display_hz()
+  if hz > 0.0 {
+    attrs.set("display_hz", mbt_compat::MbtJson::Number(mbt_compat::double_round(hz), Option::None))
+  }
   let worst_page = hang_summary_worst_page(s.by_page)
   if worst_page != "" {
     attrs.set("worst_page", mbt_compat::MbtJson::String(worst_page))
@@ -118,10 +140,11 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> mbt_comp
 }
 
 ///|
-/// Sanitized structured summary of a severe hang: page kind, stall ms, max layout passes, and trigger/work kind alone
-/// (never user text, paths, or session identifiers).
+/// Sanitized structured summary of a severe hang: page kind, layout class, stall ms, max layout passes, and
+/// trigger/work kind alone (never user text, paths, or session identifiers).
 fn safe_hang_summary(h : ui::Hang) -> String {
   let page = if h.page == "" { "unknown" } else { h.page }
+  let layout = if h.arranged == "" { "" } else { " layout=\{h.arranged}" }
   let stall_ms = mbt_compat::double_round(h.stall_ms).to_int()
   let mut passes = 0
   for w in h.contributors {
@@ -134,7 +157,7 @@ fn safe_hang_summary(h : ui::Hang) -> String {
   } else {
     hang_done_name(h.contributors[0].what)
   }
-  "page=\{page} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}"
+  "page=\{page}\{layout} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}"
 }
 
 ///|
@@ -278,10 +301,24 @@ fn report_crash_pending() -> Unit {
     core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("watchdog_hang")), ("message", mbt_compat::MbtJson::String("detected_on_launch"))])))
   }
   if (mask & 4) != 0 {
-    core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("memory_runaway")), ("message", mbt_compat::MbtJson::String("detected_on_launch"))])))
+    let detail = host_detail("memory_runaway")
+    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("memory_runaway")), ("message", mbt_compat::MbtJson::String(msg))])))
   }
   if (mask & 8) != 0 {
     core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("metric_hang")), ("message", mbt_compat::MbtJson::String("detected_on_launch"))])))
+  }
+}
+
+///|
+/// Mirrors a completed in-process native `memory_runaway` breakdown to Cloud Trace without waiting for the next launch.
+fn report_memory_runaway_live() -> Unit {
+  if !reporting_allowed() {
+    return
+  }
+  let detail = host_detail("memory_runaway_live")
+  if detail != "" {
+    core::call("client.error", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("source", mbt_compat::MbtJson::String("memory_runaway")), ("message", mbt_compat::MbtJson::String(detail))])))
   }
 }
 
@@ -363,8 +400,7 @@ fn reports_start() -> Unit {
     ui::hang_summary_told(Some(fn(s) {
       let peak_ms = max_hang_ms.v
       max_hang_ms.v = 0.0
-      let hangs = s.stalls + s.late + s.blocking
-      if (s.stalls > 0 || hangs >= 3) && reporting_allowed() {
+      if hang_summary_should_send(s) && reporting_allowed() {
         core::call("client.metric", params=hang_summary_metric_params(s, peak_ms))
       }
     }))
@@ -418,6 +454,7 @@ fn reports_start() -> Unit {
   }))
   ui::hang_summary_told(Some(fn(s) {
     report_bar_tick()
+    report_memory_runaway_live()
     let peak_ms = max_hang_ms.v
     max_hang_ms.v = 0.0
     let (held, unsent, unsent_by) = hang_gate.flush()
@@ -448,8 +485,7 @@ fn reports_start() -> Unit {
       j => j
     }
     host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
-    let hangs = s.stalls + s.late + s.blocking
-    if (s.stalls > 0 || hangs >= 3) && reporting_allowed() {
+    if hang_summary_should_send(s) && reporting_allowed() {
       core::call("client.metric", params=hang_summary_metric_params(s, peak_ms))
     }
   }))

@@ -742,3 +742,8 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
   assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
 });
+
+test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "log-export-shutdown", root);
+});

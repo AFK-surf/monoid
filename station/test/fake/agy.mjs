@@ -11,7 +11,7 @@
 // reach as it starts), nothing written.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 const dump = process.env.FAKE_DUMP;
@@ -255,6 +255,8 @@ let loaded = false;
 let loadReplayCount = 0;
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
 const dir = args[args.indexOf('--gemini-dir') + 1];
+const logFileAt = args.indexOf('--log-file');
+const logFile = logFileAt >= 0 ? args[logFileAt + 1] : null;
 const conversations = join(dir, 'antigravity-cli', 'conversations');
 mkdirSync(conversations, { recursive: true });
 function runStopHooks(convId, fullyIdle) {
@@ -290,7 +292,27 @@ const models = process.env.FAKE_AGY_SUBSCRIPTION
   : { currentModelId: 'gemini-3.5-flash', availableModels: [{ modelId: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash' }, { modelId: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' }] };
 // Whether this opening is one FAKE_AGY_OFFLINE answers with no models; once one is, the process offers none after.
 let offline = false;
+const writeStartupLog = () => {
+  if (!logFile) return;
+  const noExpMost = Number(process.env.FAKE_AGY_NO_EXPERIMENTS ?? 0);
+  if (noExpMost === 0) return;
+  const counter = dump + '.noexp';
+  const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
+  writeFileSync(counter, String(seen + 1));
+  const lines = [
+    'E1206 14:10:52.355311 86 errorreport.go:282] Failed to poll ListExperiments: error getting token source: You are not logged into Antigravity.',
+    'I1206 14:10:52.397504 39 server_oauth.go:226] OAuth: authenticated successfully as test@example.com',
+  ];
+  if (seen < noExpMost) {
+    lines.push('E1206 14:10:52.849818 39 errorreport.go:282] Failed to poll ListExperiments: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments": EOF');
+  } else {
+    lines.push('I1206 14:10:53.000000 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true');
+  }
+  mkdirSync(dirname(logFile), { recursive: true });
+  writeFileSync(logFile, lines.join('\n') + '\n');
+};
 const opening = () => {
+  writeStartupLog();
   const most = Number(process.env.FAKE_AGY_OFFLINE ?? 0);
   if (most === 0) return models;
   const counter = dump + '.offline';
@@ -325,6 +347,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     else reply(m.id, {});
   } else if (m.method === 'test/finish-call') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'completed', content: [] });
+  } else if (m.method === 'test/finish-bg') {
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg1', status: 'completed', content: [] });
+  } else if (m.method === 'test/emit-thinking') {
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'resuming thinking' } });
+  } else if (m.method === 'test/start-fg') {
+    update({ sessionUpdate: 'tool_call', toolCallId: 'fg2', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'echo fg' } });
+  } else if (m.method === 'test/finish-fg') {
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'fg2', status: 'completed', content: [] });
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.
     if (deaf) continue;
@@ -392,6 +422,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'npm run dev' } });
       update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'continuing after background' } });
       if (text === 'deaf-bg-and-fg') update({ sessionUpdate: 'tool_call', toolCallId: 'd1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 3600' } });
+      continue;
+    }
+    if (text === 'deaf-bg-text') {
+      deaf = true;
+      update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_workflow', kind: 'execute', status: 'in_progress', rawInput: { Description: 'bg workflow' } });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting for background workflow...' } });
       continue;
     }
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });

@@ -55,8 +55,12 @@ typedef int64_t (*pion_stillfail_tell_fn)(
     int64_t b_len,
     int64_t n,
     int64_t m);
+typedef char *(*pion_stillfail_detail_fn)(
+    const void *what,
+    int64_t what_len);
 extern void pion_stillfail_set_core_linked(int64_t linked);
 extern void pion_stillfail_set_tell_fn(pion_stillfail_tell_fn fn);
+extern void pion_stillfail_set_detail_fn(pion_stillfail_detail_fn fn);
 
 #if defined(__linux__) && !defined(__ANDROID__)
 extern void mb_host_update_mark_ready(void);
@@ -154,6 +158,7 @@ extern int64_t pion_sf_apple_tell(
     int64_t b_len,
     int64_t n,
     int64_t m);
+extern char *pion_sf_apple_detail(const void *what, int64_t what_len);
 #if TARGET_OS_IPHONE && !defined(STILLFAIL_CORE_TS)
 /* `stillfail_host_pushed_apple.m`: the app's `mb_core_start` / `mb_core_stop`, taking the core a silent push started
  * (`mb_core_pushed`), as `client/hermes-host/apple_core.mm` takes it. */
@@ -452,6 +457,7 @@ void pion_stillfail_host_attach(void) {
 
 #if defined(__APPLE__)
     pion_stillfail_set_tell_fn(pion_sf_apple_tell);
+    pion_stillfail_set_detail_fn(pion_sf_apple_detail);
 #if !TARGET_OS_IPHONE
     stillfail_host_station_apple_init();
 #endif

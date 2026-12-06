@@ -6,7 +6,6 @@ import "host_http"
 import "host_passwords"
 import "host_runtime"
 import "host_upkeep"
-import "proc"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -26,18 +25,6 @@ fn del_dirname(path : String) -> String {
     if trimmed.code_unit_at(i) == 47 { slash = i }
   }
   if slash <= 0 { "/" } else { trimmed.slice(0, slash) }
-}
-
-fn del_run_cmd(w : World, args : Array[String]) -> Bool {
-  match host_runtime::with_child(w, args, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
-    match proc::child_wait(w, child) {
-      Ok(Exited(0)) => Ok(())
-      _ => Err("command failed")
-    }
-  }) {
-    Ok(_) => true
-    Err(_) => false
-  }
 }
 
 fn session_room_under_data(data : String, ws : String) -> Option[String] {
@@ -222,16 +209,24 @@ fn remove_if_inside_data(w : World, path : String, real_data : String, is_dir : 
 }
 
 fn collect_subagent_jsonl_files(dir : String, real_data : String, out : Array[String]) -> Unit {
+  match station_sys::lstat_raw(dir) {
+    Some(raw) if raw.starts_with("dir|") => ()
+    _ => return
+  }
+  match station_sys::realpath(dir) {
+    Some(rd) if del_within(rd, real_data) => ()
+    _ => return
+  }
   match station_sys::read_dir(dir) {
     Some(names) => {
       for name in names {
         let child = dir + "/" + name
         match station_sys::lstat_raw(child) {
           Some(raw) if raw.starts_with("dir|") => collect_subagent_jsonl_files(child, real_data, out)
-          Some(_) if name.ends_with(".jsonl") => {
+          Some(raw) if raw.starts_with("file|") && name.ends_with(".jsonl") => {
             if station_sys::lstat_raw(child + ".zst").is_none() {
               match station_sys::realpath(child) {
-                Some(rp) if del_within(rp, real_data) => out.push(rp)
+                Some(rp) if del_within(rp, real_data) => out.push(child)
                 _ => ()
               }
             }
@@ -275,11 +270,14 @@ fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> R
     if srt == "claude" {
       for proj_dir in claude_project_dirs(real_data, places) {
         let plain = proj_dir + "/" + sid + ".jsonl"
-        if station_sys::lstat_raw(plain).is_some() && station_sys::lstat_raw(plain + ".zst").is_none() {
-          match station_sys::realpath(plain) {
-            Some(rp) if del_within(rp, real_data) => out.push(rp)
-            _ => ()
+        match station_sys::lstat_raw(plain) {
+          Some(raw) if raw.starts_with("file|") && station_sys::lstat_raw(plain + ".zst").is_none() => {
+            match station_sys::realpath(plain) {
+              Some(rp) if del_within(rp, real_data) => out.push(plain)
+              _ => ()
+            }
           }
+          _ => ()
         }
         collect_subagent_jsonl_files(proj_dir + "/" + sid + "/subagents", real_data, out)
       }
@@ -288,25 +286,92 @@ fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> R
   Ok(out)
 }
 
-pub fn pack_session_history(w : World, data : String, key : String) -> Result[Unit, String] {
+fn session_sources_still_unused(db : sql_db::Db, key : String) -> Bool {
+  let row = match db.first("SELECT runtime, profile, archived_at, COALESCE(running, 0) AS running FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  // Session must still be archived and not running.
+  match row.get("archived_at") {
+    Some(Null) | None => return false
+    _ => ()
+  }
+  match row.get("running") {
+    Some(Num(n, _)) if n.to_int64() != 0L => return false
+    _ => ()
+  }
+  let rt = text_column(row, "runtime")
+  let prof = text_column(row, "profile")
+  for src in collect_session_sources(db, key, rt, prof) {
+    let (srt, sid, _) = src
+    match station_store::transcript_in_use(db, srt, sid, key) {
+      Ok(false) => ()
+      _ => return false
+    }
+  }
+  true
+}
+
+fn pack_session_history_in(
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  ready : () -> Bool = fn() -> Bool { true },
+  segment_bytes : Int = 16777216,
+) -> Result[Int, String] {
+  if host_runtime::cancelled(t) || !ready() || !session_sources_still_unused(db, key) {
+    return Ok(0)
+  }
+  let real_data = station_sys::realpath(data).unwrap_or(data)
+  let located = match host_upkeep::session_history_files(db, data, key, true) {
+    Ok(xs) if xs.length() > 0 => {
+      let plain : Array[String] = []
+      for p in xs {
+        match station_sys::lstat_raw(p) {
+          Some(raw) if raw.starts_with("file|") && station_sys::lstat_raw(p + ".zst").is_none() => {
+            match station_sys::realpath(p) {
+              Some(rp) if del_within(rp, real_data) => plain.push(p)
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      Ok(plain)
+    }
+    _ => pack_session_history_paths(db, data, key)
+  }
+  let paths = located?
+  let mut packed = 0
+  for rp in paths {
+    if host_runtime::cancelled(t) || !ready() || !session_sources_still_unused(db, key) {
+      break
+    }
+    match host_upkeep::pack_transcript_file(
+      t,
+      data,
+      rp,
+      fn() -> Bool { !host_runtime::cancelled(t) && ready() && session_sources_still_unused(db, key) },
+      segment_bytes=segment_bytes,
+    ) {
+      Ok(true) => packed += 1
+      Ok(false) => ()
+      Err(e) => return Err("transcript not packed: " + rp + ": " + e)
+    }
+  }
+  Ok(packed)
+}
+
+pub fn pack_session_history(_w : World, data : String, key : String) -> Result[Unit, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = match pack_session_history_paths(db, data, key) {
+  let t = host_runtime::CancelToken::new()
+  let res = match pack_session_history_in(t, db, data, key) {
+    Ok(_) => Ok(())
     Err(e) => Err(e)
-    Ok(paths) => {
-      let mut err : Option[String] = None
-      for rp in paths {
-        // (a transcript left unpacked keeps its chat from being marked cold, to be packed the next round, as
-        // Node's packHistory leaves it: never marked cold over a zstd that failed or is not there)
-        if !del_run_cmd(w, ["zstd", "-q", "-f", "--rm", "--", rp]) {
-          err = Some("transcript not packed: " + rp)
-          break
-        }
-      }
-      match err { Some(e) => Err(e); None => Ok(()) }
-    }
   }
   db.close()
   res

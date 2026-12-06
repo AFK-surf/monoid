@@ -399,7 +399,7 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       fk(effect::Exit::Succeeded(()))
       return
     }
-    let ev = match ex {
+    let ev = match station_http_outcome(ex) {
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
       effect::Exit::Failed(e) => {
         let text = effect_error_text(e)

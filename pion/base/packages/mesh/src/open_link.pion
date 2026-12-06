@@ -284,6 +284,7 @@ fn Mesh::open_in_k(
                                     answered: effect::Deferred::new(),
                                     gone: effect::Deferred::new(),
                                     close_sent: false,
+                                    released_idle: false,
                                     came: 0,
                                     missed: 0,
                                     pinging: false,
@@ -310,7 +311,7 @@ fn Mesh::open_in_k(
                                     opened_at: began,
                                     endpoint: endpoint,
                                     streams: 0,
-                                    streamed: self.streamed,
+                                    owner: self.owner,
                                   }
                                   rk(effect::Exit::Succeeded(link))
                                 }

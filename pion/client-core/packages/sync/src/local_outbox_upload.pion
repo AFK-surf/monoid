@@ -290,7 +290,7 @@ fn station_upload_k(
   let size = src.size
   let headers = [("content-type", "application/octet-stream")]
   let answer = fn(ex : effect::Exit[HttpReply], ok : (HttpReply) -> Unit) -> Unit {
-    match ex {
+    match station_http_outcome(ex) {
       effect::Exit::Succeeded(r) =>
       if r.status >= 200 && r.status < 300 {
         ok(r)
@@ -367,7 +367,7 @@ fn upload_named(u : UploadParts, sha : String) -> Unit {
     }
     (u.transport.request_k)("POST", path, u.headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
-      match ex {
+      match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status >= 200 && r.status < 300 {
           match base_codec::json_parse(bytes_to_str(r.body)) {
             base_codec::JsonParseResult::Ok(told) => match base_codec::json_get(told, "file") {
@@ -439,7 +439,7 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
     }
     (u.transport.request_k)("POST", path, u.headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
-      match ex {
+      match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {
           whole()
           return

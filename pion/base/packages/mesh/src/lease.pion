@@ -23,9 +23,8 @@ struct Lease {
   mut timer : Option[effect::Fiber[Unit]]
   // each timer's own number: one let go of never lets its place go
   mut timer_gen : Int
-  // let go of while idle and not dialled again since (`standby`), and the link it let go of then
+  // Let go of while idle and still waiting for a new dial.
   mut standby : Bool
-  mut released_uid : Int
   mut releases : Int
 }
 
@@ -42,7 +41,6 @@ fn Mesh::lease_of(self : Mesh, place : Place) -> Lease {
         timer: None,
         timer_gen: 0,
         standby: false,
-        released_uid: -1,
         releases: 0,
       }
       self.leases.set(pk, l)
@@ -257,14 +255,6 @@ pub fn Mesh::releases(self : Mesh, peer : String, link_scope : String = "") -> I
   }
 }
 
-/// `link` the one its place let go of while idle and stands by since: never said replaced (`replaced_k`).
-fn Mesh::released_quietly(self : Mesh, link : Link) -> Bool {
-  match self.leases.get(Place::{ link_scope: link.link_scope, peer: link.peer }.map_key()) {
-    Some(l) => l.standby && l.released_uid == link.uid
-    None => false
-  }
-}
-
 /// A place dialled again: it stands by no more.
 fn Mesh::lease_dialled(self : Mesh, place : Place) -> Unit {
   match self.leases.get(place.map_key()) {
@@ -298,30 +288,43 @@ pub fn Mesh::release(self : Mesh, peer : String, link_scope : String = "") -> Bo
   lease.stop_timer()
   lease.idle_since = -1L
   self.links.remove(pk)
-  self.count(place.peer, link)
-  link.close(reason="idle")
+  lease.standby = true
+  lease.releases += 1
+  self.cancel_place_dials(place)
+  self.close_idle_way(link)
   match self.ways_of.get(pk) {
     Some(ws) => {
       for i in 0..<ws.all.length() {
         if ws.all[i].link.uid != link.uid {
-          self.count(place.peer, ws.all[i].link)
-          ws.all[i].link.close(reason="idle")
+          self.close_idle_way(ws.all[i].link)
         }
       }
       ws.all.clear()
     }
     None => ()
   }
+  let retiring : Array[Link] = []
+  for other in self.retiring {
+    if other.peer == peer && other.link_scope == link_scope {
+      self.close_idle_way(other)
+    } else {
+      retiring.push(other)
+    }
+  }
+  self.retiring = retiring
   self.linked_end(link)
   self.end_race(place)
   self.relax_station(place.peer)
   self.release_pinned()
   self.keep_days()
-  lease.standby = true
-  lease.released_uid = link.uid
-  lease.releases += 1
   self.record("released", fn() -> String { peer_tag(place) + " idle" })
   self.changed()
   self.eased()
   true
+}
+
+fn Mesh::close_idle_way(self : Mesh, link : Link) -> Unit {
+  self.count(link.peer, link)
+  link.released_idle = true
+  link.close(reason="idle")
 }
