@@ -341,24 +341,79 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
   Ok(count)
 }
 
+let WORKSPACE_FIRST_MS : Int64 = 60000L
+
+fn patrol_sessions_loop(
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  measure : (sql_db::Db, Int64) -> Result[Unit, String],
+  on_archive : (Int64) -> Unit,
+  on_error : (String) -> Unit,
+  wait_step : (Int) -> Result[Unit, String],
+  now_fn : () -> Int64,
+  first_ms : Int64 = WORKSPACE_FIRST_MS,
+  step_ms : Int = 60000,
+) -> Result[Unit, String] {
+  let mut next_measure = now_fn() + first_ms
+  while !host_runtime::cancelled(t) {
+    wait_step(step_ms)?
+    if host_runtime::cancelled(t) { break }
+    let now = now_fn()
+    if now >= next_measure {
+      match measure(db, now) { Err(e) => on_error(e); Ok(_) => () }
+      next_measure = now_fn() + WORKSPACE_CHECK_MS
+    }
+    on_archive(now)
+  }
+  Ok(())
+}
+
 // The session owner starts this worker once it can grant leases. Its stop
 // token also interrupts pack and reclaim operations during handover.
-pub fn patrol_sessions(w : World,t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String]) -> Result[Unit,String] {
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,t)
-  let poll = opened?
-  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => { poll.close(w); return Err(e.message) } }
-  let cadence = ArchiveCadence::new(clock_now_ms(w))
-  let result = fn() -> Result[Unit,String] {
-    while !host_runtime::cancelled(t) {
-      let _ = poll.wait(w,60000)?
-      if host_runtime::cancelled(t) { break }
-      let now = clock_now_ms(w)
-      match measure(db,now) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-      match cadence.run_archive_upkeep_if_due(w,t,db,data,now,ttl,owner) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String],first_ms : Int64 = WORKSPACE_FIRST_MS,step_ms : Int = 60000) -> Result[Unit,String] {
+  let poll = match w {
+    Some(ww) => {
+      let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(ww,t)
+      Some(opened?)
     }
-    Ok(())
-  }()
+    None => None
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => {
+      match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
+      return Err(e.message)
+    }
+  }
+  let started = match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L }
+  let cadence = ArchiveCadence::new(started)
+  let mut ticks = 0
+  let result = patrol_sessions_loop(
+    t,
+    db,
+    measure,
+    fn(now : Int64) -> Unit {
+      match w {
+        Some(ww) => match cadence.run_archive_upkeep_if_due(ww, t, db, data, now, ttl, owner) { Err(e) => io_eprintln(ww, e); Ok(_) => () }
+        None => ()
+      }
+    },
+    fn(e : String) -> Unit { match w { Some(ww) => io_eprintln(ww, e); None => () } },
+    fn(ms : Int) -> Result[Unit, String] {
+      match (w, poll) {
+        (Some(ww), Some(p)) => { let _ = p.wait(ww, ms)?; Ok(()) }
+        _ => {
+          ticks += 1
+          if ticks > 2 { host_runtime::cancel(t) }
+          Ok(())
+        }
+      }
+    },
+    fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } },
+    first_ms=first_ms,
+    step_ms=step_ms,
+  )
   db.close()
-  poll.close(w)
+  match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
   result
 }

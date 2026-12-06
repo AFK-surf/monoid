@@ -45,8 +45,8 @@ fn Sharing::keep_seen(self : Sharing) -> Unit {
 }
 
 // Copy `profile`'s check and allowance asked of its host (`share.status`): its answer's JSON text, told to `reply`.
-fn Sharing::status_asked(self : Sharing, w : World, profile : String, reply : Channel[Result[String,String]]) -> Unit {
-  let p = match profile_by_id(w,self.data,profile) { Some(p) if borrowed_profile(p) => p; _ => { let _ = reply.send(Err("not a borrowed profile " + profile)); return } }
+fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, reply : Channel[Result[String,String]]) -> Unit {
+  let p = match profile_by_id_disk(self.data,profile) { Some(p) if borrowed_profile(p) => p; _ => { let _ = reply.send(Err("not a borrowed profile " + profile)); return } }
   let share = jstr(jget(p,"share"),"id")
   let host = jstr(jget(p,"share"),"host")
   match self.ask_in(w,share) {
@@ -72,15 +72,15 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json) -> base_codec::J
 
 // Profile `profile` (this station's own) changed so that its copies are to ask its host again: its share's version
 // raised and its borrowers told (index.ts `statusUpdated`, `loginUpdated`).
-fn Sharing::status_updated(self : Sharing, w : World, profile : String) -> Unit {
-  let p = match profile_by_id(w,self.data,profile) { Some(p) => p; None => return }
+fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
+  let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return }
   let id = jstr(jget(p,"share"),"id")
   if id == "" || borrowed_profile(p) { return }
   match self.state.hosted.get(id) {
     Some(h) => {
       let v = match version_of(h) { Num(n,_) => n; _ => 0.0 }
       base_codec::json_obj_set(h,"version",base_codec::json_int((v + 1.0).to_int()))
-      match self.state.save(w,self.data) { Err(e) => io_eprintln(w,"share: " + e); Ok(_) => () }
+      match self.state.save(w,self.data) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () }
       self.pass(w)
     }
     None => ()
@@ -88,7 +88,7 @@ fn Sharing::status_updated(self : Sharing, w : World, profile : String) -> Unit 
 }
 
 // A copy placed anew from its host: the sessions actor asks the host what it knows of the account again.
-fn Sharing::copy_placed(self : Sharing, w : World, share : String) -> Unit {
+fn Sharing::copy_placed(self : Sharing, w : Option[World], share : String) -> Unit {
   let id = match profile_by_share(w,self.data,share,true) { Some(p) => jstr(p,"id"); None => return }
   match (self.statuses,self.sessions) {
     (Some(queue),Some((_,_,wake))) => { if queue.send(id) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) } }
