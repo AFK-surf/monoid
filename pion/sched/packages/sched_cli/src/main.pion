@@ -22,24 +22,28 @@ let max_stdin : Int = 4194304
 
 let stdin_chunk : Int = 8192
 
-///| Stdin in fixed chunks straight from file descriptor 0, stopping as soon as it passes `max_stdin`.
-fn read_stdin() -> Option[String] {
+///| Stdin in fixed chunks straight from file descriptor 0, stopping as soon as it passes `max_stdin` (`Ok(None)`);
+///| a failed read is an error, never taken as its end.
+fn read_stdin() -> Result[Option[String], String] {
   let sb = StringBuilder::new()
   let mut size = 0
   while true {
     // (a fresh, unshared buffer each time: `read` writes into it)
     let buf = Bytes::new(stdin_chunk).to_string()
     let n = read(0, buf.as_cstr(), stdin_chunk)
-    if n <= 0 {
+    if n == 0 {
       break
+    }
+    if n < 0 {
+      return Err("stdin read error")
     }
     size = size + n
     if size > max_stdin {
-      return None
+      return Ok(None)
     }
     sb.write_string(buf.slice(0, n))
   }
-  Some(sb.to_string())
+  Ok(Some(sb.to_string()))
 }
 
 fn finish(w : World, out : form::Json) -> Unit {
@@ -92,9 +96,13 @@ fn main(w : World) -> Unit {
     return
   }
   let text = match read_stdin() {
-    Some(t) => t
-    None => {
+    Ok(Some(t)) => t
+    Ok(None) => {
       bad(w, "stdin is longer than " + max_stdin.to_string() + " bytes")
+      return
+    }
+    Err(e) => {
+      bad(w, e)
       return
     }
   }

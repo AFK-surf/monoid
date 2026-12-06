@@ -11363,7 +11363,8 @@
           },
           {
             "id": "comma-1",
-            "station": "st-tasks"
+            "station": "st-tasks",
+            "hostStationId": "st-auto"
           }
         ],
         "profiles": [
@@ -11426,7 +11427,9 @@
         },
         {
           "path": "policy.pools.2.members",
-          "eq": []
+          "eq": [
+            "st-auto"
+          ]
         },
         {
           "path": "policy.rules.0.strictMeteredPriority",
@@ -11477,7 +11480,9 @@
             },
             {
               "name": "connect:comma-1",
-              "members": [],
+              "members": [
+                "st-auto"
+              ],
               "labels": {},
               "expr": ""
             }
@@ -11799,7 +11804,9 @@
             },
             {
               "name": "connect:comma-1",
-              "members": [],
+              "members": [
+                "st-auto"
+              ],
               "labels": {},
               "expr": ""
             }
@@ -12258,7 +12265,9 @@
             },
             {
               "name": "connect:comma-1",
-              "members": [],
+              "members": [
+                "st-auto"
+              ],
               "labels": {},
               "expr": ""
             }
@@ -17766,7 +17775,9 @@
             },
             {
               "name": "connect:comma-1",
-              "members": [],
+              "members": [
+                "st-auto"
+              ],
               "labels": {},
               "expr": ""
             }
@@ -20825,6 +20836,252 @@
               "spilloverOn": [],
               "strictMeteredPriority": true
             },
+            {
+              "id": "connect:one-task",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "one-task"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:one-task",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:default",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:turn",
+              "match": {
+                "kind": [
+                  "turn_account_route"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "route",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 50
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": true
+            }
+          ],
+          "accountResilience": {
+            "neverMoveOnQuotaUnavailable": true,
+            "neverMoveOnCrowdedShortWindow": true,
+            "hostDisconnectGraceMs": 600000,
+            "stickyMinMs": 0,
+            "circuitOpenAfterFailures": 3,
+            "circuitHalfOpenAfterMs": 60000,
+            "circuitCloseAfterSuccesses": 2
+          },
+          "fairShare": {
+            "perRequesterMaxShare": 1,
+            "action": "penalize",
+            "penalty": 100
+          },
+          "accountPolicies": []
+        }
+      }
+    },
+    {
+      "name": "legacy-single-task-station-without-host-is-an-error",
+      "fn": "compile_legacy",
+      "input": {
+        "stations": [
+          {
+            "id": "t1",
+            "mode": "tasks"
+          }
+        ],
+        "connects": [
+          {
+            "id": "one-task",
+            "station": "t1"
+          }
+        ]
+      },
+      "assert": [
+        {
+          "path": "ok",
+          "eq": false
+        },
+        {
+          "path": "errors.0.code",
+          "eq": "E_LEGACY"
+        },
+        {
+          "path": "errors.0.path",
+          "eq": "connects[0].hostStationId"
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "errors": [
+          {
+            "path": "connects[0].hostStationId",
+            "code": "E_LEGACY",
+            "message": "single task-only station requires hostStationId"
+          }
+        ]
+      }
+    },
+    {
+      "name": "legacy-single-task-station-on-task-only-host-stays-empty",
+      "fn": "compile_legacy",
+      "input": {
+        "stations": [
+          {
+            "id": "t1",
+            "mode": "tasks"
+          },
+          {
+            "id": "t2",
+            "mode": "tasks"
+          }
+        ],
+        "connects": [
+          {
+            "id": "one-task",
+            "station": "t1",
+            "hostStationId": "t2"
+          }
+        ]
+      },
+      "assert": [
+        {
+          "path": "ok",
+          "eq": true
+        },
+        {
+          "path": "policy.pools.1.members",
+          "eq": []
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "pools": [
+            {
+              "name": "auto",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:one-task",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            }
+          ],
+          "rules": [
             {
               "id": "connect:one-task",
               "match": {

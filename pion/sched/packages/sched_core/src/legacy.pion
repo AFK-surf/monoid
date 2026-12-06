@@ -175,8 +175,14 @@ pub fn compile_legacy_json(legacy : form::Json) -> form::Json {
       // (a one-station list whose station only runs tasks runs on the connect's own station, as `here` does; a
       // longer list left empty takes none)
       let host = bare_station(jstr(c, "hostStationId", ""))
-      if named.length() == 1 && members.length() == 0 && host != "" && !has_str(tasks_only, host) {
-        members.push(host)
+      if named.length() == 1 && members.length() == 0 {
+        if host == "" {
+          return legacy_error("connects[" + i.to_string() + "].hostStationId",
+            "single task-only station requires hostStationId")
+        }
+        if !has_str(tasks_only, host) {
+          members.push(host)
+        }
       }
       pools.push(form::Json::Obj([("name", form::Json::Str(pool)), ("members", str_list_json(members))]))
       rules.push(chat_rule(pool, matcher, "explicit", pool))

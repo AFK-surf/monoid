@@ -3361,15 +3361,48 @@ jobs:
             # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
             # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
             python3 - <<'PY'
-          import pathlib, re, sys
-          # (code only: comments, `#|` raw lines and string literals may name it, and so may a longer identifier)
-          lexed = re.compile(r'//[^\n]*|/\*.*?\*/|#\|[^\n]*|"(?:\\.|[^"\\])*"|(?<![A-Za-z0-9_])(debug_assert\s*\()', re.S)
-          hits = [f"{p}:{src.count(chr(10), 0, m.start()) + 1}"
-                  for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
-                  for src in [p.read_text(encoding="utf-8")]
-                  for m in lexed.finditer(src) if m.group(1)]
-          if hits:
-              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(hits))
+          import pathlib, sys
+          # A small lexer: comments, `#|` raw lines and string text may name it, a longer identifier may end in it, and code
+          # inside a string's `\{...}` interpolation is code again.
+          def calls(src):
+              hits, i, n, stack = [], 0, len(src), [["code", 0]]
+              while i < n:
+                  top = stack[-1]
+                  if top[0] == "str":
+                      if src.startswith("\\{", i):
+                          stack.append(["code", 0]); i += 2
+                      elif src[i] == "\\":
+                          i += 2
+                      else:
+                          if src[i] == '"':
+                              stack.pop()
+                          i += 1
+                      continue
+                  if src.startswith("//", i) or src.startswith("#|", i):
+                      j = src.find("\n", i); i = n if j < 0 else j; continue
+                  if src.startswith("/*", i):
+                      j = src.find("*/", i + 2); i = n if j < 0 else j + 2; continue
+                  c = src[i]
+                  if c == '"':
+                      stack.append(["str", 0])
+                  elif c == "{":
+                      top[1] += 1
+                  elif c == "}" and top[1] == 0 and len(stack) > 1:
+                      stack.pop()
+                  elif c == "}":
+                      top[1] -= 1
+                  elif src.startswith("debug_assert", i) and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
+                      k = i + len("debug_assert")
+                      while k < n and src[k] in " \t\n":
+                          k += 1
+                      if k < n and src[k] == "(":
+                          hits.append(src.count("\n", 0, i) + 1)
+                  i += 1
+              return hits
+          found = [f"{p}:{line}" for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
+                   for line in calls(p.read_text(encoding="utf-8"))]
+          if found:
+              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(found))
           PY
             "$PIONC" fmt --check pion/sched
             "$PIONC" check --json pion/sched
