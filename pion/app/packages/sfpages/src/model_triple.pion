@@ -1295,12 +1295,17 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           }, loc="src/sfpages/model_triple.mbt:1417:21-1420:13@stillfail")
           // (its combos by key once: each row reads its own, told only as that one changes)
           let combos_by = col.keyed_by(combos, fn(x) { triple_combo_key(Some(x)) })
-          col.each(first_keys, fn(k) { k }, at_once=!sheet, fn(r, k) {
+          col.each(first_keys, fn(k) { k }, fn(r, k) {
             let k = k.untracked()
             // (each with the room between it and the next in its own, on its side towards the panel's far end from what
-            // opened it, a part of what it holds, so that room opens and closes with it)
+            // opened it, a part of what it holds, so that room opens and closes with it; `apart/` is already an S2 group
+            // spacer between non-adjacent sections and is never first or last)
             sf::style_node(r, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1427:13-1427:58@stillfail")
-            let apart = fn() { r.box(fn(g) { sf::style_node(g, fn() { triple_first_gap }, loc="src/sfpages/model_triple.mbt:1428:46-1428:90@stillfail") }, loc="src/sfpages/model_triple.mbt:1428:32-1428:93@stillfail") |> ignore }
+            let apart = fn() {
+              if !k.starts_with("apart/") {
+                r.box(fn(g) { sf::style_node(g, fn() { triple_first_gap }, loc="src/sfpages/model_triple.mbt:1428:46-1428:90@stillfail") }, loc="src/sfpages/model_triple.mbt:1428:32-1428:93@stillfail") |> ignore
+              }
+            }
             if up {
               apart()
             }
