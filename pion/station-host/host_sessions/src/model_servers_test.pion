@@ -42,14 +42,17 @@ test "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with pl
   debug_assert(!find_server_status(empty, "llama-cpp").offered, "llama-cpp not offered")
   debug_assert(!find_server_status(empty, "lmstudio").offered, "lmstudio not offered")
   debug_assert(!find_server_status(empty, "portato").offered, "portato not offered on linux")
+  debug_assert(!find_server_status(empty, "splash").offered, "splash not offered on linux")
 
-  // Ollama external only (no binary on PATH), llama-server binary, LM Studio config + greeting, Portato on macOS arm64
+  // Ollama external only (no binary on PATH), llama-server binary, LM Studio config + greeting, Portato and Splash on macOS arm64
   http.set("http://127.0.0.1:11434/", (200, "Ollama is running"))
   http.set("http://127.0.0.1:11434/api/version", (200, "{\"version\":\"0.6.1\"}"))
   files.set("/mock-bin/llama-server", true)
   texts.set("/mock-home/.cache/lm-studio/.internal/http-server-config.json", "{\"port\":4321}")
   http.set("http://127.0.0.1:4321/lmstudio-greeting", (200, "{\"lmstudio\":true}"))
   files.set("/Applications/Portato.app/Contents/MacOS/Portato", true)
+  http.set("http://127.0.0.1:8000/ready", (200, "ok"))
+  http.set("http://127.0.0.1:8000/status", (200, "{\"schema_version\":8,\"transport\":{\"ready\":true},\"capabilities\":{\"max_context_tokens\":131072}}"))
 
   let found = discover_local_model_servers(make_mock_probe(files, texts, http, "darwin", "arm64"))
   let ol = find_server_status(found, "ollama-local")
@@ -58,10 +61,13 @@ test "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with pl
   let lms = find_server_status(found, "lmstudio")
   debug_assert(lms.offered && lms.external_port == Some(4321), "lmstudio discovered with custom port")
   debug_assert(find_server_status(found, "portato").offered, "portato discovered on macOS arm64")
+  let sp = find_server_status(found, "splash")
+  debug_assert(sp.offered && sp.external_port == Some(8000), "splash external discovered on macOS arm64")
 
-  // Portato binary on non-arm64 macOS is NOT offered
+  // Portato and Splash on non-arm64 macOS are NOT offered
   let intel_mac = discover_local_model_servers(make_mock_probe(files, texts, http, "darwin", "x64"))
   debug_assert(!find_server_status(intel_mac, "portato").offered, "portato mac arm64 only")
+  debug_assert(!find_server_status(intel_mac, "splash").offered, "splash mac arm64 only")
 
   // Non-Ollama responder on 11434 is NOT misidentified as Ollama
   let bad_http : Map[String, (Int, String)] = Map::new()
