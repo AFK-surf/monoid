@@ -1570,6 +1570,7 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   to.bytes.set(self.bytes.untracked())
   to.sniffed.set(self.sniffed.untracked())
   to.previewed.set(self.previewed.untracked())
+  to.whole_wanted.set(self.whole_wanted.untracked())
   to.got.set(self.got.untracked())
   to.error.set(self.error.untracked())
   to.asked = self.asked

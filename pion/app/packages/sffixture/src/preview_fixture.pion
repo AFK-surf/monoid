@@ -36,7 +36,8 @@ pub fn preview_files() -> Array[(sfbase::Attachment, () -> Bytes)] {
     (at("compare.png", 402000.0, 1600.0, 900.0), fn() { fixture_file_png("compare.png") }), (at("设计说明.pdf", 2400.0, 0.0, 0.0), fn() { fixture_pdf() }), // what its message says of it, as the station read it from its header: 12.5 s, 375 frames
     (sfbase::Attachment::{ ..at("演示录屏.mp4", 5242880.0, 1280.0, 720.0), duration: 12500.0, frames: 375 }, fn() { "".to_bytes() }), (sfbase::Attachment::{ ..at("演示录屏.webm", 5242880.0, 1280.0, 720.0), duration: 12500.0, frames: 375 }, fn() { "".to_bytes() }), (at("会议录音.m4a", 1489000.0, 0.0, 0.0), fn() { "".to_bytes() }), (at("报告.html", 900.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_html) }), // the chat's visualization (chat_fixture.mbt MBUI_FIXTURE=chat-viz / chat-mbui)
     (at("release.html", 1200.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_viz_html) }), (at("release.mbui", 1600.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_viz_mbui) }), (at("memory-schemes.mbui", 2400.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_viz_memory_mbui) }), (at("list.ts", 600.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_code) }), (at("说明.md", 500.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_md) }), (at("长说明.md", 4200.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_md_long) }), (at("宽表格说明.md", 1600.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_md_wide) }), (at("数据.csv", 200.0, 0.0, 0.0), fn() { mbt_compat::utf8_encode(fixture_csv) }), (at("备份.bin", 4096.0, 0.0, 0.0), fn() { mbt_compat::bytes_makei(4096, fn(i) { (i % 7).to_byte() }) }), (at("测试版.apk", 8192.0, 0.0, 0.0), fn() { mbt_compat::bytes_makei(8192, fn(i) { (i % 5).to_byte() }) }), // the build its agent sent (MBUI_FIXTURE=chat-download, downloads_fixture.mbt): 50 MB as its message says
-    (at("发布包.zip", 52428800.0, 0.0, 0.0), fn() { mbt_compat::bytes_makei(4096, fn(i) { (i % 3).to_byte() }) })]
+    (at("发布包.zip", 52428800.0, 0.0, 0.0), fn() { mbt_compat::bytes_makei(4096, fn(i) { (i % 3).to_byte() }) }), // a picture past big_file (MBUI_FIXTURE=chat-preview-big): its station's preview shown, 查看原图 on it
+    (at(preview_big, sfbase::big_file * 3.0, 1600.0, 900.0), fn() { fixture_file_png("compare.png") })]
 }
 
 ///|
@@ -47,6 +48,10 @@ pub fn preview_files() -> Array[(sfbase::Attachment, () -> Bytes)] {
 ///|
 /// A picture whose bytes are no picture (MBUI_FIXTURE=chat-preview-broken): its name; none (None), each file's own.
 // moved to 00_init_order.pion: preview_broken
+
+///|
+/// The picture past big_file (MBUI_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
+// moved to 00_init_order.pion: preview_big
 
 ///|
 /// MBUI_FIXTURE=chat-preview-<what>: which file opens. (chat-view-side-audio: the song kept beside the chat stands as
@@ -76,6 +81,7 @@ pub fn fixture_preview(mode : String) -> Unit {
     // (a picture whose name is far longer than a phone's bar has room for: the name cut short, the tools whole)
     // (a picture whose name is far longer than a phone's bar has room for: the name cut short, the tools whole)
     "chat-preview-long" => "首页改版第三轮评审定稿前的对照截图（含深色与浅色两套）.png"
+    "chat-preview-big" => preview_big
     _ => return
   }
   for f in preview_files() {

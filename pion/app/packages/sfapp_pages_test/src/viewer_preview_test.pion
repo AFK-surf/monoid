@@ -18,6 +18,7 @@ import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
+import "view"
 
 // A chat's big image opened whole-window: its station's preview read first (`station.file` with `preview`), the image
 // itself read in its place only as it is zoomed into or asked for (to share, save or install); one of preview_small or
@@ -114,6 +115,46 @@ test "viewer preview: a station from before answers with the image itself: shown
   zoom_in(t, v)
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_25 = asked; let __mbt_aa_26 = [true]; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at viewer_preview_test.mbt:98") } }
+}
+
+///|
+test "viewer preview: an image past big_file opens as its station's preview, never told of; zoomed into, nothing more read; 查看原图 reads the image itself, once" {
+  let (t, asked, v) = preview_opened(sfbase::big_file * 2.0, true)
+  if asked != [true] {
+    panic("its preview asked for alone: \{asked.length()} reads")
+  }
+  if !(v.previewed.get() && v.bytes.get() is Some(_) && v.markable() && !v.told_of()) {
+    panic("its preview shown on the stage, not told of")
+  }
+  let words = sfbase::whole_words(v.file.size)
+  if !v.whole_offered() {
+    panic("查看原图 offered: \{v.previewed.get()} \{v.whole_wanted.get()} \{v.asked} \{v.error.get() is Some(_)}")
+  }
+  if t.find(words) is Option::None {
+    panic("查看原图 shown with its size: \{words}; buttons: \{t.all(view::Role::Button).length()} \{v.bars_shown()}")
+  }
+  // zoomed into: the preview zoomed, the image itself not read for it
+  zoom_in(t, v)
+  t.run_for(ui::move_most_ms)
+  if !(asked == [true] && v.previewed.get()) {
+    panic("zoomed: nothing more read: \{asked.length()} reads")
+  }
+  t.click(view::Role::Button, label=words)
+  t.run_for(ui::move_most_ms)
+  if !(asked == [true, false] && !v.previewed.get() && v.bytes.get() is Some(_)) {
+    panic("查看原图: the image itself read in its place: \{asked.length()} reads")
+  }
+  if v.whole_offered() || t.find(words) is Some(_) {
+    panic("查看原图 no longer offered once the image itself is here")
+  }
+  // zoomed out and in again: read no more
+  v.zoom.fit_now(at=t.time())
+  t.draw()
+  zoom_in(t, v)
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] {
+    panic("read no more: \{asked.length()} reads")
+  }
 }
 
 ///|

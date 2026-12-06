@@ -211,6 +211,7 @@ pub struct Viewer {
   pub bytes : signals::Signal[Option[Bytes]]
   pub previewed : signals::Signal[Bool]
   pub zoomed_in : signals::Signal[Bool]
+  pub whole_wanted : signals::Signal[Bool]
   pub fetching : signals::Signal[Bool]
   pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
@@ -876,6 +877,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     bytes: signals::signal(Option::None),
     previewed: signals::signal(false),
     zoomed_in: signals::signal(false),
+    whole_wanted: signals::signal(false),
     fetching: signals::signal(false),
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
@@ -1456,8 +1458,33 @@ pub fn Viewer::told_of(self : Viewer) -> Bool {
     // (shown as it comes, however big)
     // (shown as it comes, however big)
     Some(_) if self.flows() => false
-    Some(_) => self.file.size > big_file
+    Some(_) => self.file.size > big_file && !self.big_previewed()
   }
+}
+
+///|
+/// A chat's image too big to read whole at once (past big_file) its station makes a preview of (drive/thumbs.ts
+/// `wanted`): that preview shown on the stage as any, the image itself read only once the person asks for it
+/// (Viewer::whole_wanted, 查看原图), never by zooming in alone.
+pub fn Viewer::big_previewed(self : Viewer) -> Bool {
+  self.chat_file() &&
+  self.kind == Some(KImage) &&
+  self.file.size > big_file &&
+  !self.file.path.starts_with("draft:") &&
+  previewed_kind(self.file.name)
+}
+
+///|
+/// Whether its station makes a preview of an image by this name (drive/thumbs.ts `wanted`: a GIF would lose its motion).
+fn previewed_kind(name : String) -> Bool {
+  let n = mbt_compat::str_to_lower(name)
+  n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp")
+}
+
+///|
+/// Whether 查看原图 is offered: a big image's preview shown, the image itself not yet asked for.
+pub fn Viewer::whole_offered(self : Viewer) -> Bool {
+  self.big_previewed() && self.previewed.get() && !self.whole_wanted.get() && !self.asked && self.error.get() is Option::None
 }
 
 ///|
@@ -1809,13 +1836,15 @@ fn Viewer::wants_preview(self : Viewer) -> Bool {
   self.shown_kind() == Some(KImage) &&
   self.file.size > preview_small &&
   !self.asked &&
-  !self.zoomed_in.untracked()
+  !self.whole_wanted.untracked() &&
+  (!self.zoomed_in.untracked() || self.big_previewed())
 }
 
 ///|
-/// Whether the image itself is to be read in place of the preview it shows: zoomed into, or asked for.
+/// Whether the image itself is to be read in place of the preview it shows: zoomed into, or asked for (a big one's
+/// asked for alone: Viewer::big_previewed).
 pub fn Viewer::whole_due(self : Viewer) -> Bool {
-  self.previewed.get() && (self.asked || self.zoomed_in.get())
+  self.previewed.get() && (self.asked || self.whole_wanted.get() || (self.zoomed_in.get() && !self.big_previewed()))
 }
 
 ///|
@@ -2033,8 +2062,9 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
           ui::log("preview: \{v.name} read whole through the core (\{if v.drive is Some(_) { "drive.read" } else if v.named { "file.open" } else { "station.file" }}, \{bytes.length()} bytes)")
           v.took_whole(src, bytes)
           v.bytes.set(Some(bytes))
-          // (a preview is not what a viewer opened again shows at once: the core answers it from the device)
-          if !v.named && !v.previewed.untracked() {
+          // (a preview is not what a viewer opened again shows at once: the core answers it from the device; nor a
+          // big image's whole, too much to hold here)
+          if !v.named && !v.previewed.untracked() && v.file.size <= big_file {
             keep_read(v.id(), bytes)
           }
         }
@@ -3071,7 +3101,7 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
     match n {
       Some(n) => {
         ids.push(n.thumb_id())
-        if ready && n.bytes.get() is Option::None && !n.fetching.get() && n.error.get() is Option::None && n.file.size <= big_file {
+        if ready && n.bytes.get() is Option::None && !n.fetching.get() && n.error.get() is Option::None && (n.file.size <= big_file || n.big_previewed()) {
           n.fetching.set(true)
           n.read_whole(src, fn(r) {
             n.fetching.set(false)

@@ -69,11 +69,12 @@ pub fn Viewer::played(self : Viewer) -> Bool {
 }
 
 ///|
-/// Whether it shows a picture of its own on its stage, to zoom, step, fly and mark (an image not too big to show): the
+/// Whether it shows a picture of its own on its stage, to zoom, step, fly and mark (an image not too big to show, or a
+/// big one's preview: Viewer::big_previewed): the
 /// window's tree's nodes draw it and its bars; anything else it shows, and its bars, its old views hosted there
 /// (viewer_hosted).
 pub fn Viewer::markable(self : Viewer) -> Bool {
-  self.shown_kind() == Some(KImage) && self.file.size <= big_file
+  self.shown_kind() == Some(KImage) && (self.file.size <= big_file || self.big_previewed())
 }
 
 ///|
@@ -660,6 +661,11 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     marks_said()
     marking.on
   }, fn(h) { marks_foot_node(h, fn() { (sf::viewer_host().room)().1 }) }, loc="src/sfbase/viewer_tree.mbt:671:3-677:4@stillfail")
+  // (查看原图 at the stage's foot while its bars show: a big image's preview shown, Viewer::big_previewed)
+  n.show(fn() {
+    marks_said()
+    !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown()
+  }, fn(h) { whole_offer_node(h, vw) })
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
   n.show(fn() {
     marks_said()
@@ -1728,6 +1734,26 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
   }, tips, loc="src/sfbase/viewer_tree.mbt:1739:13-1785:4@stillfail")
   watch_bar_subtree_focus(bar, vw, focus_seen)
   tips_at.v = Some(h.box(fn(l) { l.over(.Is(true), loc="src/sfbase/viewer_tree.mbt:1787:36-1787:52@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.mbt:1787:22-1787:65@stillfail"))
+}
+
+///|
+/// 查看原图 in `h`, over viewer `vw`'s stage, in the middle of its foot clear of the system's bar there: the image itself
+/// read in its preview's place once it is pressed (Viewer::whole_wanted), never before; the picture's presses its own
+/// elsewhere.
+fn whole_offer_node(h : view::View, vw : Viewer) -> Unit {
+  h.over(.Is(true)).lines_up(.Is(Some(.Middle))).padding(.By(fn() { (0.0, 0.0, 0.0, (sf::viewer_host().room)().1 + ui::Space::px(.S6)) })) |> ignore
+  h.box(fn(g) { g.grow(.Is(1.0)) |> ignore }) |> ignore
+  sf::button_node(h, fn() { whole_words(vw.file.size) }, fn() { vw.whole_wanted.set(true) }) |> ignore
+}
+
+///|
+/// 查看原图 and how big it is (whole_offer_node).
+pub fn whole_words(size : Double) -> String {
+  let words = pv("android-chat.file.image.whole")
+  match mbt_compat::str_find(words, "{size}") {
+    Some(i) => mbt_compat::str_exact_view(words, end=i) + sf::file_size(size) + mbt_compat::str_exact_view(words, start=i + 6)
+    Option::None => words
+  }
 }
 
 ///|
