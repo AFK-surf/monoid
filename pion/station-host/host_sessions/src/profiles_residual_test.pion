@@ -248,6 +248,77 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   }
   debug_assert(seen.0 == 3L && seen.1 == 3L, "the snapshot's: " + seen.0.to_string() + ", " + seen.1.to_string())
   debug_assert(calls_now() == 6L, "and the next read sees it")
+  // Deterministic verification of `uc_step_session_observed` warm lockless retry & single in-lock fallback:
+  // 1) First mismatch (unrelated table write bumps PRAGMA main.data_version) releases zero-write tx and retries
+  //    locklessly — verified by a second zero-timeout connection acquiring BEGIN IMMEDIATE during attempt 1.
+  match other.exec("CREATE TABLE IF NOT EXISTS unrelated_noise (k INTEGER PRIMARY KEY, v TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  let other_nowait = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  match other.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c_retry_0', 1180000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+    Ok(_) => ()
+    Err(e) => panic("usage c_retry_0: " + e.message)
+  }
+  let mut saw_unlocked_retry = false
+  let res_single = match builders_usage::uc_step_session_observed(db, "s9", 2000000L, fn(attempt : Int) {
+    if attempt == 0 {
+      match other.run("INSERT OR REPLACE INTO unrelated_noise (k, v) VALUES (1, 'tick-0')", []) {
+        Ok(_) => ()
+        Err(e) => panic("noise tick-0: " + e.message)
+      }
+    } else if attempt == 1 {
+      // Acquire BEGIN IMMEDIATE with wait_ms=0 and roll back without committing so data_version does not change.
+      match other_nowait.tx_err(
+        fn(_t : sql_db::Db) -> Result[Unit, String] { Err("probe_rollback") },
+        fn(e : sql_db::SqlError) -> String { "busy:" + e.message },
+      ) {
+        Err(msg) => {
+          debug_assert(msg == "probe_rollback", "other writer must acquire BEGIN IMMEDIATE during retry scan: " + msg)
+          saw_unlocked_retry = true
+        }
+        Ok(_) => panic("probe must roll back")
+      }
+    }
+  }) {
+    Ok(r) => r
+    Err(e) => panic("uc_step_session single mismatch: " + e.message)
+  }
+  debug_assert(res_single.0 == 2 && !res_single.1, "single mismatch must retry locklessly without fallback")
+  debug_assert(saw_unlocked_retry, "attempt 1 must run without holding BEGIN IMMEDIATE")
+  match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = 's9'", []) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "s9 cleaned after warm retry")
+    _ => panic("dirty after single mismatch")
+  }
+  // 2) Two consecutive mismatches fall back once into BEGIN IMMEDIATE and include both concurrent usage inserts.
+  match other.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c_fb_0', 1200000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+    Ok(_) => ()
+    Err(e) => panic("usage c_fb_0: " + e.message)
+  }
+  let res_double = match builders_usage::uc_step_session_observed(db, "s9", 2000000L, fn(attempt : Int) {
+    if attempt == 0 {
+      match other.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c_fb_1', 1210000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+        Ok(_) => ()
+        Err(e) => panic("usage c_fb_1: " + e.message)
+      }
+    } else if attempt == 1 {
+      match other.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c_fb_2', 1220000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+        Ok(_) => ()
+        Err(e) => panic("usage c_fb_2: " + e.message)
+      }
+    }
+  }) {
+    Ok(r) => r
+    Err(e) => panic("uc_step_session double mismatch: " + e.message)
+  }
+  debug_assert(res_double.0 == 2 && res_double.1, "two consecutive mismatches must fall back once")
+  match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = 's9'", []) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "s9 cleaned after fallback")
+    _ => panic("dirty after double mismatch")
+  }
+  // c1..c3 (each calls=2 after UPDATE) + c_retry_0 + c_fb_0 + c_fb_1 + c_fb_2 = 6 + 4 = 10 calls in usage_cache_15m.
+  match db.first("SELECT SUM(calls) AS n FROM usage_cache_15m WHERE session = 's9'", []) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 10L, "fallback must include latest concurrent inserts, got " + sql_int64_col(r, "n").to_string())
+    _ => panic("calls after double mismatch")
+  }
+  other_nowait.close()
   other.close()
   db.close()
   // A snapshot that cannot be begun (here, of a connection closed) is a failure, never reads outside one.

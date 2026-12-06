@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "ui"
 import "view"
@@ -10,7 +10,7 @@ import "view"
 ///|
 /// A panel lent as `words`, `sides`, `rows_out` (`small`), the rest none.
 fn drawer_at(words : Double, sides : Double, rows_out : Double, small? : Bool) -> PanelIn {
-  let small = match small { Some(__mbt_v) => __mbt_v, None => false }
+  let small = match small { Some(v) => v, None => false }
   PanelIn::{
     words: words,
     sides: sides,
@@ -54,7 +54,7 @@ test "what lays out its own words in a panel stands on the panel's words' line, 
       }, loc="src/controls/panel_drawer_wbtest.pion:in-box")
       |> ignore
     })
-    let (x, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("在面板里"))
+    let (x, _, _, _) = collections::opt_unwrap(t.rect_of("在面板里"))
     { if (x - words).abs() > 0.5 { panic("in a panel lent \{words}: at \{x}") } }
   }
   let t = parts_tester(390.0, 300.0, fn(root) {
@@ -64,7 +64,7 @@ test "what lays out its own words in a panel stands on the panel's words' line, 
     }, loc="src/controls/panel_drawer_wbtest.pion:out-box")
     |> ignore
   })
-  let (x, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("面板外"))
+  let (x, _, _, _) = collections::opt_unwrap(t.rect_of("面板外"))
   { if (x - 40.0).abs() > 0.5 { panic("outside a panel: at \{x}") } }
 }
 
@@ -89,7 +89,7 @@ fn drawer_button_at(t : ui::Tester, label : String) -> (Double, Double, Double, 
 
 ///|
 test "a panel's group label, its rows, its switch, its note and its last row, bare, on one words' line wherever it is presented; the rows' words in from their ground, the last at the foot with every corner true, at rest and lit" {
-  let opened : signals::Ref[Int] = mbt_compat::ref_new(0)
+  let opened : signals::Ref[Int] = signals::ref_new(0)
   for at in [(2, 390.0, 844.0), (2, 844.0, 390.0), (1, 390.0, 844.0), (1, 844.0, 390.0), (0, 390.0, 844.0), (0, 1200.0, 800.0)] {
     // (opened by nothing, beside a point, beside what opened it)
     for how in [0, 1, 2] {
@@ -129,7 +129,7 @@ test "a panel's group label, its rows, its switch, its note and its last row, ba
         lo = dmin(lo, x)
         hi = dmax(hi, x)
       }
-      { if hi - lo > 0.5 { panic(about + " starts apart: " + mbt_compat::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
+      { if hi - lo > 0.5 { panic(about + " starts apart: " + collections::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
       // (a row's words a corner's inset or more in from its ground)
       for name in ["行文字", "末行文字"] {
         let (gx, _, _, _) = drawer_button_at(t, name)

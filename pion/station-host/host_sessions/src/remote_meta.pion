@@ -5,6 +5,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
+import "sql_db"
 import "station_common"
 import "station_sys"
 
@@ -50,26 +51,32 @@ fn meta_cache_put(map : Map[String, String], order : Array[String], key : String
 }
 
 let REMOTE_META_CACHES : Mutex[Map[String, RemoteMetaCache]] = Mutex::new(Map::new())
+let REMOTE_META_GENERATIONS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
-fn remote_meta_cache_for(local : String) -> RemoteMetaCache {
-  let m = REMOTE_META_CACHES.lock()
-  let c = match m.get(local) {
-    Some(existing) => existing
-    None => {
-      let created = RemoteMetaCache::new()
-      m.set(local, created)
-      created
-    }
-  }
-  REMOTE_META_CACHES.unlock()
-  c
+fn remote_meta_generation_of(local : String) -> Int64 {
+  let g = REMOTE_META_GENERATIONS.lock()
+  let v = g.get(local).unwrap_or(0L)
+  REMOTE_META_GENERATIONS.unlock()
+  v
 }
 
-/// Drop cached remote metadata when a connect's description or host station changes (`RemoteConnects.learn`/`moved`).
+/// Drop cached remote metadata and bump route generation when a connect's description or host station changes (`RemoteConnects.learn`/`moved`).
 fn remote_meta_invalidate(local : String) -> Unit {
+  let g = REMOTE_META_GENERATIONS.lock()
+  let next_gen = g.get(local).unwrap_or(0L) + 1L
+  g.set(local, next_gen)
+  REMOTE_META_GENERATIONS.unlock()
   let m = REMOTE_META_CACHES.lock()
   let _ = m.remove(local)
   REMOTE_META_CACHES.unlock()
+  let prefix = local + "\u{0}"
+  let s = REMOTE_META_SETTLED.lock()
+  let drop_keys : Array[String] = []
+  for k in s.keys() {
+    if k.starts_with(prefix) { drop_keys.push(k) }
+  }
+  for k in drop_keys { let _ = s.remove(k) }
+  REMOTE_META_SETTLED.unlock()
 }
 
 fn meta_person_key(place : String, user : String) -> String { "u:" + place + ":" + user }
@@ -197,17 +204,21 @@ fn RemoteMetaSurface::channel_name(self : RemoteMetaSurface, channel : String) -
   }
 }
 
-/// Production outbound remote connect metadata lookup with NameBook pre-check, bounded in-memory cache,
-/// and PeerGone degradation to None without negative caching.
-fn remote_connect_meta_lookup(
-  stop : host_runtime::CancelToken,
-  plane : Option[host_mesh::PlaneInbox],
+fn remote_connect_meta_lookup_with(
   data : String,
   want_ws : String,
   local : String,
   op : String,
   arg : String,
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  expected_gen : Option[Int64] = None,
 ) -> Option[String] {
+  if op == "userName" {
+    match remote_meta_cache_get_user_name(local, arg) {
+      Some(hit) => return Some(hit)
+      None => ()
+    }
+  }
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return None }
@@ -222,25 +233,52 @@ fn remote_connect_meta_lookup(
     kind: field(d, "kind"),
     team: field(d, "team"),
     data: data,
-    cache: remote_meta_cache_for(local),
-    ask: fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      match plane {
-        Some(p) =>
-        match p.ask_cancel(stop, Some(route_ws), st, req, None) {
-          Ok(a) => Ok(a.json())
-          Err(e) => Err(e)
-        }
-        None => Err("PeerGone")
-      }
-    },
+    cache: RemoteMetaCache::new(),
+    ask: ask,
   }
-  match op {
+  let res = match op {
     "userName" => surface.user_name(arg)
     "userEmail" => surface.user_email(arg)
     "userOf" => surface.user_of(arg)
     "channelName" => surface.channel_name(arg)
     _ => None
   }
+  if op == "userName" {
+    match res {
+      Some(name) if name != "" => {
+        match expected_gen {
+          Some(eg) => { let _ = remote_meta_cache_put_user_name_checked(local, eg, arg, name) }
+          None => remote_meta_cache_put_user_name(local, arg, name)
+        }
+      }
+      _ => ()
+    }
+  }
+  res
+}
+
+/// Production outbound remote connect metadata lookup with NameBook pre-check, bounded in-memory cache,
+/// and PeerGone degradation to None without negative caching.
+fn remote_connect_meta_lookup(
+  stop : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  want_ws : String,
+  local : String,
+  op : String,
+  arg : String,
+  expected_gen : Option[Int64] = None,
+) -> Option[String] {
+  remote_connect_meta_lookup_with(data, want_ws, local, op, arg, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    match plane {
+      Some(p) =>
+      match p.ask_cancel(stop, Some(want_ws), st, req, None) {
+        Ok(a) => Ok(a.json())
+        Err(e) => Err(e)
+      }
+      None => Err("PeerGone")
+    }
+  }, expected_gen=expected_gen)
 }
 
 /// Safe author-name resolution for message delivery and card choices (`formatDelivery`/`handedWithChoices`):
@@ -258,4 +296,288 @@ fn resolve_delivery_author(
     }
     None => author
   }
+}
+
+struct RemoteMetaRuntime {
+  pool : WaitPool
+  plane : Option[host_mesh::PlaneInbox]
+}
+
+struct RemoteMetaLookupJob {
+  stop : host_runtime::CancelToken
+  plane : Option[host_mesh::PlaneInbox]
+  data : String
+  ws : String
+  connect : String
+  op : String
+  arg : String
+  gen : Int64
+  box : host_runtime::Mailbox[Request]
+}
+
+let REMOTE_META_RUNTIMES : Mutex[Map[String, RemoteMetaRuntime]] = Mutex::new(Map::new())
+let REMOTE_META_INFLIGHT : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+let REMOTE_META_SETTLED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+let REMOTE_META_REDELIVER : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+let REMOTE_META_KNOWN_ROUTES : Mutex[Map[String, Map[String, Bool]]] = Mutex::new(Map::new())
+
+fn remote_meta_note_route(data : String, local : String) -> Unit {
+  if data == "" || local == "" { return }
+  let m = REMOTE_META_KNOWN_ROUTES.lock()
+  let set = match m.get(data) {
+    Some(s) => s
+    None => {
+      let s : Map[String, Bool] = Map::new()
+      m.set(data, s)
+      s
+    }
+  }
+  set.set(local, true)
+  REMOTE_META_KNOWN_ROUTES.unlock()
+}
+
+fn remote_meta_drop_route(data : String, local : String) -> Unit {
+  if data == "" || local == "" { return }
+  let m = REMOTE_META_KNOWN_ROUTES.lock()
+  match m.get(data) {
+    Some(s) => { let _ = s.remove(local) }
+    None => ()
+  }
+  REMOTE_META_KNOWN_ROUTES.unlock()
+}
+
+fn remote_meta_sync_routes_from_json(data : String, kept : base_codec::Json) -> Unit {
+  if data == "" { return }
+  let next : Map[String, Bool] = Map::new()
+  match kept {
+    Obj(fs) => {
+      for kv in fs {
+        if field(kv.1, "station") != "" { next.set(kv.0, true) }
+      }
+    }
+    _ => ()
+  }
+  let m = REMOTE_META_KNOWN_ROUTES.lock()
+  m.set(data, next)
+  REMOTE_META_KNOWN_ROUTES.unlock()
+}
+
+fn remote_meta_is_known_route(data : String, local : String) -> Bool {
+  if data == "" || local == "" { return false }
+  let m = REMOTE_META_KNOWN_ROUTES.lock()
+  let ok = match m.get(data) {
+    Some(s) => s.contains(local)
+    None => false
+  }
+  REMOTE_META_KNOWN_ROUTES.unlock()
+  ok
+}
+
+fn remote_meta_mark_redeliver(data : String) -> Unit {
+  if data == "" { return }
+  let m = REMOTE_META_REDELIVER.lock()
+  m.set(data, true)
+  REMOTE_META_REDELIVER.unlock()
+}
+
+fn remote_meta_take_redeliver(data : String) -> Bool {
+  if data == "" { return false }
+  let m = REMOTE_META_REDELIVER.lock()
+  let had = m.contains(data)
+  if had { let _ = m.remove(data) }
+  REMOTE_META_REDELIVER.unlock()
+  had
+}
+
+fn remote_meta_bind_runtime(data : String, pool : WaitPool, plane : Option[host_mesh::PlaneInbox]) -> Unit {
+  if data == "" { return }
+  remote_meta_sync_routes_from_json(data, remote_connects_kept(data))
+  let m = REMOTE_META_RUNTIMES.lock()
+  m.set(data, RemoteMetaRuntime::{ pool: pool, plane: plane })
+  REMOTE_META_RUNTIMES.unlock()
+}
+
+fn remote_meta_unbind_runtime(data : String) -> Unit {
+  if data == "" { return }
+  let m = REMOTE_META_RUNTIMES.lock()
+  let _ = m.remove(data)
+  REMOTE_META_RUNTIMES.unlock()
+  let r = REMOTE_META_REDELIVER.lock()
+  let _ = r.remove(data)
+  REMOTE_META_REDELIVER.unlock()
+  let k = REMOTE_META_KNOWN_ROUTES.lock()
+  let _ = k.remove(data)
+  REMOTE_META_KNOWN_ROUTES.unlock()
+}
+
+fn remote_meta_runtime_of(data : String) -> Option[RemoteMetaRuntime] {
+  if data == "" { return None }
+  let m = REMOTE_META_RUNTIMES.lock()
+  let r = m.get(data)
+  REMOTE_META_RUNTIMES.unlock()
+  r
+}
+
+fn remote_meta_flight_key(connect : String, op : String, arg : String) -> String {
+  connect + "\u{0}" + op + "\u{0}" + arg
+}
+
+fn remote_meta_finish_inflight(data : String, connect : String, op : String, arg : String, expected_gen : Int64, mark_settled : Bool, box : Option[host_runtime::Mailbox[Request]]) -> Unit {
+  let fk = remote_meta_flight_key(connect, op, arg)
+  if mark_settled && remote_meta_generation_of(connect) == expected_gen {
+    let s = REMOTE_META_SETTLED.lock()
+    s.set(fk, true)
+    REMOTE_META_SETTLED.unlock()
+  }
+  let m = REMOTE_META_INFLIGHT.lock()
+  let _ = m.remove(fk)
+  REMOTE_META_INFLIGHT.unlock()
+  match box {
+    Some(b) => {
+      remote_meta_mark_redeliver(data)
+      if b.try_send(Request::Notified("")) { wake() }
+    }
+    None => ()
+  }
+}
+
+fn run_remote_meta_lookup_job_with(
+  job : RemoteMetaLookupJob,
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+) -> Unit {
+  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, ask, expected_gen=Some(job.gen))
+  remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, got.is_none(), Some(job.box))
+}
+
+fn run_remote_meta_lookup_job(job : RemoteMetaLookupJob) -> Unit {
+  let got = remote_connect_meta_lookup(job.stop, job.plane, job.data, job.ws, job.connect, job.op, job.arg, expected_gen=Some(job.gen))
+  remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, got.is_none(), Some(job.box))
+}
+
+fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[String] {
+  let m = REMOTE_META_CACHES.lock()
+  let hit = match m.get(local) {
+    Some(c) => c.user_names.get(user)
+    None => None
+  }
+  REMOTE_META_CACHES.unlock()
+  hit
+}
+
+fn remote_meta_cache_put_user_name(local : String, user : String, name : String) -> Unit {
+  let m = REMOTE_META_CACHES.lock()
+  let c = match m.get(local) {
+    Some(existing) => existing
+    None => {
+      let created = RemoteMetaCache::new()
+      m.set(local, created)
+      created
+    }
+  }
+  meta_cache_put(c.user_names, c.user_names_order, user, name)
+  REMOTE_META_CACHES.unlock()
+}
+
+fn remote_meta_cache_put_user_name_checked(local : String, expected_gen : Int64, user : String, name : String) -> Bool {
+  let g = REMOTE_META_GENERATIONS.lock()
+  let cur_gen = g.get(local).unwrap_or(0L)
+  if cur_gen != expected_gen {
+    REMOTE_META_GENERATIONS.unlock()
+    return false
+  }
+  let m = REMOTE_META_CACHES.lock()
+  let c = match m.get(local) {
+    Some(existing) => existing
+    None => {
+      let created = RemoteMetaCache::new()
+      m.set(local, created)
+      created
+    }
+  }
+  meta_cache_put(c.user_names, c.user_names_order, user, name)
+  REMOTE_META_CACHES.unlock()
+  REMOTE_META_GENERATIONS.unlock()
+  true
+}
+
+/// Non-blocking off-actor preparation for remote connect `userName` lookups in `deliver_pending`.
+/// Zero actor-thread disk I/O (never reads remote-connects.json or NameBook on the actor): checks SQLite
+/// untold card_choices first, deduplicates viewers per batch, checks in-memory cache, and offloads misses
+/// to `WaitPool` (`Job::RemoteMetaLookup`). Batch-level settled consumption ensures multiple untold choices
+/// by the same viewer (or mixed viewers) never re-trigger infinite defer loops when the peer is offline.
+fn remote_meta_prepare_choices(
+  db : sql_db::Db,
+  key : base_codec::Json,
+  stop : host_runtime::CancelToken,
+  data : String,
+  ws : String,
+  connect : String,
+  box : host_runtime::Mailbox[Request],
+) -> Bool {
+  if data == "" || ws == "" || connect == "" || !remote_meta_is_known_route(data, connect) { return false }
+  let rt = match remote_meta_runtime_of(data) {
+    Some(r) => r
+    None => return false
+  }
+  if rt.plane.is_none() { return false }
+  let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
+  let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
+  let rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(_) => return false }
+  if rows.length() == 0 { return false }
+
+  let unique_viewers : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for row in rows {
+    let viewer = text_column(row, "viewer")
+    if viewer != "" && !seen.contains(viewer) {
+      seen.set(viewer, true)
+      unique_viewers.push(viewer)
+    }
+  }
+  if unique_viewers.length() == 0 { return false }
+
+  let gen = remote_meta_generation_of(connect)
+  let settled_keys : Array[String] = []
+  let mut deferred = false
+  for viewer in unique_viewers {
+    if remote_meta_cache_get_user_name(connect, viewer).is_some() { continue }
+    let fk = remote_meta_flight_key(connect, "userName", viewer)
+    let sm = REMOTE_META_SETTLED.lock()
+    let is_settled = sm.contains(fk)
+    REMOTE_META_SETTLED.unlock()
+    if is_settled {
+      settled_keys.push(fk)
+      continue
+    }
+    let im = REMOTE_META_INFLIGHT.lock()
+    let already = im.contains(fk)
+    if !already { im.set(fk, true) }
+    REMOTE_META_INFLIGHT.unlock()
+    if already {
+      deferred = true
+      continue
+    }
+    let job = RemoteMetaLookupJob::{
+      stop: stop,
+      plane: rt.plane,
+      data: data,
+      ws: ws,
+      connect: connect,
+      op: "userName",
+      arg: viewer,
+      gen: gen,
+      box: box,
+    }
+    if rt.pool.submit(Job::RemoteMetaLookup(job)) {
+      deferred = true
+    } else {
+      remote_meta_finish_inflight(data, connect, "userName", viewer, gen, false, None)
+    }
+  }
+  if !deferred && settled_keys.length() > 0 {
+    let sm = REMOTE_META_SETTLED.lock()
+    for fk in settled_keys { let _ = sm.remove(fk) }
+    REMOTE_META_SETTLED.unlock()
+  }
+  deferred
 }

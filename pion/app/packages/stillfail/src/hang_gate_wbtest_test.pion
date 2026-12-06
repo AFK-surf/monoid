@@ -130,7 +130,9 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
     ],
     gpu: ui::GpuFrames::{ timed: 3_600, over_120: 30, over_60: 15, over_hang: 5, dropped: 14, worst_ms: 31.6 },
   }
+  ui::journal_arranged("medium", 720.4, 839.6)
   let payload = hang_summary_metric_params(summary, 94.4)
+  ui::journal_arranged("", 0.0, 0.0)
   guard payload is mbt_compat::MbtJson::Object(top) else { panic("expected object payload") }
   if !(mbt_compat::ordered_map_get_mapkey(top, "kind") == Some(mbt_compat::MbtJson::String("ui_hang_summary"))) {
     panic("unexpected metric kind")
@@ -153,8 +155,17 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   check_num("blocking", 1.0)
   check_num("moved_over_8", 70.0)
   check_num("moved_laid_over_8", 19.0)
+  check_num("gpu_frames", 3_600.0)
+  check_num("gpu_over_8", 30.0)
+  check_num("gpu_over_16", 15.0)
+  check_num("gpu_over_24", 5.0)
   check_num("gpu_dropped", 14.0)
   check_num("gpu_max_ms", 32.0)
+  check_num("win_w", 720.0)
+  check_num("win_h", 840.0)
+  if !(mbt_compat::ordered_map_get_mapkey(attrs, "layout") == Some(mbt_compat::MbtJson::String("medium"))) {
+    panic("expected layout=medium")
+  }
   // Settings, Home, Chat all tie at 10 hangs; empty page ignored; Home wins tie-break on highest frames (900).
   if !(mbt_compat::ordered_map_get_mapkey(attrs, "worst_page") == Some(mbt_compat::MbtJson::String("Home"))) {
     panic("expected worst_page=Home")
@@ -174,6 +185,23 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
     by_page: [("Home", 600, 0, 0, 0)],
     gpu: ui::GpuFrames::{ timed: 600, over_120: 0, over_60: 0, over_hang: 0, dropped: 0, worst_ms: 0.0 },
   }
+  if hang_summary_should_send(empty_summary) {
+    panic("empty summary must not send")
+  }
+  let gpu_only_drop = ui::HangSummary::{
+    ..empty_summary,
+    gpu: ui::GpuFrames::{ timed: 600, over_120: 1, over_60: 0, over_hang: 0, dropped: 3, worst_ms: 28.0 },
+  }
+  if !hang_summary_should_send(gpu_only_drop) {
+    panic("gpu_dropped>=3 must trigger hang summary even when CPU hangs==0")
+  }
+  let gpu_only_slow = ui::HangSummary::{
+    ..empty_summary,
+    gpu: ui::GpuFrames::{ timed: 600, over_120: 5, over_60: 0, over_hang: 0, dropped: 0, worst_ms: 14.0 },
+  }
+  if !hang_summary_should_send(gpu_only_slow) {
+    panic("gpu_over_120>=5 must trigger hang summary even when CPU hangs==0")
+  }
   guard hang_summary_metric_params(empty_summary, 0.0) is mbt_compat::MbtJson::Object(etop) else {
     panic("expected empty object payload")
   }
@@ -182,5 +210,30 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   }
   if mbt_compat::ordered_map_get_mapkey(eattrs, "worst_page") is Some(_) {
     panic("worst_page must be omitted when no page has hangs")
+  }
+  if mbt_compat::ordered_map_get_mapkey(eattrs, "layout") is Some(_) {
+    panic("layout must be omitted when journal_arranged is empty")
+  }
+  let med_hang = ui::Hang::{
+    trigger: ui::HangTrigger::Stall,
+    page: "Chat",
+    arranged: "medium",
+    window_w: 720.0,
+    window_h: 840.0,
+    sealed_by: ui::Seal::Presented,
+    startup: false,
+    start: 0.0,
+    end: 172.0,
+    stall_ms: 172.0,
+    work_ms: 172.0,
+    pieces: 1,
+    small: 0,
+    small_ms: 0.0,
+    lost: 0,
+    contributors: [],
+    elided: 0,
+  }
+  if safe_hang_summary(med_hang) != "page=Chat layout=medium stall_ms=172 passes=0 cause=stall" {
+    panic("unexpected safe_hang_summary: " + safe_hang_summary(med_hang))
   }
 }

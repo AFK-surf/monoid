@@ -176,15 +176,19 @@
       {
         "file": "pion/station-host/host_sessions/src/replica_handoff_keepers_parity_test.pion",
         "test": "parity(replica-handoff): multi-station keeper ordering selects newest copy over stale higher-ranked keeper"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/replica_handoff_keepers_parity_test.pion",
+        "test": "parity(replica-handoff): live handoff_select_and_open skips stale higher-ranked keeper with zero reads and opens newest chat"
       }
     ],
     "bugs_fixed": [
       "Extracted and verified production host_sessions/src/member_handoff.pion::order_handoff_keepers multi-station keeper ordering by (made, to) descending with here-first tie-break"
     ],
     "missing_assertions": [
-      "station/test/replica-handoff.test.ts:293-314: live POST /copies/handoff RPC execution verifying stale higher-ranked keeper receives zero read requests and newly opened chat contains newest messages"
+      "live POST /copies/handoff HTTP route -> handoff_open SQLite chat creation E2E (station/test/replica-handoff.test.ts:293-314)"
     ],
-    "notes": "newest_kept selection, newer unknown format v:2 flag, ChatReads LRU 4-entry eviction/cache hit/busy cap, handoff_prompt & messages_of edit folding, and order_handoff_keepers multi-station ordering are verified; end-to-end POST /copies/handoff RPC execution remains partial."
+    "notes": "Production handoff_select_and_open verifies newest keeper selection, zero replica.chat reads on stale higher-ranked keeper, prompt/edit folding, and client idempotency key caching; full HTTP route -> handoff_open SQLite E2E (:293-314) remains partial."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
@@ -238,9 +242,9 @@
       "Fixed Copies::run in host_upkeep/src/copies.pion to call Copies::probe_disk on startup before places_changed/hello so low-disk pause and disk_at timer are armed immediately before any periodic tick"
     ],
     "missing_assertions": [
-      "live multi-peer Copies::level_all failover verifying stand-in peer receives non-empty head and low-disk peer receives zero replica.put calls on subsequent writes (station/test/replica-low-disk.test.ts:249-258)"
+      "live multi-peer Copies::level_all concurrent RPC failover (station/test/replica-low-disk.test.ts:249-258)"
     ],
-    "notes": "Hysteresis, fail-closed disk_low_now, startup probe_disk, live serve_replica DISK_LOW_REFUSAL refusal preserving copies, rendezvous failover selection, and production Copies::on_level_error (copies_keep.pion) refusal handling + post-probe backoff clock are verified; live multi-peer level_all failover delivering head to stand-in and counting 0 puts to low-disk peer (:249-258) remains partial."
+    "notes": "disk_low_now hysteresis & fail-closed, startup probe_disk, live serve_replica refusal, and Copies::on_level_error failover with stand-in kept_put/kept_held non-empty head and 0 subsequent puts to low-disk peer are covered; live multi-peer Copies::level_all concurrent RPC failover (:249-258) remains partial."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -285,11 +289,14 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
         "test": "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-manifest parity: stage_restore_copy fails closed on tampered manifest leaf hash mismatch and take_back reports exact outcome.missing == 1"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "bring-phase missing==1 and hash-mismatch accounting (station/test/replica-manifest.test.ts:599-610)",
       "S3Place cache hit and failed-drop pagination (station/test/replica-manifest.test.ts:677)",
       "handOver dual-field union (station/test/replica-manifest.test.ts:1380)",
       "10-min grace readdir EIO fault injection and GC recovery (station/test/replica-manifest.test.ts:1383,1416)"
@@ -311,12 +318,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/upkeep_test.pion",
         "test": "file_size pre-stat reports regular file size and rejects symlinks/dirs"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-node-hardening parity: read_verified_own rejects hash mismatch with 0 bytes and returns immutable snapshot against in-place disk mutation"
       }
     ],
-    "bugs_fixed": [],
+    "bugs_fixed": [
+      "Unified verified file snapshot reads into read_verified_own in host_upkeep/src/copies_place.pion (wired into copies_level.pion and copies_s3_level.pion)"
+    ],
     "missing_assertions": [
-      "live openVerifiedFile concurrent in-place modification immutable snapshot check",
-      "rebuildGits rollback preserving bystander .git-carrying directory"
+      "rebuildGits rollback preserving bystander .git-carrying directory (station/test/replica-node-hardening.test.ts:223-260; POST /retire intentionally disabled via RETIRE_STARTS)"
     ],
     "notes": "FolderPlace corrupt head fail-closed, referenced-file drop protection, SHA-256 tamper rejection, and symlink checks covered; rebuildGits rollback & concurrent file mutation remain partial."
   },
@@ -528,12 +540,16 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
         "test": "parity(replica-transcript): exponential backoff under concurrent told() arrival and stop cancellation"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-transcript parity: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "station/test/replica-transcript.test.ts:834,859,1078: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop"
+      "in-flight export pass cancellation while ask_export is actively waiting on reply (station/test/replica-transcript.test.ts:1078)"
     ],
-    "notes": "Transcript chunk dedup, tr_del throttling, chunk_fate GC safety, carriedTo path remapping, and S3 transcript chunk gating are verified; production Copies transcript retry backoff scheduler and in-flight pass cancellation on stop remain partial."
+    "notes": "Transcript chunking/export/restore/GC, production Copies transcript sweep retry backoff scheduler (preserving want_transcripts & told_sessions across failures), and stopped-entry export refusal are covered; in-flight cancellation while ask_export is mid-wait (:1078) remains partial."
   }
 ]

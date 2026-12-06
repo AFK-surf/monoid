@@ -589,14 +589,127 @@ fn read_mem_free_total() -> (Option[Int64], Int64) {
   (free_b, total_b)
 }
 
+let ARCHIVED_DIR_CACHE_CAP : Int = 4096
+
+struct ArchivedDirCache {
+  entries : Map[String, Option[String]]
+  order : Array[String]
+}
+
+fn ArchivedDirCache::new() -> ArchivedDirCache {
+  ArchivedDirCache::{ entries: Map::new(), order: [] }
+}
+
+fn dir_matches_prefix(dir : String, root : String) -> Bool {
+  if root == "" { return false }
+  if dir == root { return true }
+  let sep_root = if root.ends_with("/") { root } else { root + "/" }
+  dir.starts_with(sep_root)
+}
+
+fn fallback_session_in_rows(rows : Array[Map[String, base_codec::Json]], dir : String) -> Option[String] {
+  let mut best_key : Option[String] = None
+  let mut best_len = -1
+  for r in rows {
+    let k = match sql_db::row_val(r, "key") { Str(s) => s; _ => "" }
+    if k == "" { continue }
+    let ws = match sql_db::row_val(r, "workspace") { Str(s) => s; _ => "" }
+    let cwd = match sql_db::row_val(r, "cwd") { Str(s) => s; _ => "" }
+    if dir_matches_prefix(dir, ws) && ws.length() > best_len {
+      best_len = ws.length()
+      best_key = Some(k)
+    }
+    if dir_matches_prefix(dir, cwd) && cwd.length() > best_len {
+      best_len = cwd.length()
+      best_key = Some(k)
+    }
+  }
+  best_key
+}
+
+fn archived_cache_put(cache : ArchivedDirCache, dir : String, found_key : Option[String]) -> Unit {
+  if cache.entries.length() >= ARCHIVED_DIR_CACHE_CAP && cache.order.length() > 0 {
+    let oldest = cache.order[0]
+    let next : Array[String] = []
+    for i in 1..<cache.order.length() { next.push(cache.order[i]) }
+    cache.order.clear()
+    for k in next { cache.order.push(k) }
+    let _ = cache.entries.remove(oldest)
+  }
+  cache.order.push(dir)
+  cache.entries.set(dir, found_key)
+}
+
+/// Resolves the session owning `dir` (`jobs/memory.ts` `sessionAt`):
+/// a live directory match always wins over any cached archived answer, while a non-live (archived/none)
+/// answer is retained in `cache` across subsequent delete/reinsert of archived sessions.
+/// When the directory index is unready or dirty (> 64 rows), falls back to scanning live sessions first
+/// and then cached/archived sessions (matching `sessionIn(store.liveSessions(), dir) ?? elsewhere(dir)`).
+fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Option[String] {
+  match station_store::session_directory_lookup(db, dir) {
+    Ok(Some(res)) => {
+      if res.live {
+        return match res.key { Some(k) if k != "" => Some(k); _ => None }
+      }
+      match cache.entries.get(dir) {
+        Some(cached) => cached
+        None => {
+          let found_key : Option[String] = match res.key { Some(k) if k != "" => Some(k); _ => None }
+          archived_cache_put(cache, dir, found_key)
+          found_key
+        }
+      }
+    }
+    Ok(None) => {
+      // Index unready or dirty > 64: live sessions take precedence, else cached/archived fallback.
+      let live_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NULL ORDER BY last_active_at DESC, key DESC", []) {
+        Ok(rs) => rs
+        Err(_) => []
+      }
+      match fallback_session_in_rows(live_rows, dir) {
+        Some(k) => return Some(k)
+        None => ()
+      }
+      match cache.entries.get(dir) {
+        Some(cached) => cached
+        None => {
+          let arch_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NOT NULL ORDER BY last_active_at DESC, key DESC", []) {
+            Ok(rs) => rs
+            Err(_) => []
+          }
+          let found_key = fallback_session_in_rows(arch_rows, dir)
+          archived_cache_put(cache, dir, found_key)
+          found_key
+        }
+      }
+    }
+    Err(_) => None
+  }
+}
+
+let PROC_CWD_ARCHIVED_CACHE : Mutex[Map[String, ArchivedDirCache]] = Mutex::new(Map::new())
+
 fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int]) -> Option[String] {
   if alive_pids.length() == 0 { return None }
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
+  let cache = {
+    let m = PROC_CWD_ARCHIVED_CACHE.lock()
+    let c = match m.get(data) {
+      Some(existing) => existing
+      None => {
+        let created = ArchivedDirCache::new()
+        m.set(data, created)
+        created
+      }
+    }
+    PROC_CWD_ARCHIVED_CACHE.unlock()
+    c
+  }
   let mut found : Option[String] = None
   for pid in alive_pids {
     let dir = match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(d) if d != "" => d; _ => continue }
-    match station_store::session_directory_lookup(db, dir) {
-      Ok(Some(res)) => match res.key { Some(k) if k != "" => { found = Some(k); break }; _ => () }
+    match session_at_dir(db, dir, cache) {
+      Some(k) if k != "" => { found = Some(k); break }
       _ => ()
     }
   }
