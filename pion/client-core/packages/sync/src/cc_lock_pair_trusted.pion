@@ -582,7 +582,7 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
         }
       }
       // (its keys not read yet as the app starts: it may well approve it in a moment, `signerLoading`)
-      if keys_loading_now || stale.length() > 0 || off_unconfirmed || other_failed {
+      if keys_loading_now || off_unconfirmed || other_failed {
         self.pair_serve_say(s, pair_no("retry", []))
       } else if off.length() > 0 {
         self.pair_serve_say(s, pair_no("off", []))
