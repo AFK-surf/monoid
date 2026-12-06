@@ -1082,6 +1082,7 @@ test "b6b1b1 r3 R3-4b: unchanged-head lock read computes 0 entry hashes when loc
     ho_must(out.got && out.err.is_none(), "R3-4b: unchanged-head station read finished")
   }
   ho_must(w.core.lock_read_part(LW_WS).unchanged_hold_hashes == 0, "R3-4b: 0 entry hashes computed when lockPending row is absent")
+  ho_must(w.core.lock_station_read_stands(LW_WS + "/" + mv_st()), "R3-4b: unchanged-head station read still stands")
 
   // 2) `lockPending` row present with empty `items` (`took` only): still computes 0 entry hashes!
   let _ = store::put_workspace_pref(w.core.db, LW_WS, "lockPending", "{\"items\":[],\"took\":[{\"hash\":\"" + lw_hash(g) + "\",\"at\":100}]}")
