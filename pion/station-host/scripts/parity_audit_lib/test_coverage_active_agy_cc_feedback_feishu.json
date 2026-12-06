@@ -6,13 +6,17 @@
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "active-jobs parity: triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, and EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
+        "test": "parity(active-jobs): RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN and running_jobs_at_least 20-job cap across sessions"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "RUNNING_LIMIT <= 20 visited-row bound, RUNNING_WAIT_JOBS, and UP_JOBS_OF_SESSION SQLite query helpers"
+      "RUNNING_LIMIT UDF <= 20 visited-row instrumentation, RUNNING_WAIT_JOBS, and UP_JOBS_OF_SESSION SQLite query helpers"
     ],
-    "notes": "install_active_watches, install_other_active_jobs, triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, and EXPLAIN QUERY PLAN ported and passing."
+    "notes": "install_active_watches, install_other_active_jobs, triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN, and running_jobs_at_least 20-job cap ported and passing; RUNNING_WAIT_JOBS and UP_JOBS_OF_SESSION helpers are absent from station_store."
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-bounded.test.ts",
@@ -31,20 +35,22 @@
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-prepare.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; prepared remote queue uses active_remote_job_rows with SEARCH plan"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
+        "test": "parity(active-jobs-upgrade-prepare): bounded 400-row publish, remote queue prep, 400-step LCG fuzz, VACUUM+abort rollback, and NULL-id deferral"
       }
     ],
     "bugs_fixed": [
       "station_store/src/jobs_store.pion & host_sessions/src/jobs_ports.pion: wired production remoteQueueJobs to station_store::list_remote_queue_jobs, added job-prefix range WHERE to REMOTE_QUEUE_PREPARED_SQL (SEARCH a USING PRIMARY KEY), and verified prepared vs fallback path discrimination"
     ],
-    "missing_assertions": [
-      "400-row interleaved REPLACE/IGNORE/DELETE fuzzing during active_job_upgrade_step and VACUUM + trigger abort rollback"
-    ],
-    "notes": "Deferred install on >64 rows, NULL id deferral, and prepared active_remote_job_rows lookup verified; builders_legacy step fuzzing/VACUUM rollback remains partial."
+    "missing_assertions": [],
+    "notes": "Full parity ported on real SQLite with station_store and builders_legacy::active_step: 400-row deferred publish (recursive_triggers OFF/ON), remote queue bounded prep, 400-step LCG REPLACE/IGNORE/UPDATE/DELETE fuzzing, VACUUM + trigger ABORT rollback, and NULL-id deferral/rejection."
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-integration.test.ts",
@@ -128,13 +134,17 @@
       {
         "file": "pion/station-host/host_sessions/src/machine_sessions_test.pion",
         "test": "P1-1: agy ownership stays held across deferred rollback until AgyReleased wakes concurrent waiter"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
+        "test": "parity(agy-machine): active -journal busy, corrupt DB invalid_db/unreadable, and zh/en i18n wording without leaking internals"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "WAL-backed SQLite session ordering, Chinese/English error messages, and delete-then-reimport flows in agy-machine.test.ts"
+      "WAL-backed SQLite session mtime ordering in readops_local picker and delete-then-reimport lifecycle flows in agy-machine.test.ts"
     ],
-    "notes": "SQLite VACUUM INTO snapshot, streaming UTF-8 JSONL export, hard-link publish, crash recovery, and ownership lock are covered in machine_sessions_test.pion; WAL ordering, localized error strings, and delete-then-reimport remain partial."
+    "notes": "SQLite VACUUM INTO snapshot, streaming UTF-8 JSONL export, hard-link publish, crash recovery, ownership lock, active -journal busy, corrupt DB invalid_db/unreadable rejection, and zh/en i18n wording are covered; WAL mtime ranking and delete-then-reimport remain partial."
   },
   {
     "ts_file": "station/test/agy-stop-hook.test.ts",
@@ -143,13 +153,17 @@
       {
         "file": "pion/station-host/host_sessions/src/acp_runtimes_test.pion",
         "test": "only an Antigravity CLI turn follows a state directory, whatever another runtime's environment carries"
+      },
+      {
+        "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+        "test": "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "spawning agy-stop-hook.mjs subprocess to verify per-conversationId JSON writes and malformed/traversal payload rejection"
     ],
-    "notes": "Station-side STILLFAIL_AGY_STATE_DIR consumption is tested in acp_runtimes_test.pion; agy-stop-hook.mjs script execution remains partial."
+    "notes": "Station-side STILLFAIL_AGY_STATE_DIR consumption, hooks JSON generation, and stop-hook payload validation are tested; agy-stop-hook.mjs subprocess execution remains partial."
   },
   {
     "ts_file": "station/test/cc.test.ts",
@@ -191,33 +205,37 @@
   },
   {
     "ts_file": "station/test/cc-thread-index.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "cc-thread-index parity: install_cc_index and builders_requested cc_index track thread ordering and bounded lookup"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/phase3_cc_index_parity_test.pion",
+        "test": "parity(cc-thread-index): batch prep, shared dispatch, finite boundary, multi-session merge, non-int times, recursive rowid/oid fuzz, EXPLAIN, incompatible version, and two-connection snapshot"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "14-case trigger/dirty-queue stress across thread_sessions/entries/threads updates, REPLACE, and recursive_triggers"
-    ],
-    "notes": "install_cc_index, Cc::step, and cc_session_rows EXPLAIN QUERY PLAN verified; full trigger mutation matrix remains partial."
+    "missing_assertions": [],
+    "notes": "Full 14-case parity ported on real SQLite with station_store::install_cc_index, builders_requested::Cc, readops_core CC_SESSION_KEYS_SQL/CC_INDEXED_THREADS_SQL, and readops_views::thread_of: batch prep, shared dispatch, finite boundary, retired cleanup, 35->20 multi-session merge + CC_SESSIONS_PENDING, non-int times, 70-thread overlapping fuzz, recursive_triggers OFF/ON x rowid/_rowid_/oid + rollback, EXPLAIN plans, version=2 refusal, and two-connection snapshot."
   },
   {
     "ts_file": "station/test/cc-threads-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "cc-thread-index parity: install_cc_index and builders_requested cc_index track thread ordering and bounded lookup"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/phase3_cc_index_parity_test.pion",
+        "test": "parity(cc-threads-bounded): shared membership order, 25->20 dedup cap, tie-breaking by created_at and numeric thread id, and 40 vs 400 observer visit/VM-step invariance"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "40 vs 400 older linked threads visit-count invariance and 20-most-recent deduplicated tie-breaking"
-    ],
-    "notes": "cc_session_rows indexed PRIMARY KEY seek verified via EXPLAIN QUERY PLAN; 20-most-recent multi-session deduplication and 400-thread visit bound remain partial."
+    "missing_assertions": [],
+    "notes": "Full 5-case parity ported on real SQLite through production readops_views::thread_of: shared membership & edit/left_at ordering, 25->20 deduplicated multi-session cap, tie-breaking by created_at DESC / thread id DESC / NULL last, 30 tied times choosing 20 largest numeric ids, and 40 vs 400 older threads with set_query_observer query/row/VM-step invariance and captured production SQL EXPLAIN QUERY PLAN (no SCAN, no TEMP B-TREE)."
   },
   {
     "ts_file": "station/test/fb44-accounts-revoked.test.ts",
@@ -249,13 +267,17 @@
       {
         "file": "pion/station-host/host_sessions/src/runtimes_wire_test.pion",
         "test": "bridge outcome mapping preserves model_unsupported failover, redacts secrets, and classifies parser errors"
+      },
+      {
+        "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+        "test": "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "hub-level automatic failover to another account after auth failure and recheck trigger on revoked account"
     ],
-    "notes": "Account selection failover and runtime outcome mapping are covered; full hub-level auth-failure auto-reassignment remains partial."
+    "notes": "Account selection failover, host_unreachable preference/fallback, and runtime outcome mapping are covered; full hub-level auth-failure auto-reassignment remains partial."
   },
   {
     "ts_file": "station/test/fb44-claude-revoked.test.ts",
@@ -328,13 +350,17 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-memory-report-ws.test.ts",
         "test": "blackbox HTTP: feedback-notice (POST /threads/:id/report on stable, payload, viewer duplicate, 400/404, 502 cloud error)"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
+        "test": "parity(feedback-notice): report_log_tail 300-line/48KiB cap, time-window and session/profile/runtime-session filtering, and POSIX/Windows home scrubbing"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "report.logs 300-line / 48 KiB truncation, session/time-window filtering, and home-path scrubbing assertions"
+      "route-level POST /threads/:id/report assertions for title/reporter/body/context/report.logs formatting, {n:1} 404, 502 wording, and member_report.pion:371 log-name derivation"
     ],
-    "notes": "Verified POST /threads/:id/report on stable channel (payload fields, viewer duplicate key, calm/empty/unknown 400/404, cloud 429 -> 502) on real stillfail-station-pion binary; report.logs cap/window/scrubbing assertions remain partial."
+    "notes": "Verified POST /threads/:id/report on stable channel (blackbox HTTP) and report_log_tail 300-line/48KiB cap, window/session/profile/runtime-session filtering, and POSIX/Windows home scrubbing; route-level report.body/context/logs formatting and member_report.pion:371 log-name derivation remain partial."
   },
   {
     "ts_file": "station/test/feedback-replies.test.ts",
