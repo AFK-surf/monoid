@@ -93,6 +93,14 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-local-status.test.ts",
           "test": "blackbox HTTP: Unix status.sock reports enrolled=false when station has no workspace or removed_at"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-local-status.test.ts",
+          "test": "blackbox HTTP: Unix status.sock ?watch=1 streams real turn busy 0 -> 1 -> 0 with fake runtime"
+        },
+        {
+          "file": "pion/station-host/host_http/src/http_test.pion",
+          "test": "status watch staging suppresses unchanged frames and coalesces slow-reader updates"
         }
       ],
       "bugs_fixed": [
