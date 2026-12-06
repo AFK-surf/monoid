@@ -13,6 +13,62 @@
 /// The carried files `stillfail_web` takes (`asset:<name>`), as `web/src/mbui/core.ts` fetches them.
 export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"];
 
+/// Where a tab keeps the workspace it shows (`sessionStorage`: this tab's alone, kept as it reloads, copied as it is
+/// duplicated), apart from the prefs the site's tabs share through the one core.
+export const TAB_WORKSPACE_KEY = "stillfail.tabWorkspace";
+
+/// The address's query parameter a link opens a tab on a workspace by (`/mbui/?workspace=<id>`).
+export const TAB_WORKSPACE_PARAM = "workspace";
+
+/// The workspace this tab shows as it loads (sfbase's TabWorkspace `read`): the address's `?workspace=`, taken off the
+/// address in place (history.replaceState: no entry added, the address clean again) and kept as the tab's own, else what
+/// the tab kept, else "" (none: the app follows the prefs till it knows the one it shows).
+export function tabWorkspaceRead(page = globalThis) {
+  const storage = tabStorage(page);
+  const loc = page.location;
+  if (loc && typeof loc.search === "string" && loc.search.length > 1) {
+    const params = new URLSearchParams(loc.search);
+    const given = params.get(TAB_WORKSPACE_PARAM);
+    if (given !== null) {
+      params.delete(TAB_WORKSPACE_PARAM);
+      const rest = params.toString();
+      try {
+        page.history?.replaceState?.(page.history.state ?? null, "", `${loc.pathname}${rest ? "?" + rest : ""}${loc.hash ?? ""}`);
+      } catch {
+        // (an address the page may not set: the parameter stays, read again as the tab reloads)
+      }
+      if (given !== "") {
+        tabWorkspaceWrite(given, page);
+        return given;
+      }
+    }
+  }
+  try {
+    return storage?.getItem(TAB_WORKSPACE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/// The workspace this tab shows kept as its own (sfbase's TabWorkspace `write`), "" forgetting it.
+export function tabWorkspaceWrite(ws, page = globalThis) {
+  const storage = tabStorage(page);
+  try {
+    if (ws) storage?.setItem(TAB_WORKSPACE_KEY, ws);
+    else storage?.removeItem(TAB_WORKSPACE_KEY);
+  } catch {
+    // (storage refused: a private window's, full; the tab still shows it, its next load following the prefs)
+  }
+}
+
+function tabStorage(page) {
+  try {
+    return page.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /// Adds the core's and the app's link imports to `rt.imports.pion_rt` (call before instantiating).
 export function attachMbcoreBridge(rt) {
   const core = () => globalThis.__mbcore;
@@ -57,6 +113,12 @@ export function attachMbcoreBridge(rt) {
     },
     mb_stillfail_web_core_linked() {
       return core() ? 1 : 0;
+    },
+    mb_stillfail_web_tab_workspace() {
+      return rt.mkCStr(tabWorkspaceRead());
+    },
+    mb_stillfail_web_tab_workspace_set(wsPtr, wsLen) {
+      tabWorkspaceWrite(rt.readUtf8(wsPtr, wsLen));
     },
     mb_stillfail_web_tell(wPtr, wLen, aPtr, aLen, bPtr, bLen, n, m) {
       const R = globalThis.__mbreports;

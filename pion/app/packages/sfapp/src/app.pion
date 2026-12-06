@@ -784,6 +784,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   if first {
     // Pick this run's colour for 五彩色 once from the opening wall clock before prefs apply the theme.
     sfbase::rainbow_seed_once(signals::untracked(src.now))
+    // (a browser's tab: the workspace it kept in view from the start, before anything reads the workspace in view;
+    // sfbase's tab_workspace_begin)
+    sfbase::tab_workspace_begin()
   }
   // (how it looks and what it is set in, told first of all, before any page of nodes is made: app_looks_told; its shell
   // as its own width lays it out, each window's)
@@ -948,6 +951,22 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Option::None => ()
     }
   })
+  // (a browser's tab anchored to the workspace it shows once signed in: the prefs another tab writes never move it;
+  // one gone from the account let go of for the first there, sfbase's tab_workspace_anchor. No other host has one.)
+  if first && sfbase::tab_keeps_workspace() {
+    root.reacts(fn() {
+      if app_is(src) is .SignedIn {
+        mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
+      } else {
+        None
+      }
+    }, fn(ws) {
+      match ws {
+        Some(id) => sfbase::tab_workspace_anchor(id)
+        None => ()
+      }
+    })
+  }
   // Persist the active list filter/grouping only after `prefs` has answered, matching `active_list_query`
   // capability rules so cold start never overwrites the cache before prefs arrive or persists an unsupported grouping.
   root.reacts(fn() {
@@ -983,6 +1002,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     if on {
       sfbase::note_workspace_pref("")
       sfbase::note_list_query_pref("", "", "")
+      sfbase::tab_workspace_anchor("")
     }
   })
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
@@ -1086,6 +1106,8 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         first_shown_at.v = -1.0
         sfbase::note_workspace_pref("")
         sfbase::note_list_query_pref("", "", "")
+        // (a browser's tab lets its workspace go: signed in again, it opens where the prefs say)
+        sfbase::tab_workspace_anchor("")
         sfbase::kept_left_invalidate_global()
         signed_out_tree(v, src)
       }

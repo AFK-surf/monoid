@@ -1,0 +1,224 @@
+import "mbt_compat"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A browser's tab keeping the workspace it shows (sfbase's TabWorkspace: what pion/app/web/pion_mbcore_bridge.mjs
+// keeps in the tab's sessionStorage): anchored as it is first known, never moved by the prefs another tab of the site
+// writes through the one core they share; the person's switch in it kept by the tab and still written to the prefs
+// (where a tab opened next opens); one gone from the account (deleted, left, another account's in its place) let go of
+// for the first one there, and forgotten as the person signs out. A host that keeps none (every native one) unchanged.
+
+///|
+/// A tab's own keeping as the page has it: what it kept, every write.
+struct FakeTab {
+  mut kept : String
+  writes : Array[String]
+}
+
+///|
+fn fake_tab(kept : String) -> FakeTab {
+  FakeTab::{ kept: kept, writes: [] }
+}
+
+///|
+fn fake_tab_given(tab : FakeTab) -> Unit {
+  sfbase::tab_workspace_given(Some(sfbase::TabWorkspace::{
+    read: fn() { tab.kept },
+    write: fn(ws) {
+      tab.kept = ws
+      tab.writes.push(ws)
+    },
+  }))
+}
+
+///|
+/// What another tab, or the account, changes in the one core: the workspaces the account has no more (`gone`), and
+/// whether it is signed out.
+struct Elsewhere {
+  gone : Array[String]
+  mut signed_out : Bool
+}
+
+///|
+/// The made-up core over `base` with `away`'s changes, its calls noted in `calls`.
+fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, String)]) -> sfbase::Source {
+  sfbase::shell_answers(sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      // (what `away` changes read anew as it is told, settings' fixture_changed: the made-up core's own value unchanged)
+      if name == "accounts" || name == "workspaces" {
+        settings::fixture_followed()
+      }
+      let got = base.topic(name, params).get().snapshot()
+      match (name, got.value) {
+        ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("workspaces", Some(.Array(accounts))) if !away.gone.is_empty() => {
+          let kept = mbt_compat::arr_map(accounts, fn(a) {
+            match a {
+              .Object(m) => {
+                let m = m.copy()
+                match mbt_compat::ordered_map_get_mapkey(m, "workspaces") {
+                  Some(.Array(list)) =>
+                  m.set("workspaces", mbt_compat::MbtJson::Array(mbt_compat::arr_filter(list, fn(w) { !away.gone.contains(settings::text(Some(w), "id")) })))
+                  _ => ()
+                }
+                mbt_compat::MbtJson::Object(m)
+              }
+              _ => a
+            }
+          })
+          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array(kept)) }
+        }
+        _ => got
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params.stringify()))
+      (base.call)(name, params, done)
+    },
+  })
+}
+
+///|
+fn tab_in_view(src : sfbase::Source) -> String {
+  match sfbase::workspace_in_view(src).0 {
+    Some(w) => w.id
+    None => ""
+  }
+}
+
+///|
+fn tab_prefs_ws(src : sfbase::Source) -> String {
+  settings::text(src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "workspace")
+}
+
+///|
+/// Another tab of the site switching its own workspace: what it writes reaches this tab only as the prefs' `workspace`.
+fn other_tab_writes(src : sfbase::Source, ws : String) -> Unit {
+  sfbase::workspace_pref_set(src, ws)
+  settings::fixture_changed()
+}
+
+///|
+fn tab_tester(src : sfbase::Source, fps : Double, w? : Double) -> ui::Tester {
+  let w = w.unwrap_or(1280.0)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0)
+  t.set_frame_period(1000.0 / fps)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a browser's tab, at 60 and 120 frames a second: anchored to the workspace it first shows, the prefs another tab writes never move it; its own switch kept by the tab and written to the prefs; a workspace gone falls back to the account's first; signed out, let go of" {
+  for fps in [60.0, 120.0] {
+    for w in [1280.0, 390.0] {
+      let at = "\{fps} fps, \{w} wide"
+      new_run()
+      let tab = fake_tab("")
+      fake_tab_given(tab)
+      let away = Elsewhere::{ gone: [], signed_out: false }
+      let calls : Array[(String, String)] = []
+      let src = tab_src(sffixture::fixture("home"), away, calls)
+      let t = tab_tester(src, fps, w=w)
+      // first load, nothing kept: the prefs' workspace, anchored to the tab at once
+      let first = tab_in_view(src)
+      if first == "" { panic("\{at}: no workspace in view") }
+      if first != tab_prefs_ws(src) { panic("\{at}: first load shows \{first}, not the prefs' \{tab_prefs_ws(src)}") }
+      if tab.kept != first { panic("\{at}: the tab did not keep \{first} (\{tab.kept})") }
+      let other = if first == "ws1" { "ws2" } else { "ws1" }
+      // another tab switches: the prefs say `other`, this tab stays, nothing written by it
+      let writes = tab.writes.length()
+      other_tab_writes(src, other)
+      t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+      if tab_prefs_ws(src) != other { panic("\{at}: the other tab's prefs not said") }
+      if tab_in_view(src) != first { panic("\{at}: another tab's prefs moved this tab to \{tab_in_view(src)}") }
+      if tab.kept != first || tab.writes.length() != writes { panic("\{at}: another tab's prefs rewrote this tab's keeping") }
+      // and back again, and once more: still unmoved
+      other_tab_writes(src, first)
+      t.run_for(ui::move_most_ms)
+      other_tab_writes(src, other)
+      t.run_for(ui::move_most_ms)
+      if tab_in_view(src) != first { panic("\{at}: the prefs' back and forth moved this tab") }
+      // the person switches in this tab: kept by the tab, written to the prefs for the tab opened next
+      other_tab_writes(src, first)
+      t.run_for(ui::move_most_ms)
+      let pref_writes = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length()
+      sfbase::switch_workspace_to(src, other)
+      t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+      if tab_in_view(src) != other { panic("\{at}: the tab's own switch did not switch (\{tab_in_view(src)})") }
+      if tab.kept != other { panic("\{at}: the tab's own switch not kept (\{tab.kept})") }
+      if tab_prefs_ws(src) != other { panic("\{at}: the tab's own switch not written to the prefs") }
+      if mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length() != pref_writes + 1 { panic("\{at}: the switch's prefs.set not called once") }
+      // its workspace deleted (or left, or another account's): the account's first in its place, kept anew
+      away.gone.push(other)
+      settings::fixture_changed()
+      t.run_for(ui::move_most_ms)
+      if tab_in_view(src) != first { panic("\{at}: a workspace gone not let go of (\{tab_in_view(src)})") }
+      if tab.kept != first { panic("\{at}: the tab still keeps a workspace gone (\{tab.kept})") }
+      if sfbase::app.picked.untracked() != first { panic("\{at}: the stale anchor stayed (\{sfbase::app.picked.untracked()})") }
+      // it comes back: the tab stays where it fell back to (no jump the person did not ask for)
+      away.gone.clear()
+      settings::fixture_changed()
+      t.run_for(ui::move_most_ms)
+      if tab_in_view(src) != first { panic("\{at}: a workspace back moved the tab") }
+      // signed out: the tab's keeping forgotten
+      away.signed_out = true
+      settings::fixture_changed()
+      t.run_for(ui::move_most_ms)
+      if tab.kept != "" { panic("\{at}: signed out, the tab still keeps \{tab.kept}") }
+      if sfbase::app.picked.untracked() != "" { panic("\{at}: signed out, still anchored") }
+      // signed in again: the prefs say where it opens, anchored anew
+      other_tab_writes(src, other)
+      away.signed_out = false
+      settings::fixture_changed()
+      t.run_for(ui::move_most_ms)
+      if tab_in_view(src) != other { panic("\{at}: signed in again, not the prefs' (\{tab_in_view(src)})") }
+      if tab.kept != other { panic("\{at}: signed in again, not kept anew (\{tab.kept})") }
+    }
+  }
+}
+
+///|
+test "a browser's tab reloaded: the workspace it kept shown from the start, whatever the prefs say; one gone from the account let go of for the first" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    // kept ws2 while the prefs say ws1 (another tab's last): ws2
+    new_run()
+    let tab = fake_tab("ws2")
+    fake_tab_given(tab)
+    let away = Elsewhere::{ gone: [], signed_out: false }
+    let src = tab_src(sffixture::fixture("home"), away, [])
+    let _t = tab_tester(src, fps)
+    if tab_prefs_ws(src) == "ws2" { panic("\{at}: the fixture's prefs already say ws2: the test proves nothing") }
+    if tab_in_view(src) != "ws2" { panic("\{at}: reloaded, shows \{tab_in_view(src)}, not the kept ws2") }
+    if tab.kept != "ws2" { panic("\{at}: reloaded, the keeping changed to \{tab.kept}") }
+    // kept a workspace the account has not (deleted while the tab was away): the account's first, kept anew
+    new_run()
+    let tab = fake_tab("ws-deleted")
+    fake_tab_given(tab)
+    let away = Elsewhere::{ gone: [], signed_out: false }
+    let src = tab_src(sffixture::fixture("home"), away, [])
+    let _t = tab_tester(src, fps)
+    let shown = tab_in_view(src)
+    if shown == "" || shown == "ws-deleted" { panic("\{at}: a kept workspace gone shows \{shown}") }
+    if tab.kept != shown || sfbase::app.picked.untracked() != shown { panic("\{at}: a kept workspace gone not let go of (kept \{tab.kept}, anchored \{sfbase::app.picked.untracked()})") }
+  }
+}
+
+///|
+test "no browser's tab (every native host): the first window follows the prefs as before, anchored by nothing" {
+  new_run()
+  let away = Elsewhere::{ gone: [], signed_out: false }
+  let src = tab_src(sffixture::fixture("home"), away, [])
+  let t = tab_tester(src, 60.0)
+  let first = tab_in_view(src)
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  if sfbase::tab_keeps_workspace() { panic("a native run keeps a tab's workspace") }
+  if sfbase::app.picked.untracked() != "" { panic("a native run anchored the first window (\{sfbase::app.picked.untracked()})") }
+  other_tab_writes(src, other)
+  t.run_for(ui::move_most_ms)
+  if tab_in_view(src) != other { panic("the first window no longer follows the prefs (\{tab_in_view(src)})") }
+}

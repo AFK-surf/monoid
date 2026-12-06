@@ -24,6 +24,13 @@ import "ui"
 // opens next. Process-wide loops (the prefs' language and switches, the station updates' restart, what the core is told
 // the app shows) run in one shell only, the process host (process_host_is), the first window's, handed to another shell
 // as the host's window closes.
+//
+// A browser's tab is a window of its own over the one core every tab of the site shares (web/src/core/worker.ts), its
+// prefs among it: the tab keeps the workspace it shows itself (TabWorkspace: the address's `?workspace=` it opened on,
+// else its sessionStorage), anchored as it is first known (tab_workspace_anchor), so what another tab writes to the prefs never
+// moves it. Unlike a pinned window it still writes the prefs as the person switches in it (window_workspace_to): a
+// tab opened next opens where the person was last. The anchor let go of where it shows no workspace of the account
+// signed in (one gone, left, or another account's: the first there in its place) and as the person signs out.
 
 ///|
 /// What a shell keeps apart: `take` takes what the shell in place holds out of its globals and gives back its putting
@@ -296,6 +303,7 @@ pub fn window_shells_reset() -> Unit {
   shell_enters.clear()
   shell_leaves.clear()
   window_ws_pin.v = ""
+  tab_ws_keep.v = Option::None
   first_shell_gone.v = false
   process_host.set(0)
 }
@@ -376,4 +384,60 @@ pub fn window_shell_workspace(what : String) -> Option[String] {
 pub fn open_workspace_window(ws : String) -> Int {
   guard ws != "" else { return 0 }
   ui::window_open_spec(ui::WindowSpec::new(what=window_shell_what(ws), role="workspace", w=1280.0, h=820.0, min_w=480.0, min_h=420.0))
+}
+
+///|
+/// Where a browser's tab keeps the workspace it shows, apart from every other tab of the site (its sessionStorage):
+/// `read` what it kept ("" none), `write` it kept anew ("" forgotten).
+pub struct TabWorkspace {
+  read : () -> String
+  write : (String) -> Unit
+}
+
+///|
+/// The host keeps each tab's workspace (`tab`: a browser's, None on every other host): said once, before the first
+/// window's tree is made.
+pub fn tab_workspace_given(tab : Option[TabWorkspace]) -> Unit {
+  tab_ws_keep.v = tab
+}
+
+///|
+/// Whether this window is a browser's tab keeping its own workspace (tab_workspace_given; the first window alone).
+pub fn tab_keeps_workspace() -> Bool {
+  tab_ws_keep.v is Some(_) && shell_in.v == 0
+}
+
+///|
+/// The first window's tree begun in a tab: the workspace the tab kept (an earlier load of it, its address's) the one in
+/// view from the start, before any prefs are read; whether it is still one of the account's is known as the workspaces
+/// answer (tab_workspace_anchor).
+pub fn tab_workspace_begin() -> Unit {
+  guard tab_keeps_workspace() else { return }
+  match tab_ws_keep.v {
+    Some(tab) => {
+      let ws = (tab.read)()
+      if ws != "" {
+        app.picked.set(ws)
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+/// Workspace `ws` the one this tab shows now (sfapp's, as the workspace in view resolves: the prefs' on its first load,
+/// the tab's own kept, the person's switch, or the first of the account's in place of one gone): anchored to the tab, so
+/// the prefs another tab writes never move it, and kept by the tab for its next load. "" (signed out): let go of, the
+/// tab following the prefs again as it signs in.
+pub fn tab_workspace_anchor(ws : String) -> Unit {
+  guard tab_keeps_workspace() else { return }
+  match tab_ws_keep.v {
+    Some(tab) => {
+      if app.picked.untracked() != ws {
+        app.picked.set(ws)
+      }
+      (tab.write)(ws)
+    }
+    None => ()
+  }
 }
