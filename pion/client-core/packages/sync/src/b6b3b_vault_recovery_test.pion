@@ -78,7 +78,21 @@ test "vault B6b-3b: conflicting legacy recovery evidence is shown until words he
   let _ = rt.run_ready()
   let before = vt_ok(vt_call(w.core, 2, "vault.state", "{" + vt_ws() + "}"))
   vt_must(vj_true(before, "recoveryLost"), "the stale attestation conflicts with the current box certificate")
-  let recovery = vt_ok(vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  let puts = w.st.count("PUT /vault/vaults")
+  let rec_key = vault_core::pending_recovery_cert_key(W2_SUB, LW_WS)
+  w.h.storage.set(rec_key, "null".to_bytes())
+  let read_failed = b6b3b_recover(w, 30, words)
+  vt_must(vt_code(read_failed) == "storage" && w.st.count("PUT /vault/vaults") == puts, "an unreadable recovery record sends no healed header")
+  match w.h.storage.get(rec_key) {
+    Some(raw) => vt_must(bytes_to_str(raw) == "null", "the unreadable record remains on disk")
+    None => panic("the unreadable recovery record was removed")
+  }
+  w.h.storage.remove(rec_key)
+  w.h.fail_set = Some("EIO")
+  let write_failed = b6b3b_recover(w, 31, words)
+  w.h.fail_set = None
+  vt_must(vt_code(write_failed) == "storage" && w.st.count("PUT /vault/vaults") == puts, "a failed recovery-state write sends no healed header")
+  let recovery = vt_ok(b6b3b_recover(w, 3, words))
   vt_must(vj_num(recovery, "recovered") == 1L, "the words still recover the vault")
   let healed = match w.st.vaults.get(W2_VAULT) { Some(v) => v; None => panic("missing vault") }
   vt_must(vj_num(healed, "epoch") == 1L && vj_num(healed, "recoveryEpoch") == 1L && vj_text(healed, "recoveryPub") == actual_pub, "the station holds the healed attestation for the actual epoch")
@@ -330,4 +344,39 @@ test "vault B6b-3b: a returning station's retired root cannot replace a recovere
   let header = match current.st.vaults.get(W2_VAULT) { Some(v) => v; None => panic("missing current vault") }
   vt_must(vj_num(header, "epoch") == 1L, "the current station retains its replacement header")
   vt_must(w2_opened(current.core, 5, iid).contains("live-on-replacement"), "the retired root's deletion never replaces the readable item")
+}
+
+test "vault B6b-3b: replacement retries a teammate's item after receiving the missing signer chain" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "b6b3b-recover-missing-signer")
+  wvt_roster(w.core, [LW_ST])
+  let (words, pub_key, sign_pub, seed) = w2_words(892)
+  let root = w2_chain_a(Some((sign_pub, seed)))
+  let key = lw_seed(893)
+  let iid = "i_01J00000000000000000000AB7"
+  let envelope = vault_merge(w2_vault(key, pub_key, 0L, 0L), [("members", base_codec::json_arr([base_codec::json_str(W2_SUB), base_codec::json_str("u-bob")]))])
+  let original = match vault_core::sign_record(w2_old_sign(), vault_core::tag_vault, codec_to_form(envelope)) {
+    Ok(v) => form_to_codec(v)
+    Err(e) => panic(e)
+  }
+  let bob_sign = lw_keys().b_sign
+  let item = match vault_core::sign_record(bob_sign, vault_core::tag_item, codec_to_form(w2_item(key, iid, 0L, "teammate-item"))) {
+    Ok(v) => form_to_codec(v)
+    Err(e) => panic(e)
+  }
+  w.st.vaults.set(W2_VAULT, original)
+  w.st.items.set(W2_VAULT + "/" + iid, item)
+  w.st.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(root)])))
+  let _ = vt_topic(w.core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let result = b6b3b_recover(w, 2, words)
+  vt_must(vt_code(result) == "vault_recovery_incomplete", "a missing teammate chain leaves recovery incomplete")
+  vt_must(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), "the teammate's item is not marked lost")
+  let chain = wvt_chain("u-bob", vs_bob_device(), lw_seed(894), bob_sign, "Second member")
+  w.st.boxes_more.push(("chains", base_codec::json_obj([("u-bob", chain)])))
+  let _ = vt_topic(w.core, 3, "vaults", "")
+  let _ = rt.run_ready()
+  let retry = vt_ok(b6b3b_recover(w, 4, words))
+  vt_must(vj_num(retry, "recovered") == 1L, "the verified chain finishes the replacement")
+  vt_must(w2_opened(w.core, 5, iid).contains("teammate-item"), "the recovered teammate item opens")
 }

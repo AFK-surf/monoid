@@ -57,3 +57,40 @@ test "vault B6b-3b: a first setup trusting another device waits for every person
   let done = w.call(4, "vault.setup", trust(next))
   vt_must(vj_text(vt_ok(done), "made").length() > 0, "setup succeeds once both stations have answered empty")
 }
+
+test "vault B6b-3b: canceling a personal restart preserves the accepted TOFU claim and its signing identity" {
+  let ph = PlHost::new(lw_seed(852))
+  ph.id = Some(ed25519_key_id(ph.seed))
+  let (b, station, _, _) = tb2_accepted("b6b3b-restart-cancel", ph)
+  let claim = tb_meta(ph)
+  let sub = "u-alice"
+  let original = ph.kv.get(personal_prereg_key(sub))
+  let pinned = b.core.personal_pinned()
+  let head = lw_hash(pinned[pinned.length() - 1])
+  let writes = station.count("POST /lock/person")
+  let asked = ph.asked.length()
+  vt_must(vj_true(claim, "claimed") && b.core.personal_standing() == "member", "the accepted preregistration is a member")
+  ph.refuse = Some("user_cancelled")
+  let refused = b.call(42, "adb.personalRestart", ",\"sub\":\"" + sub + "\"")
+  ph.refuse = None
+  vt_must(vt_code(refused) == "user_cancelled" && ph.asked.length() > asked, "the user canceled the restart prompt: " + base_codec::json_stringify(refused))
+  vt_must(b.core.personal_standing() == "member" && b.core.personal_key() == Some(vj_text(claim, "key")), "the claimed key is still the member's signing key")
+  let current = b.core.personal_pinned()
+  vt_must(current.length() == pinned.length() && lw_hash(current[current.length() - 1]) == head && ph.kv.get(personal_prereg_key(sub)) == original, "the original claim and chain remain")
+  vt_must(station.count("POST /lock/person") == writes, "the canceled restart sends no replacement")
+}
+
+test "vault B6b-3b: local fallback setup and confirmation publish no uncommitted recovery key" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "b6b3b-tofu-fallback")
+  w.st.routes.set("PUT /vault/vaults", (503, "{\"error\":\"unavailable\"}"))
+  let setup = vt_ok(b6b3b_call(w.core, 1, "vault.setup", LW_WS))
+  let id = vj_text(setup, "made")
+  let recovery = vj_text(setup, "recoveryId")
+  vt_must(id.length() > 0 && recovery.length() > 0 && w.st.vaults.length() == 0, "setup retains a local vault after the station refuses it")
+  let _ = vt_ok(b6b3b_call(w.core, 2, "vault.confirmRecovery", LW_WS, ",\"recoveryId\":\"" + recovery + "\""))
+  for cert in w.st.boxes {
+    vt_must(vj_field(cert, "recovery").is_none(), "no station certificate carries the uncommitted key")
+  }
+  vt_must(w.core.vault_person_recovery_pub(W2_SUB, w2_tag()).is_none(), "no public key was attested before station acceptance")
+}

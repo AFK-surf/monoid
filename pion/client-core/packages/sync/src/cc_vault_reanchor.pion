@@ -1237,7 +1237,6 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
   })
 }
 
-
 /// Save every newly verified predecessor as one vault preference and confirm that the recorded signatures match.
 fn ClientCore::vault_keep_predecessors(self : ClientCore, ws : String, id : String, fresh : Array[(String, base_codec::Json)]) -> Bool {
   if fresh.length() == 0 {
