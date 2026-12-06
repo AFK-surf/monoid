@@ -125,6 +125,7 @@ fn ClientCore::fence_station_observations(self : ClientCore, ws : Option[String]
 
 /// Takes due writes on the core turn. Timers own neither the database nor a reference to the core.
 pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
+  let _ = self.db.flush_due_soon()
   if self.station_observation_due.length() == 0 && self.station_contact_due.length() == 0 {
     return
   }
@@ -152,7 +153,7 @@ pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
   for due in contacts {
     if due.active {
       match self.station_contacts.get(due.station) {
-        Some(contact) if self.station_read_open(due.station) => { let _ = contact.flush(now) }
+        Some(contact) if self.station_read_open(due.station) => contact.queue(now, contact_commit_timer(self.rt))
         Some(contact) => contact.cancel_due()
         None => ()
       }
