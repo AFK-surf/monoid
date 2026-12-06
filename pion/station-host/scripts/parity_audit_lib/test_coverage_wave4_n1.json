@@ -662,18 +662,20 @@
     },
     {
       "ts_file": "station/test/front-alpns.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/front/src/front_test.pion",
           "test": "mesh: wrong-key refusal keeps endpoint alive; fixed_port rebind closes old first; old accept end silent"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-alpns): second bind with expanded ALPNs reuses endpoint via iroh.setAlpns and accepts added ALPN after handover"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live iroh.setAlpns dynamic ALPN update on existing bound front endpoint without rebind"
-      ],
-      "notes": "Front endpoint lifecycle and rebind semantics covered in pion/station/packages/front; live iroh.setAlpns requires native iroh integration."
+      "missing_assertions": [],
+      "notes": "Same-identity second-client bind with expanded ALPNs verified through top-level MeshRunner (`--builder mesh`): reuses bound endpoint without second iroh.bind, updates ALPNs via iroh.setAlpns, preserves endpoint across first client close handover, and delivers incoming added-ALPN connection to next client."
     }
   ]
 }

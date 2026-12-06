@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_common"
+import "station_sys"
 
 struct RelaySample {
   mut endpoint : Int64
@@ -92,4 +93,56 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     return true
   }
   false
+}
+
+/// Read persisted relay probe recovery cooldown (`<data>/run/relay-probe-recover.json`, `fileRecoverStore.load`).
+fn file_recover_load(path : String) -> Option[(Int64, Int64)] {
+  let raw = match station_sys::read_file_strict_capped(path, 16384L) {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let last = match base_codec::json_get(parsed, "lastRecoverAt") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return None
+  }
+  let cd = match base_codec::json_get(parsed, "cooldown") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return None
+  }
+  Some((last, cd))
+}
+
+/// Atomically persist or remove relay probe recovery cooldown (`fileRecoverStore.save`).
+/// Removing an absent file (`ENOENT`) succeeds; non-ENOENT I/O errors fail closed.
+fn file_recover_save(path : String, state : Option[(Int64, Int64)]) -> Result[Unit, String] {
+  match state {
+    None => {
+      if station_sys::unlink(path) {
+        return Ok(())
+      }
+      match station_sys::lstat_raw_err(path) {
+        Err(-2) => Ok(())
+        Err(code) => Err("failed to stat recover file after unlink error (" + code.to_string() + ")")
+        Ok(_) => Err("failed to remove recover file")
+      }
+    }
+    Some((last, cd)) => {
+      let parent = dir_of(path)
+      if !station_sys::mkdir_p(parent) {
+        return Err("failed to create recover parent dir")
+      }
+      let body = base_codec::json_stringify(base_codec::json_obj([
+        ("lastRecoverAt", base_codec::json_int64(last)),
+        ("cooldown", base_codec::json_int64(cd)),
+      ]))
+      if !station_sys::write_file_atomic(path, body.to_bytes(), mode=384) {
+        return Err("failed to atomically write recover file")
+      }
+      Ok(())
+    }
+  }
 }

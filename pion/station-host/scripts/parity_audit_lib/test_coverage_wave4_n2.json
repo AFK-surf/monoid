@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/front-bind-race.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/bind_answer_test.pion",
@@ -22,17 +22,31 @@
         {
           "file": "pion/station/packages/front/src/front_test.pion",
           "test": "mesh: wrong-key refusal keeps endpoint alive; fixed_port rebind closes old first; old accept end silent"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): two binds in one write share one endpoint without double iroh.bind"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): two clients binding fresh front concurrently share endpoint; survivor accepts and dials"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): client gone while bind in flight does not starve staying client"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): non-fixed-port rebind (dscp change) binds new before closing old and keeps front running"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Concurrent two-client fresh-front bind race and client disconnect mid-bind over real Unix socket"
-      ],
-      "notes": "Bind timeout/late-answer recovery, foreign-key refusal, and fixed_port rebind covered in host_mesh and front."
+      "missing_assertions": [],
+      "notes": "All 5 scenarios of station/test/front-bind-race.test.ts verified through top-level MeshRunner (`bind_lock` single-write and two-client concurrent binds, client EOF mid-bind, non-fixed-port DSCP rebind keeping front alive, and foreign-key refusal) alongside host_mesh bind timeout/late-answer recovery."
     },
     {
       "ts_file": "station/test/front-incoming.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/member_duplex_test.pion",
@@ -45,17 +59,33 @@
         {
           "file": "pion/station-host/host_mesh/src/rescue_test.pion",
           "test": "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): out-of-order indexed streams deliver stream 0 first then ascending early streams"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): pre-index legacy streams (kind=0) go as they came; kind=3 skip(0) releases early streams"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): missing intermediate index after stream 0 does not HOL block; duplicates are rejected"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): early EOF vs PIPE_END EOF, conn.closed rejection cleanup, front_lost, sweep_streams, and streamNotHanded"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Out-of-order indexed incoming stream reordering buffer, pre-index legacy front fallback, and connection-drop waiter release across 15 cases"
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/front_link.pion: added IncomingQueue stream-0 ordering buffer (kind=2 early-map drain in ascending index order, kind=3 skip(0) release, non-HOL delivery after stream 0, duplicate/negative index socket rejection, and early-socket teardown on front_forget/front_lost) plus iroh.publicRelays and iroh.setRelayEntries dispatch."
       ],
-      "notes": "front_link connection close cleanup and stream dispatch covered in host_mesh."
+      "missing_assertions": [],
+      "notes": "Fixed real stream-0 ordering and kind=3 skip(0) production gaps in host_mesh/src/front_link.pion; verified out-of-order indexed delivery, legacy kind=0 fallback, non-HOL missing intermediate indices, duplicate rejection, truncated header and early/PIPE_END EOF, conn.closed cleanup, front_lost, sweep_streams, and streamNotHanded."
     },
     {
       "ts_file": "station/test/front-wire-golden.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/front/src/front_test.pion",
@@ -64,13 +94,15 @@
         {
           "file": "pion/station-host/host_mesh/src/front_wire_parity_test.pion",
           "test": "parity(front-wire-golden): live Plane front_issue emits exact bind, connect, conn.close, and close wire frames"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_wire_golden_parity_test.pion",
+          "test": "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/front-wire-golden.test.ts:50-84 Full 32-op live client Front.ask NDJSON byte-for-byte emission against shared front-wire-golden.json (front_test.pion verifies all 32 ops at the front_wire codec layer and host_mesh/src/front_wire_parity_test.pion verifies bind, connect, conn.close, and close on Plane::front_issue)"
-      ],
-      "notes": "All 32 front wire ops verified byte-for-byte against front-wire-golden.json in front_test.pion, and live Plane::front_issue wire emission for bind, connect, conn.close (never close), and close (never carrying conn) verified in host_mesh/src/front_wire_parity_test.pion; full 32-op live client NDJSON emission (lines 50-84) remains partial."
+      "missing_assertions": [],
+      "notes": "Verified all 32 front wire ops byte-for-byte against shared station/test/front-wire-golden.json across both front_wire codec and live host_mesh Plane::front_ask / Plane::front_issue (including bind, connect, conn.close, close, publicRelays, and setRelayEntries)."
     },
     {
       "ts_file": "station/test/gamepad-desktop.test.ts",
@@ -390,7 +422,7 @@
     },
     {
       "ts_file": "station/test/keep-relays.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/relay_token_test.pion",
@@ -407,13 +439,42 @@
         {
           "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
           "test": "P2-9: RelayRanker matches out-of-order samples by URL and retries failed apply_public_relays"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): PROBE startup grace, 10/20/40/60m cooldown backoff, and reset to 10m after healthy past cooldown"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): probe_offline, no relay answering, unsupported, and healthy-every-4 vs suspect-every-1"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): multi-relay corroboration, connected-first ordering, 3-fail stop, 4-probe cap, and single-pingable"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): recentRelayReach skips probe, clears failures, and clears cooldown; cross-process RecoverStore & file_recover_store"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): partial relay token refusal leaves other relays given it and allows next token"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): setRelayEntries synced on startup, cleared when ours turned off, restored when turned back on"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): file_recover_load/save atomic persistence, ENOENT double-remove, corrupt->None, and non-ENOENT fail-closed"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Remaining 30+ live presence/iroh relay-token persistence, partial relay refusal, and ways reconciliation E2E cases"
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/ways_relays.pion + ways_sync.pion + front_link.pion: wired CloudStore::relay_entries synchronization via iroh.setRelayEntries on startup and active-relay changes, plus iroh.publicRelays forwarding in front_link.pion.",
+        "pion/station-main/packages/station_mesh/src/relays.pion + host_mesh/src/relay_load.pion: ported PROBE end-to-end relay watch state machine (startup grace, 10/20/40/60m cooldown backoff, multi-relay corroboration, recentRelayReach suppression, cross-process RecoverStore clamping) and fail-closed file_recover_load/save."
       ],
-      "notes": "Relay token distribution and RelayRanker RTT/fallback/retry state machine covered in host_mesh and station_mesh."
+      "missing_assertions": [],
+      "notes": "Relay token distribution/persistence/partial-refusal, ways reconciliation, setRelayEntries startup/toggle sync, RelayRanker RTT ranking/fallback, PROBE watch & multi-relay corroboration, recentRelayReach, and atomic fail-closed file_recover_load/save all verified across station_mesh and host_mesh."
     },
     {
       "ts_file": "station/test/kept-viewer-bounded.test.ts",
@@ -467,7 +528,7 @@
     },
     {
       "ts_file": "station/test/lan.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_mesh/src/lan_parity_test.pion",
@@ -478,15 +539,23 @@
           "test": "parity(lan): tailnet_addrs, is_tailnet_v4, and is_private_v4 match RFC 1918 and CGNAT bounds"
         },
         {
+          "file": "pion/station-main/packages/station_mesh/src/lan_parity_test.pion",
+          "test": "parity(lan): lan_neighbours derives each LAN subnet's first host and skips station's own address"
+        },
+        {
+          "file": "pion/station-main/packages/station_mesh/src/lan_parity_test.pion",
+          "test": "parity(lan): lan_reach returns granted once one accepts, denied when all EHOSTUNREACH, None on ENETDOWN or empty"
+        },
+        {
           "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
           "test": "lan rejects invalid ports and check_network rejects congestion: null"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "lanNeighbours subnet-first-host derivation and lanReach EHOSTUNREACH/ENETDOWN UDP reachability probe"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_mesh/src/lan.pion: ported lan_neighbours subnet-first-host derivation (skipping station's own IP, bridges/tunnels, and link-local) and lan_reach UDP reachability classification (granted/denied/None)."
       ],
-      "notes": "lan_addrs, tailnet_addrs, is_private_v4, is_tailnet_v4, and invalid port rejection verified in station_mesh."
+      "missing_assertions": [],
+      "notes": "All 5 test blocks of station/test/lan.test.ts (lan_addrs, tailnet_addrs, is_private_v4, is_tailnet_v4, lan_neighbours, lan_reach, and invalid port rejection) verified in station_mesh."
     },
     {
       "ts_file": "station/test/last-known-read-bounded.test.ts",

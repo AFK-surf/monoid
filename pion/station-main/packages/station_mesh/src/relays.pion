@@ -129,6 +129,269 @@ pub fn ours_off(cloud : CloudRoster, ways : WaysStore) -> Bool {
 
 // ── End-to-end relay probe & recovery cooldown state machine (`relays.ts` `PROBE`) ──
 
+let PROBE_STARTUP_GRACE_MS : Int64 = 120000L
+let PROBE_EVERY_HEALTHY : Int = 4
+let PROBE_FAILURES_TO_RECOVER : Int = 3
+let PROBE_COOLDOWN_MS : Int64 = 600000L
+let PROBE_COOLDOWN_MAX_MS : Int64 = 3600000L
+let PROBE_RECENT_REACH_MS : Int64 = 60000L
+let MAX_PROBES_PER_TICK : Int = 4
+
+struct ProbeRelayStatus {
+  url : String
+  connected : Bool
+  conflict : Bool
+}
+
+enum ProbeOutcome {
+  Unsupported(String)
+  Ok
+  Offline
+  Failed(String)
+}
+
+struct RecoverState {
+  last_recover_at : Int64
+  cooldown : Int64
+}
+
+fn parse_recover_state(raw : String) -> Option[RecoverState] {
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let last = match base_codec::json_get(parsed, "lastRecoverAt") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return None
+  }
+  let cd = match base_codec::json_get(parsed, "cooldown") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return None
+  }
+  Some(RecoverState::{ last_recover_at: last, cooldown: cd })
+}
+
+fn format_recover_state(st : RecoverState) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("lastRecoverAt", base_codec::json_int64(st.last_recover_at)),
+    ("cooldown", base_codec::json_int64(st.cooldown)),
+  ]))
+}
+
+struct ProbeWatch {
+  started_at : Int64
+  mut failures : Int
+  streak_failed : Map[String, Bool]
+  mut healthy_ticks : Int
+  mut unsupported : Bool
+  mut last_recover_at : Option[Int64]
+  mut cooldown : Int64
+}
+
+fn ProbeWatch::new(started_at : Int64, kept : Option[RecoverState] = None) -> ProbeWatch {
+  let mut last_recover_at : Option[Int64] = None
+  let mut cooldown = PROBE_COOLDOWN_MS
+  match kept {
+    Some(k) => {
+      if k.last_recover_at <= started_at + 60000L && started_at - k.last_recover_at <= PROBE_COOLDOWN_MAX_MS * 2L {
+        last_recover_at = Some(k.last_recover_at)
+        let clamped_lo = if k.cooldown < PROBE_COOLDOWN_MS { PROBE_COOLDOWN_MS } else { k.cooldown }
+        cooldown = if clamped_lo > PROBE_COOLDOWN_MAX_MS { PROBE_COOLDOWN_MAX_MS } else { clamped_lo }
+      }
+    }
+    None => ()
+  }
+  ProbeWatch::{
+    started_at: started_at,
+    failures: 0,
+    streak_failed: Map::new(),
+    healthy_ticks: 0,
+    unsupported: false,
+    last_recover_at: last_recover_at,
+    cooldown: cooldown,
+  }
+}
+
+fn ProbeWatch::cooled_down(self : ProbeWatch, now_ms : Int64, save : (Option[RecoverState]) -> Unit) -> Unit {
+  match self.last_recover_at {
+    Some(last) if now_ms - last >= self.cooldown => {
+      self.cooldown = PROBE_COOLDOWN_MS
+      self.last_recover_at = None
+      save(None)
+    }
+    _ => ()
+  }
+}
+
+fn ProbeWatch::tick(
+  self : ProbeWatch,
+  now_ms : Int64,
+  up : Bool,
+  reachable : Option[String],
+  rest : Array[String],
+  status : Array[ProbeRelayStatus],
+  last_relay_reach_at : Option[Int64],
+  ping_once : (String) -> Bool,
+  probe_relay : (String) -> ProbeOutcome,
+  save : (Option[RecoverState]) -> Unit,
+  on_unhealthy : () -> Unit,
+) -> Unit {
+  if self.unsupported {
+    return
+  }
+  if !up {
+    self.failures = 0
+    self.streak_failed.clear()
+    return
+  }
+  let reach_url = match reachable {
+    Some(u) => u
+    None => return
+  }
+  match last_relay_reach_at {
+    Some(reached) if now_ms >= reached && now_ms - reached < PROBE_RECENT_REACH_MS => {
+      self.failures = 0
+      self.streak_failed.clear()
+      self.cooled_down(now_ms, save)
+      self.healthy_ticks = 0
+      return
+    }
+    _ => ()
+  }
+  let mut all_disconnected = status.length() > 0
+  let mut any_conflict = false
+  for i in 0..<status.length() {
+    if status[i].connected {
+      all_disconnected = false
+    }
+    if status[i].conflict {
+      any_conflict = true
+    }
+  }
+  let suspect = all_disconnected || any_conflict || self.failures > 0
+  if !suspect {
+    self.healthy_ticks = self.healthy_ticks + 1
+    if self.healthy_ticks < PROBE_EVERY_HEALTHY {
+      return
+    }
+  }
+  self.healthy_ticks = 0
+
+  let connected : Map[String, Bool] = Map::new()
+  for i in 0..<status.length() {
+    if status[i].connected {
+      connected.set(bare_relay_url(status[i].url), true)
+    }
+  }
+  let pool : Array[String] = []
+  let seen_pool : Map[String, Bool] = Map::new()
+  let reach_bare = bare_relay_url(reach_url)
+  seen_pool.set(reach_bare, true)
+  pool.push(reach_url)
+  for i in 0..<rest.length() {
+    let b = bare_relay_url(rest[i])
+    if !seen_pool.contains(b) {
+      seen_pool.set(b, true)
+      pool.push(rest[i])
+    }
+  }
+  let candidates : Array[String] = []
+  for r in 0..<3 {
+    for i in 0..<pool.length() {
+      let u = pool[i]
+      let b = bare_relay_url(u)
+      let rank = if self.streak_failed.contains(b) { 2 } else if connected.contains(b) { 0 } else { 1 }
+      if rank == r {
+        candidates.push(u)
+      }
+    }
+  }
+
+  let mut probed = 0
+  let mut cand_idx = 0
+  let mut exhausted = false
+  let failed_relays : Array[String] = []
+  while probed < MAX_PROBES_PER_TICK {
+    let mut picked : Option[String] = None
+    while picked is None && cand_idx < candidates.length() {
+      let c = candidates[cand_idx]
+      cand_idx = cand_idx + 1
+      if bare_relay_url(c) == reach_bare || ping_once(c) {
+        picked = Some(c)
+      }
+    }
+    let relay = match picked {
+      Some(r) => r
+      None => {
+        exhausted = true
+        break
+      }
+    }
+    let res = probe_relay(relay)
+    probed = probed + 1
+    match res {
+      ProbeOutcome::Unsupported(_) => {
+        self.failures = 0
+        self.streak_failed.clear()
+        self.unsupported = true
+        return
+      }
+      ProbeOutcome::Ok => {
+        self.failures = 0
+        self.streak_failed.clear()
+        self.cooled_down(now_ms, save)
+        return
+      }
+      ProbeOutcome::Offline => continue
+      ProbeOutcome::Failed(_) => {
+        failed_relays.push(relay)
+        self.streak_failed.set(bare_relay_url(relay), true)
+        if failed_relays.length() >= 3 {
+          break
+        }
+      }
+    }
+  }
+  if failed_relays.length() < 3 {
+    let mut all_rest_failed = true
+    for i in cand_idx..<candidates.length() {
+      if !self.streak_failed.contains(bare_relay_url(candidates[i])) {
+        all_rest_failed = false
+        break
+      }
+    }
+    if all_rest_failed {
+      exhausted = true
+    }
+  }
+  if failed_relays.length() == 0 {
+    return
+  }
+  if failed_relays.length() == 1 && !exhausted {
+    return
+  }
+  self.failures = self.failures + 1
+  if self.failures < PROBE_FAILURES_TO_RECOVER || now_ms - self.started_at < PROBE_STARTUP_GRACE_MS {
+    return
+  }
+  match self.last_recover_at {
+    Some(last) if now_ms - last < self.cooldown => return
+    _ => ()
+  }
+  self.cooldown = match self.last_recover_at {
+    None => PROBE_COOLDOWN_MS
+    Some(_) => {
+      let doubled = self.cooldown * 2L
+      if doubled > PROBE_COOLDOWN_MAX_MS { PROBE_COOLDOWN_MAX_MS } else { doubled }
+    }
+  }
+  self.last_recover_at = Some(now_ms)
+  save(Some(RecoverState::{ last_recover_at: now_ms, cooldown: self.cooldown }))
+  self.failures = 0
+  self.streak_failed.clear()
+  on_unhealthy()
+}
+
 // ── Per-peer disabled relays policy (`peer-relays.ts`) ──
 
 // ── Concurrent relay RTT ranking (`station/src/mesh/relays.ts` #9048) ──

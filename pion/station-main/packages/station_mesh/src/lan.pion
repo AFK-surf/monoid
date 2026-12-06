@@ -167,3 +167,72 @@ pub fn tailnet_addrs(sockets : Array[String], ifaces : Array[NetIfaceAddr]) -> A
   }
   out
 }
+
+fn ipv4_to_u32(ip : String) -> Option[Int64] {
+  match parse_ipv4_octets(ip) {
+    None => None
+    Some((o0, o1, o2, o3)) => {
+      Some(
+        (o0.to_int64() << 24) |
+        (o1.to_int64() << 16) |
+        (o2.to_int64() << 8) |
+        o3.to_int64(),
+      )
+    }
+  }
+}
+
+fn u32_to_ipv4(n : Int64) -> String {
+  let o0 = ((n >> 24) & 255L).to_string()
+  let o1 = ((n >> 16) & 255L).to_string()
+  let o2 = ((n >> 8) & 255L).to_string()
+  let o3 = (n & 255L).to_string()
+  o0 + "." + o1 + "." + o2 + "." + o3
+}
+
+/// An address on each LAN the station is on, not its own: the subnet's first (its router, as a rule).
+/// Aligned 1:1 with `station/src/mesh/lan.ts` `lanNeighbours`.
+fn lan_neighbours(ifaces : Array[NetIfaceAddr]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<ifaces.length() {
+    let a = ifaces[i]
+    if is_not_lan_iface(a.name) || a.family != "IPv4" || a.internal || !is_private_v4(a.address) || a.netmask == "" {
+      continue
+    }
+    let ip_n = match ipv4_to_u32(a.address) {
+      Some(v) => v
+      None => continue
+    }
+    let mask_n = match ipv4_to_u32(a.netmask) {
+      Some(v) => v
+      None => continue
+    }
+    let first = ((ip_n & mask_n) + 1L) & 0xFFFFFFFFL
+    let first_str = u32_to_ipv4(first)
+    let target = if first_str == a.address { u32_to_ipv4((first + 1L) & 0xFFFFFFFFL) } else { first_str }
+    if !seen.contains(target) {
+      seen.set(target, true)
+      out.push(target)
+    }
+  }
+  out
+}
+
+/// Whether this process may reach the LAN it is on (`station/src/mesh/lan.ts` `lanReach`):
+/// `"granted"` once one neighbour accepts a UDP byte (`None` error), `"denied"` when every neighbour
+/// refused with `"EHOSTUNREACH"`, `None` with no LAN or other errors (e.g. `"ENETDOWN"`).
+fn lan_reach(neighbours : Array[String], send : (String) -> Option[String]) -> Option[String] {
+  let mut all_unreach = neighbours.length() > 0
+  for i in 0..<neighbours.length() {
+    match send(neighbours[i]) {
+      None => return Some("granted")
+      Some(code) => {
+        if code != "EHOSTUNREACH" {
+          all_unreach = false
+        }
+      }
+    }
+  }
+  if all_unreach { Some("denied") } else { None }
+}

@@ -1,0 +1,127 @@
+// Parity test for `station/test/front-wire-golden.test.ts:25-84`:
+// Loads shared `station/test/front-wire-golden.json` and verifies:
+// 1. All 32 distinct ops, close/conn.close invariants, compat >= 4, required rejected entries.
+// 2. Live `Plane::front_ask` on `FrontLink` produces byte-for-byte identical NDJSON frames for all 32 ops.
+// 3. Live `Plane::front_issue` for `iroh.publicRelays` and `iroh.setRelayEntries` matches golden wire frames.
+
+import "base_codec"
+import "mesh_door"
+import "station_common"
+import "station_sys"
+
+fn fwg_find_golden_text() -> String {
+  let candidates = [
+    "station/test/front-wire-golden.json",
+    "../../station/test/front-wire-golden.json",
+    "../../../station/test/front-wire-golden.json",
+    "../../../../station/test/front-wire-golden.json",
+  ]
+  for path in candidates {
+    match station_sys::read_file_strict_capped(path, 262144L) {
+      Ok(b) => return b.to_string()
+      Err(_) => ()
+    }
+  }
+  panic("unable to locate station/test/front-wire-golden.json")
+}
+
+test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops" {
+  let raw = fwg_find_golden_text()
+  let doc = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic("golden JSON parse failed: " + e)
+  }
+  debug_assert(station_common::json_int64_field(doc, "version") == Some(1L), "version == 1")
+  let valid = match base_codec::json_get(doc, "valid") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("missing valid array")
+  }
+  debug_assert(valid.length() == 32, "must cover all 32 ops")
+
+  let compat = match base_codec::json_get(doc, "compat") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("missing compat array")
+  }
+  debug_assert(compat.length() >= 4, "compat >= 4")
+
+  let rejected = match base_codec::json_get(doc, "rejected") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("missing rejected array")
+  }
+  let mut saw_close_with_conn = false
+  let mut saw_conn_close_missing = false
+  let mut saw_unknown_op = false
+  for r in rejected {
+    match station_common::json_str_field(r, "name") {
+      Some("close_with_conn") => saw_close_with_conn = true
+      Some("conn_close_missing_conn") => saw_conn_close_missing = true
+      Some("unknown_op") => saw_unknown_op = true
+      _ => ()
+    }
+  }
+  debug_assert(saw_close_with_conn && saw_conn_close_missing && saw_unknown_op, "required rejected cases present")
+
+  let front = FrontLink::new("/tmp/front-wire-golden-all32.sock", 1)
+  front.control = 1L
+  front.writing = true
+  let plane = wr_plane(wr_cloud(""), front=Some(front))
+
+  let ops_seen : Map[String, Bool] = Map::new()
+  for i in 0..<valid.length() {
+    let entry = valid[i]
+    let name = station_common::json_str_field(entry, "name").unwrap_or("")
+    let expected_id = station_common::json_int64_field(entry, "id").unwrap_or(-1L)
+    let op = station_common::json_str_field(entry, "op").unwrap_or("")
+    let wire = station_common::json_str_field(entry, "wire").unwrap_or("")
+    ops_seen.set(op, true)
+    let parsed = match base_codec::json_parse(wire) {
+      Ok(v) => v
+      Err(e) => panic(name + ": parse wire failed: " + e)
+    }
+    debug_assert(station_common::json_int64_field(parsed, "id") == Some(expected_id), name + ": id mismatch")
+    debug_assert(station_common::json_str_field(parsed, "op") == Some(op), name + ": op mismatch")
+    if op == "close" {
+      debug_assert(base_codec::json_get(parsed, "conn").is_none(), "close must never carry conn")
+    }
+    if op == "conn.close" {
+      debug_assert(base_codec::json_get(parsed, "conn").is_some(), "conn.close must carry conn")
+    }
+    let rest : Array[(String, base_codec::Json)] = []
+    match parsed {
+      base_codec::Json::Obj(fs) => {
+        for kv in fs {
+          if kv.0 != "id" && kv.0 != "op" {
+            rest.push(kv)
+          }
+        }
+      }
+      _ => panic(name + ": wire must be object")
+    }
+    plane.front_ask((i + 1).to_int64(), op, rest)
+    let emitted = front.queue[i].trim()
+    debug_assert(emitted == wire, "wire mismatch for '" + name + "': got " + emitted + " want " + wire)
+  }
+  debug_assert(ops_seen.length() == 32, "all 32 ops distinct")
+  debug_assert(front.queue.length() == 32, "32 frames queued")
+
+  // Also verify newly wired Plane::front_issue for iroh.publicRelays and iroh.setRelayEntries.
+  front.queue.clear()
+  front.next = 19L
+  plane.front_issue(301L, mesh_door::ShellEnvelope::{
+    op: "iroh.publicRelays",
+    args: base_codec::json_obj([("id", base_codec::json_int64(1L)), ("on", base_codec::json_bool(true))]),
+    bytes: None,
+  })
+  debug_assert(front.queue[0].trim() == "{\"id\":20,\"op\":\"publicRelays\",\"args\":{\"on\":true}}", "publicRelays wire mismatch: " + front.queue[0])
+
+  front.next = 22L
+  plane.front_issue(302L, mesh_door::ShellEnvelope::{
+    op: "iroh.setRelayEntries",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(1L)),
+      ("entries", base_codec::json_arr([base_codec::json_obj([("entry", base_codec::json_str("e1")), ("relay", base_codec::json_str("https://relay.example"))])])),
+    ]),
+    bytes: None,
+  })
+  debug_assert(front.queue[1].trim() == "{\"id\":23,\"op\":\"setRelayEntries\",\"args\":{\"entries\":[{\"entry\":\"e1\",\"relay\":\"https://relay.example\"}]}}", "setRelayEntries wire mismatch: " + front.queue[1])
+}

@@ -1,0 +1,205 @@
+// Parity tests for `station/test/keep-relays.test.ts` PROBE watch, multi-relay corroboration,
+// recent-reach suppression, and cross-process RecoverStore cooldown persistence.
+
+let KR_MIN : Int64 = 60000L
+let KR_A : String = "https://relay.still.example"
+let KR_B : String = "https://b.still.example"
+let KR_C : String = "https://c.still.example"
+let KR_D : String = "https://d.still.example"
+let KR_E : String = "https://e.still.example"
+
+fn kr_arr_i64_eq(a : Array[Int64], b : Array[Int64]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if a[i] != b[i] { return false } }
+  true
+}
+
+fn kr_arr_str_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if a[i] != b[i] { return false } }
+  true
+}
+
+fn kr_status(url : String, connected : Bool, conflict : Bool = false) -> ProbeRelayStatus {
+  ProbeRelayStatus::{ url: url, connected: connected, conflict: conflict }
+}
+
+test "parity(keep-relays): PROBE startup grace, 10/20/40/60m cooldown backoff, and reset to 10m after healthy past cooldown" {
+  let w = ProbeWatch::new(0L)
+  let probes : Array[Int64] = []
+  let recovered : Array[Int64] = []
+  let mut now = 0L
+  let mut outcome = ProbeOutcome::Failed("endpoint_failed")
+  let mut status = [kr_status(KR_A, false)]
+  let run = fn(n : Int) -> Unit {
+    for _ in 0..<n {
+      w.tick(
+        now,
+        true,
+        Some(KR_A),
+        [],
+        status,
+        None,
+        fn(_u) { true },
+        fn(_u) { probes.push(now); outcome },
+        fn(_s) { () },
+        fn() { recovered.push(now) },
+      )
+      now = now + 30000L
+    }
+  }
+  run(4)
+  if !kr_arr_i64_eq(probes, [0L, 30000L, 60000L, 90000L]) { panic("expected probe every tick while disconnected") }
+  if recovered.length() != 0 { panic("must not recover within 2-minute startup grace") }
+  run(1)
+  if !kr_arr_i64_eq(recovered, [2L * KR_MIN]) { panic("expected first recovery at 2 min") }
+  // Run through 10m, 20m, 40m, 60m, 60m cooldowns -> 192 min total.
+  run(((192L * KR_MIN - 2L * KR_MIN) / 30000L).to_int())
+  if !kr_arr_i64_eq(recovered, [2L * KR_MIN, 12L * KR_MIN, 32L * KR_MIN, 72L * KR_MIN, 132L * KR_MIN, 192L * KR_MIN]) {
+    panic("unexpected cooldown backoff schedule")
+  }
+  // Healthy for 4 hours -> cooldown resets to 10m.
+  outcome = ProbeOutcome::Ok
+  status = [kr_status(KR_A, true)]
+  run(4 * 120)
+  outcome = ProbeOutcome::Failed("endpoint_failed")
+  status = [kr_status(KR_A, false)]
+  let from = now
+  run(3)
+  if recovered.length() != 7 || recovered[6] != from + 60000L {
+    panic("expected recovery after 3 failures once cooled down")
+  }
+  run((10L * KR_MIN / 30000L).to_int())
+  if recovered.length() != 8 || recovered[7] != from + 60000L + 10L * KR_MIN {
+    panic("expected cooldown reset to 10 min")
+  }
+}
+
+test "parity(keep-relays): probe_offline, no relay answering, unsupported, and healthy-every-4 vs suspect-every-1" {
+  // 1. probe_offline never recovers.
+  let w_off = ProbeWatch::new(0L)
+  let mut off_rec = 0
+  let mut off_probes = 0
+  for i in 0..<61 {
+    w_off.tick(i.to_int64() * 30000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { off_probes += 1; ProbeOutcome::Offline }, fn(_) { () }, fn() { off_rec += 1 })
+  }
+  if off_probes != 61 || off_rec != 0 { panic("probe_offline must probe every tick and never recover") }
+
+  // 2. No relay answering clears prior failures.
+  let w_down = ProbeWatch::new(0L)
+  let mut down_rec = 0
+  let mut down_probes = 0
+  w_down.tick(180000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { down_probes += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { down_rec += 1 })
+  w_down.tick(210000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { down_probes += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { down_rec += 1 })
+  let before_down = down_probes
+  w_down.tick(240000L, false, None, [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { down_probes += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { down_rec += 1 })
+  if down_probes != before_down { panic("must not probe when up=false") }
+  w_down.tick(270000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { down_probes += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { down_rec += 1 })
+  w_down.tick(300000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { down_probes += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { down_rec += 1 })
+  if down_rec != 0 { panic("two failures after outage must not recover yet") }
+  w_down.tick(330000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { down_probes += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { down_rec += 1 })
+  if down_rec != 1 { panic("third failure after outage recovers") }
+
+  // 3. Unsupported probe disables probing permanently.
+  let w_unsup = ProbeWatch::new(0L)
+  let mut unsup_probes = 0
+  let mut unsup_rec = 0
+  for i in 0..<20 {
+    w_unsup.tick(i.to_int64() * 30000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { unsup_probes += 1; ProbeOutcome::Unsupported("no operation probeRelay") }, fn(_) { () }, fn() { unsup_rec += 1 })
+  }
+  if unsup_probes != 1 || unsup_rec != 0 { panic("unsupported must probe once and never recover") }
+
+  // 4. Healthy probed every 4th tick; conflict or disconnected probed every tick.
+  let w_cad = ProbeWatch::new(0L)
+  let cad_times : Array[Int64] = []
+  for i in 0..<8 {
+    let t = i.to_int64() * 30000L
+    w_cad.tick(t, true, Some(KR_A), [], [kr_status(KR_A, true)], None, fn(_) { true }, fn(_) { cad_times.push(t); ProbeOutcome::Ok }, fn(_) { () }, fn() { () })
+  }
+  if !kr_arr_i64_eq(cad_times, [90000L, 210000L]) { panic("healthy probed on 4th and 8th checks") }
+  w_cad.tick(240000L, true, Some(KR_A), [], [kr_status(KR_A, true, conflict=true)], None, fn(_) { true }, fn(_) { cad_times.push(240000L); ProbeOutcome::Ok }, fn(_) { () }, fn() { () })
+  w_cad.tick(270000L, true, Some(KR_A), [], [kr_status(KR_A, false)], None, fn(_) { true }, fn(_) { cad_times.push(270000L); ProbeOutcome::Ok }, fn(_) { () }, fn() { () })
+  if !kr_arr_i64_eq(cad_times, [90000L, 210000L, 240000L, 270000L]) { panic("conflict and disconnected probed every tick") }
+}
+
+test "parity(keep-relays): multi-relay corroboration, connected-first ordering, 3-fail stop, 4-probe cap, and single-pingable" {
+  // 1. Failing on A while B answers clears failures and never recovers.
+  let w1 = ProbeWatch::new(0L)
+  let mut rec1 = 0
+  let through1 : Array[String] = []
+  w1.tick(180000L, true, Some(KR_A), [KR_B, KR_C], [kr_status(KR_A, false)], None, fn(_) { true }, fn(u) { through1.push(u); ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { rec1 += 1 })
+  w1.tick(210000L, true, Some(KR_A), [KR_B, KR_C], [kr_status(KR_A, false)], None, fn(_) { true }, fn(u) { through1.push(u); ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { rec1 += 1 })
+  w1.tick(240000L, true, Some(KR_A), [KR_B, KR_C], [kr_status(KR_A, false)], None, fn(_) { true }, fn(u) { if u == KR_B { ProbeOutcome::Ok } else { ProbeOutcome::Failed("endpoint_failed") } }, fn(_) { () }, fn() { rec1 += 1 })
+  if rec1 != 0 || w1.failures != 0 { panic("second relay OK must clear failures") }
+
+  // 2. Three relays failing stops early without asking D; next tick starts at unfailed D.
+  let w2 = ProbeWatch::new(0L)
+  let through2 : Array[String] = []
+  let mut rec2 = 0
+  w2.tick(180000L, true, Some(KR_A), [KR_B, KR_C, KR_D], [kr_status(KR_A, false)], None, fn(_) { true }, fn(u) { through2.push(u); ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { rec2 += 1 })
+  w2.tick(210000L, true, Some(KR_A), [KR_B, KR_C, KR_D], [kr_status(KR_A, false)], None, fn(_) { true }, fn(u) { through2.push(u); ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { rec2 += 1 })
+  if !kr_arr_str_eq([through2[0], through2[1], through2[2], through2[3]], [KR_A, KR_B, KR_C, KR_D]) {
+    panic("3 failing stops early; next tick starts at D")
+  }
+
+  // 3. Connected relay C is asked before disconnected A, B.
+  let w3 = ProbeWatch::new(0L)
+  let through3 : Array[String] = []
+  let st3 = [kr_status(KR_A, false), kr_status(KR_B, false), kr_status(KR_C, true)]
+  w3.tick(180000L, true, Some(KR_A), [KR_B, KR_C], st3, None, fn(_) { true }, fn(u) { through3.push(u); if u == KR_C { ProbeOutcome::Ok } else { ProbeOutcome::Failed("endpoint_failed") } }, fn(_) { () }, fn() { () })
+  // With C connected, w3 is healthy -> needs 4 ticks to probe.
+  for i in 1..<4 {
+    w3.tick(180000L + i.to_int64() * 30000L, true, Some(KR_A), [KR_B, KR_C], st3, None, fn(_) { true }, fn(u) { through3.push(u); if u == KR_C { ProbeOutcome::Ok } else { ProbeOutcome::Failed("endpoint_failed") } }, fn(_) { () }, fn() { () })
+  }
+  if !kr_arr_str_eq(through3, [KR_C]) { panic("connected relay C must be probed first") }
+
+  // 4. 1 failed + 3 offline with E left unasked: NOT counted; next tick asks B,C,D,E (A last).
+  let w4 = ProbeWatch::new(0L)
+  let through4 : Array[String] = []
+  let mut rec4 = 0
+  let p4 = fn(u : String) -> ProbeOutcome {
+    through4.push(u)
+    if u == KR_A { ProbeOutcome::Failed("endpoint_failed") } else { ProbeOutcome::Offline }
+  }
+  w4.tick(180000L, true, Some(KR_A), [KR_B, KR_C, KR_D, KR_E], [kr_status(KR_A, false)], None, fn(_) { true }, p4, fn(_) { () }, fn() { rec4 += 1 })
+  w4.tick(210000L, true, Some(KR_A), [KR_B, KR_C, KR_D, KR_E], [kr_status(KR_A, false)], None, fn(_) { true }, p4, fn(_) { () }, fn() { rec4 += 1 })
+  if !kr_arr_str_eq([through4[0], through4[1], through4[2], through4[3]], [KR_A, KR_B, KR_C, KR_D]) { panic("4 probes max per tick") }
+  if !kr_arr_str_eq([through4[4], through4[5], through4[6], through4[7]], [KR_B, KR_C, KR_D, KR_E]) { panic("failed relay moved last; unasked E probed next") }
+  if rec4 != 0 || w4.failures != 0 { panic("single failure with unasked relays must not count") }
+
+  // 5. Only A answers ping (B, C ping false): single failure counts as with one relay.
+  let w5 = ProbeWatch::new(0L)
+  let mut rec5 = 0
+  for i in 0..<5 {
+    w5.tick(i.to_int64() * 30000L, true, Some(KR_A), [KR_B, KR_C], [kr_status(KR_A, false)], None, fn(u) { u == KR_A }, fn(_) { ProbeOutcome::Failed("endpoint_failed") }, fn(_) { () }, fn() { rec5 += 1 })
+  }
+  if rec5 != 1 { panic("single pingable relay failing must recover after grace") }
+}
+
+test "parity(keep-relays): recentRelayReach skips probe, clears failures, and clears cooldown; cross-process RecoverStore & file_recover_store" {
+  // 1. Recent relay reach suppresses probes and clears cooldown once past it.
+  let mut saved : Option[RecoverState] = Some(RecoverState::{ last_recover_at: 0L, cooldown: 20L * KR_MIN })
+  let w_reach = ProbeWatch::new(5L * KR_MIN, kept=saved)
+  let mut probed = 0
+  w_reach.tick(5L * KR_MIN + 30000L, true, Some(KR_A), [], [kr_status(KR_A, false)], Some(5L * KR_MIN), fn(_) { true }, fn(_) { probed += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(s) { saved = s }, fn() { () })
+  if probed != 0 || saved.is_none() { panic("within cooldown: skipped probe, kept cooldown") }
+  w_reach.tick(20L * KR_MIN, true, Some(KR_A), [], [kr_status(KR_A, false)], Some(20L * KR_MIN - 30000L), fn(_) { true }, fn(_) { probed += 1; ProbeOutcome::Failed("endpoint_failed") }, fn(s) { saved = s }, fn() { () })
+  if probed != 0 || saved.is_some() { panic("past cooldown with recent reach: cleared persisted cooldown") }
+
+  // 2. Cross-process cooldown persistence, doubling, and clamping (long-over, future, over-max).
+  let old = ProbeWatch::new(121L * KR_MIN, kept=Some(RecoverState::{ last_recover_at: 0L, cooldown: 60L * KR_MIN }))
+  if old.last_recover_at.is_some() { panic("long-over cooldown (> 2*max) must be ignored") }
+  let future = ProbeWatch::new(0L, kept=Some(RecoverState::{ last_recover_at: 10L * KR_MIN, cooldown: 10L * KR_MIN }))
+  if future.last_recover_at.is_some() { panic("future cooldown (> +60s) must be ignored") }
+  let clamped = ProbeWatch::new(KR_MIN, kept=Some(RecoverState::{ last_recover_at: 0L, cooldown: 24L * 60L * KR_MIN }))
+  if clamped.cooldown != PROBE_COOLDOWN_MAX_MS { panic("excessive cooldown must clamp to 60m") }
+
+  // 3. RecoverState JSON roundtrip and corrupt/non-numeric rejection.
+  let encoded = format_recover_state(RecoverState::{ last_recover_at: 123L, cooldown: 600000L })
+  match parse_recover_state(encoded) {
+    Some(st) => if st.last_recover_at != 123L || st.cooldown != 600000L { panic("roundtrip mismatch") }
+    None => panic("expected parsed RecoverState")
+  }
+  if parse_recover_state("{not json").is_some() { panic("corrupt JSON must return None") }
+  if parse_recover_state("{\"lastRecoverAt\":\"soon\",\"cooldown\":1}").is_some() { panic("non-numeric fields must return None") }
+}

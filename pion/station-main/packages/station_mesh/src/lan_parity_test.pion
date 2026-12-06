@@ -77,3 +77,45 @@ test "parity(lan): tailnet_addrs, is_tailnet_v4, and is_private_v4 match RFC 191
     }
   }
 }
+
+fn lan_nic_mask(name : String, address : String, netmask : String) -> NetIfaceAddr {
+  NetIfaceAddr::{ name, family: "IPv4", address, netmask, internal: false }
+}
+
+test "parity(lan): lan_neighbours derives each LAN subnet's first host and skips station's own address" {
+  let ifaces = [
+    lan_nic_mask("en0", "192.168.50.44", "255.255.255.0"),
+    lan_nic_mask("bridge100", "192.168.139.3", "255.255.254.0"),
+    lan_nic_mask("en9", "169.254.9.4", "255.255.0.0"),
+    lan_nic_mask("en5", "10.0.0.1", "255.255.255.0"),
+  ]
+  let got = lan_neighbours(ifaces)
+  if !lan_str_arr_eq(got, ["192.168.50.1", "10.0.0.2"]) {
+    panic("unexpected lan_neighbours")
+  }
+}
+
+test "parity(lan): lan_reach returns granted once one accepts, denied when all EHOSTUNREACH, None on ENETDOWN or empty" {
+  let r1 = lan_reach(["192.168.50.1"], fn(ip : String) -> Option[String] {
+    if ip == "192.168.50.1" { Some("EHOSTUNREACH") } else { None }
+  })
+  if r1 != Some("denied") {
+    panic("expected denied on all EHOSTUNREACH")
+  }
+  let r2 = lan_reach(["192.168.50.1", "192.168.77.1"], fn(ip : String) -> Option[String] {
+    if ip == "192.168.50.1" { Some("EHOSTUNREACH") } else { None }
+  })
+  if r2 != Some("granted") {
+    panic("expected granted when one accepts")
+  }
+  let r3 = lan_reach(["192.168.50.1"], fn(ip : String) -> Option[String] {
+    if ip == "192.168.50.1" { Some("ENETDOWN") } else { None }
+  })
+  if r3 != None {
+    panic("expected None on ENETDOWN")
+  }
+  let r4 = lan_reach([], fn(_ip : String) -> Option[String] { None })
+  if r4 != None {
+    panic("expected None on empty neighbours")
+  }
+}
