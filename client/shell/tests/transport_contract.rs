@@ -120,9 +120,18 @@ impl Drop for Native {
 fn ws_duplex_incoming_bounds_count_frames_and_utf8_bytes() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let mut native = Native::start();
-    for (accepted, frame) in [
-        (1024, Message::binary(Vec::new())),
-        (16, Message::text("π".repeat(256 * 1024))),
+    for (accepted, frame, overflow) in [
+        (1024, Message::binary(Vec::new()), Message::text("overflow")),
+        (
+            16,
+            Message::text("π".repeat(256 * 1024)),
+            Message::text("overflow"),
+        ),
+        (
+            0,
+            Message::binary(Vec::new()),
+            Message::binary(vec![0; (8 * 1024 * 1024) + 1]),
+        ),
     ] {
         let listener = rt
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -135,7 +144,7 @@ fn ws_duplex_incoming_bounds_count_frames_and_utf8_bytes() {
             for _ in 0..accepted {
                 ws.send(frame.clone()).await.unwrap();
             }
-            ws.send(Message::text("overflow")).await.unwrap();
+            ws.send(overflow).await.unwrap();
             match tokio::time::timeout(Duration::from_secs(3), ws.next()).await {
                 Ok(Some(Ok(Message::Close(_)))) => {
                     let _ = ws.flush().await;
@@ -146,7 +155,7 @@ fn ws_duplex_incoming_bounds_count_frames_and_utf8_bytes() {
         let (opened, _) = native
             .call(
                 "ws.open",
-                json!({ "url": format!("ws://{addr}/"), "binary": true, "closeOnOverflow": true }),
+                json!({ "url": format!("ws://{addr}/"), "binary": true, "duplex": true }),
             )
             .unwrap();
         let id = &opened["id"];
@@ -190,7 +199,7 @@ fn ws_duplex_copies_the_binary_slice_before_returning_to_the_caller() {
     let (opened, _) = native
         .call(
             "ws.open",
-            json!({ "url": format!("ws://{addr}/"), "binary": true }),
+            json!({ "url": format!("ws://{addr}/"), "binary": true, "duplex": true }),
         )
         .unwrap();
     let mut backing = [9, 17, 34, 9];

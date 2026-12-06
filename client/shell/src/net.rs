@@ -77,6 +77,17 @@ impl WsFrame {
     }
 }
 
+pub(crate) struct WsWrite {
+    frame: WsFrame,
+    completion: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+}
+
+impl From<WsFrame> for WsWrite {
+    fn from(frame: WsFrame) -> Self {
+        Self { frame, completion: None }
+    }
+}
+
 /// Bounded frame and byte limits for WebSocket incoming and outgoing channels.
 #[derive(Clone, Copy)]
 pub(crate) struct WsBounds {
@@ -546,7 +557,7 @@ fn try_push_incoming(
     };
     if len > 0 {
         let cur = queued_bytes.load(Ordering::Acquire);
-        if cur > 0 && cur.saturating_add(len) > max_bytes {
+        if cur.saturating_add(len) > max_bytes {
             return Ok(false);
         }
     }
@@ -686,20 +697,21 @@ enum SendFrameOutcome {
 
 async fn send_ws_frame<S>(
     socket: &mut tokio_tungstenite::WebSocketStream<S>,
-    outgoing_rx: &mut tokio::sync::mpsc::Receiver<WsFrame>,
+    outgoing_rx: &mut tokio::sync::mpsc::Receiver<WsWrite>,
     out_bytes: &AtomicUsize,
     close_task: &SocketClose,
-    frame: WsFrame,
+    write: WsWrite,
 ) -> SendFrameOutcome
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    let WsWrite { frame, completion } = write;
     let len = frame.byte_len();
     if len > 0 {
         out_bytes.fetch_sub(len, Ordering::AcqRel);
     }
     let m = ws_frame_to_message(frame);
-    let continue_drain_until = {
+    let (result, closing) = {
         let mut send_fut = std::pin::pin!(socket.send(m));
         // timer: a deadline on a frame's write, so a socket whose other side stopped reading ends
         let write_deadline = tokio::time::sleep(WS_WRITE_WITHIN);
@@ -710,26 +722,28 @@ where
                 outgoing_rx.close();
                 let deadline = tokio::time::Instant::now() + WS_CLOSE_WITHIN;
                 // timer: shared 2 s close deadline bounding an in-flight write plus queued drain on ws.close
-                match tokio::time::timeout_at(deadline, &mut send_fut).await {
-                    Ok(Ok(())) => Some(deadline),
-                    Ok(Err(_)) | Err(_) => return SendFrameOutcome::Closed,
-                }
-            }
-            res = &mut send_fut => {
-                return match res {
-                    Ok(()) => SendFrameOutcome::Sent,
-                    Err(e) => SendFrameOutcome::Error(ws_error(e)),
+                let result = match tokio::time::timeout_at(deadline, &mut send_fut).await {
+                    Ok(result) => result.map_err(ws_error),
+                    Err(_) => Err("websocket: write timed out during close".into()),
                 };
+                (result, Some(deadline))
             }
-            _ = &mut write_deadline => {
-                return SendFrameOutcome::Error("websocket: write timed out".into());
-            }
+            res = &mut send_fut => (res.map_err(ws_error), None),
+            _ = &mut write_deadline => (Err("websocket: write timed out".into()), None),
         }
     };
-    if let Some(deadline) = continue_drain_until {
-        drain_outgoing_and_close_until(socket, outgoing_rx, out_bytes, deadline).await;
+    if let Some(completion) = completion {
+        let _ = completion.send(result.clone());
     }
-    SendFrameOutcome::Closed
+    match (result, closing) {
+        (Ok(()), Some(deadline)) => {
+            drain_outgoing_and_close_until(socket, outgoing_rx, out_bytes, deadline).await;
+            SendFrameOutcome::Closed
+        }
+        (Err(_), Some(_)) => SendFrameOutcome::Closed,
+        (Ok(()), None) => SendFrameOutcome::Sent,
+        (Err(error), None) => SendFrameOutcome::Error(error),
+    }
 }
 
 /// Close `outgoing_rx` immediately to reject any concurrent `ws.send`, then gracefully flush all
@@ -738,7 +752,7 @@ where
 /// stalled/half-open connections.
 async fn drain_outgoing_and_close_until<S>(
     socket: &mut tokio_tungstenite::WebSocketStream<S>,
-    outgoing_rx: &mut tokio::sync::mpsc::Receiver<WsFrame>,
+    outgoing_rx: &mut tokio::sync::mpsc::Receiver<WsWrite>,
     out_bytes: &AtomicUsize,
     deadline: tokio::time::Instant,
 ) where
@@ -746,12 +760,16 @@ async fn drain_outgoing_and_close_until<S>(
 {
     outgoing_rx.close();
     let work = async {
-        while let Some(frame) = outgoing_rx.recv().await {
+        while let Some(WsWrite { frame, completion }) = outgoing_rx.recv().await {
             let len = frame.byte_len();
             if len > 0 {
                 out_bytes.fetch_sub(len, Ordering::AcqRel);
             }
-            if socket.send(ws_frame_to_message(frame)).await.is_err() {
+            let result = socket.send(ws_frame_to_message(frame)).await.map_err(ws_error);
+            if let Some(completion) = completion {
+                let _ = completion.send(result.clone());
+            }
+            if result.is_err() {
                 return;
             }
         }
@@ -763,7 +781,7 @@ async fn drain_outgoing_and_close_until<S>(
 
 async fn drain_outgoing_and_close<S>(
     socket: &mut tokio_tungstenite::WebSocketStream<S>,
-    outgoing_rx: &mut tokio::sync::mpsc::Receiver<WsFrame>,
+    outgoing_rx: &mut tokio::sync::mpsc::Receiver<WsWrite>,
     out_bytes: &AtomicUsize,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -772,16 +790,16 @@ async fn drain_outgoing_and_close<S>(
 }
 
 fn ws_enqueue(
-    outgoing: &tokio::sync::mpsc::Sender<WsFrame>,
+    outgoing: &tokio::sync::mpsc::Sender<WsWrite>,
     outgoing_bytes: &AtomicUsize,
     bounds: WsBounds,
     close: &SocketClose,
-    frame: WsFrame,
+    write: WsWrite,
 ) -> Result<(), String> {
     if close.is_closed() || outgoing.is_closed() {
         return Err("the socket is closed".into());
     }
-    let len = frame.byte_len();
+    let len = write.frame.byte_len();
     if len > 0 {
         let mut cur = outgoing_bytes.load(Ordering::Acquire);
         loop {
@@ -794,7 +812,7 @@ fn ws_enqueue(
             }
         }
     }
-    match outgoing.try_send(frame) {
+    match outgoing.try_send(write) {
         Ok(()) => Ok(()),
         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
             if len > 0 {
@@ -1257,49 +1275,35 @@ impl Inner {
         // `control`: incoming Ping/Pong frames given too (`{ping: true}` / `{pong: true}`), so callers that ping can
         // track liveness; else control frames stay internal to tungstenite without surfacing on `ws.next`.
         let control = a.get("control").and_then(Value::as_bool).unwrap_or(false);
-        let close_on_overflow = binary && a.get("closeOnOverflow").and_then(Value::as_bool).unwrap_or(false);
-        let (id, _task) = self.spawn_ws(
+        // A duplex socket closes on receive overflow and reports when a send reaches the transport.
+        let duplex = binary && a.get("duplex").and_then(Value::as_bool).unwrap_or(false);
+        let (id, _task) = self.spawn_ws_stream(
             socket,
             binary,
             control,
             bounds,
-            close_on_overflow,
+            duplex,
             #[cfg(test)]
             parked,
         );
         Ok(Answer::json(json!({ "id": id })))
     }
 
-    #[cfg(test)]
     pub(crate) fn spawn_ws_stream<S>(
         self: &Arc<Self>,
         socket: tokio_tungstenite::WebSocketStream<S>,
         binary: bool,
         control: bool,
         bounds: WsBounds,
-        parked: Option<Arc<tokio::sync::Notify>>,
-    ) -> (u64, tokio::task::JoinHandle<()>)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        self.spawn_ws(socket, binary, control, bounds, false, parked)
-    }
-
-    fn spawn_ws<S>(
-        self: &Arc<Self>,
-        socket: tokio_tungstenite::WebSocketStream<S>,
-        binary: bool,
-        control: bool,
-        bounds: WsBounds,
-        close_on_overflow: bool,
+        duplex: bool,
         #[cfg(test)] parked: Option<Arc<tokio::sync::Notify>>,
     ) -> (u64, tokio::task::JoinHandle<()>)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let incoming_bounds = if close_on_overflow { DUPLEX_WS_INCOMING } else { bounds };
+        let incoming_bounds = if duplex { DUPLEX_WS_INCOMING } else { bounds };
         let (incoming_tx, incoming) = tokio::sync::mpsc::channel::<Result<WsFrame, String>>(incoming_bounds.max_frames.max(1));
-        let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::channel::<WsFrame>(bounds.max_frames.max(1));
+        let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::channel::<WsWrite>(bounds.max_frames.max(1));
         let incoming_bytes = Arc::new(AtomicUsize::new(0));
         let outgoing_bytes = Arc::new(AtomicUsize::new(0));
         let incoming_space = Arc::new(tokio::sync::Notify::new());
@@ -1324,8 +1328,8 @@ impl Inner {
                 if pending_in.is_some() {
                     match try_push_incoming(&incoming_tx, &in_bytes_task, incoming_bounds.max_bytes, &mut pending_in) {
                         Ok(true) => {}
-                        Ok(false) if close_on_overflow => {
-                            outgoing_rx.close();
+                        Ok(false) if duplex => {
+                            drop(outgoing_rx);
                             // timer: bound the peer's close handshake before draining local frames.
                             let _ = tokio::time::timeout(WS_CLOSE_WITHIN, socket.close(None)).await;
                             drop(socket);
@@ -1378,8 +1382,8 @@ impl Inner {
                                 SendFrameOutcome::Sent => {}
                                 SendFrameOutcome::Closed => return,
                                 SendFrameOutcome::Error(write_err) => {
-                                    // Close outgoing_rx and release the dead TCP socket before waiting for the consumer to drain.
-                                    outgoing_rx.close();
+                                    // End queued writes and release the dead socket before waiting for the consumer to drain.
+                                    drop(outgoing_rx);
                                     drop(socket);
                                     flush_pending_incoming(
                                         &incoming_tx,
@@ -1424,7 +1428,7 @@ impl Inner {
                                 SendFrameOutcome::Sent => {}
                                 SendFrameOutcome::Closed => return,
                                 SendFrameOutcome::Error(write_err) => {
-                                    outgoing_rx.close();
+                                    drop(outgoing_rx);
                                     drop(socket);
                                     deliver_terminal(
                                         &incoming_tx,
@@ -1448,8 +1452,8 @@ impl Inner {
                         message = socket.next() => match message {
                             Some(Ok(Message::Text(text))) => {
                                 let s = text.as_str().to_owned();
-                                if s.len() > incoming_bounds.max_bytes {
-                                    outgoing_rx.close();
+                                if !duplex && s.len() > incoming_bounds.max_bytes {
+                                    drop(outgoing_rx);
                                     drop(socket);
                                     deliver_terminal(
                                         &incoming_tx,
@@ -1468,8 +1472,8 @@ impl Inner {
                             }
                             Some(Ok(Message::Binary(b))) if binary => {
                                 let v = b.to_vec();
-                                if v.len() > incoming_bounds.max_bytes {
-                                    outgoing_rx.close();
+                                if !duplex && v.len() > incoming_bounds.max_bytes {
+                                    drop(outgoing_rx);
                                     drop(socket);
                                     deliver_terminal(
                                         &incoming_tx,
@@ -1497,7 +1501,7 @@ impl Inner {
                                 // Close outgoing_rx immediately so subsequent ws.send fails with closed,
                                 // flush tungstenite's auto-queued Close reply within a short bound, and
                                 // drop the TCP socket before waiting for a slow consumer to drain.
-                                outgoing_rx.close();
+                                drop(outgoing_rx);
                                 // timer: bounded close reply flush after peer Close frame
                                 let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
                                     let _ = socket.flush().await;
@@ -1519,12 +1523,11 @@ impl Inner {
                                 return;
                             }
                             Some(Err(WsError::ConnectionClosed | WsError::AlreadyClosed)) | None => {
-                                outgoing_rx.close();
                                 return;
                             }
                             Some(Ok(_)) => {}
                             Some(Err(e)) => {
-                                outgoing_rx.close();
+                                drop(outgoing_rx);
                                 drop(socket);
                                 deliver_terminal(
                                     &incoming_tx,
@@ -1551,6 +1554,7 @@ impl Inner {
             outgoing,
             outgoing_bytes,
             bounds,
+            duplex,
             close,
             _guard: guard,
         });
@@ -1639,15 +1643,21 @@ impl Inner {
                 }
             }
             "ws.send" => {
-                let Handle::Ws { outgoing, outgoing_bytes, bounds, close, .. } = self.handle(id_of(a)?)? else { return Err("not a socket".into()) };
+                let Handle::Ws { outgoing, outgoing_bytes, bounds, duplex, close, .. } = self.handle(id_of(a)?)? else { return Err("not a socket".into()) };
                 // Bytes given: a binary frame; else `text`.
                 let frame = match bytes { Some(b) => WsFrame::Binary(b), None => WsFrame::Text(str_of(a, "text")?.to_string()) };
-                ws_enqueue(&outgoing, &outgoing_bytes, bounds, &close, frame)?;
+                if duplex {
+                    let (completion, written) = tokio::sync::oneshot::channel();
+                    ws_enqueue(&outgoing, &outgoing_bytes, bounds, &close, WsWrite { frame, completion: Some(completion) })?;
+                    written.await.map_err(|_| "the socket is closed".to_string())??;
+                } else {
+                    ws_enqueue(&outgoing, &outgoing_bytes, bounds, &close, frame.into())?;
+                }
                 Ok(Answer::json(json!({})))
             }
             "ws.ping" => {
                 let Handle::Ws { outgoing, outgoing_bytes, bounds, close, .. } = self.handle(id_of(a)?)? else { return Err("not a socket".into()) };
-                ws_enqueue(&outgoing, &outgoing_bytes, bounds, &close, WsFrame::Ping)?;
+                ws_enqueue(&outgoing, &outgoing_bytes, bounds, &close, WsFrame::Ping.into())?;
                 Ok(Answer::json(json!({})))
             }
             "tcp.open" => {
