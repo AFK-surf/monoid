@@ -91,9 +91,10 @@ fn mcp_sse_roundtrip_case(w : World) -> Result[Unit, String] {
     spawn(s, fn() -> Unit {
       let wake = host_runtime::subscribe(srv_stop)
       while !host_runtime::cancelled(srv_stop) {
-        let conn = match host_native::sock_accept(listener, wake, 100) {
+        // (no deadline: an accept that ends closes its listener, so the next request would be refused)
+        let conn = match host_native::sock_accept(listener, wake, 0) {
           Ok(c) => c
-          Err(_) => continue
+          Err(_) => break
         }
         spawn(s, fn() -> Unit {
           let (method, path, head, body) = match sse_test_read_req(conn) {
@@ -240,9 +241,10 @@ fn mcp_sse_security_and_managed_case(w : World, root : String) -> Result[Unit, S
     spawn(s, fn() -> Unit {
       let wake = host_runtime::subscribe(srv_stop)
       while !host_runtime::cancelled(srv_stop) {
-        let conn = match host_native::sock_accept(listener, wake, 100) {
+        // (no deadline: an accept that ends closes its listener, so the next request would be refused)
+        let conn = match host_native::sock_accept(listener, wake, 0) {
           Ok(c) => c
-          Err(_) => continue
+          Err(_) => break
         }
         spawn(s, fn() -> Unit {
           let (method, path, _, body) = match sse_test_read_req(conn) {
