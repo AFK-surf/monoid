@@ -79,7 +79,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     None =>
     match proto_str(params, "clientKey") {
       Some(s) => s
-      None => "idem-" + id.to_string() + "-" + self.rt.now().to_string()
+      None => self.message_key_made()
     }
   }
   let author = match proto_str(params, "author") {

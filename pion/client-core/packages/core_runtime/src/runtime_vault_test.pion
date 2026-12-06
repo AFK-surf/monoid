@@ -122,7 +122,7 @@ test "runtime vault: a station's own card.vault shown on a chat the runtime answ
   let _ = drain_and_emit(sess)
   rv_must(emitted("\"id\":40,") > frames, "told again: " + emitted_text())
   let last = base_codec::json_stringify(emitted_view(40L))
-  rv_must(last.contains("\"answer\":\"approve\"") || last.contains("\"answer\":\"noKey\""), "answered anew: " + last)
+  rv_must(last.contains("\"answer\":\"approve\""), "a global vault change refreshes the existing card: " + last)
   // a request told by the station: the vaults' record changes, noted for the runtime's chats and taken by its drain
   sess.core.station_memory_told(station, "vault-request", base_codec::json_obj([
     ("id", base_codec::json_str("r2")), ("vault", base_codec::json_str("v_1")), ("item", base_codec::json_str("i1")), ("status", base_codec::json_str("pending")),

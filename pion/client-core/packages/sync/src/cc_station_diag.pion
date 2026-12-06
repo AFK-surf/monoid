@@ -298,7 +298,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
 /// Incrementally refresh active router subscriptions whose output reflects `st`'s link state (`Delta` when keyed/diffable).
 fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit {
   let st_ws = self.resolve_station_workspace(st)
-  for tname in ["chat", "newChat", "station"] {
+  for tname in ["chat", "chatRow", "newChat", "station"] {
     let pairs = self.router.refresh_topic_with_topics(tname, include=fn(t : protocol::Topic) -> Bool {
       topic_text(t, "station") == st
     })
@@ -308,7 +308,7 @@ fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit
       self.emit_wire_out(j, bytes=b)
     }
   }
-  for tname in ["chats", "stations"] {
+  for tname in ["chats", "stations", "chatSearch"] {
     let pairs = self.router.refresh_topic_with_topics(tname, include=fn(t : protocol::Topic) -> Bool {
       let sc = topic_text(t, "scope")
       sc == "" || sc == st_ws || sc == "all"

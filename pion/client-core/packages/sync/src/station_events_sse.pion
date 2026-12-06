@@ -734,7 +734,7 @@ fn record_written_overview_updates(
 }
 
 fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
-  let before = store::station_part_revisions(b, self.station)
+  let (before, chats_before) = store::station_part_revisions(b, self.station)
   let prior = if b.db.verified_tables.contains("profile_row") {
     match b.all("SELECT key FROM profile_row WHERE address=?",params=[base_codec::json_str(self.station)]) {
       sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
@@ -748,7 +748,7 @@ fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : b
       if b.db.verified_tables.contains("station_fit") {
         match keep_overview_fit(b.db, self.station, value) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      let after = store::station_part_revisions(b, self.station)
+      let (after, chats_after) = store::station_part_revisions(b, self.station)
       if prior != "" && before.get("profiled") != after.get("profiled") {
         let parts = prior.split("/")
         if parts.length() == 4 {
@@ -758,6 +758,10 @@ fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : b
         }
       }
       let changed = store::station_parts_changed(before, after)
+      if chats_after.is_some() {
+        changed.push("chatsPartKnown")
+        if chats_before != chats_after { changed.push("chatsPart") }
+      }
       changed.push("fit")
       events.push(CoreEvent::OverviewChanged(self.station, changed))
       sql::SqlResult::Ok(n)
@@ -918,9 +922,9 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
     sql::SqlResult::Ok(n) => {
       let was_refused = self.overview_refused.is_some()
       self.overview_refused = None
-      let mut origin_changed = false
+      let changed : Array[String] = []
       for ev in events {
-        match ev { CoreEvent::OverviewChanged(_, cols) => { for col in cols { if col == "origin" { origin_changed = true } } }; _ => () }
+        match ev { CoreEvent::OverviewChanged(_, cols) => { for col in cols { if !changed.contains(col) { changed.push(col) } } }; _ => () }
         self.outbox.tell(ev)
       }
       if was_refused { self.outbox.tell(overview_changed(self.station)) }
@@ -934,7 +938,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
           []
         }
         let cb = self.on_overview_written
-        cb(self.station, origin_changed, batch_updates)
+        cb(self.station, changed, batch_updates)
       }
     }
     sql::SqlResult::Err(_) => ()

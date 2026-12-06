@@ -9,13 +9,14 @@ import "views"
 
 pub struct DrawReads {
   mut opened : Map[String, Option[store::ChatNamed]]
+  mut lineage : Map[String, Option[store::ChatNamed]]
   mut linked : Map[String, Option[store::ChatNamed]]
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: Map::new(), linked: Map::new(), held: Map::new() }
+  DrawReads::{ stations: Map::new(), opened: Map::new(), lineage: Map::new(), linked: Map::new(), held: Map::new() }
 }
 
 fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool) -> Map[String, store::ChatNamed] {
@@ -52,7 +53,7 @@ fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> M
   let touched : Map[String, Bool] = Map::new()
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
-    for facts in [page.draw.opened, page.draw.linked] {
+    for facts in [page.draw.opened, page.draw.linked, page.draw.lineage] {
       for key in facts.keys() {
         if key.starts_with(prefix) {
           facts.remove(key)
@@ -147,7 +148,7 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
   let mut sessions : Option[Map[String, Bool]] = None
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
-    for facts in [page.draw.opened, page.draw.linked] {
+    for facts in [page.draw.opened, page.draw.linked, page.draw.lineage] {
       for key in facts.keys() {
         if !key.starts_with(prefix) { continue }
         let asked = key.slice(prefix.length(), key.length())
@@ -261,7 +262,9 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
         for j in 0..<files.length() {
           let path = present::hw_str(files[j], "path")
           let p = path.unwrap_or("")
-          if p.length() > 0 && present::hw_str(files[j], "upload").is_none() {
+          let upload = present::hw_str(files[j], "upload")
+          match upload { Some(id) if p == "upload:" + id => continue; _ => () }
+          if p.length() > 0 && upload.is_none() {
             match self.upload_of(station, p) {
               Some(uid) if uid.length() > 0 => {
                 owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid))
