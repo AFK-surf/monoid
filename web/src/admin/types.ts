@@ -109,3 +109,22 @@ export type HubLoadView = {
     numbers: { label: string; value: number }[];
   }[];
 };
+
+export type MetricsTable = {
+  id: string;
+  title: string;
+  columns: string[];
+  rows: { label: string; cells: string[] }[];
+};
+
+export type MetricsSection = { charts: RelayChart[]; tables: MetricsTable[] };
+
+export type ClientMetricsView = {
+  range: Range;
+  ranges: { id: Range; label: string }[];
+  empty: boolean;
+  numbers: Relay["numbers"];
+  ticks: Relay["ticks"];
+  local: MetricsSection;
+  network: MetricsSection;
+};

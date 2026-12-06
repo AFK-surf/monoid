@@ -4,18 +4,20 @@
   "files": [
     {
       "ts_file": "station/test/session-bindings-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
           "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-bindings-bounded): 40 vs 400 unrelated bindings keep session_list VM steps O(1)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite UDF visit-count invariance across 40 vs 400 unrelated bindings in session_list"
-      ],
-      "notes": "Production SESSION_BINDINGS_SELECTED_SQL EXPLAIN QUERY PLAN (SEARCH i ... session=?) and session_summary boundTo order verified."
+      "missing_assertions": [],
+      "notes": "Verified SESSION_BINDINGS_SELECTED_SQL EXPLAIN QUERY PLAN and O(1) SQLite VM-step invariance across 40 vs 400 unrelated bindings in production readops_views::session_list."
     },
     {
       "ts_file": "station/test/session-bindings-index.test.ts",
@@ -182,19 +184,20 @@
     },
     {
       "ts_file": "station/test/session-jobs-now-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
           "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-jobs-now-bounded): session_page(jobs=now) returns 52 incl kept-running/kept-service, O(1) across 40 vs 400 other jobs, VACUUM safe, and 0/1/50 fast path"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "UDF candidate visit count invariance across 40 vs 400 unrelated running/restarting jobs",
-        "VACUUM rowid preservation and <=50-job zero up-job lookup fast path"
-      ],
-      "notes": "Production readops_core::PREPARED_UP_JOBS_OF_SQL EXPLAIN QUERY PLAN verified (PRIMARY KEY seek on session_up_job_rows and INTEGER PRIMARY KEY on jobs)."
+      "missing_assertions": [],
+      "notes": "Verified real readops_views::session_page(jobs=now) with 60 mine jobs (52 returned incl kept-running and kept-service), O(1) VM-step invariance across 40 vs 400 unrelated running jobs, VACUUM rowid preservation, and 0/1/50 fast path with up_reads==0."
     },
     {
       "ts_file": "station/test/session-list-index.test.ts",
@@ -229,33 +232,37 @@
     },
     {
       "ts_file": "station/test/session-list-rows.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
           "test": "parity(session-list-index): triggers, rowid/oid displacement, null vs empty ws, 64-bit backfill, rollback, version check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-list-rows): production summaries.pion:590 EQP, viewer=null 2 vs 202 invariance, and viewer x connect x archived matrix"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "EXPLAIN QUERY PLAN verifying sessions_live and sessions_put_away index usage for unindexed global scans and full viewer x connect x archived matrix"
-      ],
-      "notes": "readops_views::session_list scoping verified; global sessions_live/sessions_put_away UDF visit counts remain deferred."
+      "missing_assertions": [],
+      "notes": "Verified production summaries.pion:590 sessions_live/sessions_put_away EQP, viewer=null 2 vs 202 opposite-archived O(1) VM-step invariance, and full viewer x connect x archived matrix."
     },
     {
       "ts_file": "station/test/session-list-scope-work.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
           "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-list-scope-work): all 4 archived x connect combinations and station-wide connect branch stay O(1)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "UDF candidate visit count invariance across 40 vs 400 other-workspace sessions"
-      ],
-      "notes": "Production SESSION_LIST_SCOPE_SQL, SESSION_LIST_SCOPE_CONNECT_SQL, and SESSION_LIST_CONNECT_SQL EXPLAIN QUERY PLAN seeks verified."
+      "missing_assertions": [],
+      "notes": "Verified SESSION_LIST_SCOPE_SQL EQP and O(1) SQLite VM-step invariance across all 4 archived x connect combinations plus station-wide connect branch (40 vs 400 unrelated sessions)."
     },
     {
       "ts_file": "station/test/session-list-scope.test.ts",
@@ -274,19 +281,20 @@
     },
     {
       "ts_file": "station/test/session-list-search-audit.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
           "test": "parity(session-list-search-audit): bounded audit repairs missing rows, rolls back on error, and handles 64-bit rowids"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-list-search-audit): behind-cursor rowid move, ws mutation, bidirectional EXCEPT, restart resume, and SESSION_LIST_FIRST/NEXT EQP"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Two-connection concurrent rowid move during audit and file-backed restart resume",
-        "EXPLAIN QUERY PLAN on SESSION_LIST_FIRST/NEXT/SEE_POSITION"
-      ],
-      "notes": "builders_index::session_list_audit bounded 64-bit repair and trigger-abort rollback verified."
+      "missing_assertions": [],
+      "notes": "Verified behind-cursor rowid move (3->0), concurrent ws mutation, bidirectional EXCEPT exactness, file-backed restart resume, and production SESSION_LIST_FIRST/NEXT EQP."
     },
     {
       "ts_file": "station/test/session-list-worker.test.ts",

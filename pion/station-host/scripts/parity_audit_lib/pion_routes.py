@@ -170,7 +170,7 @@ def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str
             doors = re.findall(r"host_http::Door::(\w+)", dm.group(1)) if dm else []
             if len(doors) != n:
                 raise SystemExit(f"parity_audit: {f} serves {n} doors but names {doors}")
-            for im in re.finditer(r"(?m)^[ \t]*if\s+(.+?)\s*\{\s*$", loop):
+            for im in re.finditer(r"(?m)^[ \t]*if\s+([^{}\n]+?)\s*\{", loop):
                 cond = im.group(1)
                 if not re.search(r"\bi\s*==", cond):
                     continue

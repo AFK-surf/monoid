@@ -212,6 +212,7 @@ fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
 // A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
 // the store's `sessionRemoved`).
 fn VaultRuns::archived(self : VaultRuns, session : String) -> Unit {
+  self.door.end_session(session)
   let plane = match self.plane { Some(p) => p; None => return }
   let held = self.away.lock()
   let told : Array[(String,String,String)] = []
