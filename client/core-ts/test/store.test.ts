@@ -1724,3 +1724,114 @@ test("profilesOverview_is_lazy_when_idle_and_computes_on_resubscribe_or_watch_re
   stopObs();
   wDep.drop();
 });
+
+test("inView_false_defers_recomputation_until_inView_true_while_keeping_unseen_and_watched_live", async () => {
+  const { host, store, pass } = setup();
+  const dep: Topic = { topic: "overview", station: "ws/s1" };
+  const chats: Topic = { topic: "chats", scope: "ws" };
+  const watchedChats: Topic = { topic: "chats", scope: "ws", mine: true };
+  const notify: Topic = { topic: "notify" };
+  const counts = { chats: 0, watched: 0, notify: 0 };
+
+  store.setSource({
+    start(topic) {
+      if (topic.topic === "chats" || topic.topic === "notify") store.invalidate(topic);
+    },
+    stop() {},
+    compute(topic) {
+      const d = store.get(dep) as { n: number } | undefined;
+      if (d === undefined) return undefined;
+      if (topic.topic === "chats" && !topic.mine) {
+        counts.chats++;
+        return { ok: { n: d.n } };
+      }
+      if (topic.topic === "chats" && topic.mine) {
+        counts.watched++;
+        return { ok: { mine: d.n } };
+      }
+      if (topic.topic === "notify") {
+        counts.notify++;
+        return { ok: { alert: d.n } };
+      }
+      return undefined;
+    },
+  });
+
+  const wDep = store.watch(dep, () => {});
+  let watchedNotified = 0;
+  const wChats = store.watch(watchedChats, () => { watchedNotified++; });
+  store.set(dep, { ok: { n: 1 } });
+  store.subscribe(1, 1, chats);
+  store.subscribe(1, 2, watchedChats);
+  store.subscribe(1, 3, notify);
+  await pass(COALESCE_MS * 2);
+  assert.equal(counts.chats, 1);
+  assert.equal(counts.watched, 1);
+  assert.equal(counts.notify, 1);
+  host.takeEmitted();
+  watchedNotified = 0;
+
+  // Hide the app: ordinary derived topics (`chats`) defer recomputation, share, and shape completely,
+  // while `UNSEEN` topics (`notify`) and watched topics (`watchedChats`) continue recomputing.
+  store.inView(false);
+  for (const n of [2, 3, 4]) {
+    store.set(dep, { ok: { n } });
+    await pass(COALESCE_MS * 2);
+  }
+  assert.equal(counts.chats, 1, "hidden unwatched topic must not recompute while !inView");
+  assert.equal(counts.watched, 4, "watched topic must still recompute while !inView");
+  assert.equal(watchedNotified, 3, "internal watcher must still hear updates while !inView");
+  assert.equal(counts.notify, 4, "UNSEEN topic must still recompute while !inView");
+  const bgEmitted = host.takeEmitted();
+  assert.ok(bgEmitted.every(([, m]) => (m as { id?: number }).id === 3), "only UNSEEN topic emits while !inView");
+
+  // Direct internal read via store.value() while deferred still returns fresh data without losing observer arming.
+  assert.deepEqual(store.value(chats), { ok: { n: 4 } });
+  assert.equal(counts.chats, 2);
+
+  // Return to foreground: flushes once to the latest value, and subsequent foreground updates keep firing.
+  store.inView(true);
+  await pass(COALESCE_MS * 2);
+  const fgEmitted = host.takeEmitted();
+  const fgFor1 = fgEmitted.filter(([, m]) => (m as { id?: number }).id === 1);
+  const fgFor2 = fgEmitted.filter(([, m]) => (m as { id?: number }).id === 2);
+  assert.equal(fgFor1.length, 1, "inView(true) emits once for deferred unwatched topic");
+  assert.deepEqual(shownOf(fgFor1), { n: 4 }, "inView(true) brings deferred topic to latest value");
+  assert.equal(fgFor2.length, 1, "watched topic with withheld UI emits once on inView(true)");
+  assert.deepEqual(shownOf(fgFor2), { mine: 4 });
+
+  // Observer must remain armed after returning to view.
+  store.set(dep, { ok: { n: 5 } });
+  await pass(COALESCE_MS * 2);
+  assert.equal(counts.chats, 3, "subsequent foreground update recomputes");
+  const fgNext = host.takeEmitted().filter(([, m]) => (m as { id?: number }).id === 1);
+  assert.equal(fgNext.length, 1);
+  assert.deepEqual(shownOf(fgNext), { n: 5 });
+
+  // Unsubscribe while deferred, then inView(true) must NOT wake idle unsubscribed topic; resubscribe computes fresh.
+  store.inView(false);
+  store.set(dep, { ok: { n: 6 } });
+  await pass(COALESCE_MS * 2);
+  assert.equal(counts.chats, 3, "deferred again while !inView");
+  store.unsubscribe(1, 1);
+  store.inView(true);
+  await pass(COALESCE_MS * 2);
+  assert.equal(counts.chats, 3, "idle unsubscribed topic is not woken on inView(true)");
+  host.takeEmitted();
+  store.subscribe(1, 10, chats);
+  assert.deepEqual(host.takeEmitted(), [], "stale cached sent is not emitted before fresh compute");
+  await pass(COALESCE_MS * 2);
+  assert.equal(counts.chats, 4, "resubscribe recomputes fresh value");
+  assert.deepEqual(host.takeEmitted(), [[1, value(10, { n: 6 })]]);
+
+  // Auth boundary while !inView must NOT be deferred (must clear sent/value immediately).
+  store.inView(false);
+  store.setAuthorize(() => false);
+  store.authGen.bumpWorkspace("ws");
+  store.invalidate(chats);
+  await pass(COALESCE_MS * 2);
+  assert.equal(store.get(chats), undefined, "auth boundary clears value even while !inView");
+
+  wChats.drop();
+  wDep.drop();
+});
