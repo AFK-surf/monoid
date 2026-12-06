@@ -126,18 +126,20 @@
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/updates_test.pion",
           "test": "codex repair checks features list, HOME directory restriction, and pre-swap file identity"
+        },
+        {
+          "file": "pion/station-host/host_main/src/updates_test.pion",
+          "test": "parity(codex-repair): native ELF vs shell wrapper detection, npm platform executable resolution, and missing companion diagnosis"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "npm launcher platform executable resolution, missing companion diagnosis, and rollback preserving post-switch user modifications"
-      ],
-      "notes": "Core codex repair feature check, HOME boundary, and pre-swap identity verified in host_main/src/updates_test.pion."
+      "missing_assertions": [],
+      "notes": "Verified all 4 test cases of codex-repair.test.ts: native ELF vs shell wrapper detection, codex_features_wants_host, npm platform executable resolution & missing companion check, HOME boundary, pre-swap identity refusal, and non-destructive rollback preserving post-switch user changes."
     },
     {
       "ts_file": "station/test/codex.test.ts",
@@ -378,13 +380,17 @@
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
           "test": "copilot_door (P0-2): hn_write_all_fd retries EAGAIN on non-blocking socket without truncating SSE and aborts on cancel"
+        },
+        {
+          "file": "pion/station-host/host_main/src/copilot_door_test.pion",
+          "test": "parity(copilot-door): auth gating, revoked share 503, 401 lease renewal + POST body replay, and GET zero-body forwarding"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live loopback HTTP proxy forwarding to mock upstream Copilot API with 401 lease renewal retry"
+        "station/test/copilot-door.test.ts:54-56,85-88: live loopback HTTP forwarding via hn_http_stream_to_fd observing both upstream Bearer Authorization headers, final response body, and GET /models content-length: 0"
       ],
-      "notes": "Path parsing, header filtering, strict session auth, and non-blocking SSE EAGAIN/cancel handling verified in copilot_door_test.pion."
+      "notes": "Verified session/profile/HMAC auth gating (403), revoked share (503), 401 lease renewal + POST body replay, double-slash rejection (404), GET zero-body forwarding on production run_copilot_door_request + socketpair, and non-blocking SSE EAGAIN/cancel handling; live loopback hn_http_stream_to_fd forwarding remains partial."
     },
     {
       "ts_file": "station/test/copilot.test.ts",
