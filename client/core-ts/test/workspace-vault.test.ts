@@ -1299,6 +1299,11 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
       "vault-box-at-h-aafa81b00fef8c63c827481cdb95a2620eaae44d268d616f207b9b5ccdf368d8",
       "lastBoxAtAs must hash long (ws, device, sub) to fixed 79-byte key",
     );
+    assert.equal(
+      lastBoxAtAs("w", "d", "用户-α"),
+      "vault-box-at-h-d45ad7a3b23bf6eade74b22f2c5d296744ef27cd639de2703c34c810a1ef889a",
+      "lastBoxAtAs must match UTF-8 byte-length vector for non-ASCII inputs",
+    );
     assert.equal(lastBoxAtAs(longWs, longDev, longSub).length, 79);
 
     // Simulate POSIX NAME_MAX = 255 (with `fs_ops.rs` `.partial` +8B -> max 247B raw key) and verify:
@@ -1343,6 +1348,16 @@ test("R4 (Astra P1-1/P1-2/P1-5/P1-7): colliding members converge without seq osc
       maxKeyLen = 150;
       const tightPaired = await alice.core.inner.runner.run(pairBoxCerts(alice.core.inner, tightDev, pairSigner, ["tight-sub"], [longWs]));
       assert.ok(tightPaired.certs[longWs]!.at > 0, "ENAMETOOLONG on legacy fallback must not block box cert issuance");
+
+      // Non-POSIX host (e.g. Web IndexedDB) that previously stored a >247B legacy per-sub key MUST preserve its floor.
+      const idbDev = "e".repeat(64);
+      const idbAt = Math.floor(alice.host.time.now() / 1000) + 7000;
+      const idbLegacyKey = `vault-box-at-${hex(utf8(longWs))}-${hex(utf8(idbDev))}-${hex(utf8(longSub))}`;
+      assert.ok(idbLegacyKey.length > 247, "precondition: IndexedDB legacy per-sub key exceeds 247B");
+      maxKeyLen = Number.MAX_SAFE_INTEGER;
+      alice.host.storage.set(idbLegacyKey, utf8(String(idbAt)));
+      const idbPaired = await alice.core.inner.runner.run(pairBoxCerts(alice.core.inner, idbDev, pairSigner, [longSub], [longWs]));
+      assert.equal(idbPaired.certs[longWs]!.at, idbAt + 1, "IndexedDB host must migrate >247B legacy per-sub watermark");
 
       // Real EIO on legacy fallback MUST still fail closed (never silently ignore non-ENAMETOOLONG storage failures).
       maxKeyLen = 247;

@@ -34,10 +34,6 @@ pub fn pending_recovery_cert_key(sub : String, ws : String) -> String {
   "vault-pending-rec-cert-" + hex_utf8(sub) + "-" + hex_utf8(ws)
 }
 
-/// Maximum raw storage key length safe to probe on legacy migration paths (`client/shell` appends `.partial` = 8B,
-/// so keys > 247 bytes cannot have been written on POSIX `NAME_MAX = 255` filesystems and fail with `ENAMETOOLONG`).
-pub let LEGACY_BOX_AT_KEY_MAX : Int = 247
-
 /// Legacy unhashed `vault-box-at-<hex ws>-<hex device>[-<hex sub>]` key (`legacyBoxAtAs`).
 pub fn legacy_box_at_key(ws : String, device : String, sub : String) -> String {
   let base = "vault-box-at-" + hex_utf8(ws) + "-" + hex_utf8(device)

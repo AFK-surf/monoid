@@ -326,6 +326,20 @@ test "vault box-at watermark: fixed-length key survives POSIX NAME_MAX=255 and m
     "tight-FS watermark persisted under 79-byte hashed key",
   )
 
+  // Non-POSIX host (e.g. Web IndexedDB) that previously stored a >247B legacy per-sub key preserves its floor.
+  let dev_idb = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let leg_idb = vault_core::legacy_box_at_key(ws, dev_idb, long_sub)
+  vt_must(leg_idb.length() > 247, "precondition: legacy per-sub key > 247B")
+  h.max_key_len = 0
+  h.storage.set(leg_idb, "9300000000".to_bytes())
+  let res_idb : Array[Result[Int64, protocol::CoreError]] = []
+  core.vault_next_box_at_k(ws, dev_idb, long_sub, -1L, fn(r : Result[Int64, protocol::CoreError]) -> Unit { res_idb.push(r) })
+  let _ = rt.run_ready()
+  match res_idb[0] {
+    Ok(a) => vt_must(a == 9300000001L, "unlimited host migrates >247B legacy per-sub watermark")
+    Err(e) => panic("unexpected error: " + e.message)
+  }
+
   // Real EIO on storage read still fails closed.
   h.max_key_len = 247
   h.fail_get = Some("EIO: disk read error")

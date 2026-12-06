@@ -1441,11 +1441,6 @@ function verifiedBoxAt(lock: Checked, h: Held, device: string, sub?: string): nu
   return maxAt;
 }
 
-/// Maximum raw storage key length safe to probe on legacy migration paths: `client/shell` appends `.partial` (8 bytes)
-/// to the filename, so keys > 247 bytes cannot have been written on POSIX `NAME_MAX = 255` filesystems and fail
-/// `storageGet` with `ENAMETOOLONG`.
-const LEGACY_BOX_AT_KEY_MAX = 247;
-
 const legacyBoxAtAs = (ws: string, device: string, sub?: string): string =>
   sub !== undefined && sub !== ""
     ? `vault-box-at-${hex(utf8(ws))}-${hex(utf8(device))}-${hex(utf8(sub))}`
@@ -1496,7 +1491,6 @@ function allocateBoxCertAt(
       if (!mem(inner).lastSignedBoxAt.has(k)) {
         const readWm = (key: string, legacy: boolean) =>
           Effect.gen(function* () {
-            if (legacy && key.length > LEGACY_BOX_AT_KEY_MAX) return -1;
             const got = yield* Effect.result(inner.host.storageGet(key));
             if (got._tag === "Failure") {
               if (legacy && isStorageKeyTooLong(got.failure)) return -1;

@@ -154,10 +154,6 @@ fn ClientCore::vault_next_box_at_k(self : ClientCore, ws : String, device : Stri
       }
     }
     let read_key = fn(target : String, legacy : Bool, then : (Int64) -> Unit) -> Unit {
-      if legacy && target.length() > vault_core::LEGACY_BOX_AT_KEY_MAX {
-        then(-1L)
-        return
-      }
       host.storage_get(target, fn(r : Result[Option[Bytes], String]) -> Unit {
         match r {
           Ok(raw) =>
