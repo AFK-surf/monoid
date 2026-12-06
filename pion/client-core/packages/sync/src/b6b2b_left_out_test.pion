@@ -151,3 +151,115 @@ test "b6b2b left out: a carried web session expires without offering a pairing c
   let error = base_codec::json_get(pt_or_null(response), "error").unwrap_or(base_codec::json_null())
   lw_must(pt_err(response) == "lock_needs_app" && pair_jstr(error, "message") == Some(text) && dials.length() == 0, "the public call gives the same advice and dials nobody")
 }
+
+// lock-left-out.test.ts:344. A moved station can learn approval without changing its workspace head.
+test "b6b2b left out: an ordinary moved-station retry needs no approval action" {
+  let (h, core, transport, head) = b6b1b2_moved_mesh(false)
+  let app_dials : Array[String] = []
+  let host = PlHost::new(lw_seed(972))
+  core.set_personal_host(host.host())
+  core.set_pair_host(PairHost::new(fn(_, done) -> Unit {
+    done(Err(PairCredError::{ message: "unexpected credential", final_: true }))
+  }, fn(id, _, done) -> Unit {
+    app_dials.push(id)
+    done(Err("unexpected pairing"))
+  }))
+  let events = match core.station_events(DA_ST1) { Some(e) => e; None => panic("missing station stream") }
+  let delay = match events.connection_state() { ConnectionState::Reconnecting(ms) => ms; _ => panic("the first refusal schedules a normal retry") }
+  lw_must(h.dial_count[0] == 1 && delay > 0 && !events.is_paused_for_admission() && !transport.is_admission_blocked_by_lock(),
+    "the same verified head does not park a refused moved station")
+  // Only the station knows about the approval. No push, workspace update, or client action is delivered.
+  h.reject_code[0] = ""
+  h.rt.advance(delay - 1)
+  lw_must(h.dial_count[0] == 1, "no new dial before the scheduled retry")
+  h.rt.advance(1)
+  pt_settle(h.rt)
+  lw_must(h.dial_count[0] == 2 && transport.active_link.is_some(), "normal backoff redials the moved workspace and admission succeeds")
+  lw_must(lw_hash(core.lock_was(DA_WS1).entries[1]) == head && app_dials.length() == 0 && host.asked.length() == 0,
+    "the head is unchanged and nobody starts a pairing attempt or prompt")
+  core.stop()
+}
+
+// lock-left-out.test.ts:322. The browser learns its admission on the link's normal retry.
+test "b6b2b left out: a browser reads the new member log after reconnecting on its own" {
+  let trusted = ad_setup("b6b2b-web-out-of-band", root_alice=true, mine_role="member")
+  let h = make_r4_mesh_harness(true)
+  let rt = h.rt
+  let id = lw_pub_hex(lw_seed(987))
+  let address = LW_WS + "/" + mv_st()
+  let db = mv_db(rt, "b6b2b-browser-reconnect")
+  let station = MvStation::new(rt)
+  let core = ClientCore::new(LW_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Team", "member")]), req_seq=2L)
+  let _ = core.commit_cloud_workspace(mt_make_ws(LW_WS, "Team", "member", [mv_st()], sub="u-alice"), req_seq=3L)
+  core.device_kind = "web"
+  let _ = core.set_device_identity(id, None)
+  let chain = trusted.core.lock_kept_entries_for(LW_WS)
+  match core.apply_lock_chain(chain, lw_hash(chain[0])) { Ok(_) => (); Err(e) => panic(e) }
+  let tail = chain[chain.length() - 1]
+  let head = lock_head_json(lock_entry_seq(tail), lw_hash(tail), lw_hash(chain[0]))
+  h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(head) +
+  ",\"left\":{\"first\":false,\"apps\":true,\"approvers\":[\"" + trusted.me_id + "\"]}"
+  let config = MeshStationConfig::new(LW_WS, mv_st(), ["https://relay.example.com/"],
+    fn(_, _, _, reply) -> Unit { reply(effect::Exit::Succeeded("fixture-credential")) },
+    get_lock_carry=Some(fn() -> MeshLockCarry { mesh_lock_carry_for_core(core, workspace=LW_WS) }),
+    on_admission=Some(fn(admitted : MeshAdmission) -> Unit {
+      let _ = core.absorb_mesh_admission_lock(LW_WS, admitted, station=mv_st())
+  }))
+  let (transport, _) = shell_mesh_transport(h.sh, config)
+  let signed_reads = station.transport()
+  let requests = StationTransport::{
+    request_k: fn(method, path, headers, body, reply) -> Unit {
+      if transport.active_link.is_none() {
+        reply(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+      } else {
+        (signed_reads.request_k)(method, path, headers, body, reply)
+      }
+    },
+    stream_k: signed_reads.stream_k,
+  }
+  core.attach_station_transport(address, requests, workspace=LW_WS, event_stream=Some(transport.event_stream()),
+    mesh_lock_retry_at=Some(fn() -> Option[Int64] { transport.ordinary_lock_retry_at() }))
+  let dials : Array[String] = []
+  core.set_pair_host(PairHost::new(fn(_, reply) -> Unit {
+    reply(Err(PairCredError::{ message: "unexpected pairing credential", final_: true }))
+  }, fn(peer, _, reply) -> Unit {
+    dials.push(peer)
+    reply(Err("unexpected pairing dial"))
+  }))
+  core.start()
+  pt_settle(rt)
+  let before = b6b1_me(core)
+  lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting") && transport.active_link.is_none(),
+    "the member's browser starts outside and can ask")
+  let log = trusted.core.personal_pinned().copy()
+  let web = lw_entry(trusted.me_seed, "person:u-alice", log.length(), Some(lw_hash(log[log.length() - 1])), 2.0, "web",
+    form::Json::Obj([("id", lw_s(id)), ("label", lw_s("Browser")), ("exp", form::Json::Num(1728000.0))]))
+  log.push(web)
+  lw_must(trusted.core.load_person_lock_json(lw_codec(log), "u-alice"), "the approving app produces a verified signed web admission")
+  trusted.st1.logs.set(lw_hash(log[0]), log)
+  lw_must(moved_device_for(trusted.st1.state4(3.0).lock, "u-alice", id).is_some(),
+    "the station can admit this browser from the signed member log")
+  b6b2b_serve_moved_approval(station, trusted.core, LW_WS)
+  h.reject_code[0] = ""
+  for _ in 0..<30 {
+    rt.advance(1000)
+    if transport.active_link.is_some() && station.count("POST /lock/given") > 0 {
+      break
+    }
+  }
+  lw_must(h.dial_count[0] == 2 && transport.active_link.is_some(), "the same stream reconnects without user action")
+  let page = pt_topic(core, "lock", LW_WS)
+  let me = base_codec::json_get(page, "me").unwrap_or(base_codec::json_null())
+  lw_must(pair_jtrue(me, "confirmed") && base_codec::json_get(me, "pair").is_none() && dials.length() == 0,
+    "the browser confirms from station readback without asking its app")
+  let members = vj_arr(base_codec::json_get(page, "members"))
+  let member_subs : Array[String] = []
+  for item in members {
+    member_subs.push(pair_jstr(item, "sub").unwrap_or(""))
+  }
+  lw_must(member_subs.contains("u-alice") && member_subs.contains("r1"), "the browser reads the verified roster after admission")
+  core.stop()
+}

@@ -1,0 +1,61 @@
+import "base_codec"
+import "form"
+import "lock"
+
+// lock-pair.test.ts:942 and :1272. A binding is signed once both named stations accept that entry kind.
+test "b6b2b bind person: both stations must support the signed binding" {
+  for failure in ["old station", "silent station"] {
+    let w = ol_world("b6b2b-bind-stations-" + failure, false)
+    let keys = lw_keys()
+    let personal_seed = lw_seed(401)
+    let personal = pp_genesis(personal_seed, keys.a1_base, keys.a1_sign)
+    let phone = pr_device(personal_seed, "u-alice", 1, lw_hash(personal), lw_seed(869), 29)
+    let log = [personal, phone]
+    let root = lw_hash(personal)
+    let genesis = lw_genesis(keys, LW_WS)
+    let station = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "station",
+      form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Station Two"))]))
+    let chain = [genesis, station]
+    match w.core.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
+    w.h.id = Some(ed25519_key_id(personal_seed))
+    pl_pin(w.core, log)
+    let probe = "GET /lock?after=999999999"
+    let supports = "{\"head\":null,\"takes\":[\"person\"]}"
+    w.s1.routes.set(probe, (200, supports))
+    if failure == "old station" {
+      w.s2.routes.set(probe, (200, "{\"head\":null}"))
+    }
+    for endpoint in [w.s1, w.s2] {
+      endpoint.routes.set("GET /lock/person", (200, pr_chains([log])))
+      endpoint.routes.set("GET /lock?after=1", (200, rd_chain_answer(chain)))
+      endpoint.routes.set("POST /lock", (200, "{}"))
+    }
+    w.core.bind_person(LW_WS)
+    pt_settle(w.rt)
+    w.rt.advance(LOCK_ASKED_MS)
+    pt_settle(w.rt)
+    lw_must(w.s1.count(probe) > 0 && w.s2.count(probe) > 0, "the binding checks both named stations")
+    lw_must(w.cloud.asked.length() == 0 && w.core.lock_pending_read_pair(LW_WS).0.length() == 0 &&
+      w.core.lock_kept_entries().length() == chain.length(), failure + ": no binding or queued entry")
+    w.s2.routes.set(probe, (200, supports))
+    w.core.bind_person(LW_WS)
+    pt_settle(w.rt)
+    lw_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "POST", "the two compatible stations allow the one CAS write")
+    let posted = lw_posted_entries(w.cloud.asked[0].3)
+    lw_must(posted.length() == 1 && form_str(posted[0], "kind") == Some("person") &&
+      base_codec::json_stringify(form_to_codec(posted[0])).contains(root), "the signed binding names the pinned root")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(w.rt)
+    let bound = match lock::fold(w.core.lock_kept_entries(), Some(1.0), native_lock_crypto()) {
+      Ok(state) => state.persons.get("u-alice") == Some(root)
+      Err(_) => false
+    }
+    lw_must(bound && w.core.lock_pending_read_pair(LW_WS).0.length() == 0, "the binding is in effect without any pending station write")
+    let carried = mesh_lock_carry_for_core(w.core, workspace=LW_WS).person
+    lw_must(base_codec::json_stringify(carried.unwrap_or(base_codec::json_null())) == base_codec::json_stringify(lw_codec(log)),
+      "the station hello brings the full bound personal chain")
+    w.core.bind_person(LW_WS)
+    pt_settle(w.rt)
+    lw_must(w.cloud.asked.length() == 1 && w.h.asked.length() == 0, "a repeated read keeps the one binding without another write or prompt")
+  }
+}

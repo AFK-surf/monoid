@@ -281,7 +281,7 @@ test "b6b2b pair find: a workspace approval keeps the existing personal pin" {
   lw_must(w.fresh.personal_root() == Some(lw_hash(pinned)) && w.fresh.personal_standing() == "member" && fresh_host.kv.get(personal_left_key("u-alice")).is_none(), "the original personal pin and standing remain intact")
 }
 
-// lock-pair-find.test.ts:627 and :678. The workspace binds a particular personal root.
+// lock-pair-find.test.ts:627 and :678 and lock-pair.test.ts:897. The workspace binds a particular personal root.
 test "b6b2b pair find: a workspace's bound personal root determines its approval path" {
   for mode in ["read", "pinned", "replaced"] {
     let replaced = mode == "replaced"
@@ -291,7 +291,7 @@ test "b6b2b pair find: a workspace's bound personal root determines its approval
     let their = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
     let own = pp_genesis(fresh_seed, keys.n_base, keys.n_sign)
     let device_id = lw_pub_hex(keys.n_base)
-    let (w, _, fresh_host) = pp_world("b6b2b-binding-" + mode, [their], trusted_seed, fresh_seed)
+    let (w, trusted_host, fresh_host) = pp_world("b6b2b-binding-" + mode, [their], trusted_seed, fresh_seed)
     fresh_host.id = Some(ed25519_key_id(fresh_seed))
     if mode == "read" {
       w.fresh.personal_refresh_k(w.fresh.personal_fence(), None, fn(_) -> Unit {})
@@ -388,6 +388,16 @@ test "b6b2b pair find: a workspace's bound personal root determines its approval
         Ok(_) => ()
         Err(e) => panic(e)
       }
+      let prompt = pt_pairing(w.trusted)
+      lw_must(prompt.length() == 1, "one prompt supplies the shared code")
+      let shown = vj_arr(base_codec::json_get(prompt[0], "workspaces"))
+      let shown_ids : Array[String] = []
+      for workspace in shown {
+        shown_ids.push(pair_jstr(workspace, "id").unwrap_or(""))
+      }
+      lw_must(shown_ids.length() == 2 && shown_ids.contains(PT_WS) && shown_ids.contains(PT_WS2),
+        "the prompt names each of the bound and ordinary workspaces once: " + shown_ids.join(", "))
+      let asked = trusted_host.asked.length()
       pt_call(w.fresh, 995, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
       pt_settle(w.rt)
       let posts : Array[String] = []
@@ -423,6 +433,53 @@ test "b6b2b pair find: a workspace's bound personal root determines its approval
       }
       lw_must(posts.contains(PERSONAL_LOCK_PATH) && posts.contains(workspace_lock_path(PT_WS2)), "one entered code signs both the personal lock and the unbound workspace: " + posts.join(", ") + "; station " + w.t_station.seen.join(" | ") + "; reply " + pt_err(answer))
       lw_must(pt_ok(answer) && w.fresh.personal_standing() == "member", "the public code call pins the verified personal approval")
+      let approval = base_codec::json_get(answer.unwrap_or(base_codec::json_null()), "ok").unwrap_or(base_codec::json_null())
+      let scopes = mv_strings(base_codec::json_get(approval, "workspaces"))
+      lw_must(scopes.length() == 2 && scopes.contains(PT_WS2) && scopes.contains("person:u-alice"),
+        "the public reply confirms exactly the requested workspace and personal scopes: " + scopes.join(", "))
+      let workspace_device = match w.trusted.held_lock_state(PT_WS2) {
+        Some(state) => state.devices.get(device_id)
+        None => None
+      }
+      lw_must(workspace_device is Some(device) && device.sub == "u-alice" && device.kind == "app" && device.sign_key == Some(ed25519_key_id(keys.n_sign)),
+        "the workspace's verified chain admits the requesting app under its own signer")
+      lw_must(trusted_host.asked.length() == asked + 1, "the trusted person approves both scopes with one biometric prompt")
+    }
+  }
+}
+
+// lock-pair.test.ts:916. The new app reads or creates its signer before sending a personal hello.
+test "b6b2b pair find: a new personal app publishes the signer it just made" {
+  for makes_key in [true, false] {
+    let keys = pt_keys()
+    let trusted_seed = lw_seed(978)
+    let g = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+    let (w, host, _) = pp_world("b6b2b-personal-make-signer-" + makes_key.to_string(), [g], trusted_seed, lw_seed(979), safe=false)
+    let base = lw_pub_hex(keys.n_base)
+    let signer = ed25519_key_id(keys.n_sign)
+    let _ = w.fresh.set_device_identity(base, None)
+    let requested = [false]
+    w.fresh.set_lock_signer_maker(fn(next : (Result[String, String]) -> Unit) -> Unit {
+      requested[0] = true
+      if makes_key {
+        let _ = w.fresh.set_device_identity(base, Some(signer))
+        next(Ok(signer))
+      } else {
+        next(Err("signer not kept"))
+      }
+    })
+    pt_call(w.fresh, 978, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pp_cloud_says(w, [g])
+    let result = pt_answer(w.fresh, 978)
+    lw_must(requested[0], "personal pairing asks the host to create the workspace signer")
+    if makes_key {
+      lw_must(pt_ok(result) && w.dials == [lw_pub_hex(keys.a1_base)] && w.fresh.device_sign_key == Some(signer),
+        "the new signer enables the request to the trusted app")
+      let hello = b6b1_json_line(w.ends[0].0.sent[0])
+      lw_must(pair_jstr(hello, "sign_key") == Some(signer), "the hello publishes exactly the newly kept signer")
+    } else {
+      lw_must(pt_err(result) == "lock_key" && w.dials.length() == 0 && host.asked.length() == 0 && w.t_cloud.asked.length() == 0,
+        "a failed signer creation produces no approval request, prompts or signed writes")
     }
   }
 }
