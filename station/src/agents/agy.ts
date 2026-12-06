@@ -7,7 +7,7 @@
 // - it runs without approvals (`--dangerously-skip-permissions`), with no telemetry and no updating itself;
 // - a message for the running turn steers it (`promptTakeover`); its model is session/set_model;
 // - the station keeps the transcript (acp.ts KeptTranscript), with each turn's usage: the prompt's answer says it.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants, watch, type FSWatcher, type Stats } from "node:fs";
 import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -505,16 +505,91 @@ export function agyVersionSupportsProxy(raw: string): boolean {
   return m !== null && AGY_PROXY_VERIFIED_VERSIONS.has(m[1]!);
 }
 
-function probeAgyProxyVersion(command: string, env: Record<string, string>): Promise<boolean> {
+export function agyRunnerIsProxied(info: Pick<RunnerInfo, "program" | "args">): boolean {
+  const args = Array.isArray(info.args) ? info.args : [];
+  if (args[0] === "agy-upstream-proxy") return true;
+  for (const a of args) {
+    if (a === "--") break;
+    const base = a.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
+    if (base === "agy-upstream-proxy.mjs") return true;
+  }
+  return false;
+}
+
+export function probeAgyProxyVersion(
+  command: string,
+  env: Record<string, string>,
+  timeoutMs = 2000,
+  hardKillMs = 200,
+): Promise<boolean> {
   return new Promise((resolveProbe) => {
+    let settled = false;
+    let timedOut = false;
+    let stopSoft: (() => void) | null = null;
+    let stopHard: (() => void) | null = null;
+    let child: ReturnType<typeof spawn> | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      stopSoft?.();
+      stopSoft = null;
+      stopHard?.();
+      stopHard = null;
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
+      resolveProbe(ok);
+    };
+    const killTree = (signal: NodeJS.Signals) => {
+      const pid = child?.pid;
+      if (typeof pid !== "number" || pid <= 1) return;
+      if (process.platform !== "win32") {
+        try {
+          process.kill(-pid, signal);
+          return;
+        } catch {}
+      }
+      try {
+        child?.kill(signal);
+      } catch {}
+    };
     try {
-      execFile(command, ["--version"], { env, timeout: 2000, maxBuffer: 4096, windowsHide: true }, (error, stdout, stderr) => {
-        if (error !== null) return resolveProbe(false);
-        resolveProbe(agyVersionSupportsProxy(`${String(stdout ?? "")}\n${String(stderr ?? "")}`));
+      child = spawn(command, ["--version"], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32",
       });
     } catch {
-      resolveProbe(false);
+      return finish(false);
     }
+    let out = "";
+    let err = "";
+    const MAX_BYTES = 4096;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (out.length < MAX_BYTES) out += chunk.toString("utf8").slice(0, MAX_BYTES - out.length);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (err.length < MAX_BYTES) err += chunk.toString("utf8").slice(0, MAX_BYTES - err.length);
+    });
+    // timer: soft timeout sends SIGTERM, then hard SIGKILL deadline guarantees no shim can hold launch
+    stopSoft = wall.after(timeoutMs, () => {
+      if (settled) return;
+      timedOut = true;
+      killTree("SIGTERM");
+      // timer: hard SIGKILL escalation if shim traps/ignores SIGTERM or leaves grandchildren holding stdio
+      stopHard = wall.after(hardKillMs, () => {
+        killTree("SIGKILL");
+        finish(false);
+      });
+    });
+    child.on("error", () => finish(false));
+    child.on("exit", (code, signal) => {
+      if (timedOut || code !== 0 || signal !== null) finish(false);
+    });
+    child.on("close", (code, signal) => {
+      if (timedOut || code !== 0 || signal !== null) return finish(false);
+      finish(agyVersionSupportsProxy(`${out}\n${err}`));
+    });
   });
 }
 
@@ -1212,6 +1287,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
 
   protected override async crashed(options: OpenOptions, replayed: Replayed, info: RunnerInfo, events: Events): Promise<AgySession> {
     const session = await super.crashed(options, replayed, info, events);
+    session.setProxied(agyRunnerIsProxied(info));
     if (session.id() !== "") {
       const dir = await findAgyStateDir(this.data, info.id, session.id());
       if (dir !== null) session.setStateDir(dir);
@@ -1481,6 +1557,11 @@ export class AgySession extends AcpSession {
     if (this.#exited) void this.#removeStateDir();
   }
 
+  /// Restores whether the recovered runner was actually launched under `agy-upstream-proxy`.
+  setProxied(proxied: boolean) {
+    this.#proxied = proxied;
+  }
+
   background(): BackgroundTask[] {
     if (!this.#holding) return [];
     return [
@@ -1499,7 +1580,7 @@ export class AgySession extends AcpSession {
   }
 
   #proxyResetFile(): string | null {
-    if (this.#stateDir === null) return null;
+    if (!this.#proxied || this.#stateDir === null) return null;
     return join(this.#stateDir, AGY_PROXY_RESET_FILE);
   }
 
@@ -1514,7 +1595,7 @@ export class AgySession extends AcpSession {
       const watcher = watch(this.#stateDir, (_event, filename) => {
         if (this.#closed) return;
         const name = typeof filename === "string" ? filename : "";
-        if (name === "" || name === AGY_PROXY_RESET_FILE || name.startsWith(`${AGY_PROXY_RESET_FILE}.`)) {
+        if (this.#proxied && (name === "" || name === AGY_PROXY_RESET_FILE || name.startsWith(`${AGY_PROXY_RESET_FILE}.`))) {
           void this.#syncProxyReset(true);
         }
         const own = this.sessionId !== "" ? `${this.sessionId}.json` : "";
@@ -1534,7 +1615,7 @@ export class AgySession extends AcpSession {
   /// `canObserveProxySignal()` before doing disk I/O when `rearm` is true (zero I/O once idle or past
   /// `ACP_PROXY_MAX_REARMS`, while still advancing `#lastProxySeq` during foreground calls so stale seqs never replay).
   #syncProxyReset(rearm: boolean): Promise<void> {
-    if (this.#closed) return Promise.resolve();
+    if (!this.#proxied || this.#closed) return Promise.resolve();
     if (rearm && !this.canObserveProxySignal()) return Promise.resolve();
     if (this.#proxySync !== null) {
       this.#proxyDirty = true;
@@ -1664,10 +1745,10 @@ export class AgySession extends AcpSession {
   }
 
   override async adopted() {
-    await this.#syncProxyReset(false);
+    if (this.#proxied) await this.#syncProxyReset(false);
     await this.#syncHolding(false);
     await super.adopted();
-    if (this.turn.busy || this.#holding) this.#watchState();
+    if ((this.#proxied && this.turn.busy) || this.#holding) this.#watchState();
   }
 
   protected override settled(): Promise<void> | null {
@@ -1833,7 +1914,7 @@ export class AgySession extends AcpSession {
     if (!this.turn.closed && !this.turn.busy && this.#skillsDir !== undefined) {
       await refreshAgySkillLinks(this.#cwd, this.#skillsDir).catch(() => {});
     }
-    this.#watchState();
+    if (this.#proxied || this.#holding) this.#watchState();
     return super.prompt(text, options);
   }
 

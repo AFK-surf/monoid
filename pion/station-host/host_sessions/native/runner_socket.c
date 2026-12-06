@@ -619,6 +619,15 @@ int host_unix_socket_listening(const char *path) {
     return 0;
 }
 
+int host_unix_listen_0600(const char *path) {
+    (void)path;
+    return -1;
+}
+
+void host_tcp_reset_close(int fd) {
+    if (fd >= 0) closesocket((SOCKET)(uintptr_t)fd);
+}
+
 int host_tcp_dial_ip_nb(const char *ip, int port) {
     (void)ip;
     (void)port;
@@ -1080,6 +1089,45 @@ int host_unix_socket_listening(const char *path) {
     return ok;
 }
 
+/* Binds a non-blocking, FD_CLOEXEC, owner-only (0600) AF_UNIX listener at `path` (POSIX). */
+int host_unix_listen_0600(const char *path) {
+    if (!path || !path[0]) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+    strcpy(addr.sun_path, path);
+    (void)unlink(path);
+#ifdef __APPLE__
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) { close(fd); return -1; }
+#else
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+#endif
+    mode_t prev = umask(0177);
+    int brc = bind(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr));
+    (void)umask(prev);
+    if (brc != 0 || chmod(path, 0600) != 0 || listen(fd, 8) != 0) {
+        close(fd);
+        (void)unlink(path);
+        return -1;
+    }
+    return fd;
+}
+
+void host_tcp_reset_close(int fd) {
+    if (fd < 0) return;
+    struct linger lg;
+    lg.l_onoff = 1;
+    lg.l_linger = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, (socklen_t)sizeof(lg));
+    close(fd);
+}
+
 /* Non-blocking dual-stack TCP connect to a resolved numeric IPv4 or IPv6 literal.
  * Returns >= 0 connected or EINPROGRESS socket fd (FD_CLOEXEC, O_NONBLOCK, TCP_NODELAY), or -1 on error. */
 int host_tcp_dial_ip_nb(const char *ip, int port) {
@@ -1195,7 +1243,7 @@ int host_self_exe_path(char *out, int cap) {
     return (int)len;
 #else
     ssize_t n = readlink("/proc/self/exe", out, (size_t)(cap - 1));
-    if (n <= 0 || n >= cap) return -1;
+    if (n <= 0 || n >= (ssize_t)(cap - 1)) return -1;
     out[n] = '\0';
     return (int)n;
 #endif

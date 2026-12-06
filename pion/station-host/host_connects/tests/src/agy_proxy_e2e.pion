@@ -531,11 +531,179 @@ fn test_agy_proxy_stall_ladder_deterministic(w : World, root : String) -> Result
   err_out
 }
 
+fn test_agy_proxy_early_half_close_and_backpressure_rst(w : World) -> Result[Unit, String] {
+  let mut err_out : Result[Unit, String] = Ok(())
+  let fail_now = fn(msg : String) -> Unit { err_out = Err("agy-proxy-edge: " + msg) }
+
+  // 1. Early half-close while dial is pending: client writes CONNECT + pipelined bytes + shutdown_write
+  //    immediately; proxy must preserve pipelined bytes, flush them to upstream, propagate FIN to upstream,
+  //    and return upstream's reply after 200 Connection Established.
+  let early_lfd = tcp_listen(w, "127.0.0.1", 0)
+  if early_lfd < 0 { return Err("early_lfd listen failed") }
+  let early_port = tcp_local_port(w, early_lfd)
+
+  // 2. Flood-then-RST upstream: floods >= 512 KiB into a paused client, then closes with TCP RST (SO_LINGER {1,0})
+  //    so upstream socket hits EV_ERR while dest.paused == true; proxy must drop connection cleanly with 0 active conns.
+  let rst_lfd = tcp_listen(w, "127.0.0.1", 0)
+  if rst_lfd < 0 { tcp_close(w, early_lfd); return Err("rst_lfd listen failed") }
+  let rst_port = tcp_local_port(w, rst_lfd)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let stop_up = host_runtime::CancelToken::new()
+    let early_got : Mutex[String] = Mutex::new("")
+    let early_saw_eof = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      let _ = tcp_set_nonblock(w, early_lfd, true)
+      while !host_runtime::cancelled(stop_up) {
+        let fd = tcp_accept_nb(w, early_lfd)
+        if fd < 0 { sleep_ms(w, 2); continue }
+        let _ = tcp_set_nonblock(w, fd, false)
+        let buf = StringBuilder::new()
+        while true {
+          let chunk = tcp_read(w, fd, 4096)
+          if chunk.length() == 0 { break }
+          buf.write_string(chunk)
+        }
+        let s_got = buf.to_string()
+        let _ = early_got.lock()
+        early_got.set(s_got)
+        early_got.unlock()
+        early_saw_eof.store(1)
+        let _ = tcp_write(w, fd, "REPLY:" + s_got)
+        let _ = host_runtime::shutdown_write(fd)
+        tcp_close(w, fd)
+        break
+      }
+      tcp_close(w, early_lfd)
+    })
+
+    let rst_trigger : Channel[Unit] = Channel::new(1)
+    let rst_sent = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      let _ = tcp_set_nonblock(w, rst_lfd, true)
+      while !host_runtime::cancelled(stop_up) {
+        let fd = tcp_accept_nb(w, rst_lfd)
+        if fd < 0 { sleep_ms(w, 2); continue }
+        let _ = tcp_set_nonblock(w, fd, true)
+        let burst = proxy_repeat_char("F", 16384)
+        // Flood with non-blocking writes until client socket buffer + proxy WriteQueue exceed PROXY_HIGH_WATER.
+        for _ in 0..<2000 {
+          let _ = tcp_write_nb(w, fd, burst, 0)
+          match rst_trigger.try_recv() {
+            Ok(_) => break
+            Err(_) => sleep_ms(w, 1)
+          }
+        }
+        // Let in-flight loopback packets settle so macOS TCP accepts the RST in-window (RFC 5961).
+        sleep_ms(w, 20)
+        host_sessions::agy_proxy_reset_close(fd)
+        rst_sent.store(1)
+        break
+      }
+      tcp_close(w, rst_lfd)
+    })
+
+    let cfg = host_sessions::AgyProxyConfig::{
+      state_dir: "",
+      monitored_targets: [host_sessions::AGY_PROXY_MONITORED_TARGET],
+      levels: host_sessions::agy_proxy_default_levels(),
+      jitter_ratio: 0.0,
+      max_stall_ms: host_sessions::AGY_PROXY_MAX_STALL_MS,
+      dial_timeout_ms: 5000L,
+      headers_timeout_ms: 5000L,
+      max_connections: 32,
+      max_pending_connections: 16,
+      min_success_flights: 2,
+      min_success_client_bytes: 128,
+      min_success_upstream_bytes: 1024,
+      auth_user: "p",
+      auth_pass: "edgepass",
+      clock: host_sessions::AgyProxyClock::fake(10000L),
+      fixed_rand: Some(0.5),
+      lookup_overrides: None,
+      signal_sink: None,
+    }
+    let proxy = match host_sessions::agy_proxy_start(w, s, cfg) {
+      Ok(p) => p
+      Err(e) => { host_runtime::cancel(stop_up); fail_now("start failed: " + e); return }
+    }
+    let auth = host_sessions::agy_proxy_basic_auth(proxy.auth_user, proxy.auth_pass)
+
+    // (1) Early half-close with pipelined payload.
+    let c1 = tcp_connect(w, "127.0.0.1", proxy.port)
+    if c1 < 0 { proxy.close(w); host_runtime::cancel(stop_up); fail_now("connect c1 failed"); return }
+    let payload = "EARLY_FIN_PAYLOAD_0123456789"
+    let req1 = "CONNECT 127.0.0.1:" + early_port.to_string() + " HTTP/1.1\r\nHost: 127.0.0.1:" + early_port.to_string() + "\r\nProxy-Authorization: " + auth + "\r\n\r\n" + payload
+    let _ = tcp_write(w, c1, req1)
+    let _ = host_runtime::shutdown_write(c1)
+    let (h1, r1) = proxy_read_http_head(w, c1)
+    if !h1.starts_with("HTTP/1.1 200 ") {
+      tcp_close(w, c1); proxy.close(w); host_runtime::cancel(stop_up)
+      fail_now("early half-close expected 200, got: " + h1); return
+    }
+    let want_reply = "REPLY:" + payload
+    let got_reply = proxy_read_exact(w, c1, r1, want_reply.length())
+    tcp_close(w, c1)
+    let up_got = early_got.lock()
+    early_got.unlock()
+    if early_saw_eof.load() != 1 || up_got != payload || got_reply != want_reply {
+      proxy.close(w); host_runtime::cancel(stop_up)
+      fail_now("early half-close lost data or EOF: eof=" + early_saw_eof.load().to_string() + " up=" + up_got + " reply=" + got_reply)
+      return
+    }
+
+    // (2) Backpressured dest (client never reads after 200) -> prove client.paused == true, then send
+    //     upstream TCP RST (EV_ERR while dest.paused == true) -> drops cleanly, active_connections == 0.
+    let c2 = tcp_connect(w, "127.0.0.1", proxy.port)
+    if c2 < 0 { proxy.close(w); host_runtime::cancel(stop_up); fail_now("connect c2 failed"); return }
+    let req2 = "CONNECT 127.0.0.1:" + rst_port.to_string() + " HTTP/1.1\r\nHost: 127.0.0.1:" + rst_port.to_string() + "\r\nProxy-Authorization: " + auth + "\r\n\r\n"
+    let _ = tcp_write(w, c2, req2)
+    // Wait until the proxy genuinely enters backpressure (dest.paused == true), then trigger upstream RST.
+    if !proxy_wait_cond(w, proxy, fn() -> Bool { proxy.paused_halves() >= 1 }) {
+      let _ = rst_trigger.send(())
+      tcp_close(w, c2); proxy.close(w); host_runtime::cancel(stop_up)
+      fail_now("upstream flood did not drive client half into dest.paused == true")
+      return
+    }
+    let _ = rst_trigger.send(())
+    // Wait for upstream to send TCP RST; on Linux epoll, EPOLLERR|EPOLLHUP fires immediately even with
+    // events=0; on macOS kqueue, EVFILT_READ/EVFILT_WRITE are both EV_DISABLE while client.paused && up.pending()==0,
+    // so writing 1 byte from c2 enables EV_WRITE on up.fd while c.client.paused remains true and delivers EV_ERR.
+    if !proxy_wait_cond(w, proxy, fn() -> Bool { rst_sent.load() == 1 }) {
+      tcp_close(w, c2); proxy.close(w); host_runtime::cancel(stop_up)
+      fail_now("upstream did not send RST")
+      return
+    }
+    proxy.sync()
+    if proxy.active_connections() > 0 {
+      let _ = tcp_write(w, c2, "x")
+      proxy.sync()
+    }
+    if proxy.active_connections() > 0 {
+      let _ = tcp_write(w, c2, "y")
+    }
+    if !proxy_wait_cond(w, proxy, fn() -> Bool { proxy.active_connections() == 0 }) {
+      let rem_active = proxy.active_connections()
+      let rem_paused = proxy.paused_halves()
+      let was_rst = rst_sent.load()
+      tcp_close(w, c2); proxy.close(w); host_runtime::cancel(stop_up)
+      fail_now("backpressured EV_ERR/RST tunnel did not drop cleanly (rst_sent=" + was_rst.to_string() + " active=" + rem_active.to_string() + " paused=" + rem_paused.to_string() + ")")
+      return
+    }
+    tcp_close(w, c2)
+
+    proxy.close(w)
+    host_runtime::cancel(stop_up)
+  })
+  err_out
+}
+
 pub fn test_agy_proxy_e2e(w : World, base : String) -> Result[Unit, String] {
   let root = base + "/agy-proxy-e2e"
   if !fs_mkdir_p(w, root) { return Err("mkdir agy-proxy-e2e") }
   test_agy_proxy_protocol_and_relay(w)?
   test_agy_proxy_headers_timeout_and_pending_cap(w)?
+  test_agy_proxy_early_half_close_and_backpressure_rst(w)?
   test_agy_proxy_stall_ladder_deterministic(w, root)?
   Ok(())
 }

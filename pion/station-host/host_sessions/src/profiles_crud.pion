@@ -121,7 +121,7 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
   None
 }
 
-fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
+fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
   let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
   let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return Some(said_json(400, "invalid JSON")) }
   let body_j = base_codec::json_obj(body)
@@ -208,6 +208,22 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
     Ok(true)
   }) {
     Ok(_) => {
+      let prev_fast = prop(existing, "agyFastReset") is Bool(true)
+      let next_fast = match patch.get("agyFastReset") {
+        Some(Bool(b)) => b
+        _ => prev_fast
+      }
+      if next_fast != prev_fast {
+        match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='agy' AND archived_at IS NULL", [base_codec::json_str(id)]) {
+          Ok(rows) => {
+            for r in rows {
+              let skey = text_column(r, "key")
+              if skey != "" { evict_idle(owner, skey) }
+            }
+          }
+          Err(_) => ()
+        }
+      }
       self.logins.dirty = true
       self.answer_overview(ask, Direct, overview())
       None
@@ -400,7 +416,7 @@ fn ProfileDoor::crud_route(
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      let r = self.edit_profile(w, id, ask, overview)
+      let r = self.edit_profile(w, db, owner, id, ask, overview)
       if r is None { publish() }
       return Some(r)
     }

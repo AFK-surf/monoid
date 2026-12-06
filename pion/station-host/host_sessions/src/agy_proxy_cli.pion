@@ -4,8 +4,9 @@
 // - Runs a per-process loopback CONNECT proxy on `127.0.0.1:0` for the exact lifetime of `<command>`.
 // - Bridges `<command>` stdio via `station_sys::proc_spawn` + `host_shim` (`new_pgid: false`, piped stdio)
 //   so abrupt wrapper death (`SIGKILL`/OOM) delivers immediate EOF on `agy`'s stdin (no silent hang) and
-//   `stillfail-runner`'s process-group `SIGKILL` reaches the entire tree, while normal exits drain every
-//   byte of stdout and stderr before returning the child's exit code.
+//   `stillfail-runner`'s process-group `SIGKILL` reaches the entire tree, normal exits drain stdout/stderr
+//   within a bounded post-exit deadline (never hanging on grandchildren that inherit fd 1/2), and full
+//   child stdin queues retain/retry chunks via `AgyStdinQueue` rather than silently dropping frames.
 // - Fails open via `sts_exec_replace` (direct exec with original env and inherited stdio) on Windows,
 //   when `STILLFAIL_AGY_STATE_DIR` is missing, when an upstream proxy or `CLOUD_CODE_URL` env var is
 //   already set, when `agy --version` is not in the exact verified allowlist (`1.5.20`, `1.5.25`), or
@@ -21,6 +22,7 @@ extern "C" fn host_self_exe_path(out : Ptr, cap : Int) -> Int
 
 let AGY_PROXY_PROC_EVENT_ID : Int64 = 9101L
 let AGY_PROXY_SIG_EVENT_ID : Int64 = 9102L
+let AGY_PROXY_STDIN_STALL_MS : Int64 = 5000L
 
 /// Returns the resolved path of the currently executing `stillfail-station-pion` binary.
 pub fn host_self_executable() -> Option[String] {
@@ -32,13 +34,13 @@ pub fn host_self_executable() -> Option[String] {
   out
 }
 
-fn agy_resolve_command_path(w : World, command : String, raw_env : Array[(String, String)]) -> Option[String] {
+fn agy_resolve_command_path(w : World, command : String, env_entries : Array[(String, String)]) -> Option[String] {
   if command == "" { return None }
   if command.contains("/") || command.contains("\\") {
     return if fs_exists(w, command) { Some(command) } else { None }
   }
   let mut path_env = env_get(w, "PATH").unwrap_or("")
-  for pair in raw_env {
+  for pair in env_entries {
     if pair.0 == "PATH" { path_env = pair.1 }
   }
   for dir in path_env.split(":") {
@@ -66,20 +68,26 @@ fn agy_fail_open_exec(w : World, parsed : AgyProxyCliArgs, raw_env : Array[(Stri
   rc
 }
 
-/// Probes `<command> --version` with a hard monotonic deadline until child exit.
+/// Single shared `<command> --version` probe used by both `launch.pion` and `agy-upstream-proxy` CLI.
+/// Keeps a hard deadline in force until the child actually exits (even if it closes stdout/stderr early),
+/// kills & reaps the process tree on timeout, and supports an injectable `AgyProxyClock` + `on_poll` hook
+/// for deterministic tests without wall-clock sleeps.
 pub fn probe_agy_command_version(
   w : World,
   command : String,
-  raw_env : Array[(String, String)],
-  timeout_ms : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
+  env_entries : Array[(String, String)],
+  clear_env~ : Bool = true,
+  timeout_ms~ : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
+  clock~ : AgyProxyClock = AgyProxyClock::real(),
+  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
 ) -> Bool {
-  let resolved = match agy_resolve_command_path(w, command, raw_env) {
+  let resolved = match agy_resolve_command_path(w, command, env_entries) {
     Some(p) => p
     None => return false
   }
   let env_map : Map[String, String] = Map::new()
-  for pair in raw_env { env_map.set(pair.0, pair.1) }
-  let options = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_map, clear_env: true }
+  for pair in env_entries { env_map.set(pair.0, pair.1) }
+  let options = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_map, clear_env: clear_env }
   let child = match proc::child_spawn(w, [resolved, "--version"], options) {
     Ok(c) => c
     Err(_) => return false
@@ -92,11 +100,17 @@ pub fn probe_agy_command_version(
   let mut stdout_eof = false
   let mut stderr_eof = false
   let mut exit_status : Option[proc::ExitStatus] = None
-  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  let deadline = clock.now_ms() + timeout_ms
   while true {
-    let left_ms = deadline - clock_monotonic_us() / 1000L
+    let left_ms = deadline - clock.now_ms()
     if left_ms <= 0L { break }
-    let slice = if left_ms < 25L { left_ms.to_int() } else { 25 }
+    let slice = if clock.use_fake {
+      5
+    } else if left_ms < 25L {
+      left_ms.to_int()
+    } else {
+      25
+    }
     if !stdout_eof {
       if !stderr_eof {
         match proc::child_read_stderr_timeout(w, child, 4096, 0) {
@@ -117,7 +131,8 @@ pub fn probe_agy_command_version(
         _ => stdout_eof = true
       }
     } else if !stderr_eof {
-      match proc::child_read_stderr_timeout(w, child, 4096, slice) {
+      let err_slice = if clock.use_fake { 0 } else { slice }
+      match proc::child_read_stderr_timeout(w, child, 4096, err_slice) {
         Ok(Data(bytes)) if bytes.length() > 0 => if stderr_seen < 4096 {
           stderr_buf.write_string(bytes.to_string())
           stderr_seen = stderr_seen + bytes.length()
@@ -125,13 +140,17 @@ pub fn probe_agy_command_version(
         Ok(Timeout) => ()
         _ => stderr_eof = true
       }
-    } else {
+    } else if !clock.use_fake {
       sleep_ms(w, slice)
     }
     match proc::child_try_wait(w, child) {
       Ok(Some(st)) => { exit_status = Some(st); break }
       Ok(None) => ()
       Err(_) => break
+    }
+    match on_poll {
+      Some(hook) => hook(stdout_eof, stderr_eof)
+      None => ()
     }
   }
   match exit_status {
@@ -189,7 +208,7 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
   let state_dir = env_get(w, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
   let can_proxy = station_sys::os_name() != "win32" &&
   state_dir != "" &&
-  !agy_proxy_has_custom_upstream_env(raw_env) &&
+  !station_drivers::agy_has_custom_upstream_env(raw_env) &&
   (parsed.verified || probe_agy_command_version(w, parsed.command, raw_env))
 
   if !can_proxy {
@@ -241,26 +260,84 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
       }
     }
 
+    let stdin_q = AgyStdinQueue::new()
+    let mut stdin_stall_since = 0L
+    let mut stdin_failed = false
     let mut stdout_eof = false
     let mut stderr_eof = false
     let mut child_exit : Option[station_sys::ExitStatus] = None
-    while child_exit.is_none() || !stdout_eof || !stderr_eof {
-      match host_shim::wait(100L) {
+    let mut post_exit_hard = 0L
+    let mut post_exit_idle = 0L
+
+    while child_exit.is_none() || (!stdout_eof || !stderr_eof) {
+      let now_ms = clock_monotonic_us() / 1000L
+      if child_exit.is_none() && !stdin_q.is_empty() && !stdin_failed {
+        let progressed = stdin_q.flush(fn(b) { child.write_stdin(b) }, fn() { let _ = child.close_stdin() })
+        if progressed {
+          stdin_stall_since = if stdin_q.is_empty() { 0L } else { now_ms }
+        } else if stdin_stall_since > 0L && now_ms - stdin_stall_since >= AGY_PROXY_STDIN_STALL_MS {
+          stdin_failed = true
+          let _ = host_shim::write_stderr_line("agy-upstream-proxy: child stdin write stalled; aborting transport")
+          let _ = child.close_stdin()
+          let _ = child.kill(9, false)
+        }
+      }
+      let wait_ms : Int64 = if child_exit.is_some() {
+        let dl = if post_exit_idle < post_exit_hard { post_exit_idle } else { post_exit_hard }
+        let rem = dl - now_ms
+        if rem <= 0L { break }
+        if rem < 100L { rem } else { 100L }
+      } else if !stdin_q.is_empty() {
+        10L
+      } else {
+        100L
+      }
+      match host_shim::wait(wait_ms) {
         None => ()
         Some(host_shim::HostEvent::StdinData(chunk)) => {
-          let _ = child.write_stdin(chunk)
+          if child_exit.is_none() && !stdin_failed {
+            match stdin_q.push_or_write(chunk, fn(b) { child.write_stdin(b) }) {
+              Ok(true) => stdin_stall_since = 0L
+              Ok(false) => if stdin_stall_since == 0L { stdin_stall_since = clock_monotonic_us() / 1000L }
+              Err(err) => {
+                stdin_failed = true
+                let _ = host_shim::write_stderr_line("agy-upstream-proxy: " + err + "; aborting transport")
+                let _ = child.close_stdin()
+                let _ = child.kill(9, false)
+              }
+            }
+          }
         }
         Some(host_shim::HostEvent::StdinEof) => {
-          let _ = child.close_stdin()
+          if child_exit.is_none() && !stdin_failed {
+            stdin_q.mark_eof(fn() { let _ = child.close_stdin() })
+          }
         }
         Some(host_shim::HostEvent::Sys(ev_id, payload)) => {
           if ev_id == AGY_PROXY_PROC_EVENT_ID {
             match station_sys::decode_sys_event(payload) {
-              Some(station_sys::SysEvent::ProcStdout(b)) => { let _ = host_shim::write_stdout(b) }
-              Some(station_sys::SysEvent::ProcStderr(b)) => { let _ = host_shim::write_stderr(b) }
+              Some(station_sys::SysEvent::ProcStdout(b)) => {
+                let _ = host_shim::write_stdout(b)
+                if child_exit.is_some() {
+                  let next_idle = clock_monotonic_us() / 1000L + AGY_PROXY_POST_EXIT_IDLE_MS
+                  post_exit_idle = if next_idle < post_exit_hard { next_idle } else { post_exit_hard }
+                }
+              }
+              Some(station_sys::SysEvent::ProcStderr(b)) => {
+                let _ = host_shim::write_stderr(b)
+                if child_exit.is_some() {
+                  let next_idle = clock_monotonic_us() / 1000L + AGY_PROXY_POST_EXIT_IDLE_MS
+                  post_exit_idle = if next_idle < post_exit_hard { next_idle } else { post_exit_hard }
+                }
+              }
               Some(station_sys::SysEvent::ProcStdoutEof) => stdout_eof = true
               Some(station_sys::SysEvent::ProcStderrEof) => stderr_eof = true
-              Some(station_sys::SysEvent::ProcExit(st)) => child_exit = Some(st)
+              Some(station_sys::SysEvent::ProcExit(st)) => {
+                child_exit = Some(st)
+                let t = clock_monotonic_us() / 1000L
+                post_exit_hard = t + AGY_PROXY_POST_EXIT_HARD_MS
+                post_exit_idle = t + AGY_PROXY_POST_EXIT_IDLE_MS
+              }
               _ => ()
             }
           } else if ev_id == AGY_PROXY_SIG_EVENT_ID {
@@ -280,11 +357,15 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
     let _ = child.close()
     host_shim::stop()
     proxy.close(w)
-    match child_exit {
-      Some(st) => {
-        exit_code = if st.signal > 0 { 128 + st.signal } else { st.code }
+    if stdin_failed {
+      exit_code = 1
+    } else {
+      match child_exit {
+        Some(st) => {
+          exit_code = if st.signal > 0 { 128 + st.signal } else { st.code }
+        }
+        None => exit_code = 1
       }
-      None => exit_code = 1
     }
   })
 

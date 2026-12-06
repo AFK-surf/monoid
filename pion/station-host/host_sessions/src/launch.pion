@@ -190,130 +190,38 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
 }
 
 extern "C" fn host_unix_socket_listening(path : Ptr) -> Int
+extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
 
-fn find_on_path(w : World, prog : String, path_env : String) -> Option[String] {
-  if prog == "" { return None }
-  if prog.contains("/") { return if fs_exists(w, prog) { Some(prog) } else { None } }
-  for dir in path_env.split(":") {
-    if dir != "" && fs_exists(w, dir + "/" + prog) { return Some(dir + "/" + prog) }
-  }
-  None
+/// Binds a non-blocking, FD_CLOEXEC, owner-only (`0600`) AF_UNIX listener at `path` (POSIX).
+pub fn agy_listen_unix_socket_0600(path : String) -> Result[Int, String] {
+  let fd = host_unix_listen_0600(path.as_cstr())
+  let _ = path.length()
+  if fd < 0 { Err("failed to bind 0600 unix socket at " + path) } else { Ok(fd) }
 }
 
+/// Probes `agy --version` using the single shared helper in `agy_proxy_cli.pion`.
 pub fn probe_agy_proxy_version(
   w : World,
   agent_env : Array[(String, String)],
   prof_env : Array[(String, String)],
-  timeout_ms : Int64 = 2000L,
+  timeout_ms : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
 ) -> Bool {
-  let mut eff_path = env_get(w, "PATH").unwrap_or("")
-  let env_map : Map[String, String] = Map::new()
-  for pair in agent_env {
-    env_map.set(pair.0, pair.1)
-    if pair.0 == "PATH" { eff_path = pair.1 }
-  }
-  for pair in prof_env {
-    env_map.set(pair.0, pair.1)
-    if pair.0 == "PATH" { eff_path = pair.1 }
-  }
-  let agy_bin = match find_on_path(w, "agy", eff_path) {
-    Some(p) => p
-    None => return false
-  }
-  let options = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_map }
-  let child = match proc::child_spawn(w, [agy_bin, "--version"], options) {
-    Ok(c) => c
-    Err(_) => return false
-  }
-  proc::child_close_stdin(w, child)
-  let stdout_buf = StringBuilder::new()
-  let stderr_buf = StringBuilder::new()
-  let mut stdout_seen = 0
-  let mut stderr_seen = 0
-  let mut stdout_eof = false
-  let mut stderr_eof = false
-  let mut exit_status : Option[proc::ExitStatus] = None
-  let deadline = clock_monotonic_us() / 1000L + timeout_ms
-  while true {
-    let left_ms = deadline - clock_monotonic_us() / 1000L
-    if left_ms <= 0L { break }
-    let slice = if left_ms < 25L { left_ms.to_int() } else { 25 }
-    if !stdout_eof {
-      if !stderr_eof {
-        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
-          Ok(Data(bytes)) if bytes.length() > 0 => if stderr_seen < 4096 {
-            stderr_buf.write_string(bytes.to_string())
-            stderr_seen = stderr_seen + bytes.length()
-          }
-          Ok(Timeout) => ()
-          _ => stderr_eof = true
-        }
-      }
-      match proc::child_read_stdout_timeout(w, child, 4096, slice) {
-        Ok(Data(bytes)) if bytes.length() > 0 => if stdout_seen < 4096 {
-          stdout_buf.write_string(bytes.to_string())
-          stdout_seen = stdout_seen + bytes.length()
-        }
-        Ok(Timeout) => ()
-        _ => stdout_eof = true
-      }
-    } else if !stderr_eof {
-      match proc::child_read_stderr_timeout(w, child, 4096, slice) {
-        Ok(Data(bytes)) if bytes.length() > 0 => if stderr_seen < 4096 {
-          stderr_buf.write_string(bytes.to_string())
-          stderr_seen = stderr_seen + bytes.length()
-        }
-        Ok(Timeout) => ()
-        _ => stderr_eof = true
-      }
-    } else {
-      sleep_ms(w, slice)
-    }
-    match proc::child_try_wait(w, child) {
-      Ok(Some(st)) => { exit_status = Some(st); break }
-      Ok(None) => ()
-      Err(_) => break
-    }
-  }
-  match exit_status {
-    Some(Exited(0)) => {
-      for _ in 0..<8 {
-        if stdout_seen >= 4096 || stdout_eof { break }
-        match proc::child_read_stdout_timeout(w, child, 4096, 0) {
-          Ok(Data(bytes)) if bytes.length() > 0 => {
-            stdout_buf.write_string(bytes.to_string())
-            stdout_seen = stdout_seen + bytes.length()
-          }
-          _ => break
-        }
-      }
-      for _ in 0..<8 {
-        if stderr_seen >= 4096 || stderr_eof { break }
-        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
-          Ok(Data(bytes)) if bytes.length() > 0 => {
-            stderr_buf.write_string(bytes.to_string())
-            stderr_seen = stderr_seen + bytes.length()
-          }
-          _ => break
-        }
-      }
-      proc::child_close(w, child)
-      let out = stdout_buf.to_string()
-      let err = stderr_buf.to_string()
-      let combined = if err == "" { out } else if out == "" { err } else { out + "\n" + err }
-      station_drivers::agy_version_supports_proxy(combined)
-    }
-    Some(_) => {
-      proc::child_close(w, child)
-      false
-    }
-    None => {
-      let _ = proc::child_kill_tree(w, child)
-      let _ = proc::child_wait(w, child)
-      proc::child_close(w, child)
-      false
-    }
-  }
+  probe_agy_proxy_version_with_clock(w, agent_env, prof_env, timeout_ms=timeout_ms)
+}
+
+/// Same as `probe_agy_proxy_version` with injectable clock and poll hook for deterministic tests.
+pub fn probe_agy_proxy_version_with_clock(
+  w : World,
+  agent_env : Array[(String, String)],
+  prof_env : Array[(String, String)],
+  timeout_ms~ : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
+  clock~ : AgyProxyClock = AgyProxyClock::real(),
+  on_poll~ : Option[(Bool, Bool) -> Unit] = None,
+) -> Bool {
+  let merged : Array[(String, String)] = []
+  for pair in agent_env { merged.push(pair) }
+  for pair in prof_env { merged.push(pair) }
+  probe_agy_command_version(w, "agy", merged, clear_env=false, timeout_ms=timeout_ms, clock=clock, on_poll=on_poll)
 }
 
 fn agy_proxy_binary(w : World, assets : String) -> Option[String] {

@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -3797,76 +3797,190 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
   }
 });
 
-test("AgySession re-arms AGY_STALL_MS on bounded _proxy_reset.json signals and enforces ACP_PROXY_MAX_REARMS cap", async () => {
+test("direct AgySession ignores _proxy_reset.json while proxied AgySession re-arms up to ACP_PROXY_MAX_REARMS cap", async () => {
   const time = testClock();
-  const driver = new AgyDriver({ data, clock: time.clock });
-  drivers.push(driver);
-  const { options, events, dump } = setup();
-  const s = await driver.open(options, (e) => events.push(e));
-  const stateDir: string = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!).stateDir;
-  assert.ok(existsSync(stateDir), "stateDir must be created before turn starts so watcher attaches");
 
-  await s.prompt("deaf");
-  await until(() => events.some((e) => e.type === "live" && e.event.kind === "delta"));
+  // 1. Direct (non-proxied) session MUST ignore _proxy_reset.json and stall out at AGY_STALL_MS.
+  const directDriver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(directDriver);
+  const directSetup = setup();
+  const sDirect = await directDriver.open(directSetup.options, (e) => directSetup.events.push(e));
+  const directStateDir: string = JSON.parse(readFileSync(directSetup.dump, "utf8").trim().split("\n")[0]!).stateDir;
+  await sDirect.prompt("deaf");
+  await until(() => directSetup.events.some((e) => e.type === "live" && e.event.kind === "delta"));
   await settle(5);
+  await time.adjust(AGY_STALL_MS - 40_000);
+  await settle(10);
+  const directResetFile = join(directStateDir, "_proxy_reset.json");
+  writeFileSync(`${directResetFile}.1.tmp`, JSON.stringify({ seq: 1, event: "reset", level: 1, at: Date.now() }));
+  renameSync(`${directResetFile}.1.tmp`, directResetFile);
+  await settle(20);
+  assert.equal(sDirect.lastProxySeq, 0, "direct session must not advance lastProxySeq");
+  assert.equal(sDirect.proxyRearms, 0, "direct session must not re-arm stall watchdog on _proxy_reset.json");
+  await time.adjust(40_000);
+  await until(() => closed(directSetup.events));
+  const directOutcome = ended(directSetup.events)[0]?.outcome;
+  assert.equal(directOutcome?.kind, "failed");
+  if (directOutcome?.kind === "failed") assert.equal(directOutcome.stalled, true);
 
-  // Advance 200s (inside 240s AGY_STALL_MS), then emit 4 bounded proxy reset/retry signals across Level 1 & Level 2.
-  const writeReset = (seq: number, event: "reset" | "retry", level: number) => {
-    const file = join(stateDir, "_proxy_reset.json");
-    const tmp = `${file}.${seq}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ seq, event, level, at: Date.now() }));
-    renameSync(tmp, file);
-  };
+  if (!platform.hasUnixSockets) return;
 
-  // Symlink, FIFO (must not block open on POSIX), and >4 KiB files must be rejected.
-  const targetOutside = join(data, `outside-reset-${n}.json`);
-  writeFileSync(targetOutside, JSON.stringify({ seq: 99, event: "reset", level: 1, at: Date.now() }));
-  symlinkSync(targetOutside, join(stateDir, "_proxy_reset.json"));
-  assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, "symlink rejected");
-  rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
-  if (process.platform !== "win32") {
+  // 2. Proxied session re-arms AGY_STALL_MS on valid bounded _proxy_reset.json signals up to ACP_PROXY_MAX_REARMS.
+  const door = await openAgentsDoor(
+    { port: 0 },
+    new McpEndpoint(() => "s1", []),
+    () => ({ status: 404, body: undefined }),
+    () => null,
+    () => [],
+    () => ({ status: 404, body: undefined }),
+    mcpSocket(data),
+  );
+  try {
+    let proxyBin = stationPionBinary();
+    if (proxyBin === null) {
+      const stubPath = join(data, `stillfail-station-pion-rearm-stub-${n}`);
+      writeFileSync(
+        stubPath,
+        `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+exec "$@"
+`,
+      );
+      chmodSync(stubPath, 0o755);
+      proxyBin = stubPath;
+    }
+    const proxyDriver = new AgyDriver({ data, clock: time.clock, upstreamProxy: true, proxyBinary: proxyBin });
+    drivers.push(proxyDriver);
+    const id = ++n;
+    const dump = join(data, `dump-proxied-rearm-${id}`);
+    const home = join(data, `home-proxied-rearm-${id}`);
+    const tokFile = agyToken(home);
+    mkdirSync(dirname(tokFile), { recursive: true });
+    writeFileSync(tokFile, JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }));
+    const events: RuntimeEvent[] = [];
+    const options: OpenOptions = {
+      key: `agy-proxied-rearm-${id}`,
+      profile: {
+        id: "ag-rearm",
+        runtime: "agy",
+        home,
+        access: { kind: "subscription" },
+        agyFastReset: true,
+        env: { PATH: fake, FAKE_DUMP: dump },
+      },
+      cwd: data,
+      instructions: "be helpful",
+      mcpToken: "tok-rearm",
+      mcpUrl: `http://127.0.0.1:${door.port}/mcp`,
+      route: "chat",
+    };
+    const s = await proxyDriver.open(options, (e) => events.push(e));
+    const startLine = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!);
+    const stateDir: string = startLine.stateDir;
+    assert.ok(existsSync(stateDir), "stateDir must be created before turn starts so watcher attaches");
+    const openRpc = readFileSync(`${dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
+    assert.equal(openRpc?.params?.mcpServers?.[0]?.url, mcpUnixUrl(data), "proxied re-arm test must actually launch proxied over unix://");
+
+    await s.prompt("deaf");
+    await until(() => events.some((e) => e.type === "live" && e.event.kind === "delta"));
+    await settle(5);
+
+    const writeReset = (seq: number, event: "reset" | "retry", level: number) => {
+      const file = join(stateDir, "_proxy_reset.json");
+      const tmp = `${file}.${seq}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ seq, event, level, at: Date.now() }));
+      renameSync(tmp, file);
+    };
+
+    // Symlink, FIFO (must not block open on POSIX), and >4 KiB files must be rejected.
+    const targetOutside = join(data, `outside-reset-${n}.json`);
+    writeFileSync(targetOutside, JSON.stringify({ seq: 99, event: "reset", level: 1, at: Date.now() }));
+    symlinkSync(targetOutside, join(stateDir, "_proxy_reset.json"));
+    assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, "symlink rejected");
+    rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
     const fifoPath = join(stateDir, "_proxy_reset.json");
     const mk = spawnSync("mkfifo", [fifoPath]);
     if (mk.status === 0) {
       assert.equal(await readBoundedRegularFile(fifoPath, 4096), null, "FIFO must return null without blocking");
       rmSync(fifoPath, { force: true });
     }
-  }
-  writeFileSync(join(stateDir, "_proxy_reset.json"), `${JSON.stringify({ seq: 98, event: "reset", level: 1 })}${" ".repeat(4200)}`);
-  assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, ">4 KiB file rejected");
-  rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
-  assert.equal(s.lastProxySeq, 0);
-  assert.equal(s.proxyRearms, 0);
+    writeFileSync(join(stateDir, "_proxy_reset.json"), `${JSON.stringify({ seq: 98, event: "reset", level: 1 })}${" ".repeat(4200)}`);
+    assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, ">4 KiB file rejected");
+    rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
+    assert.equal(s.lastProxySeq, 0);
+    assert.equal(s.proxyRearms, 0);
 
-  for (let i = 1; i <= ACP_PROXY_MAX_REARMS; i++) {
+    for (let i = 1; i <= ACP_PROXY_MAX_REARMS; i++) {
+      await time.adjust(AGY_STALL_MS - 40_000);
+      await settle(10);
+      assert.equal(closed(events), false, `must stay alive before signal ${i}`);
+      writeReset(i, i % 2 === 1 ? "reset" : "retry", i <= 2 ? 1 : 2);
+      await until(() => s.proxyRearms === i);
+      await settle(10);
+    }
+
+    // A 5th signal without genuine ACP output exceeds ACP_PROXY_MAX_REARMS and must NOT extend the deadline again.
     await time.adjust(AGY_STALL_MS - 40_000);
     await settle(10);
-    assert.equal(closed(events), false, `must stay alive before signal ${i}`);
-    writeReset(i, i % 2 === 1 ? "reset" : "retry", i <= 2 ? 1 : 2);
-    await until(() => s.proxyRearms === i);
-    await settle(10);
-  }
-
-  // A 5th signal without genuine ACP output exceeds ACP_PROXY_MAX_REARMS and must NOT extend the deadline again.
-  await time.adjust(AGY_STALL_MS - 40_000);
-  await settle(10);
-  const sawFifthWatch = new Promise<void>((resolve) => {
-    const w = watch(stateDir, (_event, name) => {
-      if (name === "_proxy_reset.json" || name === null) {
-        w.close();
-        resolve();
-      }
+    const sawFifthWatch = new Promise<void>((resolve) => {
+      const w = watch(stateDir, (_event, name) => {
+        if (name === "_proxy_reset.json" || name === null) {
+          w.close();
+          resolve();
+        }
+      });
     });
-  });
-  writeReset(ACP_PROXY_MAX_REARMS + 1, "reset", 2);
-  await sawFifthWatch;
-  await settle(10);
-  assert.equal(s.proxyRearms, ACP_PROXY_MAX_REARMS);
-  assert.equal(closed(events), false, "still before final 40s remainder");
+    writeReset(ACP_PROXY_MAX_REARMS + 1, "reset", 2);
+    await sawFifthWatch;
+    await settle(10);
+    assert.equal(s.proxyRearms, ACP_PROXY_MAX_REARMS);
+    assert.equal(closed(events), false, "still before final 40s remainder");
 
-  await time.adjust(40_000);
-  await until(() => closed(events));
-  const outcome = ended(events)[0]?.outcome;
-  assert.equal(outcome?.kind, "failed");
-  if (outcome?.kind === "failed") assert.equal(outcome.stalled, true);
+    await time.adjust(40_000);
+    await until(() => closed(events));
+    const outcome = ended(events)[0]?.outcome;
+    assert.equal(outcome?.kind, "failed");
+    if (outcome?.kind === "failed") assert.equal(outcome.stalled, true);
+  } finally {
+    await door.close(0);
+  }
+});
+
+test("probeAgyProxyVersion enforces hard SIGKILL deadline on SIGTERM-ignoring shims and agyRunnerIsProxied classifies runners", async () => {
+  assert.equal(agyRunnerIsProxied({ program: "/opt/stillfail-station-pion", args: ["agy-upstream-proxy", "--verified", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "node", args: ["/app/assets/agents/agy-upstream-proxy.mjs", "--", "agy"] }), true);
+  assert.equal(agyRunnerIsProxied({ program: "agy", args: ["acp"] }), false);
+  if (process.platform === "win32") return;
+
+  const shimDir = join(data, `sigterm-ignore-${++n}`);
+  mkdirSync(shimDir, { recursive: true });
+  const pidFile = join(shimDir, "shim.pid");
+  const shimJs = join(shimDir, "shim.mjs");
+  writeFileSync(
+    shimJs,
+    `import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.stdout.write("1.5.20\\n");
+setInterval(() => {}, 10000);
+`,
+  );
+  const shim = join(shimDir, "agy");
+  writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shimJs)}\n`);
+  chmodSync(shim, 0o755);
+  const t0 = Date.now();
+  const ok = await probeAgyProxyVersion(shim, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 400, 150);
+  const elapsed = Date.now() - t0;
+  assert.equal(ok, false, "SIGTERM-ignoring shim must time out and return false");
+  assert.ok(elapsed >= 500 && elapsed < 3500, `hard SIGKILL deadline must run after SIGTERM is ignored, elapsed=${elapsed}ms`);
+  const shimPid = Number(readFileSync(pidFile, "utf8").trim());
+  let gone = false;
+  for (let i = 0; i < 40; i++) {
+    try { process.kill(shimPid, 0); } catch { gone = true; break; }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(gone, true, "SIGTERM-ignoring shim must be SIGKILLed");
 });

@@ -333,6 +333,42 @@ setTimeout(() => process.exit(99), 30000);
         await delay(25);
       }
       assert.equal(childGone, true, "child must exit on stdin EOF immediately after abrupt wrapper SIGKILL");
+
+      // (e) Grandchild inheriting fd 1/2 stays alive after agy exits: wrapper must exit with child's
+      //     status after bounded post-exit drain rather than hanging forever for stdout/stderr EOF.
+      const gcPidFile = join(proxyDir, "grandchild.pid");
+      const gcScript = join(proxyDir, "grandchild-holder.sh");
+      await writeFile(
+        gcScript,
+        `#!/bin/sh
+sleep 30 &
+printf '%s\\n' "$!" > ${JSON.stringify(gcPidFile)}
+printf 'CHILD_DONE\\n'
+exit 7
+`,
+        { mode: 0o755 },
+      );
+      let gcPid = 0;
+      try {
+        const gcProc = spawn(binary, ["agy-upstream-proxy", "--verified", "--", gcScript], {
+          stdio: ["pipe", "pipe", "pipe"],
+          env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
+        });
+        let gcOut = "";
+        gcProc.stdout.on("data", (c) => { gcOut += c.toString("utf8"); });
+        const gcExit = await new Promise((resolve, reject) => {
+          const t = setTimeout(() => { gcProc.kill("SIGKILL"); reject(new Error("wrapper hung waiting on grandchild stdout/stderr EOF")); }, 4000);
+          gcProc.on("exit", (code, sig) => { clearTimeout(t); resolve({ code, sig }); });
+        });
+        gcPid = Number((await readFile(gcPidFile, "utf8")).trim());
+        assert.equal(gcExit.code, 7, "wrapper must return child's exact exit code without hanging on grandchild fds");
+        assert.equal(gcExit.sig, null);
+        assert.ok(gcOut.includes("CHILD_DONE\n"), "wrapper must still drain child's own stdout before exiting");
+      } finally {
+        if (gcPid > 1) {
+          try { process.kill(gcPid, "SIGKILL"); } catch {}
+        }
+      }
     } finally {
       echoSrv.close();
       await rm(proxyDir, { recursive: true, force: true });
