@@ -4,15 +4,113 @@
 // HTTP suites under `pion/station-host/tests/e2e/blackbox-http-*.test.ts` with optional sharding and
 // bounded concurrency, and prints a PASS/FAIL summary.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
 const e2eDir = join(here, "e2e");
+const defaultManifestPath = join(repoRoot, "pion/station-host/e2e/blackbox-suites.json");
 const SUITE_TIMEOUT_MS = 90_000;
 const FAILURE_TAP_MAX_LINES = 120;
+
+export function verifyBlackboxManifestResults(results, opts = {}) {
+  const manifestPath = opts.manifestPath ?? defaultManifestPath;
+  const checkAll = opts.checkAll === true;
+  if (!existsSync(manifestPath)) {
+    return { ok: true, checkedSuites: 0, checkedTests: 0, errors: [] };
+  }
+  let data;
+  try {
+    data = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch (err) {
+    return {
+      ok: false,
+      checkedSuites: 0,
+      checkedTests: 0,
+      errors: [`blackbox manifest ${manifestPath}: invalid JSON (${err.message})`],
+    };
+  }
+  const rawEntries = Array.isArray(data)
+    ? data
+    : data && typeof data === "object"
+      ? (data.suites ?? data.entries)
+      : null;
+  if (!Array.isArray(rawEntries)) {
+    return {
+      ok: false,
+      checkedSuites: 0,
+      checkedTests: 0,
+      errors: [`blackbox manifest ${manifestPath}: expected list or object with 'suites'/'entries' list`],
+    };
+  }
+
+  const resultsBySuite = new Map();
+  for (const r of results) {
+    const key = posix.normalize(String(r.suite || "").replace(/\\/g, "/"));
+    resultsBySuite.set(key, r);
+  }
+
+  const errors = [];
+  const checkedSuiteSet = new Set();
+  let checkedTests = 0;
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const e = rawEntries[i];
+    if (!e || typeof e !== "object" || Array.isArray(e)) {
+      errors.push(`blackbox manifest[${i}]: expected object entry`);
+      continue;
+    }
+    const tsFile = typeof e.ts_file === "string" && e.ts_file.trim() ? e.ts_file.trim() : `entry[${i}]`;
+    const sfRaw = typeof e.suite_file === "string" ? e.suite_file.trim() : "";
+    if (!sfRaw) {
+      errors.push(`blackbox manifest (${tsFile}): missing suite_file`);
+      continue;
+    }
+    const sf = posix.normalize(sfRaw.replace(/\\/g, "/"));
+    const citedNames = [];
+    if (typeof e.suite_name === "string" && e.suite_name.trim()) {
+      citedNames.push(e.suite_name.trim());
+    }
+    if (Array.isArray(e.test_names)) {
+      for (const n of e.test_names) {
+        if (typeof n === "string" && n.trim() && !citedNames.includes(n.trim())) {
+          citedNames.push(n.trim());
+        }
+      }
+    }
+    if (citedNames.length === 0) {
+      errors.push(`blackbox manifest (${tsFile}): declares no suite_name/test_names for ${sf}`);
+      continue;
+    }
+
+    const res = resultsBySuite.get(sf);
+    if (!res) {
+      if (checkAll) {
+        errors.push(`blackbox manifest (${tsFile}): suite_file ${sf} was not executed in full blackbox run`);
+      }
+      continue;
+    }
+    checkedSuiteSet.add(sf);
+    const passedSet = new Set((res.passed || []).map((s) => String(s).trim()));
+    for (const tn of citedNames) {
+      checkedTests++;
+      if (!res.ok || !passedSet.has(tn)) {
+        errors.push(
+          `blackbox manifest (${tsFile}): cited test ${JSON.stringify(tn)} in ${sf} did not run and pass (passed=${passedSet.size})`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    checkedSuites: checkedSuiteSet.size,
+    checkedTests,
+    errors,
+  };
+}
 
 function usage() {
   return [
@@ -304,7 +402,14 @@ async function main() {
     if (!r.ok) anyFail = true;
   }
 
-  const ok = !anyFail && results.length > 0 && totalFail === 0 && totalSkip === 0 && totalPass >= results.length;
+  const manifestCheck = verifyBlackboxManifestResults(results, { checkAll: !shard && !filter });
+  const ok =
+    !anyFail &&
+    results.length > 0 &&
+    totalFail === 0 &&
+    totalSkip === 0 &&
+    totalPass >= results.length &&
+    manifestCheck.ok;
   const shardLabel = shard ? `shard ${shard.index}/${shard.total} of ${allSuites.length}` : `all ${allSuites.length}`;
 
   if (jsonOut) {
@@ -320,6 +425,7 @@ async function main() {
           failed: totalFail,
           skipped: totalSkip,
           elapsedMs: wallMs,
+          manifestCheck,
           ok,
           results,
         },
@@ -328,6 +434,9 @@ async function main() {
       ),
     );
   } else {
+    for (const err of manifestCheck.errors) {
+      console.error(`MANIFEST FAIL: ${err}`);
+    }
     console.log(
       `\nSummary: ${totalPass} passed, ${totalFail} failed, ${totalSkip} skipped across ${results.length} suite(s) (${shardLabel}, concurrency=${concurrency}, ${wallMs}ms).`,
     );
@@ -336,7 +445,9 @@ async function main() {
   process.exit(ok ? 0 : 1);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
