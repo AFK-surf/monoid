@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "form"
 import "i18n"
 
 // lock-left-out.test.ts:495 and :1053.
@@ -33,4 +34,38 @@ test "b6b2b left out: a moved web session with no app is refused with the Securi
     lw_must(dials.length() == 0 && credentials.length() == 0, sub + ": no credential request or dial")
     lw_must(proto_str(b6b1_me(core), "needsAppText") == Some(words), sub + ": the refusal stays visible")
   }
+}
+
+// lock-left-out.test.ts:322 and lock-admits.test.ts:1393. The reserved record is already at the station.
+test "b6b2b left out: pressing approve checks a newly admitted device before asking anyone" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let station = MhStation::new(rt)
+  let fx = mv_fixture(keys, [mv_st()])
+  let web = lw_pub_hex(lw_seed(874))
+  let log = fx.root_log.copy()
+  log.push(lw_entry(keys.a1_sign, "person:u-alice", log.length(), Some(lw_hash(log[log.length() - 1])), 1.0, "web",
+    form::Json::Obj([("id", lw_s(web)), ("label", lw_s("Browser")), ("exp", form::Json::Num(2000000.0))])))
+  let latest = MvFixture::{ chain: fx.chain, root: fx.root, root_log: log, open: fx.open }
+  let db = mv_db(rt, "b6b2b-readmit-before-pair")
+  mh_records(db, latest)
+  let core = mh_core(rt, db, keys, station, LW_WS, fx.chain)
+  core.device_kind = "web"
+  let _ = core.set_device_identity(web, None)
+  let asked : Array[String] = []
+  core.set_pair_host(PairHost::new(fn(ws, reply) -> Unit {
+    asked.push(ws)
+    reply(Err(PairCredError::{ message: "unexpected credential", final_: true }))
+  }, fn(id, _, reply) -> Unit {
+    asked.push(id)
+    reply(Err("unexpected dial"))
+  }))
+  b6b1_refusal(core, mv_st(), b6b1_left(Some(false)))
+  station.routes.set("GET /lock?after=1", (200, rd_level(latest)))
+  station.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  pt_call(core, 974, "lock.pair", b6b1_pair_args())
+  pt_settle(rt)
+  lw_must(station.count("GET /lock?after=1") == 1, "an explicit pair request reads the previously refusing station first")
+  lw_must(pt_ok(pt_answer(core, 974)) && asked.length() == 0, "current admission needs no pairing credentials or dial")
+  lw_must(pair_jtrue(b6b1_me(core), "confirmed"), "Security shows the device already confirmed")
 }

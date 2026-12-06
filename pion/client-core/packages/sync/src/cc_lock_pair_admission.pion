@@ -16,6 +16,65 @@ struct PairHelloParts {
   carried_key : Option[String]
 }
 
+/// Retry previously refusing stations on the explicit ask before deciding who can approve (`pair.ts` `begin`).
+fn ClientCore::pair_begin_after_refusal_read(
+  self : ClientCore,
+  requested : String,
+  base : String,
+  seq : Int64,
+  was_first : Bool,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let left : Array[String] = []
+  if was_first {
+    left.push(requested)
+  } else {
+    let refusing : Array[String] = []
+    for ws in self.lock_writes.reads.keys() {
+      if self.lock_left_approvers(ws).is_some() && self.can_read_workspace(ws) {
+        refusing.push(ws)
+      }
+    }
+    if refusing.length() > 0 {
+      let (waiting, _) = self.pair_waiting_in(base)
+      for ws in refusing {
+        if waiting.contains(ws) || self.lock_left_needs_app(ws) {
+          left.push(ws)
+        }
+      }
+    }
+  }
+  if left.length() == 0 {
+    self.pair_begin_as_k(requested, base, k, begin_seq=Some(seq), was_first=was_first)
+    return
+  }
+  let fence = self.lock_read_fence(requested)
+  let remaining = [left.length()]
+  let finish = fn(_ : LockReadOut) -> Unit {
+    remaining[0] -= 1
+    if remaining[0] != 0 {
+      return
+    }
+    if self.account_epoch != fence.epoch {
+      k(Err(signed_out_error(self.lang)))
+    } else if self.pair.begin_seq != seq {
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+    } else if !self.lock_read_stands(fence) {
+      k(Err(self.auth_stale_err()))
+    } else {
+      self.pair_begin_as_k(requested, base, k, begin_seq=Some(seq), was_first=was_first, after_left_read=true)
+    }
+  }
+  for ws in left {
+    // The runtime clears mesh admission blocks here so the explicit read can reconnect.
+    match self.on_workspace_lock_changed {
+      Some(wake) => wake(ws)
+      None => ()
+    }
+    self.read_lock_k(ws, finish)
+  }
+}
+
 /// `lock.pair` as this device's key `base`.
 fn ClientCore::pair_begin_as_k(
   self : ClientCore,
@@ -24,6 +83,7 @@ fn ClientCore::pair_begin_as_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   begin_seq : Option[Int64] = None,
   was_first : Bool = false,
+  after_left_read : Bool = false,
 ) -> Unit {
   let seq = match begin_seq {
     Some(s) => s
@@ -78,6 +138,10 @@ fn ClientCore::pair_begin_as_k(
     return
   }
   if workspaces.length() == 0 {
+    if after_left_read {
+      k(Ok(base_codec::json_null()))
+      return
+    }
     k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device waits in no workspace" }))
     return
   }

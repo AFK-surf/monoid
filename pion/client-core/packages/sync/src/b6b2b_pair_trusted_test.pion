@@ -1,0 +1,117 @@
+import "base_codec"
+import "form"
+import "mesh"
+
+// lock-pair.test.ts:310, :337 and :381.
+test "pair: a verified workspace may show a code while another workspace's lock is being read" {
+  for variant in ["already ready", "first read ready", "first read not enough"] {
+    let keys = pt_keys()
+    let first = pt_genesis(keys, PT_WS, [])
+    let second = pt_genesis(keys, PT_WS2, [])
+    let w = pt_world("b6b2b-trusted-ready-" + variant, "u-alice", "alice@example.com", "owner", [first], keys)
+    w.trusted.membership.set_role(PT_WS2, "owner")
+    match w.trusted.apply_lock_chain_for_workspace(PT_WS2, [second], lw_hash(second)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let alternate_base = lw_pub_hex(lw_seed(882))
+    let alternate_sign = lw_seed(883)
+    if variant != "already ready" {
+      let _ = w.trusted.set_device_identity(alternate_base, Some(ed25519_key_id(alternate_sign)))
+      w.trusted.set_lock_signer(Some(fn(words) -> Option[Bytes] { Some(mesh::ed25519_sign(alternate_sign, words).1) }))
+    }
+    let append = fn(ws : String, genesis : form::Json, ensure_device : Bool) -> form::Json {
+      if ensure_device {
+        lw_entry(keys.a1_sign, ws, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
+          ("id", lw_s(alternate_base)), ("sub", lw_s("u-alice")), ("label", lw_s("Work Laptop")), ("kind", lw_s("app")),
+          ("sign_key", lw_s(ed25519_key_id(alternate_sign))),
+        ]))
+      } else {
+        lw_entry(keys.a1_sign, ws, 1, Some(lw_hash(genesis)), 1.0, "member", form::Json::Obj([
+          ("sub", lw_s("u-carol")), ("email", lw_s("carol@example.com")), ("role", lw_s("member")),
+        ]))
+      }
+    }
+    let new_first = append(PT_WS, first, variant == "first read ready")
+    let new_second = append(PT_WS2, second, variant != "already ready")
+    let hint = fn(ws : String, entry : form::Json) -> Unit {
+      let raw = "{\"id\":\"" + ws + "\",\"lock\":{\"seq\":1,\"hash\":\"" + lw_hash(entry) + "\"}}"
+      let _ = w.trusted.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+    }
+    hint(PT_WS2, new_second)
+    if variant != "already ready" {
+      hint(PT_WS, new_first)
+    }
+    w.rt.advance(2000)
+    let (_, wire, phone, trusted) = pt_link(w.rt, 1)
+    let caller = lw_pub_hex(keys.n_base)
+    w.trusted.pair_serve(caller, trusted)
+    let creds : Array[base_codec::Json] = []
+    for ws in [PT_WS, PT_WS2] {
+      creds.push(base_codec::json_obj([
+        ("ws", base_codec::json_str(ws)),
+        ("credential", base_codec::json_str(pt_jwt(keys.cloud, ws, caller, "u-alice", "alice@example.com", 4000000000.0))),
+      ]))
+    }
+    phone.send(base_codec::json_obj([
+      ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)), ("kind", base_codec::json_str("app")),
+      ("workspaces", base_codec::json_arr(creds)), ("sign_key", base_codec::json_str(ed25519_key_id(keys.n_sign))),
+    ]))
+    pt_settle(w.rt)
+    let pending = if variant == "already ready" { 0 } else { 2 }
+    lw_must(w.t_cloud.waiting() == pending, variant + ": only the needed reads are issued")
+    if variant != "already ready" {
+      lw_must(wire.sent.length() == 0, "the two unverified heads offer no approval")
+      w.t_cloud.reply(200, r5_chain_reply(first, new_first))
+      pt_settle(w.rt)
+      if variant == "first read not enough" {
+        lw_must(wire.sent.length() == 0 && w.t_cloud.waiting() == 1, "a verified head without this signer keeps waiting for the other")
+        w.t_cloud.reply(200, r5_chain_reply(second, new_second))
+        pt_settle(w.rt)
+      } else {
+        lw_must(w.t_cloud.waiting() == 1, "the unrelated workspace still has its read out")
+      }
+    }
+    let expected = if variant == "first read not enough" { PT_WS2 } else { PT_WS }
+    lw_must(wire.sent.length() == 1, variant + ": one answer on the original pair stream")
+    let frame = b6b1_json_line(wire.sent[0])
+    lw_must(pair_jstr(frame, "t") == Some("code") && pt_js(frame, "workspaces") == "[\"" + expected + "\"]", variant + ": the code covers only the ready workspace")
+    lw_must(pt_pairing(w.trusted).length() == 1, "the trusted device presents one prompt")
+    phone.close()
+  }
+}
+
+// lock-pair.test.ts:686 and :701.
+test "pair: an unsigned app and an expired web session can finish a new approval" {
+  for web in [false, true] {
+    let keys = pt_keys()
+    let genesis = pt_genesis(keys, PT_WS, [])
+    let id = lw_pub_hex(keys.n_base)
+    let fields = [
+      ("id", lw_s(id)), ("sub", lw_s("u-alice")), ("label", lw_s("Device")),
+      ("kind", lw_s(if web { "web" } else { "app" })),
+    ]
+    if web {
+      fields.push(("exp", form::Json::Num(1.0)))
+    }
+    let earlier = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(genesis)), 0.0, "device", form::Json::Obj(fields))
+    let w = pt_world("b6b2b-pair-return-" + web.to_string(), "u-alice", "alice@example.com", "owner", [genesis, earlier], keys)
+    if web {
+      w.fresh.device_kind = "web"
+      let _ = w.fresh.set_device_identity(id, None)
+    }
+    w.rt.advance(2000)
+    pt_call(w.fresh, 971, "lock.pair", pt_ws_param(PT_WS))
+    pt_settle(w.rt)
+    lw_must(pt_ok(pt_answer(w.fresh, 971)) && pt_pair_state(w.fresh, PT_WS) == "code", "the previously listed device gets a code")
+    pt_call(w.fresh, 972, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+    pt_commit(w)
+    pt_new_reads(w)
+    lw_must(pt_ok(pt_answer(w.fresh, 972)), "the code is accepted")
+    let e = lw_posted_entries(w.t_cloud.asked[0].3)[0]
+    let body = form::json_field(Some(e), "body").unwrap_or(form::Json::Null)
+    let signer = if web { None } else { Some(ed25519_key_id(keys.n_sign)) }
+    lw_must(form_str(e, "kind") == Some("device") && form_str(body, "id") == Some(id), "the CAS updates only this device")
+    lw_must(form_str(body, "sign_key") == signer && pt_signed_in(w).is_some(), "the renewed device is valid and the app signs")
+  }
+}

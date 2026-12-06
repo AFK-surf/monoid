@@ -951,7 +951,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
   let was_first = self.device_kind == "app" && self.lock_left_first(requested)
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(requested, base, k, begin_seq=Some(seq), was_first=was_first)
+    self.pair_begin_after_refusal_read(requested, base, seq, was_first, k)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
@@ -983,7 +983,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
     match r {
-      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k, begin_seq=Some(seq), was_first=was_first) } else { k(Err(no_key)) }
+      Ok(id) => if id.length() > 0 { self.pair_begin_after_refusal_read(requested, id, seq, was_first, k) } else { k(Err(no_key)) }
       Err(_) => k(Err(no_key))
     }
   })
