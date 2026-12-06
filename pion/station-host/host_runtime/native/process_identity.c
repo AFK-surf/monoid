@@ -213,7 +213,13 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
         ssize_t n = readlink(path, buf, (size_t)cap);
         return n < 0 || n >= cap ? -1 : (int)n;
     }
-    snprintf(path, sizeof path, "/proc/%d/environ", pid);
+    if (what == 2) {
+        snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    } else if (what == 0) {
+        snprintf(path, sizeof path, "/proc/%d/environ", pid);
+    } else {
+        return -1;
+    }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     int out = 0;

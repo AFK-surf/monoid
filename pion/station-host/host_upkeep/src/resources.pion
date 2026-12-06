@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "footprint"
 import "host_runtime"
+import "nodepath"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -30,9 +31,12 @@ pub fn plan_reap_colab(data : String, profiles : base_codec::Json, node : String
       let access = base_codec::json_get(profile,"access").unwrap_or(base_codec::json_null())
       if station_common::json_str_field(access,"kind") != Some("service") || station_common::json_str_field(access,"service") != Some("colab") { continue }
       let id = station_common::json_str_field(profile,"id").unwrap_or("")
-      let home = station_common::json_str_field(profile,"home").unwrap_or("")
-      let auth = home + "/colab-auth.json"
-      if id != "" && home != "" && station_sys::stat_raw(auth).is_some() { accounts.push(ColabAccount::{id:id,auth_file:auth}) }
+      if id == "" { continue }
+      let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+      let given = station_common::json_str_field(profile,"home").unwrap_or("")
+      let home = if given == "" { nodepath::join(sep,[data,"homes",id]) } else if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[data,given]) }
+      let auth = nodepath::join(sep,[home,"colab-auth.json"])
+      if station_sys::stat_raw(auth).is_some() { accounts.push(ColabAccount::{id:id,auth_file:auth}) }
     } }
     _ => ()
   }

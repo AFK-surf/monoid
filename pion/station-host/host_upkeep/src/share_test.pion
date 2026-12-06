@@ -316,3 +316,18 @@ test "parity(profiles-service): sign_in_files and share_refusal dispatch for ser
   let orphan_sub = share_json("{\"id\":\"orphan\",\"home\":\"homes/orphan\",\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(sign_in_files(orphan_sub).length() == 0, "subscription without runtime has no claude fallback files")
 }
+
+test "parity(share-allow-auto): legacy station refusing share.autoChats with 'this station does not share that' is marked told and not retried" {
+  let seen : Mutex[Map[String,String]] = Mutex::new(Map::new())
+  let local_active : Mutex[Map[String,Int]] = Mutex::new(Map::new())
+  let slots_view : Mutex[Map[String,String]] = Mutex::new(Map::new())
+  let slot_freed = AtomicInt::new(0)
+  let c_ex = CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new()}
+  fake.auto_untold.set("st-legacy", true)
+  fake.auto_told_answered("st-legacy", Err("this station does not share that"))
+  debug_assert(fake.auto_told.contains("st-legacy") && !fake.auto_untold.contains("st-legacy") && !fake.pending, "legacy refusal marks peer told without pending retry")
+  fake.auto_untold.set("st-flaky", true)
+  fake.auto_told_answered("st-flaky", Err("dial timeout"))
+  debug_assert(!fake.auto_told.contains("st-flaky") && fake.pending, "transient failure schedules retry")
+}
