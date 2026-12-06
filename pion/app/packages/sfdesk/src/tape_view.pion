@@ -59,18 +59,18 @@ import "view"
 /// the finger pulling a panel over (where it went down across, the window's; where and when it was last, how fast it went
 /// there, px/s).
 struct TapeGoes {
-  way : motion::Way
-  x : FixedArray[Double]
-  page : FixedArray[Double]
-  col : FixedArray[Double]
-  behind : FixedArray[Double]
-  rest : signals::Signal[Bool]
+  mut way : motion::Way
+  mut x : FixedArray[Double]
+  mut page : FixedArray[Double]
+  mut col : FixedArray[Double]
+  mut behind : FixedArray[Double]
+  mut rest : signals::Signal[Bool]
   mut end_due : () -> Unit
-  last_side : signals::Signal[Option[SideOf]]
-  said : signals::Signal[Int]
+  mut last_side : signals::Signal[Option[SideOf]]
+  mut said : signals::Signal[Int]
   mut pull_x0 : Double
   mut node : Option[view::View]
-  parts : Array[view::View]
+  mut parts : Array[view::View]
   mut panel_of : () -> Option[SideOf]
   mut shown_side_of : Option[() -> Option[SideOf]]
   mut room_of : Option[() -> TapeRoom]

@@ -5,7 +5,13 @@ import "sql_db"
 
 pub let SESSION_HOME_THREAD_SQL : String = "SELECT t.*, ts.connect FROM threads t INDEXED BY threads_home CROSS JOIN thread_sessions ts WHERE t.home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) AND ts.thread = t.id AND ts.session = ?1 ORDER BY ts.joined_at DESC, ts.rowid DESC LIMIT 1"
 
-pub let LATEST_THREAD_SQL : String = "SELECT t.*, ts.connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY ts.joined_at DESC, ts.rowid DESC LIMIT 1"
+let LATEST_THREAD_VERSION : Int = 1
+
+let LATEST_THREAD_ATTEMPT_SQL : String = "WITH small AS MATERIALIZED (SELECT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session=?1 LIMIT 2), choice AS MATERIALIZED (SELECT (SELECT version FROM latest_thread_meta WHERE id=1) AS version, (SELECT COUNT(*) FROM small) AS members, COALESCE((SELECT complete FROM latest_thread_scopes WHERE session=?1),0) AS ready) SELECT p.version AS _latest_version, p.members AS _latest_members, p.ready AS _latest_ready, t.*, ts.connect FROM choice p LEFT JOIN thread_sessions ts ON ts.session=?1 AND ts.thread = CASE WHEN p.ready=1 THEN (SELECT t2.id FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session=r.session AND m.thread=r.thread CROSS JOIN threads t2 ON t2.id=r.thread WHERE r.session=?1 ORDER BY r.has_last DESC, r.last_delivery DESC, r.joined_at DESC, r.member_rowid DESC LIMIT 1) WHEN p.members<2 THEN (SELECT thread FROM small LIMIT 1) ELSE NULL END LEFT JOIN threads t ON t.id=ts.thread"
+
+let LATEST_THREAD_SINGLE_SQL : String = "WITH small AS MATERIALIZED (SELECT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session=?1 LIMIT 2) SELECT (SELECT COUNT(*) FROM small) AS _latest_members, t.*, ts.connect FROM (SELECT 1) x LEFT JOIN thread_sessions ts ON ts.session=?1 AND ts.thread = CASE WHEN (SELECT COUNT(*) FROM small)<2 THEN (SELECT thread FROM small LIMIT 1) ELSE NULL END LEFT JOIN threads t ON t.id=ts.thread"
+
+pub let LATEST_THREAD_SQL : String = "SELECT t.*, ts.connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY (SELECT d.rowid FROM deliveries d INDEXED BY deliveries_session WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, ts.joined_at DESC, ts.rowid DESC LIMIT 1"
 
 pub fn session_home_thread(db : sql_db::Db, session : String) -> Result[Option[(ThreadRow, String)], sql_db::SqlError] {
   match db.first(SESSION_HOME_THREAD_SQL, [base_codec::json_str(session)])? {
@@ -15,7 +21,41 @@ pub fn session_home_thread(db : sql_db::Db, session : String) -> Result[Option[(
 }
 
 pub fn latest_thread(db : sql_db::Db, session : String) -> Result[Option[(ThreadRow, String)], sql_db::SqlError] {
-  match db.first(LATEST_THREAD_SQL, [base_codec::json_str(session)])? {
+  let arg = [base_codec::json_str(session)]
+  if db.has_schema("table", "latest_thread_meta")? {
+    match db.first(LATEST_THREAD_ATTEMPT_SQL, arg)? {
+      Some(attempt) => {
+        match attempt.get("_latest_version") {
+          Some(base_codec::Json::Num(v, _)) if v.to_int() == LATEST_THREAD_VERSION => ()
+          Some(base_codec::Json::Num(v, _)) => return Err(sql_db::SqlError::{ code: 1, message: "latest thread index version " + v.to_int().to_string() + " is incompatible with " + LATEST_THREAD_VERSION.to_string() })
+          _ => return Err(sql_db::SqlError::{ code: 1, message: "latest thread index version missing is incompatible with " + LATEST_THREAD_VERSION.to_string() })
+        }
+        let ready = match attempt.get("_latest_ready") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 1; _ => false }
+        let members = match attempt.get("_latest_members") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
+        if ready || members < 2 {
+          return match attempt.get("id") {
+            None | Some(base_codec::Json::Null) => Ok(None)
+            _ => Ok(Some((decode_thread_row(attempt), row_str(attempt, "connect", ""))))
+          }
+        }
+      }
+      None => ()
+    }
+  } else {
+    match db.first(LATEST_THREAD_SINGLE_SQL, arg)? {
+      Some(small) => {
+        let members = match small.get("_latest_members") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
+        if members < 2 {
+          return match small.get("id") {
+            None | Some(base_codec::Json::Null) => Ok(None)
+            _ => Ok(Some((decode_thread_row(small), row_str(small, "connect", ""))))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  match db.first(LATEST_THREAD_SQL, arg)? {
     Some(r) => Ok(Some((decode_thread_row(r), row_str(r, "connect", ""))))
     None => Ok(None)
   }

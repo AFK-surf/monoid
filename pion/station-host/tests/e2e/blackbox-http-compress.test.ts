@@ -40,18 +40,27 @@ test("blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media byp
     const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner"));
     assert.ok(owner.helloReply.ok);
 
+    // Strip live host-sampled fields (disk.freeBytes changes under concurrent test disk I/O; apiProviders probes asynchronously).
+    const stableOverview = (ov: any) => {
+      const { disk: _disk, apiProviders: _apiProviders, ...rest } = ov;
+      return rest;
+    };
+
     // 1. Large JSON response (GET /overview, well over 512 bytes):
     const plain = await adminRaw(owner.conn, "GET", "/overview", { "stillfail-lang": "en" });
     assert.equal(plain.status, 200);
     assert.equal(plain.headers["content-encoding"], undefined, "uncompressed when not asked");
     assert.ok(plain.body.length >= 512, `overview should be >=512 bytes, got ${plain.body.length}`);
     const expectedJson = JSON.parse(plain.body.toString("utf8"));
+    assert.equal(typeof expectedJson.disk?.freeBytes, "number");
 
     // gzip-only is NOT compressed (station only negotiates zstd).
     const gzipOnly = await adminRaw(owner.conn, "GET", "/overview", { "accept-encoding": "gzip", "stillfail-lang": "en" });
     assert.equal(gzipOnly.status, 200);
     assert.equal(gzipOnly.headers["content-encoding"], undefined, "gzip-only stays uncompressed");
-    assert.deepEqual(JSON.parse(gzipOnly.body.toString("utf8")), expectedJson);
+    const gzipJson = JSON.parse(gzipOnly.body.toString("utf8"));
+    assert.equal(typeof gzipJson.disk?.freeBytes, "number");
+    assert.deepEqual(stableOverview(gzipJson), stableOverview(expectedJson));
 
     // accept-encoding: gzip, zstd -> compressed with zstd, no content-length, smaller than plain.
     const zipped = await adminRaw(owner.conn, "GET", "/overview", { "accept-encoding": "gzip, zstd", "stillfail-lang": "en" });
@@ -60,7 +69,8 @@ test("blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media byp
     assert.equal(zipped.headers["content-length"], undefined, "compressed answer omits content-length");
     assert.ok(zipped.body.length < plain.body.length, `zstd ${zipped.body.length} should be < raw ${plain.body.length}`);
     const unpacked = JSON.parse(zstdDecompressSync(zipped.body).toString("utf8"));
-    assert.deepEqual(unpacked, expectedJson, "zstd-decompressed overview matches plain JSON exactly");
+    assert.equal(typeof unpacked.disk?.freeBytes, "number");
+    assert.deepEqual(stableOverview(unpacked), stableOverview(expectedJson), "zstd-decompressed overview matches plain JSON");
     assert.ok(Array.isArray(unpacked.profiles) && unpacked.profiles.length === 1);
 
     // 2. Small JSON response (<512 bytes, e.g. 404 or small error) stays uncompressed even with accept-encoding: zstd.

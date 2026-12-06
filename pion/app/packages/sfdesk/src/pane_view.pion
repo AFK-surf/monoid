@@ -345,18 +345,18 @@ fn fold_look_tape(s : Double, col : Double, top : Double, foot : Double, x? : Do
 /// What the tape last showed of the block as it was left (a place with no sidebar of its own come to from it: the
 /// block closes from there). The frame's node while it shows, its page's id among the old views'.
 struct FoldGoes {
-  way : motion::Way
-  glass : motion::Way
+  mut way : motion::Way
+  mut glass : motion::Way
   mut from : Option[FoldLook]
   mut to : Option[FoldLook]
   mut was : Option[FoldIs]
   mut shift : Double
-  said : signals::Signal[Int]
+  mut said : signals::Signal[Int]
   mut left_tape : Option[FoldLook]
   mut node : Option[view::View]
-  parts : Array[view::View]
+  mut parts : Array[view::View]
   mut page_id : Int
-  made : collections::OrderedMap[Int, view::View]
+  mut made : collections::OrderedMap[Int, view::View]
   mut shown : Array[Int]
   mut ready : (sfbase::Page) -> Bool
   mut most : Double

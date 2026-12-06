@@ -558,7 +558,7 @@ pub fn reset() -> Unit {
   chosen_seq.clear()
   features_reset()
   builtin_open.clear()
-  panels_core.set(Option::None)
+  panels_core.v.set(Option::None)
   frame_core.v = Option::None
   at_root.v = false
   root_top.v = 0.0

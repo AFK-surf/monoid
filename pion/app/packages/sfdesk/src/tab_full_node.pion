@@ -442,7 +442,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
     on_close()
   }
   // (sent here from the whole window's viewer, in no panel: given back to it, sfbase's viewer_window_back)
-  let viewing = signals::untracked(fn() { sfbase::window_tab_viewing(f) })
+  let viewing = signals::untracked(fn() { sfbase::window_here_tab_viewing(ui::current_window_id(), f) })
   let back_to_main = fn() {
     sfbase::viewer_window_back(f)
     on_close()

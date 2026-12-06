@@ -468,9 +468,8 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
     return
   }
   history_act(fn() {
-    app.picked.set(ws)
+    window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) })
     link_workspace.v = ws
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), answer_unread)
   })
 }
 

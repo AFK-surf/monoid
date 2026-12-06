@@ -10,9 +10,13 @@ import "sql_db"
 struct StoreWatch {
   db : sql_db::Db
   mut seen : Int64
+  legacy_said : Bool
 }
 
-fn StoreWatch::new(db : sql_db::Db) -> StoreWatch { StoreWatch::{db:db,seen:changes_of(db)} }
+fn StoreWatch::new(db : sql_db::Db) -> StoreWatch {
+  let legacy_said = match db.has_schema("view", "legacy_said") { Ok(b) => b; Err(_) => false }
+  StoreWatch::{ db: db, seen: changes_of(db), legacy_said: legacy_said }
+}
 
 fn changes_of(db : sql_db::Db) -> Int64 {
   match db.first("SELECT total_changes() AS n",[]) { Ok(Some(r)) => match sql_db::row_val(r,"n") { Num(n,_) => n.to_int64(); _ => 0L }; _ => 0L }
