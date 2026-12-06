@@ -50,7 +50,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
   let mut dev_handle : Option[host_devices::DevicesService] = None
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      match host_mesh::run_mesh_actor(w,cfg,mesh,ready) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+      match host_mesh::run_mesh_actor(w,cfg,mesh,ready) { Err(e) => host_upkeep::station_log_error(w, "mesh", "mesh actor failed", [("error", base_codec::json_str(e))]); Ok(_) => () }
     })
     let started = if ready.recv() != Some(true) { Err("cannot start mesh actor") } else {
       let upkeep = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None,patrol:None}
