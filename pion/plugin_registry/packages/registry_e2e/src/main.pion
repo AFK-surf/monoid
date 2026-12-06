@@ -32,7 +32,7 @@ fn key_id(n : Int) -> String {
 
 fn Station::ask(self : Station) -> (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
   fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
-    let s = reg::serve_call(self.r, rq, body, self.policy, fn(h) { self.blobs.contains(h) }, fn(h) { self.blobs.get(h) })?
+    let s = reg::serve_call(self.r, rq, body, self.policy, reg::bytes_source(fn(h) { self.blobs.get(h) }))?
     Ok((reg::answer_text(s.answer), s.answer.body))
   }
 }
@@ -41,14 +41,14 @@ fn run(manifest : String, wasm : Bytes) -> Result[proto::Json, String] {
   let ws = "ws_e2e"
   let owner = 1
   let member = 2
-  let policy = reg::SafeModePolicy::Locked([key_id(owner)])
+  let policy = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id(owner), sub: "sub_owner" }])
   let card = reg::build_approval_request(ws, manifest, wasm)?
   let sig = reg::sign_install_ed25519(seed(owner), "sub_owner", card)?
   let entry = reg::entry_of_request(card, "sub_member", Some(sig))
   let a = Station::{ r: reg::empty_registry(ws), blobs: Map::new(), policy }
   let _ = reg::verify_install(ws, entry, wasm, policy)?
   a.blobs.set(entry.wasm_sha256, wasm)
-  a.r = reg::install_entry(a.r, entry)?
+  a.r = reg::sign_registry_head(seed(owner), "sub_owner", reg::install_entry(a.r, entry)?)?
   // B brings itself level from A
   let b = Station::{ r: reg::empty_registry(ws), blobs: Map::new(), policy }
   let theirs = match reg::fetch_newer(b.r, a.ask())? {
@@ -56,11 +56,11 @@ fn run(manifest : String, wasm : Bytes) -> Result[proto::Json, String] {
     None => return Err("A's head did not beat B's empty registry")
   }
   let plan = reg::plan_offer(b.r, theirs, policy, fn(h) { b.blobs.contains(h) })?
-  let pieces = reg::pull_missing(plan, a.ask(), policy, fn(h, bytes) {
+  let pieces = reg::pull_missing(plan, a.ask(), fn(h, bytes) {
     b.blobs.set(h, bytes)
     Ok(())
   })?
-  b.r = reg::commit_offer(plan, fn(h) { b.blobs.get(h) }, policy)?
+  b.r = reg::commit_offer(plan, fn(h) { b.blobs.get(h) })?
   let sha_a = reg::registry_sha256(a.r)
   let sha_b = reg::registry_sha256(b.r)
   if sha_a != sha_b || reg::canonical_json(a.r) != reg::canonical_json(b.r) {
@@ -90,6 +90,11 @@ fn run(manifest : String, wasm : Bytes) -> Result[proto::Json, String] {
   }
   if reg::verify_install("ws_other", installed, got, policy) is Ok(_) {
     return Err("an approval was accepted in another workspace")
+  }
+  // a copy whose head a member signed is not taken in safe mode
+  let forged = reg::sign_registry_head(seed(member), "sub_owner", reg::set_enabled(a.r, entry.id, false)?)?
+  if reg::plan_offer(b.r, forged, policy, fn(h) { b.blobs.contains(h) }) is Ok(_) {
+    return Err("a registry head signed by a member was taken in safe mode")
   }
   Ok(
     proto::obj([

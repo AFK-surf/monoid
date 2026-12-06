@@ -438,8 +438,10 @@ jobs:
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
           - shard: copies
-            pass: 5
-            files: pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+            pass: 6
+            files: >-
+              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts
           - shard: live-peers
             mode: live-peers
             pass: 25

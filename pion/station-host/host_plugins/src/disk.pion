@@ -1,12 +1,14 @@
 // A workspace's plugins on this station's disk:
 //
-//   <data>/workspaces/<ws>/plugins/registry.json          the registry's canonical text, written whole (tmp + rename)
+//   <data>/workspaces/<ws>/plugins/registry.json          the workspace's registry, its canonical text, written whole
+//   <data>/workspaces/<ws>/plugins/local-state.json       this station's own: traps and quarantines (never synced)
 //   <data>/workspaces/<ws>/plugins/blobs/<sha256>.wasm    each module by its SHA-256
 //
-// Nothing read here is trusted for having been written here: the registry is parsed strictly (its workspace must be
-// the directory's), a module is hashed again each time it is read, and a module is handed to be loaded only through
-// `load_plugin`, which runs `plugin_registry::verify_install` on the bytes just read. A workspace id and a hash are
-// checked before either names a path.
+// Every file is written whole (tmp + rename, 0600) and no larger than it may be read back. Nothing read here is
+// trusted for having been written here: the registry is parsed strictly (its workspace must be the directory's), a
+// module is served only while it still hashes to its name (`BlobCache`), and a module is handed to be loaded only
+// through `load_plugin`, which runs `plugin_registry::verify_install` on the bytes it just read. A workspace id and
+// a hash are checked before either names a path.
 
 import "crypto"
 import "plugin_proto"
@@ -21,6 +23,10 @@ pub fn registry_path(data : String, ws : String) -> String {
   plugins_dir(data, ws) + "/registry.json"
 }
 
+pub fn local_path(data : String, ws : String) -> String {
+  plugins_dir(data, ws) + "/local-state.json"
+}
+
 pub fn blob_path(data : String, ws : String, sha : String) -> String {
   plugins_dir(data, ws) + "/blobs/" + sha + ".wasm"
 }
@@ -29,39 +35,78 @@ fn safe(ws : String, sha : String) -> Bool {
   reg::is_workspace_id(ws) && plugin_proto::is_sha256_hex(sha)
 }
 
+fn read_capped(path : String, most : Int) -> Result[Option[Bytes], String] {
+  match station_sys::read_file_strict_capped(path, most.to_int64()) {
+    Ok(b) => Ok(Some(b))
+    Err(station_sys::StrictReadErr::NotFound) => Ok(None)
+    Err(station_sys::StrictReadErr::TooLarge) => Err(path + " is larger than " + most.to_string() + " bytes")
+    Err(_) => Err(path + " cannot be read")
+  }
+}
+
+fn write_whole(dir : String, path : String, bytes : Bytes) -> Result[Unit, String] {
+  if !station_sys::mkdir_p(dir) {
+    return Err("cannot create " + dir)
+  }
+  if station_sys::write_file_atomic(path, bytes, mode=384) {
+    Ok(())
+  } else {
+    Err("cannot write " + path)
+  }
+}
+
 /// The workspace's registry here; none written yet is the empty one. A file that cannot be read or is not a
 /// registry of this workspace is an error, never taken for empty (so it is never written over by a smaller epoch).
 pub fn load_registry(data : String, ws : String) -> Result[reg::PluginRegistry, String] {
   if !reg::is_workspace_id(ws) {
     return Err("not a workspace id")
   }
-  match station_sys::read_file_strict_capped(registry_path(data, ws), reg::MAX_REGISTRY_BYTES.to_int64()) {
-    Ok(b) => {
+  match read_capped(registry_path(data, ws), reg::MAX_REGISTRY_BYTES)? {
+    Some(b) => {
       let r = reg::parse_registry(b.to_string())?
       if r.workspace != ws {
         return Err("the plugin registry on disk is another workspace's")
       }
       Ok(r)
     }
-    Err(station_sys::StrictReadErr::NotFound) => Ok(reg::empty_registry(ws))
-    Err(station_sys::StrictReadErr::TooLarge) => Err("the plugin registry on disk is larger than 2 MiB")
-    Err(_) => Err("the plugin registry on disk cannot be read")
+    None => Ok(reg::empty_registry(ws))
   }
 }
 
-/// Writes the registry whole (tmp + rename, 0600).
+/// Writes the registry whole; one larger than 2 MiB is refused and the file left as it was.
 pub fn save_registry(data : String, r : reg::PluginRegistry) -> Result[Unit, String] {
   if !reg::is_workspace_id(r.workspace) {
     return Err("not a workspace id")
   }
-  if !station_sys::mkdir_p(plugins_dir(data, r.workspace)) {
-    return Err("cannot create " + plugins_dir(data, r.workspace))
+  let text = reg::canonical_json(r)
+  if text.length() > reg::MAX_REGISTRY_BYTES {
+    return Err("the plugin registry would be larger than 2 MiB")
   }
-  if station_sys::write_file_atomic(registry_path(data, r.workspace), reg::canonical_json(r).to_bytes(), mode=384) {
-    Ok(())
-  } else {
-    Err("cannot write the plugin registry")
+  write_whole(plugins_dir(data, r.workspace), registry_path(data, r.workspace), text.to_bytes())
+}
+
+/// This station's own state of the workspace's plugins (none yet: empty).
+pub fn load_local(data : String, ws : String) -> Result[reg::LocalState, String] {
+  if !reg::is_workspace_id(ws) {
+    return Err("not a workspace id")
   }
+  match read_capped(local_path(data, ws), 262144)? {
+    Some(b) => {
+      let st = reg::parse_local(b.to_string())?
+      if st.workspace != ws {
+        return Err("the local plugin state on disk is another workspace's")
+      }
+      Ok(st)
+    }
+    None => Ok(reg::empty_local(ws))
+  }
+}
+
+pub fn save_local(data : String, st : reg::LocalState) -> Result[Unit, String] {
+  if !reg::is_workspace_id(st.workspace) {
+    return Err("not a workspace id")
+  }
+  write_whole(plugins_dir(data, st.workspace), local_path(data, st.workspace), reg::local_json(st).to_bytes())
 }
 
 /// A module's bytes as they are on disk (unchecked; None when there is none or it is over 4 MiB).
@@ -69,8 +114,8 @@ pub fn read_blob_raw(data : String, ws : String, sha : String) -> Option[Bytes] 
   if !safe(ws, sha) {
     return None
   }
-  match station_sys::read_file_strict_capped(blob_path(data, ws, sha), reg::MAX_WASM_BYTES.to_int64()) {
-    Ok(b) => Some(b)
+  match read_capped(blob_path(data, ws, sha), reg::MAX_WASM_BYTES) {
+    Ok(b) => b
     Err(_) => None
   }
 }
@@ -83,23 +128,20 @@ pub fn read_blob(data : String, ws : String, sha : String) -> Option[Bytes] {
   }
 }
 
-/// Keeps a module checked by its caller, under its hash (written whole, 0600).
+/// Keeps a module checked by its caller, under its hash (written whole, 0600); one over 4 MiB or not hashing to its
+/// name is refused and nothing written.
 pub fn write_blob(data : String, ws : String, sha : String, bytes : Bytes) -> Result[Unit, String] {
+  if bytes.length() > reg::MAX_WASM_BYTES {
+    return Err("module " + sha + " is larger than 4 MiB")
+  }
   if !safe(ws, sha) || crypto::sha256_hex(bytes) != sha {
     return Err("module " + sha + " is not what its name says")
   }
-  let dir = plugins_dir(data, ws) + "/blobs"
-  if !station_sys::mkdir_p(dir) {
-    return Err("cannot create " + dir)
-  }
-  if station_sys::write_file_atomic(blob_path(data, ws, sha), bytes, mode=384) {
-    Ok(())
-  } else {
-    Err("cannot write module " + sha)
-  }
+  write_whole(plugins_dir(data, ws) + "/blobs", blob_path(data, ws, sha), bytes)
 }
 
-/// Removes the modules no entry of `r` names any more (only files named `<sha256>.wasm`).
+/// Removes the modules no entry of `r` names any more (only files named `<sha256>.wasm`): after a commit, after a
+/// sync that failed, and as the station starts, so no failed transfer leaves a module behind.
 pub fn prune_blobs(data : String, r : reg::PluginRegistry) -> Unit {
   let keep : Map[String, Bool] = Map::new()
   for b in reg::referenced_blobs(r) {
@@ -118,8 +160,68 @@ pub fn prune_blobs(data : String, r : reg::PluginRegistry) -> Unit {
   }
 }
 
-/// The one way to a module to load: the registry and the module read now, the entry enabled, and
-/// `verify_install` passed on exactly those bytes. A byte changed on disk is refused here.
+/// `prune_blobs` against the registry on disk now (nothing when it cannot be read).
+pub fn prune_to_disk(data : String, ws : String) -> Unit {
+  match load_registry(data, ws) {
+    Ok(r) => prune_blobs(data, r)
+    Err(_) => ()
+  }
+}
+
+/// Which modules were seen whole, by what the file system said of each then (`lstat`: size, mtime, inode): a module
+/// is hashed again only once its file changed, so a head, a `has` and each piece served do not each read and hash
+/// every module whole. One thread's alone; loading never goes by it (`load_plugin` hashes what it reads).
+pub struct BlobCache {
+  seen : Map[String, String]
+}
+
+pub fn BlobCache::new() -> BlobCache {
+  BlobCache::{ seen: Map::new() }
+}
+
+pub fn BlobCache::intact(self : BlobCache, data : String, ws : String, sha : String) -> Bool {
+  if !safe(ws, sha) {
+    return false
+  }
+  let path = blob_path(data, ws, sha)
+  let now = match station_sys::lstat_raw(path) {
+    Some(s) if s.starts_with("file|") => s
+    _ => {
+      let _ = self.seen.remove(path)
+      return false
+    }
+  }
+  if self.seen.get(path) == Some(now) {
+    return true
+  }
+  match read_blob(data, ws, sha) {
+    Some(_) if station_sys::lstat_raw(path) == Some(now) => {
+      self.seen.set(path, now)
+      true
+    }
+    _ => {
+      let _ = self.seen.remove(path)
+      false
+    }
+  }
+}
+
+/// The modules of workspace `ws` here, as the plugin requests read them: only what is intact, a piece read alone.
+pub fn BlobCache::source(self : BlobCache, data : String, ws : String) -> reg::BlobSource {
+  reg::BlobSource::{
+    intact: fn(sha) { self.intact(data, ws, sha) },
+    piece: fn(sha, offset, length) {
+      if !safe(ws, sha) || offset < 0 || length <= 0 {
+        return None
+      }
+      station_sys::read_range(blob_path(data, ws, sha), offset.to_int64(), length.to_int64())
+    },
+  }
+}
+
+/// The one way to a module to load: the registry and this station's state read now, the entry enabled for the
+/// workspace, not quarantined here, approved as the lock says now, and `verify_install` passed on exactly the bytes
+/// read. A byte changed on disk is refused here.
 pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeModePolicy) -> Result[(reg::InstalledPlugin, Bytes), String] {
   let r = load_registry(data, ws)?
   let e = match reg::find_entry(r, id) {
@@ -127,7 +229,16 @@ pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeMo
     None => return Err("no plugin " + id + " is installed")
   }
   if !e.enabled {
-    return Err(id + " is " + reg::status_name(e.status))
+    return Err(id + " is disabled for the workspace")
+  }
+  match reg::quarantine_of(load_local(data, ws)?, id) {
+    Some(q) => return Err(id + " is quarantined on this station: " + q.reason)
+    None => ()
+  }
+  match reg::entry_state(ws, e, policy) {
+    reg::EntryState::Ready => ()
+    reg::EntryState::NeedsReapproval(why) => return Err(id + " needs an owner's approval again: " + why)
+    reg::EntryState::Invalid(why) => return Err(why)
   }
   let bytes = match read_blob_raw(data, ws, e.wasm_sha256) {
     Some(b) => b
@@ -135,4 +246,25 @@ pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeMo
   }
   let _ = reg::verify_install(ws, e, bytes, policy)?
   Ok((e, bytes))
+}
+
+/// Each installed plugin's state here, for people and agents to see: `ready`, `disabled`, `quarantined`,
+/// `needs_reapproval` or `invalid`, with why.
+pub fn plugin_states(data : String, ws : String, policy : reg::SafeModePolicy) -> Result[Array[(String, String, String)], String] {
+  let r = load_registry(data, ws)?
+  let local = load_local(data, ws)?
+  let out : Array[(String, String, String)] = []
+  for e in r.entries {
+    let state = match reg::entry_state(ws, e, policy) {
+      reg::EntryState::Invalid(why) => ("invalid", why)
+      reg::EntryState::NeedsReapproval(why) => ("needs_reapproval", why)
+      reg::EntryState::Ready =>
+      match reg::quarantine_of(local, e.id) {
+        Some(q) => ("quarantined", q.reason)
+        None => if e.enabled { ("ready", "") } else { ("disabled", "") }
+      }
+    }
+    out.push((e.id, state.0, state.1))
+  }
+  Ok(out)
 }

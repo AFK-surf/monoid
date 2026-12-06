@@ -2,18 +2,20 @@
 // and steps (no I/O): `host_plugins` carries them over the mesh's `stillfail/station/2` requests, and the tests
 // run two stations against each other in memory with the same functions.
 //
-//   plugin.registry.head  -> {workspace, epoch, sha256, count}
-//   plugin.registry.get   -> {workspace, epoch, sha256, count, size}, the registry's canonical text as the body
+//   plugin.registry.head  -> {workspace, epoch, sha256, body_sha256, count}
+//   plugin.registry.get   -> {workspace, epoch, sha256, body_sha256, count, size}, the registry's text as the body
 //   plugin.registry.offer    (the offered registry's text as the request's body)
-//                         -> {accepted, epoch, sha256, missing: [sha256...]}
+//                         -> {accepted, epoch, body_sha256, missing: [sha256...]}
 //   plugin.blob.get {sha256, offset, length}
 //                         -> {sha256, offset, length, size}, the module's bytes [offset, offset+length) as the body
 //
 // A registry's text travels as a body, never inside the JSON head (a request's head is at most 1 MiB, a registry
-// up to 2 MiB). An offered copy is taken only when it beats the local one by `(epoch, sha256)` and every entry of it
-// passes `verify_entry`; it becomes the station's only once every module it names is here and passes
-// `verify_install` (`commit_offer`). A module is pulled a piece at a time, 256 KiB at most, 4 MiB in all, its
-// SHA-256 checked whole before it is kept. Every hash on the wire is 64 lowercase hex, so none names a path.
+// up to 2 MiB); `get` and `blob.get` answer with bytes, so they go by iroh, never through the hub
+// (`station_mesh::HUB_STREAM_ONLY_METHODS`). An offered copy is taken only when it beats the local one by
+// `(epoch, body_sha256)` and passes `verify_registry` (in safe mode, a current owner's head signature); it becomes
+// the station's only once every module it names is here, whole, with its hash (`commit_offer`). A module is pulled
+// in pieces of exactly `MAX_CHUNK` bytes but the last, `MAX_PIECES` at most, its SHA-256 checked whole before it is
+// kept. Every hash on the wire is 64 lowercase hex, so none names a path.
 
 import "crypto"
 import "plugin_proto" as proto
@@ -22,8 +24,10 @@ pub let M_HEAD : String = "plugin.registry.head"
 pub let M_GET : String = "plugin.registry.get"
 pub let M_OFFER : String = "plugin.registry.offer"
 pub let M_BLOB : String = "plugin.blob.get"
-/// Most bytes of one piece of a module.
+/// Bytes of every piece of a module but its last.
 pub let MAX_CHUNK : Int = 262144
+/// Most pieces of one module (4 MiB in 256 KiB pieces).
+pub let MAX_PIECES : Int = 16
 /// Most values in a request's or an answer's head.
 let MAX_HEAD_NODES : Int = 512
 
@@ -40,6 +44,14 @@ pub enum PluginCall {
 pub struct Answer {
   pub result : proto::Json
   pub body : Option[Bytes]
+}
+
+/// The modules a station has, as its host reads them.
+pub struct BlobSource {
+  /// Whether the module is here, whole, with its hash.
+  pub intact : (String) -> Bool
+  /// The module's bytes `[offset, offset + length)` as they are here.
+  pub piece : (String, Int, Int) -> Option[Bytes]
 }
 
 // ---- requests ----
@@ -68,6 +80,18 @@ pub fn offer_request(reg : PluginRegistry) -> (String, Bytes) {
 
 pub fn blob_request(ws : String, sha : String, offset : Int, length : Int) -> String {
   req(M_BLOB, ws, [("sha256", proto::js(sha)), ("offset", proto::ji(offset.to_int64())), ("length", proto::ji(length.to_int64()))])
+}
+
+/// The length of the piece at `offset` of a module of `size` bytes (0: no piece starts there).
+pub fn piece_length(size : Int, offset : Int) -> Int {
+  if offset < 0 || offset >= size || offset % MAX_CHUNK != 0 {
+    return 0
+  }
+  if size - offset > MAX_CHUNK {
+    MAX_CHUNK
+  } else {
+    size - offset
+  }
 }
 
 fn small_int(v : proto::Json, k : String, most : Int) -> Result[Int, String] {
@@ -107,8 +131,8 @@ pub fn decode_call(ws : String, request : String, body : Option[Bytes]) -> Resul
     }
     let offset = small_int(j, "offset", MAX_WASM_BYTES)?
     let length = small_int(j, "length", MAX_CHUNK)?
-    if length == 0 {
-      return Err("`length` is out of range")
+    if length == 0 || offset % MAX_CHUNK != 0 {
+      return Err("`offset` and `length` are not a piece's")
     }
     Ok(PluginCall::BlobGet(sha, offset, length))
   } else {
@@ -123,6 +147,7 @@ fn head_fields(reg : PluginRegistry, text : String) -> Array[(String, proto::Jso
     ("workspace", proto::js(reg.workspace)),
     ("epoch", proto::ji(reg.epoch)),
     ("sha256", proto::js(sha256_text(text))),
+    ("body_sha256", proto::js(body_sha256(reg))),
     ("count", proto::ji(reg.entries.length().to_int64())),
   ]
 }
@@ -138,9 +163,9 @@ pub fn answer_get(reg : PluginRegistry) -> Answer {
   Answer::{ result: proto::obj(fields), body: Some(text.to_bytes()) }
 }
 
-/// A piece of a module the registry names, from `blob` as it was read here (whole). A module whose bytes no longer
-/// hash to its name is refused, never served.
-pub fn answer_blob(reg : PluginRegistry, sha : String, offset : Int, length : Int, blob : Option[Bytes]) -> Result[Answer, String] {
+/// A piece of a module the registry names, only while it is whole here with its hash (a damaged one is never
+/// served), and only a piece as `piece_length` cuts it.
+pub fn answer_blob(reg : PluginRegistry, sha : String, offset : Int, length : Int, src : BlobSource) -> Result[Answer, String] {
   let mut size = -1L
   for b in referenced_blobs(reg) {
     if b.0 == sha {
@@ -150,25 +175,45 @@ pub fn answer_blob(reg : PluginRegistry, sha : String, offset : Int, length : In
   if size < 0L {
     return Err("no installed plugin has module " + sha)
   }
-  let bytes = match blob {
-    Some(b) => b
-    None => return Err("module " + sha + " is not here")
-  }
-  if bytes.length().to_int64() != size || crypto::sha256_hex(bytes) != sha {
-    return Err("module " + sha + " is damaged here")
-  }
-  if offset >= bytes.length() || length <= 0 || length > MAX_CHUNK {
+  let want = piece_length(size.to_int(), offset)
+  if want == 0 || length != want {
     return Err("the piece is out of range")
   }
-  let end = if offset + length > bytes.length() { bytes.length() } else { offset + length }
-  let piece = Bytes::new(end - offset)
-  for i in offset..<end {
-    piece[i - offset] = bytes[i]
+  if !(src.intact)(sha) {
+    return Err("module " + sha + " is damaged or missing here")
+  }
+  let piece = match (src.piece)(sha, offset, want) {
+    Some(p) if p.length() == want => p
+    _ => return Err("module " + sha + " is damaged or missing here")
   }
   Ok(Answer::{
-    result: proto::obj([("sha256", proto::js(sha)), ("offset", proto::ji(offset.to_int64())), ("length", proto::ji((end - offset).to_int64())), ("size", proto::ji(size))]),
+    result: proto::obj([("sha256", proto::js(sha)), ("offset", proto::ji(offset.to_int64())), ("length", proto::ji(want.to_int64())), ("size", proto::ji(size))]),
     body: Some(piece),
   })
+}
+
+/// A station's modules held whole in memory (a client's, the tests').
+pub fn bytes_source(get : (String) -> Option[Bytes]) -> BlobSource {
+  BlobSource::{
+    intact: fn(sha) {
+      match get(sha) {
+        Some(b) => crypto::sha256_hex(b) == sha
+        None => false
+      }
+    },
+    piece: fn(sha, offset, length) {
+      match get(sha) {
+        Some(b) if offset >= 0 && length >= 0 && offset + length <= b.length() => {
+          let out = Bytes::new(length)
+          for i in 0..<length {
+            out[i] = b[offset + i]
+          }
+          Some(out)
+        }
+        _ => None
+      }
+    },
+  }
 }
 
 // ---- reading answers ----
@@ -176,6 +221,7 @@ pub fn answer_blob(reg : PluginRegistry, sha : String, offset : Int, length : In
 pub struct Head {
   pub epoch : Int64
   pub sha256 : String
+  pub body_sha256 : String
   pub count : Int64
 }
 
@@ -188,8 +234,10 @@ pub fn decode_head(ws : String, result : String) -> Result[Head, String] {
     return Err("the head is of another workspace")
   }
   let sha = proto::jstr(j, "sha256").unwrap_or("")
+  let body = proto::jstr(j, "body_sha256").unwrap_or("")
   match (proto::jint(j, "epoch"), proto::jint(j, "count")) {
-    (Some(e), Some(c)) if e >= 0L && c >= 0L && c <= MAX_PLUGINS.to_int64() && proto::is_sha256_hex(sha) => Ok(Head::{ epoch: e, sha256: sha, count: c })
+    (Some(e), Some(c)) if e >= 0L && e <= MAX_EPOCH && c >= 0L && c <= MAX_PLUGINS.to_int64() && proto::is_sha256_hex(sha) &&
+    proto::is_sha256_hex(body) => Ok(Head::{ epoch: e, sha256: sha, body_sha256: body, count: c })
     _ => Err("the head is malformed")
   }
 }
@@ -205,7 +253,7 @@ pub fn decode_get(ws : String, result : String, body : Option[Bytes]) -> Result[
     return Err("the registry does not hash to its head")
   }
   let reg = parse_registry(text)?
-  if reg.workspace != ws || reg.epoch != head.epoch {
+  if reg.workspace != ws || reg.epoch != head.epoch || body_sha256(reg) != head.body_sha256 {
     return Err("the registry disagrees with its head")
   }
   Ok(reg)
@@ -229,28 +277,33 @@ pub fn decode_offer_answer(result : String) -> Result[(Bool, Array[String]), Str
 
 // ---- offers ----
 
-/// What to do with an offered copy: take it (`merge` is `TakeRemote`) once the `missing` modules are here.
+/// What to do with a copy: take it (`merge` is `TakeRemote`) once the `missing` modules are here; or, for the local
+/// copy itself (`Same`), bring back the modules it names that are missing or damaged here.
 pub struct OfferPlan {
   pub merge : Merge
   pub registry : PluginRegistry
   pub missing : Array[(String, Int64)]
 }
 
-/// Weighs an offered copy against the local one. A rollback, another workspace's copy or an entry failing
-/// `verify_entry` (safe mode's signatures included) is refused before any module is asked for.
+fn missing_of(reg : PluginRegistry, have : (String) -> Bool) -> Array[(String, Int64)] {
+  let missing : Array[(String, Int64)] = []
+  for b in referenced_blobs(reg) {
+    if !have(b.0) {
+      missing.push(b)
+    }
+  }
+  missing
+}
+
+/// Weighs an offered copy against the local one. A rollback, another workspace's copy or one `verify_registry`
+/// refuses (in safe mode: no current owner's head signature) is refused before any module is asked for.
 pub fn plan_offer(local : PluginRegistry, offered : PluginRegistry, policy : SafeModePolicy, have : (String) -> Bool) -> Result[OfferPlan, String] {
   match merge_registry(local, offered) {
     Merge::Foreign => Err("the offered registry is of another workspace")
     Merge::Rollback => Err("the offered registry is older than this station's (epoch " + offered.epoch.to_string() + " < " + local.epoch.to_string() + ")")
     Merge::TakeRemote => {
       verify_registry(offered, policy)?
-      let missing : Array[(String, Int64)] = []
-      for b in referenced_blobs(offered) {
-        if !have(b.0) {
-          missing.push(b)
-        }
-      }
-      Ok(OfferPlan::{ merge: Merge::TakeRemote, registry: offered, missing })
+      Ok(OfferPlan::{ merge: Merge::TakeRemote, registry: offered, missing: missing_of(offered, have) })
     }
     other => Ok(OfferPlan::{ merge: other, registry: local, missing: [] })
   }
@@ -258,6 +311,17 @@ pub fn plan_offer(local : PluginRegistry, offered : PluginRegistry, policy : Saf
 
 pub fn plan_offer_text(local : PluginRegistry, text : String, policy : SafeModePolicy, have : (String) -> Bool) -> Result[OfferPlan, String] {
   plan_offer(local, parse_registry(text)?, policy, have)
+}
+
+/// The modules the local copy names that are missing or damaged here (None: all whole), to bring back from a
+/// station whose copy has the same body. Nothing of the registry changes, no epoch is spent.
+pub fn repair_plan(local : PluginRegistry, have : (String) -> Bool) -> Option[OfferPlan] {
+  let missing = missing_of(local, have)
+  if missing.length() == 0 {
+    None
+  } else {
+    Some(OfferPlan::{ merge: Merge::Same, registry: local, missing })
+  }
 }
 
 pub fn answer_offer(plan : OfferPlan) -> Answer {
@@ -269,38 +333,39 @@ pub fn answer_offer(plan : OfferPlan) -> Answer {
     result: proto::obj([
       ("accepted", proto::Json::Bool(plan.merge is Merge::TakeRemote)),
       ("epoch", proto::ji(plan.registry.epoch)),
-      ("sha256", proto::js(registry_sha256(plan.registry))),
+      ("body_sha256", proto::js(body_sha256(plan.registry))),
       ("missing", proto::str_list_json(missing)),
     ]),
     body: None,
   }
 }
 
-/// A module pulled for registry `reg` is checked for every entry that names it before it is kept.
-pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes, policy : SafeModePolicy) -> Result[Unit, String] {
-  let mut named = false
+/// A pulled module is kept only if some entry of `reg` names it, with that entry's size and its own hash. Whether
+/// it may run is decided as it loads (`verify_install`).
+pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes) -> Result[Unit, String] {
+  if crypto::sha256_hex(bytes) != sha {
+    return Err("module " + sha + " came with other bytes")
+  }
   for e in reg.entries {
-    if e.wasm_sha256 == sha {
-      named = true
-      let _ = verify_install(reg.workspace, e, bytes, policy)?
+    if e.wasm_sha256 == sha && e.wasm_size != bytes.length().to_int64() {
+      return Err(e.id + ": module " + sha + " is not wasm_size bytes")
     }
   }
-  if named {
-    Ok(())
-  } else {
-    Err("no entry names module " + sha)
+  for e in reg.entries {
+    if e.wasm_sha256 == sha {
+      return Ok(())
+    }
   }
+  Err("no entry names module " + sha)
 }
 
-/// Takes the planned copy once every module it names is here (read back by `blob`) and every entry passes
-/// `verify_install`; nothing of it counts before.
-pub fn commit_offer(plan : OfferPlan, blob : (String) -> Option[Bytes], policy : SafeModePolicy) -> Result[PluginRegistry, String] {
-  for e in plan.registry.entries {
-    match blob(e.wasm_sha256) {
-      Some(b) => {
-        let _ = verify_install(plan.registry.workspace, e, b, policy)?
-      }
-      None => return Err(e.id + ": module " + e.wasm_sha256 + " is not here")
+/// Takes the planned copy once every module it names is here (read back by `blob`), whole, with its hash and
+/// size; nothing of it counts before.
+pub fn commit_offer(plan : OfferPlan, blob : (String) -> Option[Bytes]) -> Result[PluginRegistry, String] {
+  for b in referenced_blobs(plan.registry) {
+    match blob(b.0) {
+      Some(bytes) => verify_blob_for(plan.registry, b.0, bytes)?
+      None => return Err("module " + b.0 + " is not here")
     }
   }
   Ok(plan.registry)
@@ -314,29 +379,31 @@ pub struct BlobPull {
   pub size : Int
   buf : Bytes
   mut have : Int
+  mut asked : Int
 }
 
 pub fn BlobPull::new(sha : String, size : Int64) -> Result[BlobPull, String] {
   if !proto::is_sha256_hex(sha) || size <= 0L || size > MAX_WASM_BYTES.to_int64() {
     return Err("module " + sha + " cannot be pulled (size " + size.to_string() + ")")
   }
-  Ok(BlobPull::{ sha256: sha, size: size.to_int(), buf: Bytes::new(size.to_int()), have: 0 })
+  Ok(BlobPull::{ sha256: sha, size: size.to_int(), buf: Bytes::new(size.to_int()), have: 0, asked: 0 })
 }
 
 pub fn BlobPull::done(self : BlobPull) -> Bool {
   self.have == self.size
 }
 
-/// The request for the next piece, None once the module is whole.
+/// The request for the next piece, None once the module is whole (or `MAX_PIECES` were asked for).
 pub fn BlobPull::next_request(self : BlobPull, ws : String) -> Option[String] {
-  if self.done() {
+  if self.done() || self.asked >= MAX_PIECES {
     return None
   }
-  let left = self.size - self.have
-  Some(blob_request(ws, self.sha256, self.have, if left > MAX_CHUNK { MAX_CHUNK } else { left }))
+  self.asked = self.asked + 1
+  Some(blob_request(ws, self.sha256, self.have, piece_length(self.size, self.have)))
 }
 
-/// Takes the answer to `next_request`; once the module is whole its SHA-256 must be its name.
+/// Takes the answer to `next_request`: exactly the piece asked for. Once the module is whole its SHA-256 must be its
+/// name.
 pub fn BlobPull::took(self : BlobPull, result : String, body : Option[Bytes]) -> Result[Bool, String] {
   let j = match proto::parse_json_limited(result, MAX_HEAD_NODES) {
     Ok(j) => j
@@ -346,13 +413,12 @@ pub fn BlobPull::took(self : BlobPull, result : String, body : Option[Bytes]) ->
     Some(b) => b
     None => return Err("the piece did not come")
   }
-  let offset = proto::jint(j, "offset").unwrap_or(-1L)
-  let length = proto::jint(j, "length").unwrap_or(-1L)
   if proto::jstr(j, "sha256") != Some(self.sha256) || proto::jint(j, "size") != Some(self.size.to_int64()) {
     return Err("the piece is of another module")
   }
-  if offset != self.have.to_int64() || length != piece.length().to_int64() || piece.length() == 0 || piece.length() > MAX_CHUNK ||
-  self.have + piece.length() > self.size {
+  let want = piece_length(self.size, self.have)
+  if proto::jint(j, "offset") != Some(self.have.to_int64()) || proto::jint(j, "length") != Some(want.to_int64()) || piece.length() != want ||
+  want == 0 {
     return Err("the piece is out of range")
   }
   for i in 0..<piece.length() {

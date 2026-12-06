@@ -1,0 +1,128 @@
+// What the serving thread and the rosters hand the syncing thread, coalesced and bounded: whether the rosters
+// changed (one flag however often), and for each workspace only the best copy offered while the syncing thread was
+// busy (by `(epoch, body_sha256)`, as copies settle). At most `MAX_PENDING_WORKSPACES` workspaces and
+// `MAX_PENDING_BYTES` of offered text wait; an offer past those is let go and the rosters flagged instead, so the
+// next look at every station brings the workspace level anyway. Nothing grows while a slow download holds the
+// syncing thread, and no workspace waits behind another's offers.
+
+import "host_mesh"
+import "plugin_registry" as reg
+
+pub let MAX_PENDING_WORKSPACES : Int = 64
+pub let MAX_PENDING_BYTES : Int = 8388608
+
+/// An offered copy waiting: the station, the copy's text, its epoch and body hash.
+pub struct Pending {
+  pub peer : String
+  pub text : String
+  pub epoch : Int64
+  pub body_sha256 : String
+}
+
+pub struct SyncBox {
+  offers : Mutex[Map[String, Pending]]
+  rosters_flag : AtomicInt
+  wake : host_mesh::RosterLatch
+  closed : AtomicInt
+}
+
+/// What the syncing thread takes at once.
+pub struct Taken {
+  pub rosters : Bool
+  pub offers : Array[(String, Pending)]
+}
+
+pub fn SyncBox::new() -> SyncBox {
+  SyncBox::{ offers: Mutex::new(Map::new()), rosters_flag: AtomicInt::new(0), wake: host_mesh::RosterLatch::new(), closed: AtomicInt::new(0) }
+}
+
+pub fn SyncBox::rosters(self : SyncBox) -> Unit {
+  let _ = self.offers.lock()
+  self.rosters_flag.store(1)
+  self.offers.unlock()
+  self.wake.notify()
+}
+
+fn bytes_of(m : Map[String, Pending]) -> Int {
+  let mut n = 0
+  for k in m.keys() {
+    match m.get(k) {
+      Some(p) => n = n + p.text.length()
+      None => ()
+    }
+  }
+  n
+}
+
+/// Keeps the copy offered for workspace `ws` if it beats the one waiting (or none waits); returns whether it was kept.
+pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
+  let m = self.offers.lock()
+  let bytes = bytes_of(m)
+  let kept = match m.get(ws) {
+    Some(old) => {
+      let better = p.epoch > old.epoch || (p.epoch == old.epoch && reg::str_lt(old.body_sha256, p.body_sha256))
+      if better && bytes - old.text.length() + p.text.length() <= MAX_PENDING_BYTES {
+        m.set(ws, p)
+        true
+      } else {
+        false
+      }
+    }
+    None => if m.keys().length() < MAX_PENDING_WORKSPACES && bytes + p.text.length() <= MAX_PENDING_BYTES {
+      m.set(ws, p)
+      true
+    } else {
+      false
+    }
+  }
+  if !kept {
+    // (let go; the rosters' look brings the workspace level)
+    self.rosters_flag.store(1)
+  }
+  self.offers.unlock()
+  self.wake.notify()
+  kept
+}
+
+/// The bytes of offered text waiting now.
+pub fn SyncBox::pending_bytes(self : SyncBox) -> Int {
+  let m = self.offers.lock()
+  let n = bytes_of(m)
+  self.offers.unlock()
+  n
+}
+
+/// Everything waiting, taken at once (nothing: an empty `Taken`).
+pub fn SyncBox::drain(self : SyncBox) -> Taken {
+  let m = self.offers.lock()
+  let offers : Array[(String, Pending)] = []
+  for ws in m.keys() {
+    match m.get(ws) {
+      Some(p) => offers.push((ws, p))
+      None => ()
+    }
+  }
+  let rosters = self.rosters_flag.load() != 0
+  self.rosters_flag.store(0)
+  self.offers.set(Map::new())
+  self.offers.unlock()
+  Taken::{ rosters, offers }
+}
+
+/// Waits until something is handed over (or `timeout_ms` passed, -1: however long); false once closed.
+pub fn SyncBox::wait(self : SyncBox, timeout_ms : Int64) -> Bool {
+  if self.closed.load() != 0 {
+    return false
+  }
+  if timeout_ms < 0L {
+    self.wake.wait()
+  } else {
+    let _ = self.wake.wait_timeout(timeout_ms)
+    self.closed.load() == 0
+  }
+}
+
+pub fn SyncBox::close(self : SyncBox) -> Unit {
+  self.closed.store(1)
+  self.wake.close()
+}

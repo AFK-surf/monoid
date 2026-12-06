@@ -17,7 +17,7 @@ fn resigned(ws : String, e : InstalledPlugin, n : Int) -> InstalledPlugin {
     Ok(s) => s
     Err(_) => panic("sign")
   }
-  InstalledPlugin::{ ..e, approval_sig: Some(OwnerApprovalSig::{ key_id: key_id_of(n), signer_sub: "sub_x", sig_hex: base_codec::hex_encode(sig) }) }
+  InstalledPlugin::{ ..e, approval_sig: Some(OwnerApprovalSig::{ key_id: key_id_of(n), signer_sub: sub_of(n), sig_hex: base_codec::hex_encode(sig) }) }
 }
 
 test "approval: the card is built only from a manifest and a module that pass plugin_proto" {
@@ -115,7 +115,7 @@ test "approval: one byte changed anywhere, a replay or a non-owner key is refuse
   // a member's device, an outside key, a revoked owner device, none at all
   refused(verify_install(WS, vn_entry(MEMBER), w, p), "not a current owner device", "member key")
   refused(verify_install(WS, resigned(WS, e, 9), w, p), "not a current owner device", "outside key")
-  refused(verify_install(WS, vn_entry(OWNER2), w, SafeModePolicy::Locked([key_id_of(OWNER)])), "not a current owner device", "revoked owner device")
+  refused(verify_install(WS, vn_entry(OWNER2), w, SafeModePolicy::Locked([owner_key(OWNER)])), "not a current owner device", "revoked owner device")
   refused(verify_install(WS, vn_entry(-1), w, p), "needs an owner's approval", "unsigned")
   refused(verify_install(WS, e, w, SafeModePolicy::Locked([])), "not a current owner device", "no owner keys")
   // a signature claiming an owner's key it was not made with
@@ -124,7 +124,7 @@ test "approval: one byte changed anywhere, a replay or a non-owner key is refuse
       let forged = InstalledPlugin::{ ..vn_entry(MEMBER), approval_sig: None }
       let bad = resigned(WS, forged, MEMBER)
       let claim = match bad.approval_sig {
-        Some(b) => InstalledPlugin::{ ..bad, approval_sig: Some(OwnerApprovalSig::{ ..b, key_id: s.key_id }) }
+        Some(b) => InstalledPlugin::{ ..bad, approval_sig: Some(OwnerApprovalSig::{ ..b, key_id: s.key_id, signer_sub: s.signer_sub }) }
         None => panic("x")
       }
       refused(verify_install(WS, claim, w, p), "signature does not match", "owner key claimed")
@@ -145,4 +145,61 @@ test "approval: the payload's NUL separators keep fields from running into each 
   ck(crypto::sha256_hex(a) != crypto::sha256_hex(b), "shifted boundary")
   ck(a.length() == INSTALL_TAG.length() + 6 + 2 + 4 + 5 + 1 + 1 + 2, "layout")
   ck(a[INSTALL_TAG.length()].to_int() == 0, "tag then NUL")
+}
+
+test "approval: the signer named must be the member the lock says the key is" {
+  let w = vn_wasm()
+  let e = vn_entry(OWNER)
+  let s = match e.approval_sig {
+    Some(s) => s
+    None => panic("unsigned")
+  }
+  // the other owner's name on the first owner's signature (the card would show the wrong approver)
+  let renamed = InstalledPlugin::{ ..e, approval_sig: Some(OwnerApprovalSig::{ ..s, signer_sub: sub_of(OWNER2) }) }
+  refused(verify_install(WS, renamed, w, locked()), "the lock says that device is", "renamed signer")
+  // the same key listed under another member by the lock
+  refused(verify_install(WS, e, w, SafeModePolicy::Locked([OwnerKey::{ key_id: key_id_of(OWNER), sub: "sub_someone" }])), "the lock says", "the lock names another member")
+  ck(verify_install(WS, e, w, locked()) is Ok(_), "as the lock says")
+}
+
+test "approval: an entry whose approver is no longer an owner needs approval again, apart from the rest" {
+  let w = vn_wasm()
+  let e1 = vn_entry(OWNER)
+  let e2 = vn_entry(OWNER2)
+  let none = vn_entry(-1)
+  let only_mei = SafeModePolicy::Locked([owner_key(OWNER2)])
+  ck(entry_state(WS, e1, locked()) is EntryState::Ready, "ready")
+  match entry_state(WS, e1, only_mei) {
+    EntryState::NeedsReapproval(why) => ck(why.contains("not a current owner device"), why)
+    _ => panic("a removed owner's approval stays good")
+  }
+  ck(entry_state(WS, e2, only_mei) is EntryState::Ready, "another owner's entry is untouched")
+  match entry_state(WS, none, locked()) {
+    EntryState::NeedsReapproval(why) => ck(why.contains("needs an owner's approval"), why)
+    _ => panic("an install from before safe mode runs unapproved")
+  }
+  ck(entry_state(WS, none, SafeModePolicy::Open) is EntryState::Ready, "outside safe mode")
+  let bad = InstalledPlugin::{ ..e1, granted_caps: "[]x" }
+  ck(entry_state(WS, bad, locked()) is EntryState::Invalid(_), "an entry contradicting its manifest is invalid")
+  ck(entry_state_name(EntryState::NeedsReapproval("x")) == "needs_reapproval", "its name")
+  refused(verify_install(WS, e1, w, only_mei), "not a current owner device", "and it does not load")
+}
+
+test "approval: a registry's head is taken in safe mode only under a current owner's signature over exactly it" {
+  let reg = ok_or_panic(install_entry(empty_registry(WS), vn_entry(OWNER)), "install")
+  ck(verify_registry(signed(reg, OWNER), locked()) is Ok(_), "an owner's head")
+  ck(verify_registry(signed(reg, OWNER2), locked()) is Ok(_), "the other owner's head")
+  refused(verify_registry(signed(reg, -1), locked()), "needs an owner's approval", "unsigned head")
+  refused(verify_registry(signed(reg, MEMBER), locked()), "not a current owner device", "a member's head")
+  refused(verify_registry(signed(reg, OWNER), SafeModePolicy::Locked([owner_key(OWNER2)])), "not a current owner device", "a removed owner's head")
+  // the signature does not carry over to another epoch, body or workspace
+  let h = signed(reg, OWNER)
+  refused(verify_registry(PluginRegistry::{ ..h, epoch: h.epoch + 1L }, locked()), "does not match", "another epoch")
+  refused(verify_registry(PluginRegistry::{ ..h, entries: [] }, locked()), "does not match", "another body")
+  refused(verify_registry(PluginRegistry::{ ..h, workspace: "ws_beta" }, locked()), "does not match", "another workspace")
+  ck(verify_registry(signed(reg, -1), SafeModePolicy::Open) is Ok(_), "outside safe mode none is needed")
+  refused(verify_registry(PluginRegistry::{ ..h, epoch: h.epoch + 1L }, SafeModePolicy::Open), "does not match", "outside safe mode a bad one is still refused")
+  // the head payload's fields cannot run into each other
+  ck(crypto::sha256_hex(registry_head_payload(PluginRegistry::{ ..reg, workspace: "ws1" , epoch: 23L })) !=
+    crypto::sha256_hex(registry_head_payload(PluginRegistry::{ ..reg, workspace: "ws12", epoch: 3L })), "NUL separated")
 }

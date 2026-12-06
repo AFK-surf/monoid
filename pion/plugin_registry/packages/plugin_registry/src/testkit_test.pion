@@ -132,15 +132,39 @@ let OWNER : Int = 1
 let OWNER2 : Int = 2
 let MEMBER : Int = 7
 
+/// The member each test device is (two owners, each their own).
+fn sub_of(n : Int) -> String {
+  if n == OWNER {
+    "sub_lin"
+  } else if n == OWNER2 {
+    "sub_mei"
+  } else {
+    "sub_dev" + n.to_string()
+  }
+}
+
+fn owner_key(n : Int) -> OwnerKey {
+  OwnerKey::{ key_id: key_id_of(n), sub: sub_of(n) }
+}
+
 fn locked() -> SafeModePolicy {
-  SafeModePolicy::Locked([key_id_of(OWNER), key_id_of(OWNER2)])
+  SafeModePolicy::Locked([owner_key(OWNER), owner_key(OWNER2)])
 }
 
 /// An entry for `manifest` and `wasm` in workspace `ws`, signed by device `signer` (-1: unsigned).
 fn make_entry(ws : String, manifest : String, wasm : Bytes, signer : Int) -> InstalledPlugin {
   let r = ok_or_panic(build_approval_request(ws, manifest, wasm), "approval request")
-  let sig = if signer < 0 { None } else { Some(ok_or_panic(sign_install_ed25519(seed(signer), "sub_owner", r), "sign")) }
+  let sig = if signer < 0 { None } else { Some(ok_or_panic(sign_install_ed25519(seed(signer), sub_of(signer), r), "sign")) }
   entry_of_request(r, "sub_member", sig)
+}
+
+/// `reg` with its head signed by device `n` (-1: left unsigned).
+fn signed(reg : PluginRegistry, n : Int) -> PluginRegistry {
+  if n < 0 {
+    PluginRegistry::{ ..reg, head_sig: None }
+  } else {
+    ok_or_panic(sign_registry_head(seed(n), sub_of(n), reg), "sign head")
+  }
 }
 
 fn vn_wasm() -> Bytes {
@@ -164,16 +188,21 @@ fn mem_station(ws : String, policy : SafeModePolicy) -> MemStation {
   MemStation::{ reg: empty_registry(ws), blobs: Map::new(), policy }
 }
 
-/// Installs an approved plugin here: its module checked and kept, then the registry one epoch on.
-fn MemStation::install(self : MemStation, e : InstalledPlugin, wasm : Bytes) -> Unit {
+/// Installs a plugin here as an owner's device would: the module checked and kept, the registry one epoch on, its
+/// head signed by device `head` (-1: unsigned).
+fn MemStation::install(self : MemStation, e : InstalledPlugin, wasm : Bytes, head : Int) -> Unit {
   let _ = ok_or_panic(verify_install(self.reg.workspace, e, wasm, self.policy), "install check")
   self.blobs.set(e.wasm_sha256, wasm)
-  self.reg = ok_or_panic(install_entry(self.reg, e), "install")
+  self.reg = signed(ok_or_panic(install_entry(self.reg, e), "install"), head)
+}
+
+fn MemStation::source(self : MemStation) -> BlobSource {
+  bytes_source(fn(s) { self.blobs.get(s) })
 }
 
 /// Answers a request as `host_plugins` does (offers are only planned here: the asker drives the pull).
 fn MemStation::serve(self : MemStation, request : String, body : Option[Bytes]) -> Result[Answer, String] {
-  let served = serve_call(self.reg, request, body, self.policy, fn(s) { self.blobs.contains(s) }, fn(s) { self.blobs.get(s) })?
+  let served = serve_call(self.reg, request, body, self.policy, self.source())?
   Ok(served.answer)
 }
 
@@ -184,14 +213,18 @@ fn MemStation::ask(self : MemStation) -> (String, Option[Bytes]) -> Result[(Stri
   }
 }
 
+fn MemStation::has(self : MemStation) -> (String) -> Bool {
+  self.source().intact
+}
+
 /// Pulls each missing module of `plan` from `from`, keeps it, then commits: what `host_plugins` does after a
 /// winning head or offer. Returns how many pieces were asked for.
 fn MemStation::pull_and_commit(self : MemStation, from : MemStation, plan : OfferPlan) -> Result[Int, String] {
-  let pieces = pull_missing(plan, from.ask(), self.policy, fn(sha, b) {
+  let pieces = pull_missing(plan, from.ask(), fn(sha, b) {
     self.blobs.set(sha, b)
     Ok(())
   })?
-  self.reg = commit_offer(plan, fn(s) { self.blobs.get(s) }, self.policy)?
+  self.reg = commit_offer(plan, fn(s) { self.blobs.get(s) })?
   Ok(pieces)
 }
 
@@ -200,7 +233,7 @@ fn MemStation::sync_from(self : MemStation, from : MemStation) -> Result[Int, St
   match fetch_newer(self.reg, from.ask())? {
     None => Ok(0)
     Some(theirs) => {
-      let plan = plan_offer(self.reg, theirs, self.policy, fn(s) { self.blobs.contains(s) })?
+      let plan = plan_offer(self.reg, theirs, self.policy, self.has())?
       self.pull_and_commit(from, plan)
     }
   }
@@ -209,7 +242,7 @@ fn MemStation::sync_from(self : MemStation, from : MemStation) -> Result[Int, St
 /// `self` offers its registry to `to`, which pulls what it lacks from `self` and commits.
 fn MemStation::offer_to(self : MemStation, to : MemStation) -> Result[Int, String] {
   let (rq, body) = offer_request(self.reg)
-  let served = serve_call(to.reg, rq, Some(body), to.policy, fn(s) { to.blobs.contains(s) }, fn(s) { to.blobs.get(s) })?
+  let served = serve_call(to.reg, rq, Some(body), to.policy, to.source())?
   let (accepted, missing) = decode_offer_answer(answer_text(served.answer))?
   match served.plan {
     None => {

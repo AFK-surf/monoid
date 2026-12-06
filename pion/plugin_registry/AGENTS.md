@@ -16,15 +16,19 @@ stations keep their registries level with. Clients and stations both link it; it
 
 - A registry has one text. `parse_registry` takes only `canonical_json`'s output, so a hash is of the bytes on disk
   and on the wire; never add a field without a schema bump, and never accept a second spelling.
-- Copies settle by `(epoch, sha256)` alone; a lower epoch is a rollback and refused. Never decide by a clock.
-- The signed payload is `install_payload`'s NUL-separated fields under `INSTALL_TAG` (as `host_mesh`'s
-  `lock_crypto.pion` tags lock entries). Every field in it must stay NUL-free by construction; a new field in the
-  approval is a new tag version.
-- Safe mode (`SafeModePolicy::Locked`) takes the keys of the owners' devices the workspace lock holds now, from the
-  host. An offered copy is checked with `verify_entry` before any module is asked for, a pulled module whole with
-  `verify_blob_for` before it is kept, and the copy committed only by `commit_offer`; a host loads a module only
-  after `verify_install` on the bytes it read.
-- Every hash on the wire is checked as 64 lowercase hex before it names anything.
+- The registry holds only what the workspace decides. What one station sees of a plugin as it runs (traps, a
+  quarantine) is `local.pion`'s, never synced and never an epoch: one station's environment must never switch a
+  plugin off for the whole workspace or race a concurrent install.
+- Copies settle by `(epoch, body_sha256)` alone; a lower epoch is a rollback and refused. Never decide by a clock.
+- Signed payloads are NUL-separated fields under a tag (`INSTALL_TAG`, `REGISTRY_TAG`; as `host_mesh`'s
+  `lock_crypto.pion` tags lock entries). Every field must stay NUL-free by construction; a new field is a new tag.
+- In safe mode a copy is taken only under a current owner device's head signature (`verify_registry`), whose
+  `signer_sub` must be the member the lock names for that key. An entry's own approval is checked as it loads
+  (`entry_state`, `verify_install`), never as the copy syncs: an approval gone stale makes that entry
+  `NeedsReapproval`, never stops the registry syncing.
+- An offered copy is weighed before any module is asked for, a pulled module checked whole (`verify_blob_for`) before
+  it is kept, and the copy committed only by `commit_offer`. Pieces are exactly `MAX_CHUNK` but the last, `MAX_PIECES`
+  at most. Every hash on the wire is checked as 64 lowercase hex before it names anything.
 
 ## Tests
 

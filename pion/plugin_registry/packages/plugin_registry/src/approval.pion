@@ -1,27 +1,51 @@
-// What an owner approves when a plugin is installed, how an owner device signs it, and the check every host runs
-// before it lets a module load.
+// What an owner approves, how an owner device signs it, and the checks a host runs: on a registry before it takes
+// it, and on an entry before its module loads.
 //
-// The signed payload is NUL-separated tagged bytes (as `host_mesh`'s `lock_crypto.pion` signs a lock entry):
+// Two things are signed, each as NUL-separated tagged bytes (as `host_mesh`'s `lock_crypto.pion` signs a lock
+// entry):
 //
-//   "monoid-plugin-install/1" NUL workspace NUL plugin_id NUL version NUL manifest_sha256 NUL wasm_sha256 NUL
-//   granted_caps
+//   an install:  "monoid-plugin-install/1" NUL workspace NUL plugin_id NUL version NUL manifest_sha256 NUL
+//                wasm_sha256 NUL granted_caps
+//   a registry:  "monoid.plugin.registry.v1" NUL workspace NUL epoch NUL body_sha256
 //
-// No field can hold a NUL (a workspace id, a plugin id, SemVer and lowercase hex cannot; `granted_caps` is
-// canonical JSON, which escapes it), so no two different approvals share one payload. The workspace is in it, so a
-// signature is never good in another workspace; the module and the manifest are in it by their hashes, so a byte
-// changed in either, a grant widened or a version swapped is refused before anything loads.
+// No field can hold a NUL (a workspace id, a plugin id, SemVer, a decimal and lowercase hex cannot; `granted_caps` is
+// canonical JSON, which escapes it), so no two different approvals share one payload. The workspace is in both, so a
+// signature is never good in another workspace.
+//
+// In safe mode a copy of the registry is taken only under a current owner device's head signature: with the epoch
+// only going up, an old install approval can never put back what was removed, roll a plugin back to an older
+// version or turn one on again. Each entry's own approval is checked as its module loads, against the owners the
+// lock has then: an entry whose approver's device is gone (or one installed before safe mode) `NeedsReapproval`,
+// shown and not run, while the rest of the registry still syncs and runs.
 
 import "base_codec"
 import "crypto"
 import "plugin_proto" as proto
 
 pub let INSTALL_TAG : String = "monoid-plugin-install/1"
+pub let REGISTRY_TAG : String = "monoid.plugin.registry.v1"
 
-/// Whether the workspace is in safe mode, and then the signing keys (`ed25519:<hex>`) of its owners' devices that
-/// the lock holds now: a revoked device's key is no longer among them.
+/// An owner device's signing key and the member the lock says it is.
+pub struct OwnerKey {
+  pub key_id : String
+  pub sub : String
+}
+
+/// Whether the workspace is in safe mode, and then its owners' devices that the lock holds now: a removed or expired
+/// device is no longer among them.
 pub enum SafeModePolicy {
   Open
-  Locked(Array[String])
+  Locked(Array[OwnerKey])
+}
+
+/// Whether an entry's module may load here, as far as the workspace's word goes.
+pub enum EntryState {
+  Ready
+  /// Its approval is not a current owner's (a device gone, a member no longer an owner, none at all in safe mode):
+  /// shown, not run, until an owner approves it again.
+  NeedsReapproval(String)
+  /// It contradicts its own manifest or grants: never run.
+  Invalid(String)
 }
 
 /// What an approval card shows and what an owner device signs.
@@ -235,8 +259,6 @@ pub fn entry_of_request(r : ApprovalRequest, installed_by : String, sig : Option
     id: r.plugin_id,
     version: r.version,
     enabled: true,
-    status: PluginStatus::Active,
-    traps: 0L,
     manifest_json: r.manifest_json,
     manifest_sha256: r.manifest_sha256,
     wasm_sha256: r.wasm_sha256,
@@ -246,6 +268,38 @@ pub fn entry_of_request(r : ApprovalRequest, installed_by : String, sig : Option
     installed_by,
     installed_epoch: 0L,
     approval_sig: sig,
+  }
+}
+
+// ---- the registry's head ----
+
+pub fn registry_head_payload(reg : PluginRegistry) -> Bytes {
+  let parts = [REGISTRY_TAG, reg.workspace, reg.epoch.to_string(), body_sha256(reg)]
+  let out : Array[Byte] = []
+  for i, p in parts {
+    if i > 0 {
+      out.push(0 as Byte)
+    }
+    push_str(out, p)
+  }
+  let b = Bytes::new(out.length())
+  for i, x in out {
+    b[i] = x
+  }
+  b
+}
+
+/// Signs a registry's head with an owner device's Ed25519 seed (what a client device does once it changed the
+/// registry; tests sign with it too).
+pub fn sign_registry_head(seed : Bytes, signer_sub : String, reg : PluginRegistry) -> Result[PluginRegistry, String] {
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(k) => k
+    Err(_) => return Err("not an Ed25519 seed")
+  }
+  match crypto::ed25519_sign(seed, registry_head_payload(reg)) {
+    Ok(sig) =>
+    Ok(PluginRegistry::{ ..reg, head_sig: Some(OwnerApprovalSig::{ key_id: "ed25519:" + base_codec::hex_encode(pk), signer_sub, sig_hex: base_codec::hex_encode(sig) }) })
+    Err(_) => Err("not an Ed25519 seed")
   }
 }
 
@@ -261,10 +315,37 @@ fn sig_valid(payload : Bytes, s : OwnerApprovalSig) -> Bool {
   }
 }
 
-/// Everything about an entry that needs no module bytes: its manifest by hash and content, its tier, its grants and,
-/// in safe mode, a valid signature by a current owner device's key. A signature present outside safe mode must
-/// still be valid.
-pub fn verify_entry(ws : String, e : InstalledPlugin, policy : SafeModePolicy) -> Result[proto::Manifest, String] {
+/// Whether `sig` over `payload` is an approval the policy takes: in safe mode a current owner device's, its member
+/// the one the lock names for that key; outside it any valid signature (none at all too).
+fn approved(policy : SafeModePolicy, sig : Option[OwnerApprovalSig], payload : Bytes, what : String) -> Result[Unit, String] {
+  match (policy, sig) {
+    (SafeModePolicy::Locked(_), None) => Err(what + " needs an owner's approval in safe mode, and has none")
+    (SafeModePolicy::Locked(keys), Some(s)) => {
+      let mut owner : Option[OwnerKey] = None
+      for k in keys {
+        if k.key_id == s.key_id {
+          owner = Some(k)
+        }
+      }
+      match owner {
+        None => Err(what + " is signed by a key that is not a current owner device's")
+        Some(k) =>
+        if k.sub != s.signer_sub {
+          Err(what + " names " + s.signer_sub + " as its signer, but the lock says that device is " + k.sub + "'s")
+        } else if !sig_valid(payload, s) {
+          Err(what + ": the owner's signature does not match what it signs")
+        } else {
+          Ok(())
+        }
+      }
+    }
+    (SafeModePolicy::Open, Some(s)) => if sig_valid(payload, s) { Ok(()) } else { Err(what + ": the signature does not match what it signs") }
+    (SafeModePolicy::Open, None) => Ok(())
+  }
+}
+
+/// What an entry says against its own manifest: its hash and content, its tier and its grants.
+pub fn entry_static(ws : String, e : InstalledPlugin) -> Result[proto::Manifest, String] {
   if !is_workspace_id(ws) {
     return Err("not a workspace id")
   }
@@ -288,25 +369,38 @@ pub fn verify_entry(ws : String, e : InstalledPlugin, policy : SafeModePolicy) -
   if has_nul(e.granted_caps) {
     return Err(e.id + ": granted_caps holds a NUL")
   }
-  let payload = entry_payload(ws, e)
-  match (policy, e.approval_sig) {
-    (SafeModePolicy::Locked(_), None) => Err(e.id + ": safe mode needs an owner's approval, and this install has none")
-    (SafeModePolicy::Locked(keys), Some(s)) =>
-    if !keys.contains(s.key_id) {
-      Err(e.id + ": the approval is signed by a key that is not a current owner device's")
-    } else if !sig_valid(payload, s) {
-      Err(e.id + ": the owner's signature does not match what is installed")
-    } else {
-      Ok(m)
+  Ok(m)
+}
+
+/// The entry's own approval, against the owners the lock has now.
+pub fn entry_approval(ws : String, e : InstalledPlugin, policy : SafeModePolicy) -> Result[Unit, String] {
+  approved(policy, e.approval_sig, entry_payload(ws, e), e.id + "'s install")
+}
+
+pub fn entry_state(ws : String, e : InstalledPlugin, policy : SafeModePolicy) -> EntryState {
+  match entry_static(ws, e) {
+    Err(why) => EntryState::Invalid(why)
+    Ok(_) =>
+    match entry_approval(ws, e, policy) {
+      Ok(_) => EntryState::Ready
+      Err(why) => EntryState::NeedsReapproval(why)
     }
-    (SafeModePolicy::Open, Some(s)) => if sig_valid(payload, s) { Ok(m) } else { Err(e.id + ": the approval's signature does not match what is installed") }
-    (SafeModePolicy::Open, None) => Ok(m)
   }
 }
 
-/// The one check before a module loads: `verify_entry`, then the module itself (size, SHA-256, `audit_wasm`).
+pub fn entry_state_name(s : EntryState) -> String {
+  match s {
+    EntryState::Ready => "ready"
+    EntryState::NeedsReapproval(_) => "needs_reapproval"
+    EntryState::Invalid(_) => "invalid"
+  }
+}
+
+/// The one check before a module loads: `entry_static`, `entry_approval`, then the module itself (size, SHA-256,
+/// `audit_wasm`).
 pub fn verify_install(ws : String, e : InstalledPlugin, wasm : Bytes, policy : SafeModePolicy) -> Result[proto::Manifest, String] {
-  let m = verify_entry(ws, e, policy)?
+  let m = entry_static(ws, e)?
+  entry_approval(ws, e, policy)?
   if wasm.length() > MAX_WASM_BYTES {
     return Err(e.id + ": the module is larger than 4 MiB")
   }
@@ -324,10 +418,9 @@ pub fn verify_install(ws : String, e : InstalledPlugin, wasm : Bytes, policy : S
   Ok(m)
 }
 
-/// Every entry of a registry checked without module bytes (what a station runs on a copy it is offered).
+/// What a station checks of a copy it is offered before it asks for any module: in safe mode, a current owner
+/// device's signature over its head; outside it, a head signature present must be valid. Entries are checked one by
+/// one as they load (`entry_state`), so one gone stale never stops the rest.
 pub fn verify_registry(reg : PluginRegistry, policy : SafeModePolicy) -> Result[Unit, String] {
-  for e in reg.entries {
-    let _ = verify_entry(reg.workspace, e, policy)?
-  }
-  Ok(())
+  approved(policy, reg.head_sig, registry_head_payload(reg), "the registry")
 }

@@ -1,0 +1,127 @@
+// The syncing thread's steps under failure: safe mode changing while modules come, transfers cut short, the
+// registry not written, and the mailbox under a flood of offers.
+
+import "crypto"
+import "plugin_registry" as reg
+import "station_sys"
+
+/// Station A with two plugins (two modules of several pieces each), signed by owner 1.
+fn two_on(a : String) -> reg::PluginRegistry {
+  let w1 = plugin_module("vn", 600000)
+  let _ = install_on(a, vn_manifest(crypto::sha256_hex(w1), "0.1.0"), w1, 1)
+  let w2 = plugin_module("net", 500000)
+  let card = must(reg::build_approval_request(WS, net_manifest(crypto::sha256_hex(w2)), w2), "card")
+  let e = reg::entry_of_request(card, "sub_member", Some(must(reg::sign_install_ed25519(seed(1), sub_of(1), card), "sign")))
+  must(write_blob(a, WS, e.wasm_sha256, w2), "blob")
+  let r = must(reg::sign_registry_head(seed(1), sub_of(1), must(reg::install_entry(must(load_registry(a, WS), "load"), e), "install")), "head")
+  must(save_registry(a, r), "save")
+  r
+}
+
+fn net_manifest(sha : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.linear\",\"version\":\"0.3.0\",\"name\":\"Linear\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + sha + "\"}," +
+  "\"contributes\":{\"tools\":[{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\"}]}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.linear.app/*\"]}}}"
+}
+
+/// An `ask` of A that fails once `n` requests were answered.
+fn cut_after(a : String, n : Int) -> (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+  let inner = ask_disk(a)
+  let mut left = n
+  fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+    if left <= 0 {
+      return Err("the other station's connection was gone")
+    }
+    left = left - 1
+    inner(rq, body)
+  }
+}
+
+test "syncing: safe mode changing while the modules come refuses the commit, leaves the registry and keeps nothing" {
+  let a = temp_data("sa")
+  let b = temp_data("sb")
+  let ra = two_on(a)
+  let before = reg::canonical_json(must(load_registry(b, WS), "b"))
+  // the owner who signed is removed from the lock as the last module comes
+  let mut calls = 0
+  let flips = fn() -> reg::SafeModePolicy {
+    calls = calls + 1
+    if calls == 1 { locked() } else { reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }]) }
+  }
+  refused(commit_from(b, WS, ra, flips, BlobCache::new(), ask_disk(a)), "safe mode changed while the modules came", "owner removed mid-pull")
+  ck(reg::canonical_json(must(load_registry(b, WS), "b")) == before, "the registry is as it was")
+  ck(blob_files(b) == 0, "no module kept")
+  // safe mode turned on mid-pull with the lock not here yet
+  let on = fn() -> reg::SafeModePolicy {
+    calls = calls + 1
+    if calls <= 3 { locked() } else { reg::SafeModePolicy::Locked([]) }
+  }
+  refused(commit_from(b, WS, ra, on, BlobCache::new(), ask_disk(a)), "safe mode changed", "locked mid-pull")
+  ck(blob_files(b) == 0, "still none")
+  // with the policy steady it goes through
+  ck(must(commit_from(b, WS, ra, policy_is(locked()), BlobCache::new(), ask_disk(a)), "steady") is Some(_), "taken")
+  ck(blob_files(b) == 2, "both modules")
+  remove_tree(a)
+  remove_tree(b)
+}
+
+test "syncing: a transfer cut short or a registry that cannot be written leaves no module behind, however often" {
+  let a = temp_data("ta")
+  let b = temp_data("tb")
+  let ra = two_on(a)
+  // cut after the first module whole and part of the second (3 pieces of 600 KB, then 1 of 500 KB)
+  for _ in 0..<3 {
+    refused(commit_from(b, WS, ra, policy_is(locked()), BlobCache::new(), cut_after(a, 4)), "connection was gone", "cut short")
+    ck(blob_files(b) == 0, "no orphan after a cut transfer")
+    ck(must(load_registry(b, WS), "b").epoch == 0L, "registry untouched")
+  }
+  // the registry's directory cannot be written: modules come, the commit fails, nothing stays
+  ck(station_sys::mkdir_p(plugins_dir(b, WS) + "/blobs"), "dirs")
+  ck(station_sys::chmod(plugins_dir(b, WS), 320), "plugins dir not writable (blobs still are)")
+  for _ in 0..<2 {
+    refused(commit_from(b, WS, ra, policy_is(locked()), BlobCache::new(), ask_disk(a)), "cannot write", "registry not written")
+    ck(blob_files(b) == 0, "no orphan after a failed save")
+  }
+  ck(station_sys::chmod(plugins_dir(b, WS), 448), "writable again")
+  ck(must(load_registry(b, WS), "b").epoch == 0L, "still the empty registry")
+  ck(must(commit_from(b, WS, ra, policy_is(locked()), BlobCache::new(), ask_disk(a)), "now") is Some(_), "taken once writable")
+  remove_tree(a)
+  remove_tree(b)
+}
+
+test "mailbox: offers are coalesced per workspace and bounded however many come, the best kept" {
+  let box = SyncBox::new()
+  let text = big_text(1000000)
+  for i in 0..<200 {
+    let _ = box.offer(WS, Pending::{ peer: "p", text, epoch: (i % 7).to_int64(), body_sha256: rep("a", 64) })
+  }
+  ck(box.pending_bytes() == 1000000, "one copy kept for the workspace: " + box.pending_bytes().to_string())
+  let _ = box.offer(WS, Pending::{ peer: "q", text: "x", epoch: 6L, body_sha256: rep("b", 64) })
+  ck(!box.offer(WS, Pending::{ peer: "q", text: "y", epoch: 5L, body_sha256: rep("f", 64) }), "an older one is not kept")
+  // many workspaces: bounded by count and bytes, the rest flag the rosters' look
+  let mut kept = 0
+  for i in 0..<200 {
+    if box.offer("ws" + i.to_string(), Pending::{ peer: "p", text, epoch: 1L, body_sha256: rep("a", 64) }) {
+      kept = kept + 1
+    }
+  }
+  ck(box.pending_bytes() <= MAX_PENDING_BYTES, "bytes bounded: " + box.pending_bytes().to_string())
+  ck(kept < 200, "not all kept")
+  let t = box.drain()
+  ck(t.rosters, "those let go are looked at with the rosters")
+  ck(t.offers.length() <= MAX_PENDING_WORKSPACES, "workspaces bounded")
+  let mut best : Option[Pending] = None
+  for o in t.offers {
+    if o.0 == WS {
+      best = Some(o.1)
+    }
+  }
+  match best {
+    Some(p) => ck(p.epoch == 6L && p.peer == "q", "the best copy kept for the workspace")
+    None => panic("the workspace's offer was lost")
+  }
+  ck(box.pending_bytes() == 0 && !box.drain().rosters, "drained whole")
+  box.close()
+  ck(!box.wait(10L), "closed")
+}

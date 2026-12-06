@@ -1,154 +1,12 @@
-// Two stations' plugin directories on a real disk, brought level through `commit_from` with requests answered
-// from the other's disk (`answer_local`), as the syncing and serving threads do over the mesh.
+// Two stations' plugin directories on a real disk, brought level by `sync_with` with requests answered from the
+// other's disk, as the syncing and serving threads do over the mesh.
 
-import "base_codec"
 import "crypto"
 import "plugin_registry" as reg
 import "station_sys"
 
-fn ck(cond : Bool, msg : String) -> Unit {
-  if !cond {
-    panic(msg)
-  }
-}
-
-fn must[T](r : Result[T, String], what : String) -> T {
-  match r {
-    Ok(v) => v
-    Err(e) => panic(what + ": " + e)
-  }
-}
-
-fn refused[T](r : Result[T, String], want : String, what : String) -> Unit {
-  match r {
-    Ok(_) => panic(what + ": accepted, expected a refusal containing `" + want + "`")
-    Err(e) => ck(e.contains(want), what + ": refused for `" + e + "`, expected `" + want + "`")
-  }
-}
-
-let WS : String = "ws_disk"
-
-fn temp_data(tag : String) -> String {
-  let dir = station_sys::tmpdir() + "/host-plugins-" + tag + "-" + clock_monotonic_us().to_string()
-  ck(station_sys::mkdir_p(dir), "mkdir " + dir)
-  dir
-}
-
-fn leb(out : Array[Int], v : Int) -> Unit {
-  let mut x = v
-  while true {
-    let b = x & 0x7F
-    x = x >> 7
-    if x == 0 {
-      out.push(b)
-      break
-    }
-    out.push(b | 0x80)
-  }
-}
-
-fn put_name(out : Array[Int], s : String) -> Unit {
-  leb(out, s.length())
-  for i in 0..<s.length() {
-    out.push(s.code_unit_at(i) & 0xFF)
-  }
-}
-
-fn section(out : Array[Int], id : Int, body : Array[Int]) -> Unit {
-  out.push(id)
-  leb(out, body.length())
-  for b in body {
-    out.push(b)
-  }
-}
-
-/// A canonical `monoid-plugin-v1` module importing nothing, padded by a custom section `tag` of `pad` bytes.
-fn plugin_module(tag : String, pad : Int) -> Bytes {
-  let out = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
-  let custom : Array[Int] = []
-  put_name(custom, tag)
-  for i in 0..<pad {
-    custom.push(i & 0xFF)
-  }
-  section(out, 0, custom)
-  section(out, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
-  section(out, 3, [5, 0, 1, 2, 3, 4])
-  section(out, 5, [1, 0, 1])
-  let ex : Array[Int] = []
-  leb(ex, 6)
-  for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
-    put_name(ex, n)
-    ex.push(if i == 0 { 2 } else { 0 })
-    leb(ex, if i == 0 { 0 } else { i - 1 })
-  }
-  section(out, 7, ex)
-  section(out, 10, [5, 4, 0, 0x41, 0, 0x0B, 2, 0, 0x0B, 4, 0, 0x41, 0, 0x0B, 4, 0, 0x42, 0, 0x0B, 4, 0, 0x42, 0, 0x0B])
-  let b = Bytes::new(out.length())
-  for i, x in out {
-    b[i] = x as Byte
-  }
-  b
-}
-
-/// `pion/plugin_sdk/examples/sched_vn_affinity/manifest.json`'s content with the module hash `sha`.
-fn vn_manifest(sha : String, v : String) -> String {
-  "{\"schema\":1,\"id\":\"monoid.example.sched-vn-affinity\",\"version\":\"" + v + "\",\"name\":\"VN affinity\"," +
-  "\"summary\":\"Keeps Vietnamese data on Vietnamese stations and prefers them for the Vietnamese connect.\"," +
-  "\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + sha + "\",\"profile\":\"core1+bulk+signext\"}," +
-  "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"]}},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000}}"
-}
-
-fn seed(n : Int) -> Bytes {
-  let b = Bytes::new(32)
-  for i in 0..<32 {
-    b[i] = ((n * 41 + i * 13) & 0xFF) as Byte
-  }
-  b
-}
-
-fn key_id_of(n : Int) -> String {
-  match crypto::ed25519_public_key(seed(n)) {
-    Ok(pk) => "ed25519:" + base_codec::hex_encode(pk)
-    Err(_) => panic("seed")
-  }
-}
-
-fn locked() -> reg::SafeModePolicy {
-  reg::SafeModePolicy::Locked([key_id_of(1)])
-}
-
-/// Installs `wasm` under `manifest` on the station at `data`, signed by device `signer`, as an approval would.
-fn install_on(data : String, manifest : String, wasm : Bytes, signer : Int) -> reg::PluginRegistry {
-  let card = must(reg::build_approval_request(WS, manifest, wasm), "card")
-  let sig = must(reg::sign_install_ed25519(seed(signer), "sub_owner", card), "sign")
-  let e = reg::entry_of_request(card, "sub_member", Some(sig))
-  let _ = must(reg::verify_install(WS, e, wasm, locked()), "check")
-  must(write_blob(data, WS, e.wasm_sha256, wasm), "blob")
-  let r = must(reg::install_entry(must(load_registry(data, WS), "load"), e), "install")
-  must(save_registry(data, r), "save")
-  r
-}
-
-fn ask_disk(data : String, policy : reg::SafeModePolicy) -> (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
-  fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
-    let s = answer_local(data, WS, rq, body, policy)?
-    Ok((reg::answer_text(s.answer), s.answer.body))
-  }
-}
-
-/// B brought level from A's disk by head and get, as on a roster change.
-fn sync_disk(b : String, a : String) -> Result[Option[reg::PluginRegistry], String] {
-  match reg::fetch_newer(load_registry(b, WS)?, ask_disk(a, locked()))? {
-    Some(theirs) => commit_from(b, WS, theirs, locked(), ask_disk(a, locked()))
-    None => Ok(None)
-  }
-}
-
-fn file(path : String) -> Bytes {
-  match station_sys::read_file_strict(path) {
-    Ok(b) => b
-    Err(_) => panic("cannot read " + path)
-  }
+fn sync_disk(b : String, a : String) -> Result[SyncOutcome, String] {
+  sync_with(b, WS, policy_is(locked()), BlobCache::new(), ask_disk(a))
 }
 
 test "disk e2e: an owner-signed install on station A reaches station B's disk byte for byte, and B refuses its module once one byte changes" {
@@ -156,58 +14,61 @@ test "disk e2e: an owner-signed install on station A reaches station B's disk by
   let b = temp_data("b")
   let w = plugin_module("vn", 700000)
   let ra = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
-  let rb = match must(sync_disk(b, a), "sync") {
-    Some(r) => r
-    None => panic("B took nothing")
+  match must(sync_disk(b, a), "sync") {
+    SyncOutcome::Took(rb) => ck(reg::registry_sha256(ra) == reg::registry_sha256(rb), "same registry")
+    _ => panic("B took nothing")
   }
-  ck(reg::registry_sha256(ra) == reg::registry_sha256(rb), "same registry")
   ck(crypto::sha256_hex(file(registry_path(a, WS))) == crypto::sha256_hex(file(registry_path(b, WS))), "same registry file")
   let sha = crypto::sha256_hex(w)
   ck(crypto::sha256_hex(file(blob_path(b, WS, sha))) == sha, "same module file")
-  ck(must(sync_disk(b, a), "again").is_none(), "level")
-  let (e, bytes) = must(load_plugin(b, WS, "monoid.example.sched-vn-affinity", locked()), "B loads it")
+  ck(must(sync_disk(b, a), "again") is SyncOutcome::Level, "level")
+  let (e, bytes) = must(load_plugin(b, WS, VN, locked()), "B loads it")
   ck(e.wasm_sha256 == sha && bytes.length() == w.length(), "loaded")
   // one byte of B's module changed on disk: B refuses to load it and to serve it
   let tampered = file(blob_path(b, WS, sha))
   tampered[350000] = (tampered[350000].to_int() ^ 1) as Byte
   ck(station_sys::write_file_atomic(blob_path(b, WS, sha), tampered, mode=384), "tamper")
-  refused(load_plugin(b, WS, "monoid.example.sched-vn-affinity", locked()), "does not hash to wasm_sha256", "tampered module")
+  refused(load_plugin(b, WS, VN, locked()), "does not hash to wasm_sha256", "tampered module")
   ck(read_blob(b, WS, sha).is_none(), "a damaged module is none")
-  refused(answer_local(b, WS, reg::blob_request(WS, sha, 0, 16), None, locked()), "damaged", "B serves no damaged bytes")
-  // ... and an owner's upgrade on A replaces it on B
+  refused(answer_here(b, WS, reg::blob_request(WS, sha, 0, reg::MAX_CHUNK), None, locked(), BlobCache::new()), "damaged", "B serves no damaged bytes")
+  // ... and B brings it back from A at the same head, no epoch spent
+  let epoch = must(load_registry(b, WS), "load").epoch
+  ck(must(sync_disk(b, a), "repair") is SyncOutcome::Repaired(1), "repaired")
+  ck(must(load_registry(b, WS), "load").epoch == epoch && load_plugin(b, WS, VN, locked()) is Ok(_), "whole again")
+  // an owner's upgrade on A replaces it on B, the old module pruned
   let w2 = plugin_module("vn2", 1000)
-  let _ = install_on(a, vn_manifest(crypto::sha256_hex(w2), "0.2.0"), w2, 1)
+  let _ = install_on(a, vn_manifest(crypto::sha256_hex(w2), "0.2.0"), w2, 2)
   let _ = must(sync_disk(b, a), "upgrade")
-  ck(must(load_plugin(b, WS, "monoid.example.sched-vn-affinity", locked()), "after upgrade").0.version == "0.2.0", "upgraded")
+  ck(must(load_plugin(b, WS, VN, locked()), "after upgrade").0.version == "0.2.0", "upgraded")
   ck(station_sys::read_file_strict(blob_path(b, WS, sha)) is Err(_), "the old module is pruned")
+  remove_tree(a)
+  remove_tree(b)
 }
 
-test "disk: an older copy, a damaged or foreign registry, a bad id or hash and a module over 4 MiB are refused" {
+test "disk: an older or unsigned copy, a damaged or foreign registry, a bad id or hash and files over their limits are refused" {
   let a = temp_data("c")
   let b = temp_data("d")
   let w = plugin_module("vn", 64)
   let r1 = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
   let _ = must(sync_disk(b, a), "level")
-  let r2 = must(reg::set_enabled(r1, "monoid.example.sched-vn-affinity", false), "disable")
+  let r2 = must(reg::sign_registry_head(seed(1), sub_of(1), must(reg::set_enabled(r1, VN, false), "disable")), "head")
   must(save_registry(a, r2), "save")
   let _ = must(sync_disk(b, a), "level 2")
-  // the older copy, offered: a rollback, and the disk is untouched
   let before = crypto::sha256_hex(file(registry_path(b, WS)))
   let (rq, body) = reg::offer_request(r1)
-  refused(answer_local(b, WS, rq, Some(body), locked()), "older than this station's", "rollback offer")
-  refused(commit_from(b, WS, r1, locked(), ask_disk(a, locked())), "older than this station's", "rollback commit")
+  refused(answer_here(b, WS, rq, Some(body), locked(), BlobCache::new()), "older than this station's", "rollback offer")
+  refused(commit_from(b, WS, r1, policy_is(locked()), BlobCache::new(), ask_disk(a)), "older than this station's", "rollback commit")
   ck(crypto::sha256_hex(file(registry_path(b, WS))) == before, "untouched")
-  refused(load_plugin(b, WS, "monoid.example.sched-vn-affinity", locked()), "disabled", "a disabled plugin does not load")
-  // an unsigned install offered to a station in safe mode
+  refused(load_plugin(b, WS, VN, locked()), "disabled", "a disabled plugin does not load")
   let w3 = plugin_module("x", 8)
   let card = must(reg::build_approval_request(WS, vn_manifest(crypto::sha256_hex(w3), "0.3.0"), w3), "card")
   let unsigned = must(reg::install_entry(r2, reg::entry_of_request(card, "sub_member", None)), "unsigned")
-  refused(commit_from(b, WS, unsigned, locked(), ask_disk(a, locked())), "needs an owner's approval", "unsigned")
+  refused(commit_from(b, WS, unsigned, policy_is(locked()), BlobCache::new(), ask_disk(a)), "needs an owner's approval", "unsigned head")
   ck(crypto::sha256_hex(file(registry_path(b, WS))) == before, "still untouched")
   // a registry file not in canonical form, or another workspace's, is an error, never taken for empty
   ck(station_sys::write_file_atomic(registry_path(b, WS), (" " + reg::canonical_json(r2)).to_bytes(), mode=384), "damage")
   refused(load_registry(b, WS), "canonical", "damaged registry")
-  refused(commit_from(b, WS, unsigned, reg::SafeModePolicy::Open, ask_disk(a, locked())), "canonical", "never written over")
+  refused(commit_from(b, WS, unsigned, policy_is(reg::SafeModePolicy::Open), BlobCache::new(), ask_disk(a)), "canonical", "never written over")
   ck(station_sys::write_file_atomic(registry_path(b, WS), reg::canonical_json(reg::empty_registry("ws_other")).to_bytes(), mode=384), "foreign")
   refused(load_registry(b, WS), "another workspace", "foreign registry")
   // ids and hashes never name a path
@@ -215,11 +76,49 @@ test "disk: an older copy, a damaged or foreign registry, a bad id or hash and a
   ck(read_blob_raw(a, WS, "../registry.json") is None, "path hash")
   refused(write_blob(a, WS, "../../x", w), "not what its name says", "write by a path")
   refused(write_blob(a, WS, crypto::sha256_hex(w3), w), "not what its name says", "write under another hash")
-  refused(answer_local(a, WS, reg::blob_request(WS, "../../../../etc/passwd", 0, 1), None, locked()), "64 lowercase hex", "traversal request")
-  // a module file over 4 MiB is not read
-  let big = Bytes::new(reg::MAX_WASM_BYTES + 1)
-  let sha_big = crypto::sha256_hex(big)
-  ck(station_sys::mkdir_p(plugins_dir(a, WS) + "/blobs"), "dir")
-  ck(station_sys::write_file_atomic(blob_path(a, WS, sha_big), big, mode=384), "big")
-  ck(read_blob_raw(a, WS, sha_big) is None, "over 4 MiB")
+  refused(answer_here(a, WS, reg::blob_request(WS, "../../../../etc/passwd", 0, 1), None, locked(), BlobCache::new()), "64 lowercase hex", "traversal request")
+  // sizes: what is written is never more than what is read back
+  let at = Bytes::new(reg::MAX_WASM_BYTES)
+  must(write_blob(a, WS, crypto::sha256_hex(at), at), "4 MiB exactly")
+  ck(read_blob(a, WS, crypto::sha256_hex(at)) is Some(_), "read back")
+  let over = Bytes::new(reg::MAX_WASM_BYTES + 1)
+  refused(write_blob(a, WS, crypto::sha256_hex(over), over), "larger than 4 MiB", "4 MiB + 1")
+  ck(station_sys::read_file_strict(blob_path(a, WS, crypto::sha256_hex(over))) is Err(_), "nothing written")
+  ck(station_sys::write_file_atomic(blob_path(a, WS, crypto::sha256_hex(over)), over, mode=384), "planted")
+  ck(read_blob_raw(a, WS, crypto::sha256_hex(over)) is None, "a planted file over 4 MiB is not read")
+  let reg_before = file(registry_path(a, WS))
+  let big = reg::PluginRegistry::{ ..r2, entries: [reg::InstalledPlugin::{ ..r2.entries[0], manifest_json: big_text(reg::MAX_REGISTRY_BYTES) }], head_sig: None }
+  refused(save_registry(a, big), "larger than 2 MiB", "a registry over 2 MiB")
+  ck(crypto::sha256_hex(file(registry_path(a, WS))) == crypto::sha256_hex(reg_before), "left as it was")
+  remove_tree(a)
+  remove_tree(b)
+}
+
+fn big_text(n : Int) -> String {
+  rep("x", n)
+}
+
+test "disk: a plugin quarantined here, or needing approval again, does not load; its state is shown" {
+  let a = temp_data("q")
+  let w = plugin_module("vn", 64)
+  let _ = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
+  ck(load_plugin(a, WS, VN, locked()) is Ok(_), "loads")
+  let mut st = must(load_local(a, WS), "local")
+  for t in [1000L, 2000L, 3000L] {
+    st = reg::record_trap(st, VN, t, "unreachable")
+  }
+  must(save_local(a, st), "save local")
+  let epoch = must(load_registry(a, WS), "registry").epoch
+  refused(load_plugin(a, WS, VN, locked()), "quarantined on this station", "quarantined")
+  ck(must(load_registry(a, WS), "registry").epoch == epoch, "the registry's epoch is untouched")
+  let shown = must(plugin_states(a, WS, locked()), "states")
+  ck(shown.length() == 1 && shown[0].1 == "quarantined" && shown[0].2 == "unreachable", "shown quarantined")
+  must(save_local(a, must(reg::clear_quarantine(st, VN), "clear")), "save local")
+  ck(load_plugin(a, WS, VN, locked()) is Ok(_), "loads again")
+  // its approving device removed from the lock: needs approval, shown, not run
+  let after = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }])
+  refused(load_plugin(a, WS, VN, after), "needs an owner's approval again", "approver removed")
+  let shown2 = must(plugin_states(a, WS, after), "states")
+  ck(shown2[0].1 == "needs_reapproval", "shown needing approval")
+  remove_tree(a)
 }
