@@ -278,3 +278,32 @@ test "connect_visibility: as views.ts connectVisibility says a connect's new con
   if connect_visibility(j("{\"defaultVisibility\":\"auto\"}")) != Some("auto") { panic("auto") }
   if connect_visibility(j("{\"defaultVisibility\":\"odd\"}")) != None { panic("odd") }
 }
+
+test "a profile's default context offers the whole window and leaves an explicit whole window choice intact" {
+  let source = #|{"profiles":[{"id":"g1","runtimes":["agy"],"models":["gemini-4-neon","gemini-small"],"contextDefault":400000},{"id":"g2","runtimes":["agy"],"models":["gemini-4-neon"],"contextDefault":400000},{"id":"cc","runtimes":["claude"],"models":["claude-opus-5-5"]},{"id":"cc2","runtimes":["claude"],"models":["claude-opus-5-5"],"contextDefault":300000}],"contextCaps":{"runtimes":["claude","codex","agy"],"least":100000,"windows":{"gemini-4-neon":1000000,"gemini-small":300000,"claude-opus-5-5":1000000}}}
+  let overview = match base_codec::json_parse(source) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("invalid overview fixture")
+  }
+  let models = station_models(overview, 0L, "zh")
+  let named = fn(id : String) -> base_codec::Json {
+    for model in models {
+      if cpt_s(model, "model") == id { return model }
+    }
+    panic("missing model " + id)
+  }
+  let neon = named("gemini-4-neon")
+  cpt_must(base_codec::json_stringify(cj_at(cj_at(neon, "contexts"), "agy")) == "[1000000,500000,400000,300000,200000]", "whole window plus smaller steps")
+  cpt_must(cpt_s(neon, "contextWindow") == "1000000" && base_codec::json_stringify(cj_at(neon, "contextDefaults")) == "{\"agy\":400000}", "the agreed profile default")
+  let picked = resolve_choice(models, base_codec::json_obj([
+    ("model", base_codec::json_str("gemini-4-neon")),
+    ("runtime", base_codec::json_str("agy")),
+    ("context", base_codec::json_int(1000000)),
+  ]), "zh")
+  cpt_must(picked.context == Some(1000000.0), "an explicit whole window wins")
+  let small = named("gemini-small")
+  cpt_must(base_codec::json_stringify(cj_at(cj_at(small, "contexts"), "agy")) == "[200000]" && cj_get(small, "contextDefaults").is_none(), "a window below the default")
+  let opus = named("claude-opus-5-5")
+  let steps = cj_arr(cj_at(opus, "contexts"), "claude")
+  cpt_must(steps.length() > 0 && base_codec::json_stringify(steps[0]) == "1000000" && base_codec::json_stringify(cj_at(opus, "contextDefaults")) == "{\"claude\":0}", "different profiles have no single default")
+}

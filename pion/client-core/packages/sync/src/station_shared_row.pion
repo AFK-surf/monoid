@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "i18n"
+import "present"
 import "protocol"
 import "sql"
 import "views"
@@ -266,10 +267,38 @@ fn project_shared_chat_row(
   row
 }
 
+/// Drop agents whose runtime word is newer than the app. Remember it on the station's link for the chats header.
+fn StationEvents::compatible_chat_row(self : StationEvents, row : base_codec::Json) -> base_codec::Json {
+  let agents = shared_items(row, "agents")
+  let mut known : Option[Array[base_codec::Json]] = None
+  for i in 0..<agents.length() {
+    let agent = agents[i]
+    match present::unknown_runtime(shared_field(agent, "runtime")) {
+      Some(runtime) => {
+        if !self.unknown_runtimes.contains(runtime) {
+          self.unknown_runtimes.push(runtime)
+        }
+        if known.is_none() {
+          let previous : Array[base_codec::Json] = []
+          for j in 0..<i {
+            previous.push(agents[j])
+          }
+          known = Some(previous)
+        }
+      }
+      None => match known { Some(xs) => xs.push(agent); None => () }
+    }
+  }
+  match known {
+    Some(xs) => j_set_field(row, "agents", base_codec::json_arr(xs))
+    None => row
+  }
+}
+
 fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None) -> sql::SqlResult[ChatPut] {
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload)
+    return upsert_chat_change_in_burst(b, self.station, self.compatible_chat_row(payload))
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -298,7 +327,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
       (self.viewer_email, [], hidden, muted)
     }
   }
-  let row = project_shared_chat_row(payload, named, quoted_only, local_admin, self.shared_lang, me, selves)
+  let row = project_shared_chat_row(self.compatible_chat_row(payload), named, quoted_only, local_admin, self.shared_lang, me, selves)
   let mark = fn(kind : String, key : String) -> Option[String] {
     match held_marks {
       Some(marks) => marks.get(kind + ":" + key)

@@ -349,3 +349,14 @@ pub fn shape_field_of(name : String, field : String) -> Option[SchTy] {
     _ => None
   }
 }
+
+/// A runtime word that this build cannot read. Missing or malformed fields are handled separately.
+pub fn unknown_runtime(value : base_codec::Json) -> Option[String] {
+  match sh_walk_named(Some(value), "RuntimeKind", false) {
+    Walked::Unknown => match value {
+      base_codec::Json::Str(s) => Some(s)
+      _ => None
+    }
+    _ => None
+  }
+}

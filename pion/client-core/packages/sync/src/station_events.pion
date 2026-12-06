@@ -876,6 +876,7 @@ pub struct StationEvents {
   mut log_indices : Option[LogIndices]
   mut on_overview_written : (String, Bool, Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
+  unknown_runtimes : Array[String]
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   rows_told : Array[RowTold]
   // where each row is among them, by its id
@@ -994,6 +995,7 @@ pub fn StationEvents::new(
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit {},
+    unknown_runtimes: [],
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     rows_told: [],
     rows_told_at: Map::new(),

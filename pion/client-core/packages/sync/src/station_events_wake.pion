@@ -753,6 +753,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
+  self.unknown_runtimes.clear()
   self.stream_epoch += 1L
   self.overview_refused = None
   self.clear_handover()

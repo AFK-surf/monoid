@@ -80,7 +80,8 @@ fn ClientCore::call_workspaces_list(self : ClientCore, req : protocol::CoreReque
 /// `chat.open`.
 fn ClientCore::call_chat_open(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let req_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
+    Some("") => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+    Some(s) => s
     None => self.station
   }
   let req_th = proto_int(params, "thread")
@@ -244,7 +245,8 @@ fn ClientCore::call_account_doc(self : ClientCore, req : protocol::CoreRequest, 
 /// `chat.draft`.
 fn ClientCore::call_chat_draft(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let raw_st = match proto_str(params, "station") {
-    Some(s) => if s.length() > 0 { s } else { self.station }
+    Some("") => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+    Some(s) => s
     None => self.station
   }
   let chat = match proto_str(params, "chat") {

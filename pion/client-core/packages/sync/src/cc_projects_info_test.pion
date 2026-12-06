@@ -93,3 +93,202 @@ test "projects info: a station from before it, or offering no projects, is not a
   ch_must(st1.count("GET", "/projects/info") == 1, "from before: not asked again")
   ch_must(pj_pref(core, "choice:projectsInfo") == "none", "nothing kept")
 }
+
+fn pj_detail(core : ClientCore, id : Int, name : String) -> base_codec::Json {
+  ch_topic(core, id, "{\"topic\":\"project\",\"scope\":\"" + CH_WS + "\",\"name\":\"" + name + "\"}")
+}
+
+test "projects info: merge two station snapshots, ignore an older read, and preserve other station projects through writes" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let elm = ChStation::new()
+  let core = ch_core(rt, maple)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, elm.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", pj_ov())
+  ch_overview(core, "st2", pj_ov())
+  core.station_stream_opened(a)
+  core.station_stream_opened(b)
+  let _ = rt.run_ready()
+  maple.answer("GET", "/projects/info", 200, "{\"projects\":{\"source\":{\"note\":\"Maple\",\"updatedAt\":1},\"keep\":{\"note\":\"Maple only\"}}}")
+  elm.answer("GET", "/projects/info", 200, "{\"projects\":{\"source\":{\"note\":\"Elm\",\"updatedAt\":2},\"destination\":{\"note\":\"Destination\",\"updatedAt\":3}}}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(pj_detail(core, 21, "source"), "note") == "Elm", "latest updatedAt wins")
+  ch_must(ch_s(pj_detail(core, 22, "keep"), "note") == "Maple only", "union keeps projects known to one station")
+  core.station_memory_told(b, "projectsInfo", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  let scoped_params = "{\"scope\":\"" + CH_WS + "\""
+  let payload = scoped_params + ",\"station\":\"" + a + "\",\"name\":\"source\",\"note\":\"saved\",\"refs\":[\"https://example.com/ref\"]}"
+  let _ = ch_call(core, 23, "project.updateInfo", payload)
+  let _ = rt.run_ready()
+  ch_must(maple.body_of("PUT", "/projects/info") == "{\"name\":\"source\",\"note\":\"saved\",\"refs\":[\"https://example.com/ref\"]}", "note and refs sent together")
+  maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"source\":{\"note\":\"saved\",\"refs\":[\"https://example.com/ref\"],\"updatedAt\":4},\"keep\":{\"note\":\"Maple only\"}}}")
+  let _ = rt.run_ready()
+  let _ = ch_later(core, 23)
+  elm.answer("GET", "/projects/info", 200, "{\"projects\":{\"source\":{\"note\":\"late read\",\"updatedAt\":99}}}")
+  let _ = rt.run_ready()
+  let saved = pj_detail(core, 24, "source")
+  ch_must(ch_s(saved, "note") == "saved" && ch_s(saved, "refs") == "[\"https://example.com/ref\"]", "late read cannot replace the saved project")
+  let _ = ch_call(core, 25, "project.merge", scoped_params + ",\"station\":\"" + b + "\",\"from\":\"source\",\"to\":\"destination\"}")
+  let _ = rt.run_ready()
+  ch_must(elm.body_of("POST", "/projects/merge") == "{\"from\":\"source\",\"to\":\"destination\"}", "exact merge wire body")
+  elm.answer("POST", "/projects/merge", 200, "{\"merged\":true}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 25), "ok") == "{\"merged\":true}", "merge reply")
+  let merged = pj_pref(core, "choice:projectsInfo")
+  ch_must(!merged.contains("\"source\"") && merged.contains("Maple only") && merged.contains("saved"), "merge moves each copy and preserves the other projects: " + merged)
+  elm.answer("GET", "/projects/info", 200, "{\"projects\":{\"destination\":{\"note\":\"Destination\",\"updatedAt\":5}}}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(pj_detail(core, 26, "destination"), "note") == "Destination", "authoritative reread replaces merged placeholder")
+  core.station_memory_told(b, "projects", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  elm.answer("GET", "/projects/info", 200, "{\"projects\":{}}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(pj_detail(core, 27, "keep"), "note") == "Maple only", "an empty snapshot preserves projects from another station")
+}
+
+test "projects info: cross-workspace station is refused and authorization changes fence queued writes and replies" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let core = ch_core(rt, maple)
+  let a = ch_st("st1")
+  ch_overview(core, "st1", pj_ov())
+  let prefix = "{\"scope\":\"" + CH_WS + "\",\"name\":\"protected\",\"note\":\"new\",\"station\":\""
+  let _ = ch_call(core, 31, "project.updateInfo", prefix + "01BX5ZZKBKACTAV9WEVGEMMVRZ/st1\"}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 31), ["error", "code"]) == "invalid_params", "cross-workspace station")
+  let params = prefix + a + "\"}"
+  let _ = ch_call(core, 32, "project.updateInfo", params)
+  let _ = core.auth.bump_workspace(CH_WS)
+  let _ = rt.run_ready()
+  ch_must(maple.count("PUT", "/projects/info") == 0, "authorization change before dispatch prevents writing")
+  ch_must(base_codec::json_get(ch_later(core, 32), "error").is_some(), "queued write refused")
+  let _ = ch_call(core, 33, "project.updateInfo", params)
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(CH_WS)
+  maple.answer("PUT", "/projects/info", 200, "{\"projects\":{\"protected\":{\"note\":\"old authorization\"}}}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_get(ch_later(core, 33), "error").is_some() && pj_pref(core, "choice:projectsInfo") == "none", "stale reply cannot populate cache")
+}
+
+test "projects info: an unnamed write skips offline stations and handles dismissing a proposal without refreshing info" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let elm = ChStation::new()
+  let core = ch_core(rt, maple)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, elm.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", pj_ov())
+  ch_overview(core, "st2", pj_ov())
+  core.note_station_link(a, ConnectionState::Disconnected("offline"))
+  core.note_station_link(b, ConnectionState::Connected)
+  let _ = ch_call(core, 41, "project.updateInfo", "{\"scope\":\"" + CH_WS + "\",\"name\":\"Elm project\",\"note\":\"Saved\"}")
+  let _ = rt.run_ready()
+  ch_must(maple.count("PUT", "/projects/info") == 0 && elm.count("PUT", "/projects/info") == 1, "write only to Elm")
+  elm.answer("PUT", "/projects/info", 200, "{\"projects\":{\"Elm project\":{\"note\":\"Saved\"}}}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(pj_detail(core, 42, "Elm project"), "note") == "Saved", "can read saved note")
+  let prior = elm.count("GET", "/projects/info")
+  let _ = ch_call(core, 43, "proposal.resolve", "{\"station\":\"" + b + "\",\"thread\":7,\"entryN\":3,\"action\":\"dismiss\"}")
+  let _ = rt.run_ready()
+  ch_must(elm.body_of("POST", "/threads/7/proposals/3/resolve") == "{\"action\":\"dismiss\"}", "dismiss sent to the original thread")
+  elm.answer("POST", "/threads/7/proposals/3/resolve", 200, "{\"resolved\":true}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 43), ["ok", "resolved"]) == "true" && elm.count("GET", "/projects/info") == prior, "dismiss leaves the project list alone")
+}
+
+test "project subscription keeps one escaped 512-character ref whole within the wire budget" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let name_buf = StringBuilder::new()
+  let ref_buf = StringBuilder::new()
+  for _ in 0..<80 { name_buf.write_string("项") }
+  for _ in 0..<512 { ref_buf.write_byte(1.to_byte()) }
+  let name = name_buf.to_string()
+  let ref = ref_buf.to_string()
+  let projects = base_codec::json_obj([(name, base_codec::json_obj([("refs", base_codec::json_arr([base_codec::json_str(ref)]))]))])
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:projectsInfo", base_codec::json_stringify(projects))
+  let frame = ch_wire(core, "{\"id\":980,\"subscribe\":{\"topic\":\"project\",\"scope\":\"" + CH_WS + "\",\"name\":\"" + name + "\"}}").unwrap_or(base_codec::Json::Null)
+  let refs = ch_at(frame, ["value", "refs"])
+  ch_must(base_codec::json_eq(refs, base_codec::json_arr([base_codec::json_str(ref)])), "the ref was not truncated")
+  ch_must(base_codec::json_stringify(frame).to_bytes().length() <= 4096, "single-ref frame within 4 KiB")
+}
+
+test "preset project preferences validate inputs and merge equal-version entries and item limits deterministically" {
+  let project_count = fn(n : Int) -> String {
+    let buf = StringBuilder::new()
+    for _ in 0..<n { buf.write_string("x") }
+    buf.to_string()
+  }
+  let read = fn(src : String) -> Result[Array[(String, base_codec::Json)], String] {
+    match base_codec::json_parse(src) {
+      base_codec::JsonParseResult::Ok(v) => presets_projects_of(v)
+      base_codec::JsonParseResult::Err(_) => panic("invalid preset fixture")
+    }
+  }
+  let parsed = fn(src : String) -> Array[(String, base_codec::Json)] {
+    match read(src) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+  }
+  let valid = parsed("{\"constructor\":{\"project\":\"  monoid  \",\"rev\":1,\"at\":100},\"empty\":{\"project\":\"\",\"rev\":2,\"at\":200},\"automatic\":{\"project\":null,\"rev\":3,\"at\":300}}")
+  ch_must(ch_s(pp_find(valid, "constructor").unwrap_or(base_codec::Json::Null), "project") == "monoid", "ordinary key with trimmed value")
+  ch_must(ch_s(pp_find(valid, "empty").unwrap_or(base_codec::Json::Null), "project") == "" && ch_s(pp_find(valid, "automatic").unwrap_or(base_codec::Json::Null), "project") == "null", "empty and automatic are distinct")
+  let max = "{\"p\":{\"project\":\"" + project_count(80) + "\",\"rev\":1,\"at\":0}}"
+  ch_must(read(max).is_ok(), "eighty characters accepted")
+  for bad in [
+    "null",
+    "[]",
+    "{\"bad id!\":{\"project\":\"x\",\"rev\":1,\"at\":0}}",
+    "{\"p\":{\"project\":\"a,b\",\"rev\":1,\"at\":0}}",
+    "{\"p\":{\"project\":\"a\\nb\",\"rev\":1,\"at\":0}}",
+    "{\"p\":{\"project\":1,\"rev\":1,\"at\":0}}",
+    "{\"p\":{\"project\":\"x\",\"rev\":0,\"at\":0}}",
+    "{\"p\":{\"project\":\"" + project_count(81) + "\",\"rev\":1,\"at\":0}}",
+  ] {
+    ch_must(read(bad).is_err(), "refused: " + bad)
+  }
+  let alpha = pp_find(parsed("{\"p\":{\"project\":\"alpha\",\"rev\":2,\"at\":200}}"), "p").unwrap_or(base_codec::Json::Null)
+  let beta = pp_find(parsed("{\"p\":{\"project\":\"beta\",\"rev\":2,\"at\":200}}"), "p").unwrap_or(base_codec::Json::Null)
+  ch_must(base_codec::json_eq(pp_newer(alpha, beta), pp_newer(beta, alpha)), "equal rev and time agree in either order")
+  let kept : Array[(String, base_codec::Json)] = [("auto", pp_find(valid, "automatic").unwrap_or(base_codec::Json::Null))]
+  for i in 1..<PRESET_PROJECTS_MOST { kept.push(("p-" + i.to_string(), alpha)) }
+  let oversized = kept.copy()
+  oversized.push(("new", beta))
+  ch_must(presets_projects_of(base_codec::json_obj(oversized)).is_err(), "input rejects an oversized map")
+  let merged = pp_merge(kept, [("new", beta)])
+  ch_must(merged.length() == PRESET_PROJECTS_MOST && pp_find(merged, "new").is_some() && pp_find(merged, "auto").is_none(), "evict a null preference first")
+}
+
+test "two classification writes show independently and a refusal rolls back only its own row" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let raw = #|[{"id":"c1","thread":11,"title":"First chat","lastActive":1000,"project":"old-a","agents":[]},{"id":"c2","thread":12,"title":"Second chat","lastActive":900,"project":"old-b","agents":[]}]
+  let fixture = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("invalid classification fixture")
+  }
+  let _ = core.events.apply_snapshot(fixture)
+  let prefix = "{\"station\":\"" + ch_st("st1") + "\""
+  let _ = ch_call(core, 51, "chat.classify", prefix + ",\"thread\":11,\"project\":\"new-a\",\"tags\":[\"one\"]}")
+  let _ = ch_call(core, 52, "chat.classify", prefix + ",\"thread\":12,\"project\":\"new-b\",\"tags\":[\"two\"]}")
+  let list = "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\",\"groupBy\":\"project\"}"
+  let shown = base_codec::json_stringify(ch_topic(core, 53, list))
+  ch_must(shown.contains("\"project\":\"new-a\"") && shown.contains("\"project\":\"new-b\""), "both overlays visible")
+  let _ = rt.run_ready()
+  ch_must(station.body_of("PUT", "/threads/11/classification") == "{\"project\":\"new-a\",\"tags\":[\"one\"]}", "first request body")
+  ch_must(station.body_of("PUT", "/threads/12/classification") == "{\"project\":\"new-b\",\"tags\":[\"two\"]}", "second request body")
+  station.answer("PUT", "/threads/11/classification", 403, "{\"error\":\"read only\"}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 51), ["error", "code"]) == "http_403", "first request refused")
+  let rolled_back = base_codec::json_stringify(ch_topic(core, 54, list))
+  ch_must(rolled_back.contains("\"project\":\"old-a\"") && !rolled_back.contains("\"project\":\"new-a\"") && rolled_back.contains("\"project\":\"new-b\""), "refusal only rolls back one row")
+  station.answer("PUT", "/threads/12/classification", 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 52), ["ok", "ok"]) == "true", "second request accepted")
+  let kept = base_codec::json_stringify(ch_topic(core, 55, list))
+  ch_must(kept.contains("\"project\":\"new-b\"") && kept.contains("\"projectLocked\":true"), "the accepted edit stays visible while waiting for station rows")
+}

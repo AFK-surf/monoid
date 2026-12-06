@@ -316,6 +316,51 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   }
 });
 
+test("real-size output decoration is repeatable for every ASKED variant", async () => {
+  const { asked, first, values } = loadCorpus();
+  const exactNames = fs.readFileSync(new URL("../../../client/core-ts/test/real-size-asked.ts", import.meta.url), "utf8")
+    .split("export const ASKED:")[1].split("\n};")[0];
+  assert.deepEqual(Object.keys(asked), [...exactNames.matchAll(/^  "([^"]+)": \{ topic:/gm)].map(m => m[1]));
+  const decorate = (op, value) => rpc(op, { value, now, lang: "zh", offsetMin: 0 });
+
+  // Wire values are synthetic, with some words replaced. Re-run the common time decoration at a fixed clock.
+  for (const [name, index] of Object.entries(first)) {
+    const once = await decorate("present.times", values[index]);
+    assert.deepEqual(await decorate("present.times", once), once, name);
+    if (asked[name].topic === "chat" && asked[name].compact === true) {
+      assert.ok(once.agents.some(agent => agent.hasJobs), name);
+      assert.deepEqual(await decorate("present.compactChat", once), once, name);
+    }
+  }
+
+  // The wire job shape omits startedAt. Re-reading it as a station job loses elapsed time.
+  // Exercise each case without relying on the synthetic corpus's redacted enum words.
+  const twice = {
+    "chat": [5, " · 5 小时"],
+    "chat six pages": [5, " · 5 小时"],
+    "job": [20, "运行中 · 20 小时 · 20 条通知"],
+  };
+  for (const [name, [hours, expected]] of Object.entries(twice)) {
+    const value = values[first[name]];
+    const job = name === "job" ? value : value.agents[0].jobs[0];
+    assert.ok(job && ("port" in job) === (name !== "job"), name);
+    const once = await decorate("present.job", { ...job, state: "running", startedAt: now - hours * 3600000 });
+    const again = await decorate("present.job", once);
+    if (name === "job") {
+      assert.equal(once.detail, expected);
+      assert.equal(again.detail, "运行中 · 0 秒 · 20 条通知");
+    } else {
+      assert.equal(once.meta[1].text, expected);
+      assert.equal(again.meta[1].text, " · 0 秒");
+    }
+  }
+
+  // A peek is a projection of a station entry. Its wire shape carries no source entries.
+  const peek = values[first.messagePeek];
+  assert.equal(typeof peek.text, "string");
+  assert.equal(await decorate("present.messagePeek", peek), null);
+});
+
 function cleanProfiles({ machineLogins, manages, ...profile }) {
   for (const k of ["items", "profiles"]) {
     if (Array.isArray(profile[k])) profile[k] = profile[k].map(({ login, ...row }) => row);

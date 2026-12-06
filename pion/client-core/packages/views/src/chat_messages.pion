@@ -141,7 +141,7 @@ fn ChatMessages::remember(self : ChatMessages, seq : Int, ck : String) -> Unit {
 }
 
 /// Apply `compact` chat projection matching `client/core-ts/src/output.ts compactChat`:
-/// clears `agents[].jobs` to `[]` and sets `agents[].hasJobs = jobs.length > 0`.
+/// Clear `agents[].jobs` and keep the job marker when the input is already compact.
 pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
   match value {
     base_codec::Json::Obj(fields) => {
@@ -158,7 +158,7 @@ pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
                     let next_af : Array[(String, base_codec::Json)] = []
                     let mut had_jobs_arr = false
                     let mut has_jobs = false
-                    let mut saw_has_jobs = false
+                    let had_jobs = base_codec::json_get(agents[ai], "hasJobs") is Some(base_codec::Json::Bool(true))
                     for fi in 0..<af.length() {
                       let (ak, av) = af[fi]
                       if ak == "jobs" {
@@ -170,15 +170,13 @@ pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
                           }
                           _ => next_af.push((ak, av))
                         }
-                      } else if ak == "hasJobs" {
-                        saw_has_jobs = true
-                      } else {
+                      } else if ak != "hasJobs" {
                         next_af.push((ak, av))
                       }
                     }
                     if had_jobs_arr {
-                      next_af.push(("hasJobs", base_codec::json_bool(has_jobs)))
-                    } else if saw_has_jobs {
+                      next_af.push(("hasJobs", base_codec::json_bool(has_jobs || had_jobs)))
+                    } else {
                       match base_codec::json_obj_get(af, "hasJobs") {
                         Some(hv) => next_af.push(("hasJobs", hv))
                         None => ()

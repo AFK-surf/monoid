@@ -154,8 +154,55 @@ pub fn ClientCore::answer_chats_topic(
     syncing=self.history_syncing(brief_addresses(briefs)),
     filter=filter,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_station(j, ws_scope, briefs, host), None))
+    sql::SqlResult::Ok(j) => {
+      let list = self.with_chats_station(j, ws_scope, briefs, host)
+      return Some(protocol::CoreEvent::Value(id, self.with_unknown_runtime_trouble(list, briefs, host.lang), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+fn ClientCore::with_unknown_runtime_trouble(self : ClientCore, list : base_codec::Json, briefs : Array[views::StationBrief], lang : String) -> base_codec::Json {
+  let words : Array[String] = []
+  for brief in briefs {
+    match self.station_events(brief.address) {
+      Some(events) => {
+        for word in events.unknown_runtimes {
+          if !words.contains(word) { words.push(word) }
+        }
+      }
+      None => ()
+    }
+  }
+  if words.length() == 0 {
+    return list
+  }
+  let key = if self.device_app == "web" { "core-views.station.unknownRuntimePage" } else { "core-views.station.unknownRuntime" }
+  let runtimes = words.join(i18n::tr(lang, "core-views.list_separator"))
+  let warning = i18n::tr(lang, key, [("runtimes", runtimes)])
+  match base_codec::json_get(list, "trouble") {
+    Some(base_codec::Json::Obj(_)) => {
+      // The existing header has the same priority order, with incompatibility below connection errors.
+      let prior = base_codec::json_get(list, "trouble").unwrap_or(base_codec::Json::Null)
+      let mut count = 1
+      for brief in briefs {
+        let state = j_str(self.station_link_json(brief.address).unwrap_or(base_codec::Json::Null), "state")
+        if !brief.online || state == "error" || (state == "reconnecting" && self.chats_listed(brief.address)) {
+          count += 1
+        }
+      }
+      let trouble = base_codec::json_obj([
+        ("text", base_codec::json_str(i18n::tr(lang, "core-views.station.troubles", [("n", count.to_string())]))),
+        ("state", base_codec::json_str(j_str(prior, "state"))),
+        ("retry", base_codec::json_bool(false)),
+      ])
+      j_set_field(list, "trouble", trouble)
+    }
+    _ => j_set_field(list, "trouble", base_codec::json_obj([
+      ("text", base_codec::json_str(warning)),
+      ("state", base_codec::json_str("incompatible")),
+      ("retry", base_codec::json_bool(false)),
+    ]))
   }
 }
 

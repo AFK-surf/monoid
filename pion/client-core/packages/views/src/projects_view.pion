@@ -756,23 +756,33 @@ fn parse_detail_cursor(cursor : String) -> (Bool, Int) {
   }
 }
 
-/// `sliceJsonString` on code points: the part of `s` from byte `from` (a code point's start) taking at most
-/// `max_bytes` as JSON (at least one code point), and the byte it ends at.
+/// The part of `s` at a UTF-16 offset, bounded by its encoded JSON size. Generated cursors end on a code point.
 fn slice_json_string(s : String, from : Int, max_bytes : Int) -> (String, Int) {
   let raw = s.to_bytes()
-  if from >= raw.length() {
-    return ("", raw.length())
-  }
   let cuts : Array[Int] = []
-  for i in from..<raw.length() {
-    if (raw[i].to_int() & 0xC0) != 0x80 {
+  let mut units = 0
+  let mut start_units = 0
+  for i in 0..<raw.length() {
+    let byte = raw[i].to_int()
+    if (byte & 0xC0) == 0x80 {
+      continue
+    }
+    if units >= from {
+      if cuts.length() == 0 {
+        start_units = units
+      }
       cuts.push(i)
     }
+    units += if byte >= 0xF0 { 2 } else { 1 }
   }
+  if cuts.length() == 0 {
+    return ("", units)
+  }
+  let start = cuts[0]
   let upto = fn(k : Int) -> String {
     let end = if k < cuts.length() { cuts[k] } else { raw.length() }
     let sb = StringBuilder::new()
-    for i in from..<end {
+    for i in start..<end {
       sb.write_byte(raw[i])
     }
     sb.to_string()
@@ -787,13 +797,14 @@ fn slice_json_string(s : String, from : Int, max_bytes : Int) -> (String, Int) {
   if lo == 0 {
     lo = 1
   }
-  let end = if lo < cuts.length() { cuts[lo] } else { raw.length() }
-  (upto(lo), end)
+  let chunk = upto(lo)
+  let next = if lo < cuts.length() { start_units + utf16_len(chunk) } else { units }
+  (chunk, next)
 }
 
 /// The `project` topic's value (`projectDetailView`): its counts, and what `PROJECTS.jsonl` says of it a page at a
 /// time (the note first, in pages of DETAIL_NOTE_PAGE_BYTES, then its refs within DETAIL_PAGE_BUDGET). The note's
-/// cursor counts bytes of its UTF-8, on a code point.
+/// cursor uses UTF-16 units, as the TypeScript core does.
 pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String, name : String, cursor : String = "") -> sql::SqlResult[base_codec::Json] {
   let (agg, _) = match project_counts(db, stations) {
     sql::SqlResult::Ok(x) => x
@@ -838,11 +849,14 @@ pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String
   let mut ref_start = 0
   if in_note {
     match note {
-      Some(n) => if offset < n.to_bytes().length() {
-        let (chunk, next) = slice_json_string(n, offset, DETAIL_NOTE_PAGE_BYTES)
-        note_chunk = Some(chunk)
-        if next < n.to_bytes().length() {
-          return sql::SqlResult::Ok(out(note_chunk, [], Some("n:" + next.to_string())))
+      Some(n) => {
+        let units = utf16_len(n)
+        if offset < units {
+          let (chunk, next) = slice_json_string(n, offset, DETAIL_NOTE_PAGE_BYTES)
+          note_chunk = Some(chunk)
+          if next < units {
+            return sql::SqlResult::Ok(out(note_chunk, [], Some("n:" + next.to_string())))
+          }
         }
       }
       None => ()

@@ -183,7 +183,7 @@ fn ClientCore::refresh_chat_moves(self : ClientCore, st : String) -> Unit {
 
 fn ClientCore::aim_chat_write(self : ClientCore, params : base_codec::Json) -> base_codec::Json {
   let st = j_str(params, "station", fallback=self.station)
-  if !self.can_read_station(st) {
+  if st.length() == 0 || !self.can_read_station(st) {
     return params
   }
   let thread = moved_thread(params, "thread")

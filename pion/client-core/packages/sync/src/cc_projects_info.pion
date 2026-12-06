@@ -195,7 +195,11 @@ fn ClientCore::projects_enabled(self : ClientCore, st : String) -> Option[Bool] 
 
 /// `reached`: its link mounted here, and it may be read now.
 fn ClientCore::projects_reached(self : ClientCore, st : String) -> Bool {
-  self.station_transport_of(st).is_some() && self.station_read_open(st)
+  let offline = match self.station_links.get(st) {
+    Some(link) => link.state == "offline"
+    None => false
+  }
+  !offline && self.station_transport_of(st).is_some() && self.station_read_open(st)
 }
 
 /// `persistWorkspaceInfo`: stations no longer listed let go of, what was kept before kept by station let go of once every
@@ -285,16 +289,13 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
   info.req_seq.set(st, seq)
   let epoch = self.account_epoch
   let _ = self.station_get_k(st, "/projects/info", "projects-info", fn(got : StationGot) -> Unit {
-    if self.account_epoch != epoch {
+    // Neither a stale snapshot nor a stale refusal is evidence about the station after a newer read or write.
+    if self.account_epoch != epoch || info.gen != start_gen || info.req_seq.get(st) != Some(seq) {
       return
     }
     match got {
       StationGot::Answered(status, said) => {
         if status >= 200 && status < 300 {
-          // (a write of the person's, or a newer read of this station, since it was asked)
-          if info.gen != start_gen || info.req_seq.get(st) != Some(seq) {
-            return
-          }
           info.loaded.set(st, true)
           info.by_station.set(st, projects_info_normalize(base_codec::json_get(said, "projects")))
           self.projects_info_persist(ws, info)

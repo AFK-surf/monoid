@@ -1,0 +1,37 @@
+import "base_codec"
+
+fn unknown_json(source : String) -> base_codec::Json {
+  match base_codec::json_parse(source) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("invalid conformance fixture")
+  }
+}
+
+test "unknown runtimes leave optional fields and container items out without changing closed enums" {
+  let rt = SchTy::Named("RuntimeKind")
+  let agent = SchTy::Named("RowAgent")
+  let cases : Array[(SchTy, String, String)] = [
+    (SchTy::Named("MessageBy"), "{\"name\":\"Nova\",\"runtime\":\"nova\"}", "{\"name\":\"Nova\"}"),
+    (SchTy::Vec(agent), "[{\"runtime\":\"claude\",\"agentText\":\"Claude\"},{\"runtime\":\"nova\",\"agentText\":\"Nova\"}]", "[{\"runtime\":\"claude\",\"agentText\":\"Claude\"}]"),
+    (SchTy::Vec(rt), "[\"codex\",\"nova\",\"pi\"]", "[\"codex\",\"pi\"]"),
+    (SchTy::Map(rt), "{\"a\":\"nova\",\"b\":\"claude\"}", "{\"b\":\"claude\"}"),
+  ]
+  for test_case in cases {
+    let (ty, input, expected) = test_case
+    match conform_ty(ty, unknown_json(input)) {
+      Some(value) => if !base_codec::json_eq(value, unknown_json(expected)) {
+        panic("unexpected shape: " + base_codec::json_stringify(value))
+      }
+      None => panic("container could not be shaped: " + input)
+    }
+  }
+  if conform_ty(agent, unknown_json("{\"runtime\":\"nova\",\"agentText\":\"Nova\"}")).is_some() {
+    panic("a required runtime cannot be omitted when the agent is alone")
+  }
+  if conform_ty(SchTy::Vec(SchTy::Named("Lead")), unknown_json("[\"nobody-knows\"]")).is_some() {
+    panic("unknown closed set variants must fail")
+  }
+  if unknown_runtime(base_codec::json_str("nova")) != Some("nova") || unknown_runtime(base_codec::json_str("claude")).is_some() {
+    panic("only unknown RuntimeKind words are reported")
+  }
+}
