@@ -245,22 +245,35 @@ fn signed_in_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) -> 
     }
     _ => ()
   }
-  // (told once the frame's builds are over, as the last saw the app, the workspace and the page on top)
-  c.after_build("attend", fn() { sfbase::attend(src, w.id, sfbase::app.nav.top() is .NewChat) })
+  // (told once the frame's builds are over, as the last saw the app, the workspace and the page on top: the first
+  // window's as the app's, a workspace's own window's by its id, apart: sfbase's attend_window)
+  let wid = ui::current_window_id()
+  let host = sfbase::process_host_is(wid)
+  if wid == 0 {
+    c.after_build("attend", fn() { sfbase::attend(src, w.id, sfbase::app.nav.top() is .NewChat) })
+  } else {
+    c.after_build("attend", fn() { sfbase::attend_window(src, wid, w.id) })
+  }
   // (a person's act taken as an old view builds (a row pressed: its change is that build's), done with it: where it
   // left from let go where it went nowhere; where the app is noted as it changes, app_state_tree)
   c.after_build("history", fn() { sfbase::history_settled() })
   // notifications: shown while the app is, a tapped one's chat opened, the one of a chat on top taken off (once the
   // frame's builds are over: a build let go of follows no workspace)
-  c.after_build("notices", fn() { sfbase::notices_frame(src, w) })
-  // the core and the workspace links are opened against, as the frame ends (links.mbt)
-  c.after_build("links", fn() { sfbase::links_frame(src, w) })
-  // the number on the app's icon (app_frame.mbt)
-  sfbase::badge_frame(c, src)
+  // (each of these the process's own, done in its host shell's frames alone: sfbase's process_host_is)
+  if host {
+    c.after_build("notices", fn() { sfbase::notices_frame(src, w) })
+    // the core and the workspace links are opened against, as the frame ends (links.mbt)
+    c.after_build("links", fn() { sfbase::links_frame(src, w) })
+    // the number on the app's icon (app_frame.mbt)
+    sfbase::badge_frame(c, src)
+  }
   // a link the system opened the app with, told once: what the core says of it shown by the frame after (Ctx::tell)
   // (whether one waits read as a signal: this part, kept as its nodes, built again as one is given)
-  if sfbase::links_wait() {
+  if host && sfbase::links_wait() {
     c.tell("links-given", fn() { sfbase::links_given(src) })
+  }
+  if !host {
+    return
   }
   // a newer build of the app asked for once (updates.mbt)
   // (asked once, with the app's version: nothing a build changes)

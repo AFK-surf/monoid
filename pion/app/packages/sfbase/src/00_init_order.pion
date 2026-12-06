@@ -128,22 +128,10 @@ let history_back : Array[Spot] = []
 let history_forward : Array[Spot] = []
 
 // origin: app_history.mbt:29:1:45:52
-let history_said : signals::Signal[Option[Spot]] = signals::signal_by(Option::None, same=fn(a, b) {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y)
-    (None, None) => true
-    _ => false
-  }
-})
+let history_said : signals::Ref[signals::Signal[Option[Spot]]] = mbt_compat::ref_new(spot_said_new())
 
 // origin: app_history.mbt:42:1:53:60
-let history_forward_said : signals::Signal[Option[Spot]] = signals::signal_by(Option::None, same=fn(a, b) {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y)
-    (None, None) => true
-    _ => false
-  }
-})
+let history_forward_said : signals::Ref[signals::Signal[Option[Spot]]] = mbt_compat::ref_new(spot_said_new())
 
 // origin: app_history.mbt:57:1:32:51
 let history_now : signals::Ref[Option[Spot]] = mbt_compat::ref_new(Option::None)
@@ -7811,7 +7799,7 @@ let __mbt_init_workspace_switch_mbt_1 : Unit = {
 }
 
 // origin: workspace_switch.mbt:51:1:56:56
-let switch_asked : signals::Signal[(String, Double)] = signals::signal(("", -1.0), same=fn(a, b) { a == b })
+let switch_asked : signals::Ref[signals::Signal[(String, Double)]] = mbt_compat::ref_new(switch_asked_new())
 
 // origin: workspace_switch.mbt:55:1:39:51
 let switch_leaving_ws : signals::Ref[String] = mbt_compat::ref_new("")
@@ -7826,13 +7814,13 @@ let switch_closes : signals::Ref[Array[() -> Unit]] = mbt_compat::ref_new([])
 let switch_shell : signals::Ref[Option[(view::View, Source, (Source, String, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool, Int)]] = mbt_compat::ref_new(Option::None,)
 
 // origin: workspace_switch.mbt:111:1:47:47
-let switch_held_more : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let switch_held_more : signals::Ref[signals::Signal[Int]] = mbt_compat::ref_new(signals::signal(0, same=fn(a, b) { a == b }))
 
 // origin: workspace_switch.mbt:116:1:53:65
 let switch_handing : signals::Ref[Array[(Source, String)]] = mbt_compat::ref_new([])
 
 // origin: workspace_switch.mbt:121:1:48:48
-let switch_hand_at : signals::Signal[Double] = signals::signal(-1.0, same=fn(a, b) { a == b })
+let switch_hand_at : signals::Ref[signals::Signal[Double]] = mbt_compat::ref_new(signals::signal(-1.0, same=fn(a, b) { a == b }))
 
 // origin: workspace_switch.mbt:125:1:31:43
 let switch_count : signals::Ref[Int] = mbt_compat::ref_new(0)
@@ -7847,7 +7835,7 @@ pub let on_workspace_switched : signals::Ref[(String, String) -> Unit] = mbt_com
 let shelf_workspace : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
 
 // origin: workspace_switch.mbt:450:1:51:51
-let opens_declared_round : signals::Signal[Int] = signals::signal(0)
+let opens_declared_round : signals::Ref[signals::Signal[Int]] = mbt_compat::ref_new(signals::signal(0))
 
 // origin: workspace_switch.mbt:455:1:60:106
 let opens_more : signals::Ref[Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]] = mbt_compat::ref_new([])
@@ -7856,7 +7844,7 @@ let opens_more : signals::Ref[Array[(String, collections::OrderedMap[String, mbt
 let opens_all_answered : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
 
 // origin: workspace_switch.mbt:464:1:54:61
-let opens_declared_said : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+let opens_declared_said : signals::Ref[signals::Signal[Option[String]]] = mbt_compat::ref_new(signals::signal(Option::None, same=fn(a, b) { a == b }))
 
 // (window_chat.pion's: what is told as a chat's reader moves between a window of this run and the first; set once,
 // in sfpages' init)
@@ -7870,3 +7858,107 @@ pub let chat_window_closed_left : signals::Ref[(ChatRef) -> Unit] = mbt_compat::
 // and the source it told it by, till it closes: focus_window_closed)
 let window_attention : collections::OrderedMap[Int, (Bool, Bool, String)] = mbt_compat::ordered_map_new()
 let focus_windows : collections::OrderedMap[Int, Source] = mbt_compat::ordered_map_new()
+
+// window_shell.pion: what each shell keeps apart, the shell in place, the windows' shells
+let shells_kept : Array[ShellKept] = []
+
+let shell_slots : collections::OrderedMap[Int, Array[() -> Unit]] = mbt_compat::ordered_map_new()
+
+let shell_in : signals::Ref[Int] = mbt_compat::ref_new(0)
+
+let window_shells : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+
+let shells_open : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+
+let shell_enters : collections::OrderedMap[Int, () -> (() -> Unit)] = mbt_compat::ordered_map_new()
+
+let shell_leaves : collections::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
+
+let shell_enter_first : () -> (() -> Unit) = fn() { shell_enter(0) }
+
+let window_ws_pin : signals::Ref[String] = mbt_compat::ref_new("")
+
+let first_shell_gone : signals::Ref[Bool] = mbt_compat::ref_new(false)
+
+let process_host : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+let __mbt_init_window_shell : Unit = {
+  // (the shell in place follows the window in place, and a computation's run its own shell: window_shell.pion)
+  ui::window_kept(shell_take, shell_follow_window)
+  ui::when_window_closed(window_shell_gone)
+  signals::register_reactive_context(shell_capture)
+  // (each shell's own: its stack, the workspace in view and its pin, its menu's and switches' state; its toast is each
+  // window's, __mbt_init_window_mbt_1)
+  shell_kept(fn() {
+    let (nav, picked, filters, menu, way, held, held_long) = (app.nav, app.picked, app.filters, app.menu, app.switch_way, app.held, app.held_long)
+    fn() {
+      app.nav = nav
+      app.picked = picked
+      app.filters = filters
+      app.menu = menu
+      app.switch_way = way
+      app.held = held
+      app.held_long = held_long
+    }
+  }, fn() {
+    app.nav = new_nav()
+    app.picked = signals::signal("", same=fn(a, b) { a == b })
+    app.filters = sf::LiveMap::new()
+    app.menu = false
+    app.switch_way = 0
+    app.held = 0
+    app.held_long = false
+  })
+  shell_kept_ref(window_ws_pin, fn() { "" })
+  shell_kept_ref(shell, bare_shell)
+  shell_kept_ref(window_tall, fn() { window_tall.v })
+  // (what the settings put up draw with, and how the frame lays them out: the shell's own width's)
+  shell_kept_ref(settings::panels_core, settings::panels_core_new)
+  shell_kept_ref(settings::wide, fn() { settings::wide.v })
+  shell_kept_ref(settings::wide_deep, fn() { settings::wide_deep.v })
+  shell_kept_ref(settings::status_top, fn() { settings::status_top.v })
+  shell_kept_ref(settings::nav_foot, fn() { settings::nav_foot.v })
+  shell_kept_ref(settings::bar_room, fn() { settings::bar_room.v })
+  // (a workspace switch waiting: workspace_switch.pion)
+  shell_kept_ref(switch_asked, switch_asked_new)
+  shell_kept_ref(switch_leaving_ws, fn() { "" })
+  shell_kept_ref(switch_wait, fn() { Option::None })
+  shell_kept_ref(switch_closes, fn() { [] })
+  shell_kept_ref(switch_shell, fn() { Option::None })
+  shell_kept_ref(switch_held_more, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
+  shell_kept_ref(switch_handing, fn() { [] })
+  shell_kept_ref(switch_hand_at, fn() { signals::signal(-1.0, same=fn(a, b) { a == b }) })
+  // (what the workspace in view opens on, declared ahead: workspace_switch.pion's opens_ahead_node)
+  shell_kept_ref(opens_declared, fn() { Option::None })
+  shell_kept_ref(shelf_workspace, fn() { Option::None })
+  shell_kept_ref(opens_declared_round, fn() { signals::signal(0) })
+  shell_kept_ref(opens_more, fn() { [] })
+  shell_kept_ref(opens_all_answered, fn() { Option::None })
+  shell_kept_ref(opens_declared_said, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) })
+  shell_kept_ref(declared_topics, fn() { [] })
+  // (where it has been: app_history.pion)
+  shell_kept(fn() {
+    let (back, forward) = (history_back.copy(), history_forward.copy())
+    let (now, from, acting) = (history_now.v, history_from.v, history_acting.v)
+    let (said, forward_said) = (history_said.v, history_forward_said.v)
+    fn() {
+      history_back.clear()
+      history_back.extend(back)
+      history_forward.clear()
+      history_forward.extend(forward)
+      history_now.v = now
+      history_from.v = from
+      history_acting.v = acting
+      history_said.v = said
+      history_forward_said.v = forward_said
+    }
+  }, fn() {
+    history_back.clear()
+    history_forward.clear()
+    history_now.v = Option::None
+    history_from.v = Option::None
+    history_acting.v = false
+    history_said.v = spot_said_new()
+    history_forward_said.v = spot_said_new()
+  })
+}
