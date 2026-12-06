@@ -1,0 +1,109 @@
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+// The context window (context_window_node.pion): its cells in the order the window is read, free, past its line and
+// the answer's room; its used count large on the baseline of the window's; 发送测试消息 adding a message and crossing
+// the line compacting it; 立即压缩; the hand on a legend row lighting its part; no fault of the audit's at 390 and
+// 1280, light and dark, the system's size of words 1 and 1.3.
+
+///|
+fn p0_ctx_items() -> Array[ContextItem] {
+  [
+    ContextItem::new("sys", System, "系统提示词", 3200.0),
+    ContextItem::new("tools", Tools, "工具定义", 12400.0),
+    ContextItem::new("f1", Files, "AGENTS.md", 6100.0),
+    ContextItem::new("m1", Messages, "第 1 轮", 9000.0),
+    ContextItem::new("m2", Messages, "第 2 轮", 11000.0),
+    ContextItem::new("m3", Messages, "第 3 轮", 8000.0),
+  ]
+}
+
+///|
+fn p0_ctx_model() -> ContextModel {
+  ContextModel::new("m", "Claude Opus", 200000.0, reserve=32000.0)
+}
+
+///|
+test "context_window: 200 cells in reading order, free, past the line and the answer's room at the end" {
+  let ks = context_cells(p0_ctx_items(), 200000.0, 32000.0, 0.8)
+  p0_ok(ks.length() == 200)
+  p0_ok(ks[0] == 0 && ks[2] == 0 && ks[3] == 1 && ks[15] == 2)
+  p0_ok(ks[199] == 7 && ks[168] == 7 && ks[167] == 6)
+  p0_ok(ks[100] == 5)
+  p0_ok(context_count(49700.0) == "50K" && context_count(4100.0) == "4.1K" && context_count(850.0) == "850")
+  p0_ok(context_share_text(0.004) == "0.4%" && context_share_text(0.25) == "25%")
+  let (xs, n, size) = context_compacted(p0_ctx_items(), 2, context_default_summary)
+  p0_ok(n == 1 && size == 4000.0 && context_tokens(xs, Summary) == 4000.0 && context_tokens(xs, Messages) == 19000.0)
+}
+
+///|
+test "context_window: the used count large on the baseline of the window's words" {
+  let t = p0_case(fn(root) { context_window_node(root, p0_ctx_model, p0_ctx_items()) |> ignore })
+  t.run_for(ui::move_most_ms)
+  let runs = t.text_runs()
+  let mut big = -1.0
+  let mut small = -2.0
+  for r in runs {
+    if r.text == "50K" {
+      big = r.base
+    }
+    if r.text.contains("200K") {
+      small = r.base
+    }
+  }
+  p0_ok((big - small).abs() <= 0.5)
+  p0_clean(t)
+}
+
+///|
+test "context_window: 发送测试消息 adds a message; crossing the line compacts it; 立即压缩 and what it says" {
+  let compactions : Array[ContextCompaction] = []
+  let t = p0_case(fn(root) {
+    context_window_node(root, p0_ctx_model, p0_ctx_items(), turns=[ContextTurn::new("长回复", 60000.0)], files=[ContextTurn::new("设计稿.pdf", 30000.0)], on_compact=fn(c) { compactions.push(c) }) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="立即压缩")
+  t.run_for(ui::move_most_ms)
+  p0_ok(compactions.length() == 1 && !compactions[0].automatic && compactions[0].folded == 1)
+  p0_ok(t.rect_of("已压缩：1 条消息并入 4K 摘要，腾出 5K") is Some(_))
+  t.click(.Button, label="附加文件")
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("已附加 设计稿.pdf，30K tokens") is Some(_))
+  t.click(.Button, label="发送测试消息")
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("已发送：长回复，60K tokens") is Some(_))
+  t.click(.Button, label="发送测试消息")
+  t.run_for(ui::move_most_ms)
+  p0_ok(compactions.length() == 2 && compactions[1].automatic)
+  p0_clean(t)
+}
+
+///|
+test "context_window: no audit fault at 390 and 1280, light and dark, words at 1 and 1.3" {
+  p0_audit_all("context_window", fn(root) { context_window_node(root, p0_ctx_model, p0_ctx_items(), turns=[ContextTurn::new("回复", 4000.0)]) |> ignore })
+}
+
+///|
+test "context_window: the hand on a legend row lights its part's cells and quiets the rest" {
+  set_dark(Some(false))
+  let t = p0_case(fn(root) { context_window_node(root, p0_ctx_model, p0_ctx_items()) |> ignore })
+  t.run_for(ui::move_most_ms)
+  let quiet_blue = alpha(theme().p.blue, 0.28)
+  let has = fn(c : Int64) {
+    let mut n = 0
+    for r in t.drawn_rects() {
+      if r.4 == c {
+        n += 1
+      }
+    }
+    n
+  }
+  p0_ok(has(quiet_blue) == 0, what="none quiet at first")
+  let (x, y, w, h) = mbt_compat::opt_unwrap(t.rect_of("工具"))
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  p0_ok(has(quiet_blue) > 0 && has(theme().p.green) > 0, what="tools lit, system quiet")
+  p0_clean(t)
+}

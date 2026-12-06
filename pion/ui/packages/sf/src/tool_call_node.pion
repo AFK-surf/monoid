@@ -1,0 +1,804 @@
+import "headless"
+import "paint"
+import "signals"
+import "text"
+import "ui"
+import "view"
+
+// One tool call of an agent's turn (tool_call_node), and the calls of a turn under one header (tool_call_group_node).
+// A call's row shows its tool's mark, what it does (shimmering while it runs: text_shimmer_node), quiet meta (what it
+// found and how long it took, each its own words, never joined into one string) and a mark of where it is: a turning
+// ring while it runs, a check drawn in once done, a red mark and 重试 where it failed, the accent's line round it and
+// 拒绝 / 允许 while it waits to be allowed, a crossed ring once refused. Pressing the row opens its 输入 (its
+// arguments, a list of keys and values in the code face) and its 输出 (a list, a table, JSON tinted by what each part
+// is, or words), each with a copy button, folded after five rows or ten lines behind 展开余下 N 项. A group reads
+// 正在使用 N 个工具 (shimmering) while its turn works and 已使用 N 个工具 once done, with a stack of its tools' marks
+// and the time all took; it opens itself while a call waits to be allowed and folds itself a moment after every call
+// is over, unless the person opened or closed it. Every colour is the theme's, every corner the library's ladder's.
+
+///|
+/// Where a tool call is.
+#derive(Eq)
+pub enum ToolCallStatus {
+  Running
+  Success
+  Error
+  Approval
+  Denied
+}
+
+///|
+/// Where a call is, as it is read out and shown.
+pub fn ToolCallStatus::words(self : ToolCallStatus) -> String {
+  match self {
+    Running => "运行中"
+    Success => "已完成"
+    Error => "失败"
+    Approval => "等待批准"
+    Denied => "已拒绝"
+  }
+}
+
+///|
+/// One row of a list a call gave back: a number or key (`#482`), a title and a tag.
+#derive(Eq)
+pub struct ToolCallRow {
+  pub lead : String
+  pub title : String
+  pub tag : String
+}
+
+///|
+/// A row of a list output: `lead`, `title`, `tag`.
+pub fn ToolCallRow::new(lead : String, title : String, tag? : String) -> ToolCallRow {
+  ToolCallRow::{ lead, title, tag: tag.unwrap_or("") }
+}
+
+///|
+/// What a call gave back.
+#derive(Eq)
+pub enum ToolCallOutput {
+  Nothing
+  Items(Array[ToolCallRow])
+  Grid(Array[String], Array[Array[String]])
+  Json(String)
+  Raw(String)
+}
+
+///|
+/// One tool call: its id, its tool (`tool`, read out) and the library's icon it is shown with (`icon`), what it does
+/// once done and while it runs, where it is, its arguments, what it gave back, a summary of that, a reason (why it
+/// failed, what allowing it does) and how long it took (ms).
+#derive(Eq)
+pub struct ToolCallItem {
+  pub id : String
+  pub tool : String
+  pub icon : String
+  pub title : String
+  pub running_title : String
+  pub status : ToolCallStatus
+  pub input : Array[(String, String)]
+  pub output : ToolCallOutput
+  pub summary : String
+  pub message : String
+  pub duration_ms : Double
+}
+
+///|
+/// The library's icon a tool is shown with where it gives none: what it does, never a brand's mark.
+pub fn tool_call_icon(tool : String) -> String {
+  match tool {
+    "web" | "browser" | "fetch" => "web"
+    "search" | "grep" | "find" => "search"
+    "read" | "write" | "edit" | "file" | "github" => "file-code"
+    "postgres" | "sql" | "database" | "server" => "server"
+    "agent" | "task" => "agent"
+    "think" => "brain"
+    _ => "terminal"
+  }
+}
+
+///|
+/// A call `id` of `tool` saying `title`; the rest as given (its icon tool_call_icon's where none is).
+pub fn ToolCallItem::new(id : String, tool : String, title : String, status? : ToolCallStatus, icon? : String, running_title? : String, input? : Array[(String, String)], output? : ToolCallOutput, summary? : String, message? : String, duration_ms? : Double) -> ToolCallItem {
+  let icon = icon.unwrap_or("")
+  ToolCallItem::{
+    id,
+    tool,
+    icon: if icon == "" { tool_call_icon(tool) } else { icon },
+    title,
+    running_title: running_title.unwrap_or(""),
+    status: status.unwrap_or(.Success),
+    input: input.unwrap_or([]),
+    output: output.unwrap_or(.Nothing),
+    summary: summary.unwrap_or(""),
+    message: message.unwrap_or(""),
+    duration_ms: duration_ms.unwrap_or(0.0),
+  }
+}
+
+///|
+/// What the call says it does where it is: its phrasing while it runs (else its title), its title otherwise.
+pub fn ToolCallItem::phrase(self : ToolCallItem) -> String {
+  if self.status == Running && self.running_title != "" {
+    self.running_title
+  } else {
+    self.title
+  }
+}
+
+///|
+/// What the call found, said quietly: its summary, else how much its output holds (`5 条结果`, `12 行`); "" where it is
+/// not done.
+pub fn ToolCallItem::found(self : ToolCallItem) -> String {
+  if self.status != Success {
+    return ""
+  }
+  if self.summary != "" {
+    return self.summary
+  }
+  match self.output {
+    Items(xs) => xs.length().to_string() + " 条结果"
+    Grid(_, rows) => rows.length().to_string() + " 行"
+    _ => ""
+  }
+}
+
+///|
+/// How long the call took, as printed (`1.2s`); "" where it is not done or none was measured.
+pub fn ToolCallItem::took(self : ToolCallItem) -> String {
+  if self.status == Success && self.duration_ms > 0.0 {
+    ai_duration_text(self.duration_ms)
+  } else {
+    ""
+  }
+}
+
+///|
+/// What the output's copy button copies: JSON or words as they are, a list's rows a line each, a table's rows
+/// tab-separated under its heads.
+pub fn tool_output_text(o : ToolCallOutput) -> String {
+  match o {
+    Nothing => ""
+    Items(xs) => {
+      let lines : Array[String] = []
+      for x in xs {
+        lines.push(x.lead + " " + x.title + (if x.tag == "" { "" } else { " (" + x.tag + ")" }))
+      }
+      lines.join("\n")
+    }
+    Grid(cols, rows) => {
+      let lines = [cols.join("\t")]
+      for r in rows {
+        lines.push(r.join("\t"))
+      }
+      lines.join("\n")
+    }
+    Json(s) => s
+    Raw(s) => s
+  }
+}
+
+///|
+/// The arguments as `key: value` lines (what the input's copy button copies).
+pub fn tool_input_text(xs : Array[(String, String)]) -> String {
+  let lines : Array[String] = []
+  for kv in xs {
+    lines.push(kv.0 + ": " + kv.1)
+  }
+  lines.join("\n")
+}
+
+///|
+/// One line of JSON in runs of the code face, tinted as the theme has it now: keys in the words' ink, strings the
+/// green's, numbers the warning's, `true` / `false` / `null` and what parts them muted.
+pub fn tool_json_runs(line : String) -> Array[text::Run] {
+  let p = theme().p
+  let out : Array[text::Run] = []
+  let n = line.length()
+  let mut i = 0
+  let mut plain_from = 0
+  let flush = fn(a : Int, b : Int) {
+    if b > a {
+      out.push(text::span(line.slice(a, b), mono=true, color=p.muted))
+    }
+  }
+  let is_digit = fn(c : Int) { c >= 48 && c <= 57 }
+  while i < n {
+    let c = line.code_unit_at(i).to_int()
+    if c == 34 {
+      flush(plain_from, i)
+      let mut j = i + 1
+      while j < n && line.code_unit_at(j).to_int() != 34 {
+        if line.code_unit_at(j).to_int() == 92 {
+          j = j + 1
+        }
+        j = j + 1
+      }
+      let end = if j < n { j + 1 } else { n }
+      // (a key: a string a colon follows)
+      let mut k = end
+      while k < n && line.code_unit_at(k).to_int() == 32 {
+        k = k + 1
+      }
+      let is_key = k < n && line.code_unit_at(k).to_int() == 58
+      out.push(text::span(line.slice(i, end), mono=true, color=if is_key { p.text } else { p.green_ink }))
+      i = end
+      plain_from = i
+    } else if is_digit(c) || (c == 45 && i + 1 < n && is_digit(line.code_unit_at(i + 1).to_int())) {
+      flush(plain_from, i)
+      let mut j = i + 1
+      while j < n {
+        let d = line.code_unit_at(j).to_int()
+        if is_digit(d) || d == 46 || d == 101 || d == 69 || d == 43 || d == 45 {
+          j = j + 1
+        } else {
+          break
+        }
+      }
+      out.push(text::span(line.slice(i, j), mono=true, color=p.warn_ink))
+      i = j
+      plain_from = i
+    } else if c == 116 || c == 102 || c == 110 {
+      let word = if i + 4 <= n && (line.slice(i, i + 4) == "true" || line.slice(i, i + 4) == "null") {
+        4
+      } else if i + 5 <= n && line.slice(i, i + 5) == "false" {
+        5
+      } else {
+        0
+      }
+      if word > 0 {
+        flush(plain_from, i)
+        out.push(text::span(line.slice(i, i + word), mono=true, color=p.muted))
+        i = i + word
+        plain_from = i
+      } else {
+        i = i + 1
+      }
+    } else {
+      i = i + 1
+    }
+  }
+  flush(plain_from, n)
+  if out.length() == 0 {
+    out.push(text::span(" ", mono=true, color=p.muted))
+  }
+  out
+}
+
+///|
+/// How many rows of a list or a table, and lines of JSON or words, show before 展开余下 N 项.
+fn tool_rows_shown() -> Int {
+  5
+}
+
+///|
+fn tool_lines_shown() -> Int {
+  10
+}
+
+///|
+/// The mark of where a call is in `parent`, 16 across: a turning ring, a check drawn in, the failed mark, the library's
+/// shield, a crossed ring; each new one coming in. The node.
+fn tool_status_mark(parent : view::View, status : () -> ToolCallStatus) -> view::View {
+  parent.box(fn(s) {
+    s.width(.Is(Some(16.0))).height(.Is(Some(16.0))).shrink(.Is(0.0)).points(.Is(false)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
+    s.switch_by(status, fn(g, st) {
+      g.width(.Is(Some(16.0))).height(.Is(Some(16.0))).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
+      ai_comes_in(g)
+      match st {
+        Running => spinner_node(g, size=14.0, ring=fn() { theme().p.line }, arc=fn() { theme().p.accent }) |> ignore
+        Success => ai_check(g, 16.0, fn() { theme().p.green_ink }) |> ignore
+        Error => ai_mark(g, 16.0, fn(z) { ai_alert_lines(z / 2.0, z / 2.0, z, theme().p.red) }) |> ignore
+        Approval => ai_icon(g, "shield-check", 16.0, fn() { theme().p.accent_text }) |> ignore
+        Denied => ai_mark(g, 16.0, fn(z) { ai_ban_lines(z / 2.0, z / 2.0, z, theme().p.muted) }) |> ignore
+      }
+    })
+  })
+}
+
+///|
+/// A part of an open call in `parent` (输入 or 输出): its label and its copy button over a quiet well, what `make` makes
+/// in the well.
+fn tool_section(parent : view::View, label : String, copy : () -> String, make : (view::View) -> Unit) -> Unit {
+  parent.box(fn(sec) {
+    sec.min_width(.Is(Some(0.0))).gap(.Is(4.0)) |> ignore
+    ai_row(sec, 8.0, fn(h) {
+      ai_words(h, fn() { label }, .Meta, fn() { theme().p.muted }, weight=500, grow=true) |> ignore
+      ai_copy_button(h, copy, fn() { "复制" + label }) |> ignore
+    })
+    |> ignore
+    sec.box(fn(well) {
+      well
+      .radius(.Is(small_corner))
+      .padding(.Is((12.0, 8.0, 12.0, 8.0)))
+      .ground(.By(fn() { alpha(theme().p.text, 0.05) }))
+      .min_width(.Is(Some(0.0)))
+      .clips(.Is(true))
+      |> ignore
+      make(well)
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// 展开余下 N 项 / 收起 in `parent` while there is more than shows: `open` turned at its press.
+fn tool_more_button(parent : view::View, hidden : () -> Int, open : signals::Signal[Bool]) -> Unit {
+  parent.show(fn() { hidden() > 0 }, fn(m) {
+    button_node(m, fn() { if open.get() { "收起" } else { "展开余下 " + hidden().to_string() + " 项" } }, fn() { open.set(!open.untracked()) }, tone=.Ghost) |> ignore
+  })
+}
+
+///|
+/// The first `n` of `xs`, all of them where `all`.
+fn tool_first[T](xs : Array[T], n : Int, all : Bool) -> Array[T] {
+  if all || xs.length() <= n {
+    xs
+  } else {
+    let out : Array[T] = []
+    for i in 0..<n {
+      out.push(xs[i])
+    }
+    out
+  }
+}
+
+///|
+/// How wide `s` is set in the Meta size in `v` now (at the system's size of words), its column's width.
+fn tool_meta_wide(v : view::View, s : String) -> Double {
+  v.words_redone() |> ignore
+  ui::text_advance(s, size=theme().t.meta * v.words_scale()).ceil() + 1.0
+}
+
+///|
+/// What a call gave back, drawn in its well `well` as it is when made (`o`, where it is `st`, its reason `message`).
+fn tool_output_view(well : view::View, o : ToolCallOutput, st : ToolCallStatus, message : String) -> Unit {
+  let open = signals::signal(false)
+  let muted = fn() { theme().p.muted }
+  let ink = fn() { theme().p.text }
+  well.gap(.Is(2.0)) |> ignore
+  match st {
+    Running => {
+      ai_words(well, fn() { "等待结果" }, .Meta, muted) |> ignore
+      return
+    }
+    Error => {
+      ai_words(well, fn() { if message == "" { "调用失败" } else { message } }, .Meta, ink, wrap=true) |> ignore
+      return
+    }
+    Denied => {
+      ai_words(well, fn() { "调用未运行" }, .Meta, muted, wrap=true) |> ignore
+      return
+    }
+    Approval => {
+      ai_words(well, fn() { "等待批准后运行" }, .Meta, muted, wrap=true) |> ignore
+      return
+    }
+    Success => ()
+  }
+  match o {
+    Nothing => ai_words(well, fn() { "没有输出" }, .Meta, muted) |> ignore
+    Raw(s) => {
+      let lines = s.split("\n")
+      let n = tool_lines_shown()
+      ai_words(well, fn() { tool_first(lines, n, open.get()).join("\n") }, .Meta, ink, wrap=true) |> ignore
+      tool_more_button(well, fn() { if lines.length() > n { lines.length() - n } else { 0 } }, open)
+    }
+    Items(items) => {
+      let n = tool_rows_shown()
+      well.each(fn() { tool_first(items, n, open.get()) }, fn(it) { it.lead + "\u{1}" + it.title }, fn(r, it) {
+        r.row(.Is(true)).gap(.Is(12.0)).lines_up(.Is(Some(.Middle))).min_height(.Is(Some(28.0))) |> ignore
+        r.box(fn(l) {
+          l.width(.By(fn() {
+            let mut w = 0.0
+            for x in items {
+              w = dmax(w, tool_meta_wide(l, x.lead))
+            }
+            Some(w)
+          })).shrink(.Is(0.0)) |> ignore
+          ai_words(l, fn() { it.get().lead }, .Meta, muted, tabular=true) |> ignore
+        })
+        |> ignore
+        ai_words(r, fn() { it.get().title }, .Meta, ink, grow=true, max_lines=1) |> ignore
+        ai_words(r, fn() { it.get().tag }, .Meta, muted) |> ignore
+      })
+      tool_more_button(well, fn() { if items.length() > n { items.length() - n } else { 0 } }, open)
+    }
+    Grid(cols, rows) => {
+      let n = tool_rows_shown()
+      let col_w = fn(v : view::View, i : Int) {
+        let mut w = tool_meta_wide(v, cols[i])
+        for r in rows {
+          if i < r.length() {
+            w = dmax(w, tool_meta_wide(v, r[i]))
+          }
+        }
+        w + 16.0
+      }
+      let cell_row = fn(parent : view::View, cells : () -> Array[String], head : Bool) {
+        parent.box(fn(r) {
+          r.row(.Is(true)).min_height(.Is(Some(28.0))).lines_up(.Is(Some(.Middle))) |> ignore
+          for i in 0..<cols.length() {
+            let last = i == cols.length() - 1
+            r.box(fn(c) {
+              if last {
+                c.grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+              } else {
+                c.width(.By(fn() { Some(col_w(c, i)) })).shrink(.Is(0.0)) |> ignore
+              }
+              ai_words(c, fn() {
+                let cs = cells()
+                if i < cs.length() {
+                  cs[i]
+                } else {
+                  ""
+                }
+              }, .Meta, if head { muted } else { ink }, mono=!head, tabular=true, max_lines=1, grow=last) |> ignore
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      }
+      well.says(.Is(Some(view::said(.Table, label="输出")))) |> ignore
+      cell_row(well, fn() { cols }, true)
+      ai_hairline(well)
+      well.each(fn() { tool_first(rows, n, open.get()) }, fn(r) { r.join("\t") }, fn(row, r) { cell_row(row, fn() { r.get() }, false) })
+      tool_more_button(well, fn() { if rows.length() > n { rows.length() - n } else { 0 } }, open)
+    }
+    Json(s) => {
+      let lines = s.split("\n")
+      let n = tool_lines_shown()
+      well.box(fn(code) {
+        code
+        .min_width(.Is(Some(0.0)))
+        .clips(.Is(true))
+        .words_runs(.By(fn() {
+          let out : Array[text::Run] = []
+          for i, l in tool_first(lines, n, open.get()) {
+            if i > 0 {
+              out.push(text::span("\n", mono=true))
+            }
+            for r in tool_json_runs(l) {
+              out.push(r)
+            }
+          }
+          out
+        }))
+        .words_look(.By(fn() { ai_look(.Meta, 400, true, 0) }))
+        .ink(.By(muted))
+        |> ignore
+      })
+      |> ignore
+      tool_more_button(well, fn() { if lines.length() > n { lines.length() - n } else { 0 } }, open)
+    }
+  }
+}
+
+///|
+/// Whether the window is narrow enough for a call's actions to go under its reason (a phone's).
+fn tool_narrow(v : view::View) -> Bool {
+  let w = v.window_w()
+  w > 0.0 && w < 440.0
+}
+
+///|
+/// A call's actions in `x` where it is `st`: 拒绝 and 允许 while it waits, 重试 where it failed.
+fn tool_actions(x : view::View, st : ToolCallStatus, call : () -> ToolCallItem, on_approve : (ToolCallItem) -> Unit, on_deny : (ToolCallItem) -> Unit, on_retry : (ToolCallItem) -> Unit) -> Unit {
+  match st {
+    Approval => {
+      button_node(x, fn() { "拒绝" }, fn() { on_deny(signals::untracked(call)) }) |> ignore
+      button_node(x, fn() { "允许" }, fn() { on_approve(signals::untracked(call)) }, tone=.Primary) |> ignore
+    }
+    Error => button_node(x, fn() { "重试" }, fn() { on_retry(signals::untracked(call)) }, icon="retry") |> ignore
+    _ => ()
+  }
+}
+
+///|
+/// One tool call in `parent`, saying `call()` as it changes: a card of its own (the library's card corner; inside a
+/// group, `flush`: none, its row's ground the group's). Open as `open_by()` says (the caller's), else from
+/// `default_open`, `on_open_change` told as it turns; `on_approve`, `on_deny`, `on_retry` the call's actions. The node.
+pub fn tool_call_node(parent : view::View, call : () -> ToolCallItem, open_by? : () -> Bool, default_open? : Bool, on_open_change? : (Bool) -> Unit, on_approve? : (ToolCallItem) -> Unit, on_deny? : (ToolCallItem) -> Unit, on_retry? : (ToolCallItem) -> Unit, flush? : Bool, loc~ : String = "") -> view::View {
+  let on_approve = on_approve.unwrap_or(fn(_c) { })
+  let on_deny = on_deny.unwrap_or(fn(_c) { })
+  let on_retry = on_retry.unwrap_or(fn(_c) { })
+  let flush = flush.unwrap_or(false)
+  let (is_open, set_open) = ai_owned_state(open_by, default_open.unwrap_or(false), on_open_change.unwrap_or(fn(_o) { }))
+  parent.box(made_for=loc, fn(root) {
+    let status = fn() { call().status }
+    if flush {
+      root
+      .fills_across(.Is(true))
+      .min_width(.Is(Some(0.0)))
+      .radius(.Is(row_corner))
+      .ground(.By(fn() { if status() == Approval { mix(theme().p.accent, 0.06, theme().p.card) } else { 0L } }))
+      .edge(.By(fn() { if status() == Approval { (1.0, mix(theme().p.accent, 0.6, theme().p.card)) } else { (0.0, 0L) } }))
+      |> ignore
+    } else {
+      ai_card_look(root)
+      root
+      .padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset)))
+      .edge(.By(fn() { if status() == Approval { (1.5, theme().p.accent) } else { (1.0, theme().p.line) } }))
+      |> ignore
+    }
+    root.says(.By(fn() { Some(view::said(.Status, label=call().tool + "：" + call().phrase() + "，" + status().words())) })) |> ignore
+    // (the head: a disclosure under the whole row, its parts over it; its actions take their own presses)
+    root.box(fn(head) {
+      head.min_width(.Is(Some(0.0))) |> ignore
+      ai_disclosure_ground(head, fn() { call().tool + "：" + call().phrase() + "，" + status().words() }, is_open, fn() { set_open(!signals::untracked(is_open)) }, row_corner) |> ignore
+      head.box(fn(row) {
+        row.padding(.Is((12.0, 6.0, 12.0, 6.0))).min_height(.Is(Some(44.0))).lies_along(.Is(.Middle)).gap(.Is(2.0)).min_width(.Is(Some(0.0))) |> ignore
+        ai_row(row, 10.0, fn(r) {
+          r.min_height(.Is(Some(32.0))).min_width(.Is(Some(0.0))) |> ignore
+          r.switch_by(fn() { call().icon }, fn(m, name) {
+            m.shrink(.Is(0.0)).points(.Is(false)) |> ignore
+            ai_icon(m, name, 16.0, fn() { if status() == Denied { theme().p.muted } else { theme().p.text } }) |> ignore
+          })
+          r.box(fn(t) {
+            t.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).points(.Is(false)) |> ignore
+            t.switch_by(fn() { status() == Running }, fn(w, running) {
+              w.min_width(.Is(Some(0.0))) |> ignore
+              if running {
+                text_shimmer_node(w, fn() { call().phrase() }) |> ignore
+              } else {
+                ai_words(w, fn() { call().phrase() }, .Ui, fn() { if status() == Denied { theme().p.muted } else { theme().p.text } }, max_lines=1) |> ignore
+              }
+            })
+          })
+          |> ignore
+          // (what it found and how long it took, each its own words 10 apart; else its actions where there is room)
+          r.box(fn(a) {
+            a.row(.Is(true)).gap(.Is(10.0)).lines_up(.Is(Some(.Middle))).shrink(.Is(0.0)) |> ignore
+            a.switch_by(fn() { (status(), tool_narrow(a)) }, fn(x, k) {
+              let (st, small) = k
+              x.row(.Is(true)).gap(.Is(10.0)).lines_up(.Is(Some(.Middle))) |> ignore
+              match st {
+                Approval | Error => if !small { tool_actions(x, st, call, on_approve, on_deny, on_retry) }
+                _ => {
+                  x.points(.Is(false)) |> ignore
+                  if !small {
+                    x.show(fn() { call().found() != "" }, fn(f) { ai_words(f, fn() { call().found() }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore })
+                  }
+                  x.show(fn() { call().took() != "" }, fn(d) { ai_words(d, fn() { call().took() }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore })
+                }
+              }
+            })
+          })
+          |> ignore
+          tool_status_mark(r, status) |> ignore
+          ai_chevron(r, is_open, 16.0, fn() { theme().p.muted }) |> ignore
+        })
+        |> ignore
+        // (the reason: why it failed, what allowing it does)
+        row.show(fn() { call().message != "" && (status() == Error || status() == Approval || status() == Denied) }, fn(n) {
+          n.padding(.Is((26.0, 0.0, 0.0, 2.0))).points(.Is(false)) |> ignore
+          ai_words(n, fn() { call().message }, .Meta, fn() { theme().p.muted }, wrap=true) |> ignore
+        })
+        // (narrow: its actions under the reason)
+        row.show(fn() { tool_narrow(row) && (status() == Approval || status() == Error) }, fn(n) {
+          n.padding(.Is((26.0, 4.0, 0.0, 0.0))) |> ignore
+          n.switch_by(status, fn(y, st) {
+            y.row(.Is(true)).gap(.Is(8.0)) |> ignore
+            tool_actions(y, st, call, on_approve, on_deny, on_retry)
+          })
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+    // (its input and its output, made only while open)
+    ai_folding(root, is_open, fn(body) {
+      body
+      .gap(.Is(10.0))
+      .padding(.Is((corner_inset, 2.0, corner_inset, corner_inset)))
+      |> ignore
+      body.show(fn() { call().input.length() > 0 }, fn(sec) {
+        tool_section(sec, "输入", fn() { tool_input_text(call().input) }, fn(well) {
+          well.gap(.Is(2.0)) |> ignore
+          well.each(fn() { call().input }, fn(kv) { kv.0 }, fn(r, kv) {
+            r.row(.Is(true)).gap(.Is(16.0)).padding(.Is((0.0, 2.0, 0.0, 2.0))).min_width(.Is(Some(0.0))) |> ignore
+            ai_words(r, fn() { kv.get().0 }, .Meta, fn() { theme().p.muted }, mono=true) |> ignore
+            ai_words(r, fn() { kv.get().1 }, .Meta, fn() { theme().p.text }, mono=true, wrap=true, grow=true) |> ignore
+          })
+        })
+      })
+      body.box(fn(sec) {
+        sec.min_width(.Is(Some(0.0))) |> ignore
+        sec.switch_by(fn() { (call().output, status(), call().message) }, fn(s, k) {
+          let (o, st, msg) = k
+          s.min_width(.Is(Some(0.0))) |> ignore
+          tool_section(s, "输出", fn() { tool_output_text(o) }, fn(well) { tool_output_view(well, o, st, msg) })
+        })
+      })
+      |> ignore
+    })
+  })
+}
+
+///|
+/// Whether any of `calls` still runs, waits to be allowed or failed (the group stays open for it).
+fn tool_any_live(calls : Array[ToolCallItem]) -> Bool {
+  for c in calls {
+    if c.status == Running || c.status == Approval || c.status == Error {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// A group's header words: 正在使用 N 个工具 while its turn works, 已使用 N 个工具 once done.
+pub fn tool_group_label(calls : Array[ToolCallItem], active : Bool) -> String {
+  (if active { "正在使用 " } else { "已使用 " }) + calls.length().to_string() + " 个工具"
+}
+
+///|
+/// How long after every call is over a group folds itself (ms).
+fn tool_group_fold_ms() -> Double {
+  450.0
+}
+
+///|
+/// The icons of `calls`, each once, the first `most` of them, and how many more there are.
+fn tool_group_marks(calls : Array[ToolCallItem], most : Int) -> (Array[String], Int) {
+  let seen : Array[String] = []
+  for c in calls {
+    if !seen.contains(c.icon) {
+      seen.push(c.icon)
+    }
+  }
+  (tool_first(seen, most, false), if seen.length() > most { seen.length() - most } else { 0 })
+}
+
+///|
+/// A group of tool calls in `parent` (`calls()` as they change): a card of the library's, its header a disclosure
+/// (the stack of its tools' marks, its words, the time all took or how many failed, a chevron), its calls in it each a
+/// tool_call_node of the group's. Working while `active()` says so (else while any call runs). Open as `open_by()` says
+/// (the caller's), else from `default_open` (else open while any call is live), opening itself while a call waits to be
+/// allowed and folding itself tool_group_fold_ms after all are over where `auto_collapse`, until the person opens or
+/// closes it or any call of it. The node.
+pub fn tool_call_group_node(parent : view::View, calls : () -> Array[ToolCallItem], active? : () -> Bool, open_by? : () -> Bool, default_open? : Bool, on_open_change? : (Bool) -> Unit, auto_collapse? : Bool, on_approve? : (ToolCallItem) -> Unit, on_deny? : (ToolCallItem) -> Unit, on_retry? : (ToolCallItem) -> Unit, loc~ : String = "") -> view::View {
+  let auto_collapse = auto_collapse.unwrap_or(true)
+  let on_approve = on_approve.unwrap_or(fn(_c) { })
+  let on_deny = on_deny.unwrap_or(fn(_c) { })
+  let on_retry = on_retry.unwrap_or(fn(_c) { })
+  let working = fn() {
+    match active {
+      Some(f) => f()
+      Option::None => {
+        let mut r = false
+        for c in calls() {
+          if c.status == Running {
+            r = true
+          }
+        }
+        r
+      }
+    }
+  }
+  let start_open = match default_open {
+    Some(b) => b
+    Option::None => signals::untracked(fn() { tool_any_live(calls()) })
+  }
+  let (is_open, set_open) = ai_owned_state(open_by, start_open, on_open_change.unwrap_or(fn(_o) { }))
+  // (once the person opens or closes anything, the group opens and folds itself no more)
+  let touched = signals::ref_new(false)
+  parent.box(made_for=loc, fn(root) {
+    let fold_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    root.owns(fn() { (fold_due.v)() }) |> ignore
+    if open_by is Option::None {
+      root.reacts(at_start=false, fn() {
+        let cs = calls()
+        let mut waits = false
+        for c in cs {
+          if c.status == Approval {
+            waits = true
+          }
+        }
+        (waits, tool_any_live(cs) || working())
+      }, fn(k) {
+        let (waits, live) = k
+        (fold_due.v)()
+        fold_due.v = fn() { }
+        if touched.v {
+          return
+        }
+        if waits {
+          set_open(true)
+        } else if !live && auto_collapse {
+          fold_due.v = ai_after(root, tool_group_fold_ms(), fn() {
+            if !touched.v {
+              set_open(false)
+            }
+          })
+        }
+      })
+    }
+    let total = fn() {
+      let mut t = 0.0
+      for c in calls() {
+        t = t + c.duration_ms
+      }
+      t
+    }
+    let failed = fn() {
+      let mut n = 0
+      for c in calls() {
+        if c.status == Error {
+          n = n + 1
+        }
+      }
+      n
+    }
+    ai_card_look(root)
+    root.padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset))).says(.Is(Some(view::said(.Group, label="工具调用")))) |> ignore
+    root.box(fn(head) {
+      head.min_width(.Is(Some(0.0))) |> ignore
+      ai_disclosure_ground(head, fn() { tool_group_label(calls(), working()) }, is_open, fn() {
+        touched.v = true
+        (fold_due.v)()
+        set_open(!signals::untracked(is_open))
+      }, row_corner)
+      |> ignore
+      ai_row(head, 10.0, fn(v) {
+        v.min_height(.Is(Some(44.0))).padding(.Is((12.0, 0.0, 12.0, 0.0))).points(.Is(false)) |> ignore
+        // (the stack of its tools' marks, each tool once, and how many more)
+        v.box(fn(stack) {
+          stack.row(.Is(true)).lines_up(.Is(Some(.Middle))).shrink(.Is(0.0)).gap(.Is(4.0)) |> ignore
+          stack.box(fn(st) {
+            st.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+            st.each(fn() { tool_group_marks(calls(), 3).0 }, fn(m) { m }, along_row=true, fn(item, m) {
+              let first = fn() {
+                let ms = tool_group_marks(calls(), 3).0
+                ms.length() > 0 && ms[0] == m.get()
+              }
+              item
+              .lines_up(.Is(Some(.Middle)))
+              .lies_along(.Is(.Middle))
+              .shrink(.Is(0.0))
+              .margin(.By(fn() { (if first() { 0.0 } else { 6.0 }, 0.0, 0.0, 0.0) }))
+              |> ignore
+              ai_icon(item, m.untracked(), 16.0, fn() { theme().p.muted }) |> ignore
+            })
+          })
+          |> ignore
+          stack.show(fn() { tool_group_marks(calls(), 3).1 > 0 }, fn(more) {
+            ai_words(more, fn() { "+" + tool_group_marks(calls(), 3).1.to_string() }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore
+          })
+        })
+        |> ignore
+        v.box(fn(l) {
+          l.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+          l.switch_by(working, fn(w, live) {
+            w.min_width(.Is(Some(0.0))) |> ignore
+            if live {
+              text_shimmer_node(w, fn() { tool_group_label(calls(), true) }) |> ignore
+            } else {
+              ai_words(w, fn() { tool_group_label(calls(), false) }, .Ui, fn() { theme().p.text }, max_lines=1) |> ignore
+            }
+          })
+        })
+        |> ignore
+        v.show(fn() { failed() > 0 }, fn(f) {
+          ai_words(f, fn() { failed().to_string() + " 个失败" }, .Meta, fn() { theme().p.red }, tabular=true) |> ignore
+        })
+        v.show(fn() { failed() == 0 && !working() && total() > 0.0 }, fn(d) {
+          ai_words(d, fn() { ai_duration_text(total()) }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore
+        })
+        ai_chevron(v, is_open, 16.0, fn() { theme().p.muted }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    ai_folding(root, is_open, fn(list) {
+      list.gap(.Is(2.0)).padding(.Is((0.0, 2.0, 0.0, 0.0))) |> ignore
+      ai_hairline(list, inset=12.0)
+      list.each(calls, fn(c) { c.id }, fn(row, c) {
+        tool_call_node(row, fn() { c.get() }, on_open_change=fn(_o) { touched.v = true }, on_approve=on_approve, on_deny=on_deny, on_retry=on_retry, flush=true) |> ignore
+      })
+    })
+  })
+}

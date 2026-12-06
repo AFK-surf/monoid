@@ -1,0 +1,739 @@
+import "headless"
+import "motion"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// One run of several agents on a shared time axis (agent_timeline_node). Each lane is an agent (a dot of its colour,
+// its name and its model), the one that leads on top; its spans say what it did: thinking a tint of its colour, a tool
+// call its colour solid, waiting hatched, what failed outlined in red with a red cross. Lines with a dot where they
+// start show work handed to another agent. The run plays back: a playhead sweeps, the span going on grows with a
+// square leading edge, its time, tokens and cost follow, and it settles on what it all came to with a check.
+// Pressing a span (or Enter on it: the spans one tab stop, the arrows moving between them) pins it and opens its card
+// under the lanes; Escape or pressing it again lets it go. Under the axis a scrubber moves the time (dragged or with
+// the arrows); 播放 / 暂停, 重播 and the speed (1x, 2x) beside it, and a legend. The time moves on a way only while it
+// plays: at rest nothing reads the clock; with motion reduced it is there at its end at once. Every colour is the
+// theme's, every corner the library's ladder's; no figures joined into one string.
+
+///|
+/// What an agent does in a span: thinks, calls a tool, or waits (on another agent, on a person).
+#derive(Eq)
+pub enum SpanKind {
+  Think
+  ToolUse
+  Idle
+}
+
+///|
+/// What a span's kind is called.
+pub fn SpanKind::words(self : SpanKind) -> String {
+  match self {
+    Think => "思考"
+    ToolUse => "工具调用"
+    Idle => "等待"
+  }
+}
+
+///|
+/// One agent of a run: its id, name and model, its colour (0: the lane's own from the theme), and its price per
+/// million tokens (for its cost where a span says none).
+#derive(Eq)
+pub struct TimelineAgent {
+  pub id : String
+  pub name : String
+  pub model : String
+  pub color : Int64
+  pub price : Double
+}
+
+///|
+/// An agent `id` called `name`.
+pub fn TimelineAgent::new(id : String, name : String, model? : String, color? : Int64, price? : Double) -> TimelineAgent {
+  TimelineAgent::{ id, name, model: model.unwrap_or(""), color: color.unwrap_or(0L), price: price.unwrap_or(0.0) }
+}
+
+///|
+/// One span of an agent's work, `start` to `end` seconds from the run's start (`end` < 0: still going): what it is,
+/// what it says, its tool, its tokens and cost, whether it failed and whether it was a retry.
+#derive(Eq)
+pub struct TimelineSpan {
+  pub id : String
+  pub agent_id : String
+  pub kind : SpanKind
+  pub start : Double
+  pub end : Double
+  pub label : String
+  pub tool : String
+  pub tokens : Double
+  pub cost : Double
+  pub failed : Bool
+  pub retry : Bool
+}
+
+///|
+/// A span `id` of agent `agent_id` from `start` to `end` seconds.
+pub fn TimelineSpan::new(id : String, agent_id : String, kind : SpanKind, start : Double, end : Double, label : String, tool? : String, tokens? : Double, cost? : Double, failed? : Bool, retry? : Bool) -> TimelineSpan {
+  TimelineSpan::{
+    id,
+    agent_id,
+    kind,
+    start,
+    end,
+    label,
+    tool: tool.unwrap_or(""),
+    tokens: tokens.unwrap_or(0.0),
+    cost: cost.unwrap_or(0.0),
+    failed: failed.unwrap_or(false),
+    retry: retry.unwrap_or(false),
+  }
+}
+
+///|
+/// Work handed from agent `from` to agent `to` at `at` seconds.
+#derive(Eq)
+pub struct TimelineHandoff {
+  pub from : String
+  pub to : String
+  pub at : Double
+}
+
+///|
+/// A handoff from `from` to `to` at `at` seconds.
+pub fn TimelineHandoff::new(from : String, to : String, at : Double) -> TimelineHandoff {
+  TimelineHandoff::{ from, to, at }
+}
+
+///|
+/// The run's length: its latest span's end (or start), in seconds.
+pub fn timeline_duration(spans : Array[TimelineSpan]) -> Double {
+  let mut d = 0.0
+  for s in spans {
+    d = dmax(d, dmax(s.start, s.end))
+  }
+  d
+}
+
+///|
+/// How far through span `s` the run is at `t` seconds (0 to 1; a span of no length whole once begun).
+fn timeline_share(s : TimelineSpan, t : Double) -> Double {
+  let len = s.end - s.start
+  if len <= 0.0 {
+    1.0
+  } else {
+    ai_unit((t - s.start) / len)
+  }
+}
+
+///|
+/// The tokens used by `t` seconds (each span its share as it runs).
+pub fn timeline_tokens(spans : Array[TimelineSpan], t : Double) -> Double {
+  let mut n = 0.0
+  for s in spans {
+    if s.start < t {
+      n = n + s.tokens * timeline_share(s, t)
+    }
+  }
+  n
+}
+
+///|
+/// The cost by `t` seconds: each span's own, else its tokens at its agent's price.
+pub fn timeline_cost(agents : Array[TimelineAgent], spans : Array[TimelineSpan], t : Double) -> Double {
+  let mut c = 0.0
+  for s in spans {
+    if s.start < t {
+      let mut price = 0.0
+      for a in agents {
+        if a.id == s.agent_id {
+          price = a.price
+        }
+      }
+      c = c + (if s.cost > 0.0 { s.cost } else { s.tokens * price / 1000000.0 }) * timeline_share(s, t)
+    }
+  }
+  c
+}
+
+///|
+/// How long the run would take one span after another (waiting left out), in seconds.
+pub fn timeline_sequential(spans : Array[TimelineSpan]) -> Double {
+  let mut d = 0.0
+  for s in spans {
+    if s.kind != Idle && s.end > s.start {
+      d = d + (s.end - s.start)
+    }
+  }
+  d
+}
+
+///|
+/// The colour of agent `a`, lane `i`, as the theme has it now: its own, else the lane's.
+pub fn timeline_agent_ink(a : TimelineAgent, i : Int) -> Int64 {
+  if a.color != 0L {
+    return a.color
+  }
+  let p = theme().p
+  match i {
+    0 => p.muted
+    1 => p.accent
+    2 => p.blue
+    3 => p.green
+    _ => p.warn_ink
+  }
+}
+
+///|
+/// How tall a lane is, how tall a span's bar in it, and how far apart the axis marks are (seconds).
+fn timeline_lane_h() -> Double {
+  44.0
+}
+
+///|
+fn timeline_bar_h() -> Double {
+  16.0
+}
+
+///|
+fn timeline_mark_every() -> Double {
+  5.0
+}
+
+///|
+/// A span's words as they are read out: who, what, its tool, whether it failed, what it says, when, its tokens.
+fn timeline_span_said(who : String, sp : TimelineSpan, t : Double) -> String {
+  who + "，" + sp.kind.words() + (if sp.tool == "" { "" } else { "，" + sp.tool }) + (if sp.failed { "，失败" } else { "" }) + "：" + sp.label + "，" + ai_fixed(sp.start, 1) + "s 至 " + ai_fixed(if sp.end < 0.0 { t } else { sp.end }, 1) + "s" + (if sp.tokens > 0.0 { "，" + ai_grouped(sp.tokens.round().to_int64()) + " tokens" } else { "" })
+}
+
+///|
+/// An agent timeline in `parent`: `agents()` (the one that leads first), their `spans()` and what they handed one
+/// another (`handoffs()`), called `title()`. `auto_play`: it plays from the start as it is made (unless motion is
+/// reduced), else it shows the run whole. `speeds` the speed control offers (1x and 2x). `on_span_select` told the span
+/// pinned (None: none), `on_complete` once a playback reaches the end. The node.
+pub fn agent_timeline_node(parent : view::View, agents : () -> Array[TimelineAgent], spans : () -> Array[TimelineSpan], handoffs? : () -> Array[TimelineHandoff], title? : () -> String, auto_play? : Bool, speeds? : Array[Double], on_span_select? : (Option[TimelineSpan]) -> Unit, on_complete? : () -> Unit, loc~ : String = "") -> view::View {
+  let handoffs = handoffs.unwrap_or(fn() { [] })
+  let title = title.unwrap_or(fn() { "Agent 运行" })
+  let auto_play = auto_play.unwrap_or(false)
+  let speeds = speeds.unwrap_or([1.0, 2.0])
+  let on_span_select = on_span_select.unwrap_or(fn(_s) { })
+  let on_complete = on_complete.unwrap_or(fn() { })
+  let duration = fn() { dmax(timeline_duration(spans()), 0.001) }
+  let pinned = signals::signal("")
+  let speed_at = signals::signal(0)
+  let speed = fn() { if speeds.length() > 0 { speeds[dmin(speed_at.get().to_double(), (speeds.length() - 1).to_double()).to_int()] } else { 1.0 } }
+  let playing = signals::signal(false)
+  parent.box(made_for=loc, fn(root) {
+    // (the time: on a way from where it is to the end while it plays, held still otherwise)
+    // (the time: still where it was put (`held`), or on a way from where it was to the end while it plays. Each way
+    // lives on a node of its own, made for that run and let go as it stops, its end's moment let go with it)
+    let reduced0 = signals::untracked(ui::reduced_motion)
+    let held = signals::signal(if !auto_play || reduced0 { signals::untracked(duration) } else { 0.0 })
+    let run : signals::Signal[Option[(Double, Double, Int)]] = signals::signal(Option::None)
+    let serial = signals::ref_new(0)
+    let way_of : signals::Ref[Option[(motion::NodeWay, view::View)]] = signals::ref_new(Option::None)
+    root.box(fn(k) {
+      k.over(.Is(true)).points(.Is(false)).width(.Is(Some(0.0))).height(.Is(Some(0.0))) |> ignore
+      k.switch_by(fn() { run.get() }, fn(c, r) {
+        match r {
+          Some((from, ms, _)) => {
+            let w = motion::NodeWay::new(from)
+            way_of.v = Some((w, c))
+            c.reacts(fn() { true }, fn(_) { w.go(c, signals::untracked(duration), motion::tween(ms, ease=.Linear)) })
+          }
+          Option::None => way_of.v = Option::None
+        }
+      })
+    })
+    |> ignore
+    let t = fn() {
+      match run.get() {
+        Some(_) =>
+        match way_of.v {
+          Some((w, c)) => w.shown(c)
+          Option::None => held.get()
+        }
+        Option::None => held.get()
+      }
+    }
+    let done_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    root.owns(fn() { (done_due.v)() }) |> ignore
+    let at = fn() { signals::untracked(t) }
+    let still_at = fn(x : Double) {
+      held.set(x)
+      run.set(Option::None)
+    }
+    let play = fn() {
+      let d = signals::untracked(duration)
+      let from = if at() >= d - 0.0001 { 0.0 } else { at() }
+      (done_due.v)()
+      done_due.v = fn() { }
+      if ui::reduced_motion() {
+        still_at(d)
+        playing.set(false)
+        on_complete()
+        return
+      }
+      let ms = (d - from) * 1000.0 / signals::untracked(speed)
+      held.set(from)
+      serial.v = serial.v + 1
+      run.set(Some((from, ms, serial.v)))
+      playing.set(true)
+      done_due.v = ai_after(root, ms, fn() {
+        still_at(signals::untracked(duration))
+        playing.set(false)
+        on_complete()
+      })
+    }
+    let pause = fn() {
+      still_at(at())
+      (done_due.v)()
+      done_due.v = fn() { }
+      playing.set(false)
+    }
+    let seek = fn(x : Double) {
+      let was = playing.untracked()
+      pause()
+      still_at(dclamp(x, 0.0, signals::untracked(duration)))
+      if was {
+        play()
+      }
+    }
+    root.reacts(fn() { true }, fn(_) { if auto_play && !reduced0 { play() } })
+    root.reacts(speed, at_start=false, fn(_s) {
+      if playing.untracked() {
+        pause()
+        play()
+      }
+    })
+    let finished = fn() { !playing.get() && t() >= duration() - 0.0001 }
+    let agent_name = fn(id : String) {
+      let mut who = ""
+      for a in agents() {
+        if a.id == id {
+          who = a.name
+        }
+      }
+      who
+    }
+    ai_card_look(root)
+    root.gap(.Is(16.0)).padding(.Is((20.0, 20.0, 20.0, 20.0))).says(.By(fn() { Some(view::said(.Region, label=title())) })) |> ignore
+    // (the head: its title, and where the run is or what it came to)
+    root.box(fn(head) {
+      head.gap(.Is(4.0)).min_width(.Is(Some(0.0))) |> ignore
+      ai_words(head, title, .Body, fn() { theme().p.text }, weight=600, wrap=true) |> ignore
+      head.switch_by(finished, fn(line, end) {
+        line.row(.Is(true)).wraps(.Is(Some(2.0))).gap(.Is(10.0)).lines_up(.Is(Some(.Middle))).min_width(.Is(Some(0.0))) |> ignore
+        let quiet = fn() { theme().p.muted }
+        if end {
+          line.says(.Is(Some(view::said(.Status, label="已完成")))) |> ignore
+          ai_check(line, 16.0, fn() { theme().p.green_ink }) |> ignore
+          ai_words(line, fn() { agents().length().to_string() + " 个 Agent" }, .Ui, fn() { theme().p.text }, tabular=true) |> ignore
+          ai_words(line, fn() { ai_fixed(duration(), 1) + "s" }, .Ui, fn() { theme().p.text }, tabular=true) |> ignore
+          line.show(fn() { timeline_sequential(spans()) > duration() * 1.05 }, fn(f) {
+            ai_words(f, fn() { "比串行快 " + ai_fixed(timeline_sequential(spans()) / duration(), 1) + "x" }, .Ui, quiet, tabular=true) |> ignore
+          })
+          ai_words(line, fn() { ai_money_text(timeline_cost(agents(), spans(), duration())) }, .Ui, quiet, tabular=true) |> ignore
+        } else {
+          ai_words(line, fn() { if playing.get() { "运行中" } else { "已暂停" } }, .Ui, quiet) |> ignore
+          // (each figure as wide as it is at the end, so none moves another as they count)
+          ai_reserved(line, fn() { ai_fixed(duration(), 1) + "s" }, fn() { ai_fixed(t(), 1) + "s" }, .Ui, fn() { theme().p.text }) |> ignore
+          ai_reserved(line, fn() { ai_grouped(timeline_tokens(spans(), duration()).round().to_int64()) + " tokens" }, fn() {
+            ai_grouped(timeline_tokens(spans(), t()).round().to_int64()) + " tokens"
+          }, .Ui, quiet) |> ignore
+          ai_reserved(line, fn() { ai_money_text(timeline_cost(agents(), spans(), duration())) }, fn() { ai_money_text(timeline_cost(agents(), spans(), t())) }, .Ui, quiet) |> ignore
+        }
+      })
+    })
+    |> ignore
+    // (the lanes: the agents' names, and the plot as the width given it makes it)
+    let rove = headless::RovingFocus::new(axis=.Both, roving=true)
+    root.box(fn(body) {
+      body.row(.Is(true)).min_width(.Is(Some(0.0))).gap(.Is(12.0)) |> ignore
+      body.box(fn(labels) {
+        labels.width(.By(fn() { Some(104.0 * labels.words_scale()) })).shrink(.Is(0.0)) |> ignore
+        labels.each(agents, fn(a) { a.id }, fn(l, a) {
+          let index = fn() {
+            let mut k = 0
+            for i, x in agents() {
+              if x.id == a.get().id {
+                k = i
+              }
+            }
+            k
+          }
+          ai_row(l, 8.0, fn(r) {
+            r.height(.Is(Some(timeline_lane_h()))).min_width(.Is(Some(0.0))).lines_up(.Is(Some(.Start))).lies_along(.Is(.Middle)) |> ignore
+            // (its dot on its name's line)
+            r.box(fn(d) {
+              quiet_first_line(d)
+              ai_dot(d, 8.0, fn() { timeline_agent_ink(a.get(), index()) }) |> ignore
+            })
+            |> ignore
+            ai_grow_col(r, 0.0, fn(c) {
+              ai_words(c, fn() { a.get().name }, .Ui, fn() { theme().p.text }, max_lines=1) |> ignore
+              c.show(fn() { a.get().model != "" }, fn(m) { ai_words(m, fn() { a.get().model }, .Meta, fn() { theme().p.muted }, max_lines=1) |> ignore })
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+      })
+      |> ignore
+      let plot_box = body.by_room(fn(plot, room) {
+        let w = fn() { dmax(room.width(), 40.0) }
+        let x_of = fn(s : Double) { s / duration() * w() }
+        let rows = fn() { agents().length().to_double() * timeline_lane_h() }
+        plot.min_width(.Is(Some(0.0))) |> ignore
+        plot.box(fn(area) {
+          area.height(.By(fn() { Some(rows() + 1.0) })).width(.By(fn() { Some(w()) })) |> ignore
+          // (a line every few seconds, and the axis)
+          area.lines(.By(fn() {
+            let p = theme().p
+            let out : Array[paint::Line] = []
+            let mut s = 0.0
+            while s <= duration() + 0.001 {
+              let x = x_of(s)
+              out.push(paint::line([(x, 0.0), (x, rows())], width=1.0, color=p.line))
+              s = s + timeline_mark_every()
+            }
+            out.push(paint::line([(0.0, rows() + 0.5), (w(), rows() + 0.5)], width=1.0, color=p.line_strong))
+            out
+          }))
+          |> ignore
+          // (work handed on: a line down (or up) from the agent that hands it at its moment, along to where the other
+          // takes it up, a dot where it starts; drawn once the time has come to it)
+          area.box(fn(links) {
+            links
+            .over(.Is(true))
+            .points(.Is(false))
+            .lines(.By(fn() {
+              let ags = agents()
+              let row_of = fn(id : String) {
+                let mut k = -1
+                for i, a in ags {
+                  if a.id == id {
+                    k = i
+                  }
+                }
+                k
+              }
+              let out : Array[paint::Line] = []
+              let lane = timeline_lane_h()
+              let bar = timeline_bar_h()
+              for h in handoffs() {
+                let fi = row_of(h.from)
+                let ti = row_of(h.to)
+                if fi < 0 || ti < 0 || h.at > t() {
+                  continue
+                }
+                let c_row = if fi < ti || fi == 0 { ti } else { fi }
+                let ink = timeline_agent_ink(ags[c_row], c_row)
+                let fy = fi.to_double() * lane + lane * 0.5
+                let ty = ti.to_double() * lane + lane * 0.5
+                let x = x_of(h.at)
+                let mut enter = h.at
+                for s in spans() {
+                  if s.agent_id == h.to && s.start >= h.at - 0.001 && (enter == h.at || s.start < enter) {
+                    enter = s.start
+                  }
+                }
+                let ex = dmax(x_of(enter), x + 4.0)
+                let down = ty > fy
+                let from_y = fy + (if down { bar * 0.5 } else { -bar * 0.5 })
+                out.push(paint::line([(x, from_y), (x, ty - (if down { 4.0 } else { -4.0 })), (x + 4.0, ty), (ex, ty)], width=1.25, color=ink))
+                out.push(paint::line(paint::arc(x, from_y, 1.25, from=0.0, sweep=6.283185307179586), width=2.5, color=ink))
+              }
+              out
+            }))
+            |> ignore
+          })
+          |> ignore
+          // (the lanes of spans: Escape lets the pinned one go, the arrows move between them)
+          area.box(fn(lanes) {
+            lanes.over(.Is(true)) |> ignore
+            lanes.on_key(fn(k) {
+              if k.code == ui::key_escape && pinned.untracked() != "" {
+                pinned.set("")
+                on_span_select(Option::None)
+                true
+              } else {
+                rove.step(k.code) is Some(_)
+              }
+            })
+            |> ignore
+            lanes.each(agents, fn(a) { a.id }, fn(lane, a) {
+              let aid = a.untracked().id
+              let index = fn() {
+                let mut k = 0
+                for i, x in agents() {
+                  if x.id == aid {
+                    k = i
+                  }
+                }
+                k
+              }
+              lane.height(.Is(Some(timeline_lane_h()))).says(.By(fn() { Some(view::said(.Group, label=a.get().name)) })) |> ignore
+              let mine = fn() {
+                let out : Array[TimelineSpan] = []
+                for s in spans() {
+                  if s.agent_id == aid {
+                    out.push(s)
+                  }
+                }
+                out
+              }
+              lane.each(mine, fn(s) { s.id }, fn(cell, s) {
+                let sid = s.untracked().id
+                let end_of = fn() {
+                  let sp = s.get()
+                  dmin(if sp.end < 0.0 { t() } else { sp.end }, t())
+                }
+                let active = fn() {
+                  let sp = s.get()
+                  t() > sp.start && (sp.end < 0.0 || t() < sp.end)
+                }
+                let wide = fn() { dmax(x_of(end_of()) - x_of(s.get().start) - 1.5, 0.0) }
+                let ink = fn() { timeline_agent_ink(a.get(), index()) }
+                cell.over_at(.By(fn() { (Some(x_of(s.get().start) + 0.75), Some(0.0), Option::None, Option::None) })) |> ignore
+                headless::toggle(cell, .Button, fn() { timeline_span_said(a.get().name, s.get(), t()) }, fn() { pinned.get() == sid }, fn(on) {
+                  pinned.set(if on { sid } else { "" })
+                  on_span_select(if on { Some(s.untracked()) } else { Option::None })
+                }, fn(b, tg) {
+                  b
+                  .height(.Is(Some(timeline_lane_h())))
+                  .width(.By(fn() { Some(dmax(wide(), 2.0)) }))
+                  .lines_up(.Is(Some(.Start)))
+                  .lies_along(.Is(.Middle))
+                  .hides(.By(fn() { t() <= s.get().start }))
+                  |> ignore
+                  b.focus_ring_theme() |> ignore
+                  b.box(fn(bar) {
+                    bar
+                    .height(.Is(Some(timeline_bar_h())))
+                    .width(.By(fn() { Some(wide()) }))
+                    .radius(.By(fn() { if active() { 2.0 } else { 5.0 } }))
+                    .clips(.Is(true))
+                    .points(.Is(false))
+                    .alpha(.By(fn() { if pinned.get() != "" && pinned.get() != sid { 0.28 } else { 1.0 } }))
+                    .ground(.By(fn() {
+                      let p = theme().p
+                      let sp = s.get()
+                      if sp.failed {
+                        mix(p.red, 0.14, p.card)
+                      } else {
+                        match sp.kind {
+                          ToolUse => if b.pointed() { mix(ink(), 0.86, p.text) } else { ink() }
+                          Think => mix(ink(), if b.pointed() { 0.38 } else { 0.28 }, p.card)
+                          Idle => mix(ink(), 0.05, p.card)
+                        }
+                      }
+                    }))
+                    .edge(.By(fn() {
+                      let sp = s.get()
+                      if sp.failed {
+                        (1.0, alpha(theme().p.red, 0.55))
+                      } else if sp.kind == Idle {
+                        (1.0, alpha(ink(), 0.24))
+                      } else {
+                        (0.0, 0L)
+                      }
+                    }))
+                    // (waiting hatched; the leading edge of one going on square and solid; what failed crossed)
+                    .lines(.By(fn() {
+                      let sp = s.get()
+                      let h = timeline_bar_h()
+                      let out : Array[paint::Line] = []
+                      if sp.kind == Idle && !sp.failed {
+                        let c = alpha(ink(), 0.3)
+                        let mut x = -h
+                        while x < wide() {
+                          out.push(paint::line([(x, h), (x + h, 0.0)], width=1.0, color=c))
+                          x = x + 5.0
+                        }
+                      }
+                      if active() {
+                        let c = if sp.kind == ToolUse { mix(ink(), 0.7, theme().p.text) } else { ink() }
+                        out.push(paint::line([(wide() - 1.0, 0.0), (wide() - 1.0, h)], width=2.0, color=c))
+                      }
+                      if sp.failed && wide() > 14.0 {
+                        for l in ai_cross_lines(8.0, h / 2.0, 5.0, theme().p.red, width=1.4) {
+                          out.push(l)
+                        }
+                      }
+                      out
+                    }))
+                    |> ignore
+                  })
+                  |> ignore
+                  rove.add(b)
+                  ignore(tg)
+                })
+                |> ignore
+              })
+            })
+          })
+          |> ignore
+          // (the playhead, until the run is over)
+          area.show(fn() { !finished() }, fn(ph) {
+            ph
+            .over_at(.By(fn() { (Some(x_of(t()) - 0.5), Some(0.0), Option::None, Option::None) }))
+            .width(.Is(Some(1.0)))
+            .height(.By(fn() { Some(rows()) }))
+            .ground(.By(fn() { alpha(theme().p.text, 0.5) }))
+            .points(.Is(false))
+            |> ignore
+          })
+        })
+        |> ignore
+        // (the axis: its seconds, and a scrubber over them)
+        plot.box(fn(axis) {
+          axis.height(.By(fn() { Some(36.0 * axis.words_scale()) })).width(.By(fn() { Some(w()) })) |> ignore
+          axis.box(fn(marks) {
+            marks.over(.Is(true)).points(.Is(false)) |> ignore
+            marks.each(fn() {
+              let out : Array[Int] = []
+              let mut s = 0
+              while s.to_double() <= duration() + 0.001 {
+                out.push(s)
+                s = s + timeline_mark_every().to_int()
+              }
+              out
+            }, fn(s) { s }, fn(m, s) {
+              let label = fn() { s.get().to_string() + "s" }
+              m.over_at(.By(fn() {
+                m.words_redone() |> ignore
+                let lw = ui::text_advance(label(), size=theme().t.meta * m.words_scale())
+                (Some(dclamp(x_of(s.get().to_double()) - lw * 0.5, 0.0, dmax(w() - lw, 0.0))), Some(14.0), Option::None, Option::None)
+              }))
+              |> ignore
+              ai_words(m, label, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore
+            })
+          })
+          |> ignore
+          headless::slider(axis, fn() { "时间" }, t, min=0.0, max=signals::untracked(duration), step=0.5, seek, fn(sv, sl) {
+            sv.fill().height(.Is(Some(14.0))) |> ignore
+            sv.box(fn(thumb) {
+              thumb
+              .over_at(.By(fn() { (Some(dclamp(x_of(t()) - 5.0, 0.0, dmax(w() - 10.0, 0.0))), Some(2.0), Option::None, Option::None) }))
+              .width(.Is(Some(10.0)))
+              .height(.Is(Some(10.0)))
+              .radius(.Is(5.0))
+              .ground(.By(fn() { theme().p.text }))
+              .points(.Is(false))
+              |> ignore
+            })
+            |> ignore
+            sv.focus_ring_theme() |> ignore
+            ignore(sl)
+          }, value_text=fn(v) { ai_fixed(v, 1) + "s，共 " + ai_fixed(signals::untracked(duration), 1) + "s" })
+          |> ignore
+        })
+        |> ignore
+      })
+      plot_box.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+    })
+    |> ignore
+    // (the pinned span's card, opening under the lanes)
+    ai_folding(root, fn() { pinned.get() != "" }, fn(card) {
+      card.box(fn(well) {
+        well.radius(.Is(small_corner)).padding(.Is((14.0, 12.0, 14.0, 12.0))).gap(.Is(4.0)).ground(.By(fn() { alpha(theme().p.text, 0.05) })).min_width(.Is(Some(0.0))) |> ignore
+        let sp = fn() {
+          let id = pinned.get()
+          let mut found : Option[TimelineSpan] = Option::None
+          for s in spans() {
+            if s.id == id {
+              found = Some(s)
+            }
+          }
+          found
+        }
+        well.switch_by(sp, fn(c, which) {
+          c.gap(.Is(4.0)).min_width(.Is(Some(0.0))) |> ignore
+          guard which is Some(s) else { return }
+          ai_row(c, 10.0, fn(r) {
+            r.wraps(.Is(Some(2.0))) |> ignore
+            ai_words(r, fn() { agent_name(s.agent_id) }, .Meta, fn() { theme().p.text }, weight=500) |> ignore
+            ai_words(r, fn() { s.kind.words() }, .Meta, fn() { theme().p.muted }) |> ignore
+            if s.tool != "" {
+              ai_words(r, fn() { s.tool }, .Meta, fn() { theme().p.muted }, mono=true) |> ignore
+            }
+            if s.failed {
+              ai_words(r, fn() { "失败" }, .Meta, fn() { theme().p.red }) |> ignore
+            } else if s.retry {
+              ai_words(r, fn() { "重试" }, .Meta, fn() { theme().p.muted }) |> ignore
+            }
+          })
+          |> ignore
+          ai_words(c, fn() { s.label }, .Ui, fn() { theme().p.text }, wrap=true) |> ignore
+          ai_row(c, 10.0, fn(r) {
+            r.wraps(.Is(Some(2.0))) |> ignore
+            ai_words(r, fn() { ai_fixed(s.start, 1) + "s – " + ai_fixed(if s.end < 0.0 { t() } else { s.end }, 1) + "s" }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore
+            if s.tokens > 0.0 {
+              ai_words(r, fn() { ai_grouped(s.tokens.round().to_int64()) + " tokens" }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore
+            }
+          })
+          |> ignore
+        })
+      })
+      |> ignore
+    })
+    // (the foot: play or pause, play again, the speed; the legend)
+    root.box(fn(foot) {
+      foot.gap(.Is(12.0)).min_width(.Is(Some(0.0))) |> ignore
+      ai_row(foot, 8.0, fn(ctl) {
+        ctl.wraps(.Is(Some(8.0))) |> ignore
+        icon_button_node(ctl, "play", fn() { if playing.get() { "暂停" } else { "播放" } }, fn() { if playing.untracked() { pause() } else { play() } }, icon_now=fn() { if playing.get() { "pause" } else { "play" } }) |> ignore
+        icon_button_node(ctl, "retry", fn() { "重播" }, fn() {
+          seek(0.0)
+          play()
+        })
+        |> ignore
+        if speeds.length() > 1 {
+          let labels : Array[String] = []
+          for sp in speeds {
+            labels.push(ai_trim_zero(ai_fixed(sp, 1)) + "x")
+          }
+          seg_node(ctl, fn() { labels }, fn() { speed_at.get() }, fn(i) { speed_at.set(i) }, said="速度") |> ignore
+        }
+      })
+      |> ignore
+      foot.box(fn(legend) {
+        legend.row(.Is(true)).wraps(.Is(Some(4.0))).gap(.Is(14.0)).lines_up(.Is(Some(.Middle))).min_width(.Is(Some(0.0))) |> ignore
+        let item = fn(label : String, sw : (view::View) -> Unit) {
+          ai_row(legend, 6.0, fn(r) {
+            sw(r)
+            ai_words(r, fn() { label }, .Meta, fn() { theme().p.muted }) |> ignore
+          })
+          |> ignore
+        }
+        let swatch = fn(r : view::View, kind : SpanKind) {
+          ai_mark(r, 14.0, fn(z) {
+            let c = theme().p.muted
+            let out : Array[paint::Line] = []
+            let y0 = z / 2.0 - 4.0
+            match kind {
+              Think => out.push(paint::line([(0.0, z / 2.0), (z, z / 2.0)], width=8.0, color=mix(c, 0.28, theme().p.card)))
+              ToolUse => out.push(paint::line([(0.0, z / 2.0), (z, z / 2.0)], width=8.0, color=c))
+              Idle => {
+                let mut x = -8.0
+                while x < z {
+                  out.push(paint::line([(dmax(x, 0.0), y0 + 8.0 - (dmax(x, 0.0) - x)), (dmin(x + 8.0, z), y0 + 8.0 - (dmin(x + 8.0, z) - x))], width=1.0, color=alpha(c, 0.5)))
+                  x = x + 4.0
+                }
+              }
+            }
+            out
+          })
+          |> ignore
+        }
+        item("思考", fn(r) { swatch(r, Think) })
+        item("工具调用", fn(r) { swatch(r, ToolUse) })
+        item("等待", fn(r) { swatch(r, Idle) })
+        item("交接", fn(r) { ai_mark(r, 14.0, fn(z) { [paint::line([(3.0, 2.0), (3.0, z - 4.0), (z - 1.0, z - 4.0)], width=1.25, color=theme().p.muted)] }) |> ignore })
+        item("失败", fn(r) { ai_mark(r, 14.0, fn(z) { ai_cross_lines(z / 2.0, z / 2.0, 7.0, theme().p.red) }) |> ignore })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}

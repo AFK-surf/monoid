@@ -1,0 +1,381 @@
+import "signals"
+import "ui"
+import "view"
+
+// The thinking of a model's reply as a card that folds (reasoning_block_node). While the model thinks, a shimmering
+// 思考中 counts its seconds in tabular figures (a clock that wakes once a second, never the frame clock) and its
+// newest reasoning streams under it, muted, two lines tall, its newest line kept in sight. Done, it folds to 已思考
+// 7s and a chevron; opened, the whole reasoning shows as steps on a quiet rail (a dot by each step's title and a line
+// down to the next), a foot saying how it ended and a copy button. 停止 shows while it thinks, 重试 once it was cut
+// off (思考已中断 and why). Its words are the caller's to say (Chinese by default), every colour the theme's, every
+// corner the library's ladder's.
+
+///|
+/// Where a model's thinking stands.
+#derive(Eq)
+pub enum ReasoningStatus {
+  /// Still thinking.
+  Thinking
+  /// Done thinking.
+  Done
+  /// Stopped by the person.
+  Stopped
+  /// Cut off by an error.
+  Interrupted
+}
+
+///|
+/// One step of reasoning: a title (none: "") and what it says.
+#derive(Eq)
+pub struct ReasoningStep {
+  pub title : String
+  pub text : String
+}
+
+///|
+/// A step saying `text` under `title` (none where it is not given).
+pub fn ReasoningStep::new(text : String, title? : String) -> ReasoningStep {
+  ReasoningStep::{ title: title.unwrap_or(""), text }
+}
+
+///|
+/// The steps of streamed reasoning: blank lines part its paragraphs, a line written `**Title**` or `## Title` starts a
+/// new step (a title still streaming never shows its asterisks).
+pub fn parse_reasoning_steps(s : String) -> Array[ReasoningStep] {
+  let out : Array[ReasoningStep] = []
+  let mut title = ""
+  let mut body : Array[String] = []
+  let mut para = ""
+  let flush = fn(t : String, b : Array[String]) {
+    let text = b.join("\n\n")
+    if t != "" || text != "" {
+      out.push(ReasoningStep::{ title: t, text })
+    }
+  }
+  for raw in s.split("\n") {
+    let line = raw.trim(" ").to_string()
+    let n = line.length()
+    let heading : Option[String] = if n > 3 && line.slice(0, 3) == "## " {
+      Some(line.slice(3, n))
+    } else if n >= 2 && line.slice(0, 2) == "**" {
+      let inner = line.slice(2, n)
+      let m = inner.length()
+      Some(
+        if m >= 2 && inner.slice(m - 2, m) == "**" {
+          inner.slice(0, m - 2)
+        } else if m >= 1 && inner.slice(m - 1, m) == "*" {
+          inner.slice(0, m - 1)
+        } else {
+          inner
+        },
+      )
+    } else {
+      Option::None
+    }
+    match heading {
+      Some(h) => {
+        if para != "" {
+          body.push(para)
+          para = ""
+        }
+        flush(title, body)
+        title = h
+        body = []
+      }
+      Option::None =>
+      if line == "" {
+        if para != "" {
+          body.push(para)
+          para = ""
+        }
+      } else {
+        para = if para == "" { line } else { para + " " + line }
+      }
+    }
+  }
+  if para != "" {
+    body.push(para)
+  }
+  flush(title, body)
+  out
+}
+
+///|
+/// Seconds as the block prints them: `7s`, `1m 12s`.
+pub fn reasoning_seconds_text(s : Double) -> String {
+  let n = dmax(s, 0.0).round().to_int()
+  if n < 60 {
+    n.to_string() + "s"
+  } else {
+    (n / 60).to_string() + "m " + (n % 60).to_string() + "s"
+  }
+}
+
+///|
+/// What a reasoning block's header and foot say: its words where it is, each the caller's to give.
+pub struct ReasoningWords {
+  pub thinking : String
+  pub thought : String
+  pub thought_unmeasured : String
+  pub stopped : String
+  pub interrupted : String
+  pub done : String
+  pub stop : String
+  pub retry : String
+  pub copy : String
+  pub steps : String
+}
+
+///|
+/// The block's words in Chinese: 思考中, 已思考, 思考过程, 已停止, 思考已中断, 完成, 停止, 重试, 复制思考过程, 思考步骤.
+pub fn reasoning_words_zh() -> ReasoningWords {
+  ReasoningWords::{
+    thinking: "思考中",
+    thought: "已思考",
+    thought_unmeasured: "思考过程",
+    stopped: "已停止",
+    interrupted: "思考已中断",
+    done: "完成",
+    stop: "停止",
+    retry: "重试",
+    copy: "复制思考过程",
+    steps: "思考步骤",
+  }
+}
+
+///|
+/// The header's words for `status` after `seconds` (< 0: not measured), in `w`; the seconds its own words beside them
+/// (reasoning_seconds_text), never joined to them.
+pub fn reasoning_label(status : ReasoningStatus, w? : ReasoningWords) -> String {
+  let w = w.unwrap_or(reasoning_words_zh())
+  match status {
+    Thinking => w.thinking
+    Done => w.thought
+    Stopped => w.stopped
+    Interrupted => w.interrupted
+  }
+}
+
+///|
+/// A reasoning block in `parent`: `steps()` as they stream, where its thinking is `status()`. Its seconds `seconds()`
+/// where given, else measured on `clock` (the time of day) from the moment it starts thinking. Named `model_name()`,
+/// marked `model_icon` (the library's table). Open as `open_by()` says (the caller's), else from `default_open`,
+/// `on_open_change` told as it turns. 停止 where `on_stop` is given, 重试 where `on_retry` is, `error()` the reason it
+/// was cut off. `plain`: no card of its own (in a message, its lines the message's). `words`: what it says. The node.
+pub fn reasoning_block_node(parent : view::View, steps : () -> Array[ReasoningStep], status : () -> ReasoningStatus, seconds? : () -> Double, model_name? : () -> String, model_icon? : String, open_by? : () -> Bool, default_open? : Bool, on_open_change? : (Bool) -> Unit, on_stop? : () -> Unit, on_retry? : () -> Unit, error? : () -> String, plain? : Bool, clock? : () -> Double, words? : ReasoningWords, loc~ : String = "") -> view::View {
+  let model_name = model_name.unwrap_or(fn() { "" })
+  let model_icon = model_icon.unwrap_or("think")
+  let error = error.unwrap_or(fn() { "" })
+  let plain = plain.unwrap_or(false)
+  let clock = clock.unwrap_or(ui::wall_ms)
+  let w = words.unwrap_or(reasoning_words_zh())
+  let (is_open, set_open) = ai_owned_state(open_by, default_open.unwrap_or(false), on_open_change.unwrap_or(fn(_o) { }))
+  parent.box(made_for=loc, fn(root) {
+    // (its seconds: given, or measured from the moment it starts thinking to the moment it stops)
+    let began = signals::ref_new(if signals::untracked(status) == Thinking { signals::untracked(clock) } else { -1.0 })
+    let ended = signals::signal(-1.0)
+    root.reacts(status, at_start=false, fn(st) {
+      if st == Thinking {
+        began.v = signals::untracked(clock)
+        ended.set(-1.0)
+      } else if began.v >= 0.0 && ended.untracked() < 0.0 {
+        ended.set((signals::untracked(clock) - began.v) / 1000.0)
+      }
+    })
+    let now = ai_ticking(root, fn() { status() == Thinking && seconds is Option::None }, clock, step=1000.0)
+    let secs = fn() {
+      match seconds {
+        Some(f) => f()
+        Option::None =>
+        if status() == Thinking {
+          if began.v >= 0.0 {
+            (now() - began.v) / 1000.0
+          } else {
+            0.0
+          }
+        } else {
+          ended.get()
+        }
+      }
+    }
+    let label = fn() { reasoning_label(status(), w=w) }
+    // (its seconds beside its label, where there are any to say: while it thinks and once measured)
+    let secs_shown = fn() { status() == Thinking || (status() != Interrupted && secs() >= 0.0) }
+    let said = fn() {
+      let s = if secs_shown() { " " + reasoning_seconds_text(secs()) } else { "" }
+      (if model_name() == "" { "" } else { model_name() + " " }) + label() + s
+    }
+    let all_text = fn() {
+      let parts : Array[String] = []
+      for s in steps() {
+        if s.title != "" {
+          parts.push(s.title)
+        }
+        if s.text != "" {
+          parts.push(s.text)
+        }
+      }
+      parts.join("\n\n")
+    }
+    root.fills_across(.Is(true)).min_width(.Is(Some(0.0))).says(.By(fn() { Some(view::said(.Status, label=said())) })) |> ignore
+    if !plain {
+      ai_card_look(root)
+      root.padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset))) |> ignore
+    }
+    // (the top: a disclosure under it all, its header and its live preview over it)
+    root.box(fn(top) {
+      top.min_width(.Is(Some(0.0))) |> ignore
+      ai_disclosure_ground(top, said, is_open, fn() { set_open(!signals::untracked(is_open)) }, if plain { small_corner } else { row_corner }) |> ignore
+      top.box(fn(head) {
+        head.min_width(.Is(Some(0.0))).padding(.Is((12.0, 0.0, 12.0, 0.0))) |> ignore
+        ai_row(head, 10.0, fn(h) {
+          h.min_height(.Is(Some(44.0))).min_width(.Is(Some(0.0))) |> ignore
+          ai_icon(h, model_icon, 18.0, fn() { theme().p.text }).points(.Is(false)) |> ignore
+          h.show(fn() { model_name() != "" }, fn(m) {
+            m.points(.Is(false)) |> ignore
+            ai_words(m, model_name, .Ui, fn() { theme().p.text }, weight=500) |> ignore
+          })
+          h.box(fn(l) {
+            l.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)).grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).points(.Is(false)) |> ignore
+            l.switch_by(status, fn(x, st) {
+              x.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)).min_width(.Is(Some(0.0))) |> ignore
+              ai_comes_in(x)
+              match st {
+                Thinking => text_shimmer_node(x, fn() { w.thinking }) |> ignore
+                Interrupted => {
+                  ai_mark(x, 16.0, fn(z) { ai_alert_lines(z / 2.0, z / 2.0, z, theme().p.red) }) |> ignore
+                  ai_words(x, label, .Ui, fn() { theme().p.text }, max_lines=1) |> ignore
+                }
+                _ => ai_words(x, label, .Ui, fn() { theme().p.muted }, max_lines=1) |> ignore
+              }
+            })
+            l.show(secs_shown, fn(s) { ai_words(s, fn() { reasoning_seconds_text(secs()) }, .Ui, fn() { theme().p.muted }, tabular=true) |> ignore })
+          })
+          |> ignore
+          // (停止 while it thinks, 重试 once cut off)
+          h.box(fn(a) {
+            a.row(.Is(true)).lines_up(.Is(Some(.Middle))).shrink(.Is(0.0)) |> ignore
+            a.switch_by(status, fn(x, st) {
+              match (st, on_stop, on_retry) {
+                (Thinking, Some(f), _) => button_node(x, fn() { w.stop }, f, tone=.Ghost, icon="stop") |> ignore
+                (Interrupted, _, Some(f)) => button_node(x, fn() { w.retry }, f, icon="retry") |> ignore
+                _ => ()
+              }
+            })
+          })
+          |> ignore
+          ai_chevron(h, is_open, 16.0, fn() { theme().p.muted }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      // (the live preview: its newest two lines while it thinks and is closed)
+      ai_folding(top, fn() { status() == Thinking && !is_open() }, fn(live) {
+        live.box(fn(clip) {
+          clip
+          .height(.By(fn() { Some(theme().t.ui_line * clip.words_scale() * 2.0) }))
+          .margin(.Is((40.0, 0.0, 12.0, 10.0)))
+          .clips(.Is(true))
+          .lies_along(.Is(.End))
+          .points(.Is(false))
+          .min_width(.Is(Some(0.0)))
+          |> ignore
+          clip.box(fn(tail) {
+            tail.shrink(.Is(0.0)).min_width(.Is(Some(0.0))) |> ignore
+            ai_words(tail, fn() {
+              let st = steps()
+              if st.length() == 0 {
+                ""
+              } else {
+                st[st.length() - 1].text
+              }
+            }, .Ui, fn() { theme().p.muted }, wrap=true) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+    })
+    |> ignore
+    // (the whole reasoning, on its rail)
+    ai_folding(root, is_open, fn(panel) {
+      panel.padding(.Is((12.0, 4.0, 12.0, 12.0))).gap(.Is(12.0)).min_width(.Is(Some(0.0))) |> ignore
+      panel.box(fn(list) {
+        list
+        .min_width(.Is(Some(0.0)))
+        .says(.By(fn() { Some(view::said(.Group, label=w.steps, value=if status() == Thinking { "busy" } else { "" })) }))
+        |> ignore
+        list.each(fn() {
+          let out : Array[(Int, ReasoningStep)] = []
+          for i, s in steps() {
+            out.push((i, s))
+          }
+          out
+        }, fn(k) { k.0 }, fn(row, k) {
+          let last = fn() { k.get().0 == steps().length() - 1 }
+          row.row(.Is(true)).gap(.Is(10.0)).min_width(.Is(Some(0.0))) |> ignore
+          ai_comes_in(row)
+          // (the rail: a dot on the step's first line, a line down to the next step)
+          row.box(fn(rail) {
+            rail.width(.Is(Some(16.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).points(.Is(false)) |> ignore
+            rail.box(fn(d) {
+              quiet_first_line(d)
+              ai_dot(d, 6.0, fn() { theme().p.muted }) |> ignore
+            })
+            |> ignore
+            rail.box(fn(l) {
+              l
+              .width(.Is(Some(1.0)))
+              .grow(.Is(1.0))
+              .min_height(.Is(Some(12.0)))
+              .ground(.By(fn() { if last() { 0L } else { theme().p.line_strong } }))
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+          ai_grow_col(row, 2.0, fn(c) {
+            c.padding(.Is((0.0, 0.0, 0.0, 12.0))) |> ignore
+            c.show(fn() { k.get().1.title != "" }, fn(t) { ai_words(t, fn() { k.get().1.title }, .Ui, fn() { theme().p.text }, weight=500, wrap=true) |> ignore })
+            c.show(fn() { k.get().1.text != "" }, fn(t) { ai_words(t, fn() { k.get().1.text }, .Ui, fn() { theme().p.muted }, wrap=true) |> ignore })
+          })
+          |> ignore
+        })
+      })
+      |> ignore
+      panel.show(fn() { status() == Interrupted && error() != "" }, fn(e) {
+        e.padding(.Is((26.0, 0.0, 0.0, 0.0))) |> ignore
+        ai_words(e, error, .Ui, fn() { theme().p.red }, wrap=true) |> ignore
+      })
+      // (the foot: how it ended, and the copy button)
+      ai_row(panel, 8.0, fn(foot) {
+        // (its copy button concentric in the card's corner: a circle its half less than the corner in from both edges)
+        let tuck = if plain { 0.0 } else { 12.0 + corner_inset - (card_corner - icon_button_side / 2.0) }
+        foot.min_width(.Is(Some(0.0))).margin(.Is((0.0, 0.0, -tuck, -tuck))) |> ignore
+        foot.box(fn(ic) {
+          ic.width(.Is(Some(16.0))).height(.Is(Some(16.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
+          ic.switch_by(status, fn(g, st) {
+            ai_comes_in(g)
+            match st {
+              Thinking => spinner_node(g, size=14.0, ring=fn() { theme().p.line }, arc=fn() { theme().p.accent }) |> ignore
+              Done => ai_check(g, 16.0, fn() { theme().p.green_ink }) |> ignore
+              Stopped => ai_icon(g, "stop", 14.0, fn() { theme().p.muted }) |> ignore
+              Interrupted => ai_mark(g, 16.0, fn(z) { ai_alert_lines(z / 2.0, z / 2.0, z, theme().p.red) }) |> ignore
+            }
+          })
+        })
+        |> ignore
+        ai_words(foot, fn() {
+          match status() {
+            Thinking => w.thinking
+            Done => w.done
+            Stopped => w.stopped
+            Interrupted => w.interrupted
+          }
+        }, .Meta, fn() { theme().p.muted }, grow=true, max_lines=1) |> ignore
+        ai_copy_button(foot, all_text, fn() { w.copy }) |> ignore
+      })
+      |> ignore
+    })
+  })
+}

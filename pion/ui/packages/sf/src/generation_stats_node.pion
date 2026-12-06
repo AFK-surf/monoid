@@ -1,0 +1,376 @@
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// What a streaming model reply took, live (generation_stats_node). Its head: the model's icon and name, where the
+// reply is (a turning ring while it waits for its first token and as it streams, a check once done, a stop or the
+// failed mark) and 明细, which opens its breakdown. Under it four figures, each its label over its value in tabular
+// figures (its unit beside it on the same baseline): 首字延迟 (time to the first token), 速度 (tokens a second, with a
+// small line of how it went), 输出 tokens and 费用; four across where the card is wide, two by two where it is
+// narrow. The breakdown gives input (cached apart), output and reasoning tokens with their prices and costs. Where it
+// failed, the reason and 重试. While it waits for its first token the time counts on a clock that wakes four times a
+// second; nothing reads the frame clock. `inline`: one quiet line of its figures, each its own words. No figures are
+// ever joined into one string; every colour is the theme's, every corner the library's ladder's.
+
+///|
+/// Where a streaming reply is.
+#derive(Eq)
+pub enum GenStreamStatus {
+  NotStarted
+  WaitingFirst
+  Generating
+  Finished
+  Halted
+  StreamFailed
+}
+
+///|
+/// What a reply used: tokens (its input, cached ones among them, its output and its reasoning), the time to its first
+/// token and the whole of it (ms), and a cost given outright (else worked out from the prices).
+#derive(Eq)
+pub struct GenUsage {
+  pub input : Double
+  pub cached : Double
+  pub output : Double
+  pub reasoning : Double
+  pub ttft_ms : Double
+  pub duration_ms : Double
+  pub cost : Double
+}
+
+///|
+/// What a reply used (any part may be left 0).
+pub fn GenUsage::new(input? : Double, cached? : Double, output? : Double, reasoning? : Double, ttft_ms? : Double, duration_ms? : Double, cost? : Double) -> GenUsage {
+  GenUsage::{
+    input: input.unwrap_or(0.0),
+    cached: cached.unwrap_or(0.0),
+    output: output.unwrap_or(0.0),
+    reasoning: reasoning.unwrap_or(0.0),
+    ttft_ms: ttft_ms.unwrap_or(0.0),
+    duration_ms: duration_ms.unwrap_or(0.0),
+    cost: cost.unwrap_or(0.0),
+  }
+}
+
+///|
+/// Prices in dollars a million tokens (`cached` < 0: the input's).
+#derive(Eq)
+pub struct GenPricing {
+  pub input : Double
+  pub cached : Double
+  pub output : Double
+}
+
+///|
+/// Prices: `input` and `output` a million tokens, cached input `cached` (the input's where left out).
+pub fn GenPricing::new(input : Double, output : Double, cached? : Double) -> GenPricing {
+  GenPricing::{ input, cached: cached.unwrap_or(-1.0), output }
+}
+
+///|
+/// The price of cached input in `p`.
+fn gen_cached_rate(p : GenPricing) -> Double {
+  if p.cached < 0.0 {
+    p.input
+  } else {
+    p.cached
+  }
+}
+
+///|
+/// What the reply cost: given, else its tokens at the prices (reasoning at the output's).
+pub fn gen_usage_cost(u : GenUsage, p : Option[GenPricing]) -> Double {
+  if u.cost > 0.0 {
+    return u.cost
+  }
+  match p {
+    Option::None => 0.0
+    Some(pr) => ((u.input - u.cached) * pr.input + u.cached * gen_cached_rate(pr) + (u.output + u.reasoning) * pr.output) / 1.0e6
+  }
+}
+
+///|
+/// Output tokens a second after the first token, `now_ms` into the reply where it is not over.
+pub fn gen_usage_speed(u : GenUsage, now_ms : Double) -> Double {
+  let span = (if u.duration_ms > 0.0 { u.duration_ms } else { now_ms }) - u.ttft_ms
+  if span <= 0.0 || u.output <= 0.0 {
+    0.0
+  } else {
+    u.output / (span / 1000.0)
+  }
+}
+
+///|
+/// A short time: `412ms`, `4.18s`.
+pub fn gen_ms_text(ms : Double) -> String {
+  if ms < 1000.0 {
+    ai_fixed(dmax(ms, 0.0), 0) + "ms"
+  } else {
+    ai_fixed(ms / 1000.0, 2) + "s"
+  }
+}
+
+///|
+/// Where the reply is, in words (how long it took its own words beside them).
+pub fn gen_stream_words(st : GenStreamStatus) -> String {
+  match st {
+    NotStarted => "就绪"
+    WaitingFirst => "等待首字"
+    Generating => "生成中"
+    Finished => "完成"
+    Halted => "已停止"
+    StreamFailed => "失败"
+  }
+}
+
+///|
+/// How wide a card is at least for its four figures to stand across it (narrower: two by two).
+fn gen_four_across() -> Double {
+  560.0
+}
+
+///|
+/// Generation stats in `parent` for a reply where it is `status()`: `model_name()` and `model_icon` (the library's
+/// table), started at `started_at()` on `clock` (the time of day; 0: unknown), what it used so far `usage()`, its
+/// prices (none: no cost unless `usage` says one), the speeds sampled as it streamed (`speed_samples`), the reason it
+/// failed (`error()`), 重试 where `on_retry` is given. `inline`: one quiet line. Its breakdown open as `expanded_by()`
+/// says (the caller's), else from `default_expanded`, `on_expanded_change` told as it turns; `note` under it. The node.
+pub fn generation_stats_node(parent : view::View, status : () -> GenStreamStatus, model_name? : () -> String, model_icon? : String, started_at? : () -> Double, usage? : () -> GenUsage, pricing? : GenPricing, speed_samples? : () -> Array[Double], error? : () -> String, on_retry? : () -> Unit, inline? : Bool, expanded_by? : () -> Bool, default_expanded? : Bool, on_expanded_change? : (Bool) -> Unit, note? : String, clock? : () -> Double, loc~ : String = "") -> view::View {
+  let model_name = model_name.unwrap_or(fn() { "模型" })
+  let model_icon = model_icon.unwrap_or("sparks")
+  let started_at = started_at.unwrap_or(fn() { 0.0 })
+  let usage = usage.unwrap_or(fn() { GenUsage::new() })
+  let speed_samples = speed_samples.unwrap_or(fn() { [] })
+  let error = error.unwrap_or(fn() { "" })
+  let inline = inline.unwrap_or(false)
+  let note = note.unwrap_or("")
+  let clock = clock.unwrap_or(ui::wall_ms)
+  let (open, set_open) = ai_owned_state(expanded_by, default_expanded.unwrap_or(false), on_expanded_change.unwrap_or(fn(_e) { }))
+  parent.box(made_for=loc, fn(root) {
+    let live = fn() {
+      let st = status()
+      st == WaitingFirst || st == Generating
+    }
+    let now = ai_ticking(root, live, clock)
+    let since = fn() { if started_at() > 0.0 { dmax(now() - started_at(), 0.0) } else { 0.0 } }
+    let ttft = fn() { if status() == WaitingFirst { since() } else { usage().ttft_ms } }
+    let speed = fn() { gen_usage_speed(usage(), since()) }
+    let cost = fn() { gen_usage_cost(usage(), pricing) }
+    let has_cost = fn() { pricing is Some(_) || usage().cost > 0.0 }
+    let quiet = fn() {
+      let st = status()
+      st == NotStarted || st == StreamFailed || st == Halted
+    }
+    let took = fn() {
+      match status() {
+        Finished | Halted => if usage().duration_ms > 0.0 { gen_ms_text(usage().duration_ms) } else { "" }
+        _ => ""
+      }
+    }
+    root
+    .fills_across(.Is(true))
+    .min_width(.Is(Some(0.0)))
+    .says(.By(fn() { Some(view::said(.Status, label=model_name() + "：" + gen_stream_words(status()) + (if took() == "" { "" } else { " " + took() }))) }))
+    |> ignore
+    if inline {
+      ai_row(root, 10.0, fn(line) {
+        line.wraps(.Is(Some(2.0))).min_width(.Is(Some(0.0))) |> ignore
+        let m = fn() { theme().p.muted }
+        ai_words(line, fn() { "首字 " + gen_ms_text(ttft()) }, .Meta, m, tabular=true) |> ignore
+        ai_words(line, fn() { ai_fixed(speed(), 0) + " tok/s" }, .Meta, m, tabular=true) |> ignore
+        ai_words(line, fn() { ai_grouped(usage().output.round().to_int64()) + " tokens" }, .Meta, m, tabular=true) |> ignore
+        line.show(has_cost, fn(c) { ai_words(c, fn() { ai_money_text(cost()) }, .Meta, m, tabular=true) |> ignore })
+      })
+      |> ignore
+      return
+    }
+    ai_card_look(root)
+    // (the head: the model, where the reply is, and 明细: a capsule concentric in the card's corner)
+    let capsule = 36.0
+    let tuck = card_corner - capsule / 2.0
+    ai_row(root, 10.0, fn(head) {
+      head.padding(.Is((20.0, tuck, tuck, tuck))).min_width(.Is(Some(0.0))).lines_up(.Is(Some(.Start))) |> ignore
+      // (its icon on the first line of what it heads; 明细 in the card's corner, concentric with it)
+      head.box(fn(m) {
+        quiet_first_line(m)
+        m.points(.Is(false)) |> ignore
+        ai_icon(m, model_icon, 18.0, fn() { theme().p.text }) |> ignore
+      })
+      |> ignore
+      ai_grow_col(head, 2.0, fn(col) {
+        col.points(.Is(false)) |> ignore
+        ai_words(col, model_name, .Ui, fn() { theme().p.text }, weight=500, wrap=true) |> ignore
+        ai_row(col, 8.0, fn(st) {
+          st.wraps(.Is(Some(2.0))).min_width(.Is(Some(0.0))) |> ignore
+          st.switch_by(status, fn(ic, s) {
+            ic.width(.Is(Some(16.0))).height(.Is(Some(16.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).lies_along(.Is(.Middle)) |> ignore
+            ai_comes_in(ic)
+            match s {
+              WaitingFirst | Generating => spinner_node(ic, size=14.0, ring=fn() { theme().p.line }, arc=fn() { theme().p.accent }) |> ignore
+              Finished => ai_check(ic, 16.0, fn() { theme().p.green_ink }) |> ignore
+              Halted => ai_icon(ic, "stop", 14.0, fn() { theme().p.muted }) |> ignore
+              StreamFailed => ai_mark(ic, 16.0, fn(z) { ai_alert_lines(z / 2.0, z / 2.0, z, theme().p.red) }) |> ignore
+              NotStarted => ai_mark(ic, 16.0, fn(z) { ai_disk_lines(z / 2.0, z / 2.0, z, 0L, edge_w=1.5, edge=theme().p.line_strong) }) |> ignore
+            }
+          })
+          ai_words(st, fn() { gen_stream_words(status()) }, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore
+          st.show(fn() { took() != "" }, fn(d) { ai_words(d, took, .Meta, fn() { theme().p.muted }, tabular=true) |> ignore })
+        })
+        |> ignore
+      })
+      |> ignore
+      headless::disclosure(head, fn() { "明细" }, open, fn(_v) { set_open(!signals::untracked(open)) }, fn(v, d) {
+        v
+        .row(.Is(true))
+        .lines_up(.Is(Some(.Middle)))
+        .gap(.Is(6.0))
+        .height(.Is(Some(capsule)))
+        .padding(.Is((12.0, 0.0, 12.0, 0.0)))
+        .radius(.Is(capsule / 2.0))
+        .shrink(.Is(0.0))
+        .ground(.By(fn() {
+          if d.pressed() {
+            theme().p.selected
+          } else if d.hovered() || d.focus_shown() {
+            theme().p.hover
+          } else {
+            0L
+          }
+        }))
+        |> ignore
+        v.focus_ring_theme() |> ignore
+        ai_words(v, fn() { "明细" }, .Ui, fn() { theme().p.muted }) |> ignore
+        ai_chevron(v, open, 16.0, fn() { theme().p.muted }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    // (where it failed: the reason, and 重试)
+    root.show(fn() { status() == StreamFailed }, fn(e) {
+      ai_row(e, 10.0, fn(r) {
+        r.min_height(.Is(Some(44.0))).padding(.Is((20.0, 0.0, 20.0, 4.0))).min_width(.Is(Some(0.0))) |> ignore
+        ai_mark(r, 16.0, fn(z) { ai_alert_lines(z / 2.0, z / 2.0, z, theme().p.red) }) |> ignore
+        ai_words(r, error, .Ui, fn() { theme().p.text }, wrap=true, grow=true) |> ignore
+        match on_retry {
+          Some(f) => button_node(r, fn() { "重试" }, f, icon="retry") |> ignore
+          Option::None => ()
+        }
+      })
+      |> ignore
+    })
+    // (the four figures: four across, two by two where the card is narrow)
+    root.by_room(fn(cells, room) {
+      let narrow = fn() { room.width() < gen_four_across() }
+      cells.row(.Is(true)).wraps(.Is(Some(16.0))).padding(.Is((20.0, 4.0, 20.0, 20.0))).min_width(.Is(Some(0.0))) |> ignore
+      let cell = fn(i : Int, label : String, value : () -> String, unit : String, spark : Bool) {
+        cells.box(fn(c) {
+          let left = fn() { if narrow() { i % 2 == 0 } else { i == 0 } }
+          c
+          .width_share(.By(fn() { if narrow() { 0.5 } else { 0.25 } }))
+          .gap(.Is(2.0))
+          .min_width(.Is(Some(0.0)))
+          .padding(.By(fn() { (if left() { 0.0 } else { 16.0 }, 0.0, 12.0, 0.0) }))
+          .says(.By(fn() { Some(view::said(.Group, label=label + "：" + value() + (if unit == "" { "" } else { " " + unit }))) }))
+          |> ignore
+          // (a line down its start where a figure stands before it on its line)
+          c.box(fn(l) {
+            l.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Some(0.0))).width(.Is(Some(1.0))).points(.Is(false)).ground(.By(fn() { if left() { 0L } else { theme().p.line } })) |> ignore
+          })
+          |> ignore
+          ai_row(c, 8.0, fn(v) {
+            ai_words(v, fn() { label }, .Meta, fn() { theme().p.muted }, grow=true, max_lines=1) |> ignore
+            if spark {
+              v.box(fn(sp) {
+                sp
+                .width(.Is(Some(48.0)))
+                .height(.Is(Some(16.0)))
+                .shrink(.Is(0.0))
+                .points(.Is(false))
+                .lines(.By(fn() {
+                  let p = theme().p
+                  let xs = speed_samples()
+                  let out = [paint::line([(0.0, 15.5), (48.0, 15.5)], width=1.0, color=p.line)]
+                  if xs.length() >= 2 {
+                    let mut top = 1.0
+                    for x in xs {
+                      top = dmax(top, x)
+                    }
+                    let pts : Array[(Double, Double)] = []
+                    for k, x in xs {
+                      pts.push((k.to_double() / (xs.length() - 1).to_double() * 48.0, 14.0 - x / top * 12.0))
+                    }
+                    let ink = if quiet() { p.muted } else { p.accent }
+                    out.push(paint::line(pts, width=1.5, color=ink))
+                    let (lx, ly) = pts[pts.length() - 1]
+                    out.push(paint::line(paint::arc(lx - 1.0, ly, 1.0, from=0.0, sweep=6.283185307179586), width=2.0, color=ink))
+                  }
+                  out
+                }))
+                |> ignore
+              })
+              |> ignore
+            }
+          })
+          |> ignore
+          c.box(fn(v) {
+            v.row(.Is(true)).lines_up_baseline(.Is(true)).gap(.Is(4.0)).min_width(.Is(Some(0.0))) |> ignore
+            ai_words(v, value, .Title, fn() { if quiet() { theme().p.muted } else { theme().p.text } }, weight=600, tabular=true) |> ignore
+            if unit != "" {
+              ai_words(v, fn() { unit }, .Meta, fn() { theme().p.muted }) |> ignore
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      }
+      cell(0, "首字延迟", fn() { if ttft() > 0.0 { gen_ms_text(ttft()) } else { "—" } }, "", false)
+      cell(1, "速度", fn() { if speed() > 0.0 { ai_fixed(speed(), 0) } else { "—" } }, "tok/s", true)
+      cell(2, "输出", fn() { ai_grouped(usage().output.round().to_int64()) }, "tokens", false)
+      cell(3, "费用", fn() { if has_cost() { ai_money_text(cost()) } else { "—" } }, "", false)
+    })
+    |> ignore
+    // (the breakdown)
+    ai_folding(root, open, fn(panel) {
+      ai_hairline(panel, inset=20.0)
+      panel.box(fn(t) {
+        t.padding(.Is((20.0, 8.0, 20.0, 16.0))).min_width(.Is(Some(0.0))).says(.Is(Some(view::said(.Table, label="用量明细")))) |> ignore
+        let pr = pricing.unwrap_or(GenPricing::new(0.0, 0.0))
+        let row = fn(label : String, tokens : () -> Double, rate : () -> Double) {
+          ai_row(t, 12.0, fn(r) {
+            r.min_height(.Is(Some(36.0))).min_width(.Is(Some(0.0))) |> ignore
+            ai_grow_col(r, 0.0, fn(l) {
+              ai_words(l, fn() { label }, .Ui, fn() { theme().p.muted }, wrap=true) |> ignore
+              if pricing is Some(_) {
+                ai_words(l, fn() { "$" + ai_fixed(rate(), 2) + " / 百万 tokens" }, .Meta, fn() { theme().p.muted }, tabular=true, wrap=true) |> ignore
+              }
+            })
+            |> ignore
+            ai_words(r, fn() { ai_grouped(tokens().round().to_int64()) }, .Ui, fn() { theme().p.text }, tabular=true) |> ignore
+            if pricing is Some(_) {
+              r.box(fn(c) {
+                c.width(.By(fn() { Some(76.0 * c.words_scale()) })).lines_up(.Is(Some(.End))).shrink(.Is(0.0)) |> ignore
+                ai_words(c, fn() { ai_money_text(tokens() * rate() / 1.0e6) }, .Ui, fn() { theme().p.text }, tabular=true) |> ignore
+              })
+              |> ignore
+            }
+          })
+          |> ignore
+        }
+        row("输入", fn() { usage().input - usage().cached }, fn() { pr.input })
+        row("缓存输入", fn() { usage().cached }, fn() { gen_cached_rate(pr) })
+        row("输出", fn() { usage().output }, fn() { pr.output })
+        row("推理", fn() { usage().reasoning }, fn() { pr.output })
+        if note != "" {
+          t.box(fn(n) {
+            n.padding(.Is((0.0, 6.0, 0.0, 0.0))) |> ignore
+            ai_words(n, fn() { note }, .Meta, fn() { theme().p.muted }, wrap=true) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+  })
+}

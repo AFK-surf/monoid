@@ -1,0 +1,154 @@
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+// A tool call and a group of them (tool_call_node.pion): what a call found and how long it took, each its own words
+// on one line; pressed, its input and output opening (a list folded after five rows, 展开余下 N 项 opening the rest);
+// 允许 / 拒绝 while it waits, 重试 where it failed; JSON tinted; a group's words as its turn works and once done,
+// opening itself for a call that waits and folding itself once all are over; no fault of the audit's at 390 and 1280,
+// light and dark, the system's size of words 1 and 1.3, open and closed.
+
+///|
+/// A call of every kind of output: a search that found seven issues.
+fn p0_call_items() -> ToolCallItem {
+  let rows : Array[ToolCallRow] = []
+  for i in 0..<7 {
+    rows.push(ToolCallRow::new("#48\{i}", "结账页在移动端转化下降 \{i}", tag="待处理"))
+  }
+  ToolCallItem::new("c1", "search", "搜索了相关议题", input=[("query", "checkout conversion"), ("limit", "20")], output=.Items(rows), duration_ms=1240.0)
+}
+
+///|
+fn p0_call_json() -> ToolCallItem {
+  ToolCallItem::new("c2", "postgres", "查询了订单表", input=[("sql", "select * from orders limit 3")], output=.Json("{\n  \"rows\": 3,\n  \"ok\": true,\n  \"name\": \"orders\"\n}"), duration_ms=380.0)
+}
+
+///|
+fn p0_call_grid() -> ToolCallItem {
+  ToolCallItem::new("c3", "postgres", "统计了各渠道转化", output=.Grid(["渠道", "转化率"], [["网页", "3.2%"], ["安卓", "2.1%"], ["iOS", "2.8%"]]), duration_ms=920.0)
+}
+
+///|
+test "tool_call: a call done says what it found and how long it took, each its own words on one line, no dot joining them" {
+  let t = p0_case(fn(root) { tool_call_node(root, fn() { p0_call_items() }) |> ignore })
+  t.run_for(ui::move_most_ms)
+  let (fx, fy, fw, fh) = mbt_compat::opt_unwrap(t.rect_of("7 条结果"))
+  let (dx, dy, _, dh) = mbt_compat::opt_unwrap(t.rect_of("1.2s"))
+  p0_ok(dx >= fx + fw + 8.0)
+  p0_ok((fy + fh / 2.0 - (dy + dh / 2.0)).abs() < 1.0)
+  p0_ok(!t.drawn_text().contains("\u{B7}"), what="no middle dot drawn")
+  p0_clean(t)
+}
+
+///|
+test "tool_call: pressed, its input and output open; a list folds after five rows, 展开余下 2 项 opens the rest" {
+  let t = p0_case(fn(root) { tool_call_node(root, fn() { p0_call_items() }) |> ignore })
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("checkout conversion") is Option::None)
+  t.tap_text("搜索了相关议题")
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("checkout conversion") is Some(_))
+  p0_ok(t.rect_of("结账页在移动端转化下降 4") is Some(_))
+  p0_ok(t.rect_of("结账页在移动端转化下降 6") is Option::None)
+  t.click(.Button, label="展开余下 2 项")
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("结账页在移动端转化下降 6") is Some(_))
+  p0_clean(t)
+  // (closed again: gone once it has folded)
+  t.tap_text("搜索了相关议题")
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("checkout conversion") is Option::None)
+  p0_clean(t)
+}
+
+///|
+test "tool_call: JSON tinted by part, keys the words' ink, strings the green's, numbers the warning's" {
+  set_dark(Some(false))
+  let runs = tool_json_runs("  \"rows\": 3, \"name\": \"orders\", \"ok\": true")
+  let p = theme().p
+  let mut key = false
+  let mut str = false
+  let mut num = false
+  for r in runs {
+    if r.text == "\"rows\"" && r.color == p.text {
+      key = true
+    }
+    if r.text == "\"orders\"" && r.color == p.green_ink {
+      str = true
+    }
+    if r.text == "3" && r.color == p.warn_ink {
+      num = true
+    }
+  }
+  p0_ok(key && str && num)
+}
+
+///|
+test "tool_call: while it waits, 允许 and 拒绝 do what they say; failed, 重试 and its reason" {
+  let st = signals::signal(ToolCallStatus::Approval)
+  let told : Array[String] = []
+  let call = fn() { ToolCallItem::new("c9", "terminal", "删除临时目录", status=st.get(), message="将删除 /tmp/build 下的 214 个文件") }
+  let t = p0_case(fn(root) {
+    tool_call_node(root, call, on_approve=fn(c) { told.push("允许 " + c.id) }, on_deny=fn(c) { told.push("拒绝 " + c.id) }, on_retry=fn(c) { told.push("重试 " + c.id) }) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("将删除 /tmp/build 下的 214 个文件") is Some(_))
+  t.click(.Button, label="允许")
+  t.click(.Button, label="拒绝")
+  p0_clean(t)
+  st.set(Error)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="重试")
+  p0_ok(told == ["允许 c9", "拒绝 c9", "重试 c9"])
+  p0_clean(t)
+}
+
+///|
+test "tool_call: running, its words shimmer and frames are asked for; done, none" {
+  let st = signals::signal(ToolCallStatus::Running)
+  let t = p0_case(fn(root) {
+    tool_call_node(root, fn() { ToolCallItem::new("c5", "web", "搜索了网页", running_title="正在搜索网页", status=st.get(), duration_ms=2100.0) }) |> ignore
+  })
+  t.run_for(300.0)
+  p0_ok(t.rect_of("正在搜索网页") is Some(_))
+  p0_ok(!p0_at_rest(t))
+  st.set(Success)
+  t.run_for(ui::move_most_ms * 2.0)
+  p0_ok(t.rect_of("搜索了网页") is Some(_))
+  p0_ok(t.rect_of("2.1s") is Some(_))
+  p0_ok(p0_at_rest(t))
+  p0_clean(t)
+}
+
+///|
+test "tool_call group: working, then done, it folds itself; a call waiting opens it again" {
+  let calls = signals::signal([p0_call_items(), ToolCallItem::new("c2", "web", "搜索了网页", status=Running, running_title="正在搜索网页")])
+  let t = p0_case(fn(root) { tool_call_group_node(root, fn() { calls.get() }) |> ignore })
+  t.run_for(300.0)
+  p0_ok(t.rect_of("正在使用 2 个工具") is Some(_))
+  p0_ok(t.rect_of("搜索了相关议题") is Some(_))
+  calls.set([p0_call_items(), ToolCallItem::new("c2", "web", "搜索了网页", duration_ms=800.0)])
+  t.run_for(tool_group_fold_ms() + ui::move_most_ms * 2.0)
+  p0_ok(t.rect_of("已使用 2 个工具") is Some(_))
+  p0_ok(t.rect_of("搜索了相关议题") is Option::None)
+  p0_ok(t.rect_of("2.0s") is Some(_))
+  calls.set([p0_call_items(), ToolCallItem::new("c2", "web", "搜索了网页", status=Approval, message="需要访问外部网站")])
+  t.run_for(ui::move_most_ms * 2.0)
+  p0_ok(t.rect_of("需要访问外部网站") is Some(_))
+  p0_clean(t)
+}
+
+///|
+test "tool_call: no audit fault at 390 and 1280, light and dark, words at 1 and 1.3, open with every output" {
+  p0_audit_all("tool_call", fn(root) {
+    tool_call_node(root, fn() { p0_call_items() }, default_open=true) |> ignore
+    tool_call_node(root, fn() { p0_call_json() }, default_open=true) |> ignore
+    tool_call_node(root, fn() { p0_call_grid() }, default_open=true) |> ignore
+    tool_call_node(root, fn() { ToolCallItem::new("c4", "terminal", "删除临时目录", status=Approval, message="将删除 214 个文件") }) |> ignore
+    tool_call_node(root, fn() { ToolCallItem::new("c6", "terminal", "运行测试", status=Error, message="超时：120 秒内没有输出") }) |> ignore
+  })
+  p0_audit_all("tool_call group", fn(root) {
+    tool_call_group_node(root, fn() { [p0_call_items(), p0_call_json(), ToolCallItem::new("c7", "web", "搜索了网页", status=Denied)] }, default_open=true) |> ignore
+  })
+}

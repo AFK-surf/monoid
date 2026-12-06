@@ -1,0 +1,126 @@
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+// A status line with a calm light sweeping across it while work goes on (a tool running, a model thinking): a band
+// shaped as a bell in the words' own ink passing over the same glyphs drawn fainter (one node of words, each glyph's
+// strength its own: View::glyphs_by), a pause after each pass. When it stops the band eases off and the line settles
+// solid; new words come in rising a little out of nothing. The clock is read only while it sweeps or eases off: at
+// rest (stopped, settled, or with motion reduced) nothing reads it and no frame is asked for. With motion reduced the
+// line stays solid and new words come with a plain fade. One line, never wrapping, so nothing round it moves.
+
+///|
+/// How strongly the faint base is drawn while it sweeps (the band lifts each glyph from it to its whole ink).
+pub fn shimmer_floor() -> Double {
+  0.55
+}
+
+///|
+/// Half the band's width in ems (a bell from the whole ink at its middle to the base at its edges).
+pub fn shimmer_band_em() -> Double {
+  2.2
+}
+
+///|
+/// The pause after each pass, as a share of a pass.
+pub fn shimmer_pause_share() -> Double {
+  0.32
+}
+
+///|
+/// Where the band's middle is (points from the line's start) `phase` (0 to 1) into a cycle of a pass and its pause,
+/// over a line `wide` across with a band `band` wide: off the start at 0, off the end once the pass is over.
+pub fn shimmer_band_x(phase : Double, wide : Double, band : Double) -> Double {
+  let pass = 1.0 / (1.0 + shimmer_pause_share())
+  let p = ai_unit(phase / pass)
+  -band + (wide + band * 2.0) * p
+}
+
+///|
+/// How strongly a glyph whose middle is `d` from the band's middle is lit: a smooth bell, 0 past `band`.
+pub fn shimmer_bell(d : Double, band : Double) -> Double {
+  let u = ai_unit(1.0 - d.abs() / band)
+  u * u * (3.0 - 2.0 * u)
+}
+
+///|
+/// A shimmering status line in `parent` saying `text()`, in the theme's `size` (Ui) at `weight` (400), inked `ink()`
+/// (the theme's words), swept once every `period_ms` (and its pause) while `active()`; read out a status, busy while
+/// active. The node.
+pub fn text_shimmer_node(parent : view::View, text : () -> String, active? : () -> Bool, period_ms? : Double, size? : ui::TextSize, weight? : Int, ink? : () -> Int64, loc~ : String = "") -> view::View {
+  let active = active.unwrap_or(fn() { true })
+  let period_ms = period_ms.unwrap_or(1800.0)
+  let size = size.unwrap_or(ui::TextSize::Ui)
+  let weight = weight.unwrap_or(400)
+  let ink = ink.unwrap_or(fn() { theme().p.text })
+  parent.box(made_for=loc, fn(v) {
+    let sweeping = fn() { active() && !ui::reduced_motion() }
+    // (1 while it sweeps, easing to 0, solid, as it stops)
+    let lit = motion::NodeWay::new(if signals::untracked(sweeping) { 1.0 } else { 0.0 })
+    v.reacts(sweeping, at_start=false, fn(on) { lit.go_ms(v, if on { 1.0 } else { 0.0 }, ai_turn_ms() * 2.0) })
+    // (new words: rising in out of nothing, or a plain fade where motion is reduced)
+    let arrive = motion::NodeWay::new(1.0)
+    v.reacts(text, at_start=false, fn(_s) {
+      arrive.put(0.0)
+      arrive.go_ms(v, 1.0, ai_turn_ms() * 1.5)
+    })
+    v
+    .says(.By(fn() { Some(view::said(.Status, label=text(), value=if active() { "busy" } else { "" })) }))
+    .shrink(.Is(0.0))
+    .min_width(.Is(Some(0.0)))
+    |> ignore
+    // (how wide its words are set now, worked out again only as they or their size change)
+    let wide_memo : signals::Ref[(String, Double, Double)] = signals::ref_new(("", -1.0, 0.0))
+    let wide = fn(s : String, px : Double) -> Double {
+      let (ls, lp, w) = wide_memo.v
+      if ls == s && lp == px {
+        w
+      } else {
+        let now = ui::text_advance(s, size=px, weight=weight)
+        wide_memo.v = (s, px, now)
+        now
+      }
+    }
+    v.box(fn(b) {
+      b
+      .hides(.Is(true))
+      .points(.Is(false))
+      .words(.By(text))
+      .words_look(.By(fn() { ai_look(size, weight, false, 1) }))
+      .ink(.By(ink))
+      .ellipsis_past(.Is(true))
+      .allow_ellipsis(.Is(true))
+      .min_width(.Is(Some(0.0)))
+      .alpha(.By(fn() { ai_unit(arrive.shown(b)) }))
+      .offset(.By(fn() {
+        if ui::reduced_motion() {
+          (0.0, 0.0)
+        } else {
+          (0.0, 4.0 * (1.0 - ai_unit(arrive.shown(b))))
+        }
+      }))
+      .glyphs_by(
+        .By(fn() {
+          let k = ai_unit(lit.shown(b))
+          if k <= 0.0 {
+            (0.0, 0.0, 0.0)
+          } else {
+            let px = ui::tree_theme().text_size(size).0 * b.words_scale()
+            let band = px * shimmer_band_em()
+            let period = period_ms * (1.0 + shimmer_pause_share())
+            (shimmer_band_x(b.cycle(period), wide(text(), px), band), band, k)
+          }
+        }),
+        fn(s, at) {
+          let (x, band, k) = s
+          let floor = 1.0 - (1.0 - shimmer_floor()) * k
+          let l = if k <= 0.0 { 0.0 } else { shimmer_bell(at.cx - x, band) }
+          { alpha: floor + (1.0 - floor) * l, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
+        },
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+}

@@ -1,0 +1,502 @@
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// A model's context window as a budget of 200 cells (context_window_node), filled in the order it is read: the system
+// prompt, the tools, files and memory, the summary, the conversation; then what is free, the room kept for the
+// model's answer as outlined cells at the end, and a dashed line where it compacts itself. Over it, how many tokens
+// are used, large, beside how many the window holds (their baselines on one line, their figures tabular), what share
+// that is and how much is free, each its own words. A legend gives each part's tokens and share; the hand on a row of
+// it lights that part's cells and quiets the rest. 发送测试消息 and 附加文件 add tokens; crossing the line or 立即压缩
+// folds the older messages into a short summary. Each change is said on one status line, read out as it changes.
+// Every colour is the theme's (its warm accent, blue, green and warning ink), every corner the library's ladder's.
+
+///|
+/// A part of what is in a context window.
+#derive(Eq)
+pub enum ContextKind {
+  System
+  Tools
+  Files
+  Summary
+  Messages
+}
+
+///|
+/// One thing in the window: its id, its part, what it is called and how many tokens it takes.
+#derive(Eq)
+pub struct ContextItem {
+  pub id : String
+  pub kind : ContextKind
+  pub label : String
+  pub tokens : Double
+}
+
+///|
+/// An item `id` of `kind`, `tokens` long.
+pub fn ContextItem::new(id : String, kind : ContextKind, label : String, tokens : Double) -> ContextItem {
+  ContextItem::{ id, kind, label, tokens }
+}
+
+///|
+/// The model whose window it is: its name, its window and the room kept for its answer (tokens), its icon.
+#derive(Eq)
+pub struct ContextModel {
+  pub id : String
+  pub name : String
+  pub window : Double
+  pub reserve : Double
+  pub icon : String
+}
+
+///|
+/// A model `id` called `name` with a `window` and a `reserve` (tokens), shown with `icon` (the library's table).
+pub fn ContextModel::new(id : String, name : String, window : Double, reserve? : Double, icon? : String) -> ContextModel {
+  ContextModel::{ id, name, window, reserve: reserve.unwrap_or(0.0), icon: icon.unwrap_or("sparks") }
+}
+
+///|
+/// What 发送测试消息 or 附加文件 adds: what it is called and its tokens.
+#derive(Eq)
+pub struct ContextTurn {
+  pub label : String
+  pub tokens : Double
+}
+
+///|
+/// A message or a file `label`, `tokens` long.
+pub fn ContextTurn::new(label : String, tokens : Double) -> ContextTurn {
+  ContextTurn::{ label, tokens }
+}
+
+///|
+/// What a compaction did: how many messages it folded, the summary's tokens, the tokens before and after, and whether
+/// it compacted itself (crossing its line) or was asked to.
+#derive(Eq)
+pub struct ContextCompaction {
+  pub folded : Int
+  pub summary : Double
+  pub before : Double
+  pub after : Double
+  pub automatic : Bool
+}
+
+///|
+/// How many cells the window is drawn as, and across how many columns.
+pub fn context_cells_count() -> Int {
+  200
+}
+
+///|
+pub fn context_columns() -> Int {
+  20
+}
+
+///|
+/// The parts in the order they are read, each with its name.
+fn context_parts() -> Array[(ContextKind, String)] {
+  [(System, "系统提示词"), (Tools, "工具"), (Files, "文件与记忆"), (Summary, "摘要"), (Messages, "消息")]
+}
+
+///|
+/// The tokens of `kind` in `items`.
+pub fn context_tokens(items : Array[ContextItem], kind : ContextKind) -> Double {
+  let mut n = 0.0
+  for it in items {
+    if it.kind == kind {
+      n = n + it.tokens
+    }
+  }
+  n
+}
+
+///|
+/// All the tokens in `items`.
+pub fn context_used(items : Array[ContextItem]) -> Double {
+  let mut n = 0.0
+  for it in items {
+    n = n + it.tokens
+  }
+  n
+}
+
+///|
+/// A count of tokens as the window prints it: `850`, `4.1K`, `32K`, `1M`.
+pub fn context_count(n : Double) -> String {
+  if n >= 1000000.0 {
+    ai_trim_zero(ai_fixed(n / 1000000.0, 1)) + "M"
+  } else if n >= 10000.0 {
+    ai_fixed(n / 1000.0, 0) + "K"
+  } else if n >= 1000.0 {
+    ai_trim_zero(ai_fixed(n / 1000.0, 1)) + "K"
+  } else {
+    ai_fixed(dmax(n, 0.0), 0)
+  }
+}
+
+///|
+/// A share as the window prints it: `0.4%`, `3.2%`, `10%`.
+pub fn context_share_text(x : Double) -> String {
+  let p = x * 100.0
+  if p >= 10.0 || p == 0.0 {
+    ai_fixed(p, 0) + "%"
+  } else {
+    ai_trim_zero(ai_fixed(p, 1)) + "%"
+  }
+}
+
+///|
+/// The summary's size for `folded` tokens of messages: about 6% of them, 4K to 24K.
+pub fn context_default_summary(folded : Double) -> Double {
+  dclamp((folded * 0.06 / 100.0).round() * 100.0, 4000.0, 24000.0)
+}
+
+///|
+/// `items` with all but the newest `keep` messages folded into one summary (with any summary there): the items, how
+/// many were folded and the new summary's tokens.
+pub fn context_compacted(items : Array[ContextItem], keep : Int, summarize : (Double) -> Double) -> (Array[ContextItem], Int, Double) {
+  let msgs : Array[ContextItem] = []
+  for it in items {
+    if it.kind == Messages {
+      msgs.push(it)
+    }
+  }
+  let fold_n = if msgs.length() > keep { msgs.length() - keep } else { 0 }
+  if fold_n == 0 {
+    return (items, 0, 0.0)
+  }
+  let mut folded = 0.0
+  for i in 0..<fold_n {
+    folded = folded + msgs[i].tokens
+  }
+  let size = summarize(folded)
+  let out : Array[ContextItem] = []
+  let mut had = 0.0
+  let mut seen = 0
+  for it in items {
+    match it.kind {
+      Summary => had = had + it.tokens
+      Messages => {
+        if seen >= fold_n {
+          out.push(it)
+        }
+        seen = seen + 1
+      }
+      _ => out.push(it)
+    }
+  }
+  out.push(ContextItem::new("summary", Summary, "摘要", had + size))
+  (out, fold_n, size)
+}
+
+///|
+/// What each of the cells is: a part's place in context_parts (0 to 4), 5 free, 6 free past the line, 7 the answer's.
+pub fn context_cells(items : Array[ContextItem], window : Double, reserve : Double, threshold : Double) -> Array[Int] {
+  let cells = context_cells_count()
+  let per = window / cells.to_double()
+  let out : Array[Int] = []
+  for i, part in context_parts() {
+    let t = context_tokens(items, part.0)
+    let n = (t / per).round().to_int()
+    let n2 = if t > 0.0 && n == 0 { 1 } else { n }
+    for _j in 0..<n2 {
+      if out.length() < cells {
+        out.push(i)
+      }
+    }
+  }
+  let res = (reserve / per).ceil().to_int()
+  let late = (threshold * cells.to_double()).round().to_int()
+  while out.length() < cells - res {
+    out.push(if out.length() >= late { 6 } else { 5 })
+  }
+  while out.length() < cells {
+    out.push(7)
+  }
+  out
+}
+
+///|
+/// The ink of what a cell is (context_cells) as the theme has it now.
+pub fn context_kind_ink(k : Int) -> Int64 {
+  let p = theme().p
+  match k {
+    0 => p.blue
+    1 => p.green
+    2 => p.warn_ink
+    3 => mix(p.accent, 0.42, p.card)
+    4 => p.accent
+    5 => alpha(p.text, 0.08)
+    6 => alpha(p.text, 0.05)
+    _ => 0L
+  }
+}
+
+///|
+/// A context window in `parent`: `model()`'s window holding `items` at first (then as its buttons change them),
+/// compacting itself past `threshold` of it (0.8). 发送测试消息 adds the next of `turns`, 附加文件 the next of `files`,
+/// 立即压缩 folds all but the newest two messages into a summary `summarize` sizes; `on_compact` told what a
+/// compaction did, `on_items_change` what it holds as that changes. The node.
+pub fn context_window_node(parent : view::View, model : () -> ContextModel, items : Array[ContextItem], threshold? : Double, turns? : Array[ContextTurn], files? : Array[ContextTurn], summarize? : (Double) -> Double, on_compact? : (ContextCompaction) -> Unit, on_items_change? : (Array[ContextItem]) -> Unit, loc~ : String = "") -> view::View {
+  let threshold = threshold.unwrap_or(0.8)
+  let turns = turns.unwrap_or([])
+  let files = files.unwrap_or([])
+  let summarize = summarize.unwrap_or(context_default_summary)
+  let on_compact = on_compact.unwrap_or(fn(_c) { })
+  let on_items_change = on_items_change.unwrap_or(fn(_i) { })
+  let now = signals::signal(items)
+  let turn_at = signals::ref_new(0)
+  let file_at = signals::ref_new(0)
+  let at_line = ai_fixed(threshold * 100.0, 0) + "%"
+  let status = signals::signal("用到 " + at_line + " 时自动压缩")
+  let lit = signals::signal(-1)
+  let set_items = fn(xs : Array[ContextItem]) {
+    now.set(xs)
+    on_items_change(xs)
+  }
+  let compact = fn(automatic : Bool) {
+    let before = context_used(now.untracked())
+    let (xs, n, size) = context_compacted(now.untracked(), 2, summarize)
+    if n == 0 {
+      status.set("还没有可以压缩的消息")
+      return
+    }
+    set_items(xs)
+    let after = context_used(xs)
+    on_compact(ContextCompaction::{ folded: n, summary: size, before, after, automatic })
+    status.set((if automatic { "已自动压缩：" } else { "已压缩：" }) + n.to_string() + " 条消息并入 " + context_count(size) + " 摘要，腾出 " + context_count(before - after))
+  }
+  let over = fn() { context_used(now.untracked()) > signals::untracked(model).window * threshold }
+  let add = fn(item : ContextItem, said : String) {
+    let next : Array[ContextItem] = []
+    for it in now.untracked() {
+      next.push(it)
+    }
+    next.push(item)
+    set_items(next)
+    if over() {
+      compact(true)
+    } else {
+      status.set(said)
+    }
+  }
+  parent.box(made_for=loc, fn(root) {
+    let used = fn() { context_used(now.get()) }
+    let free = fn() { dmax(model().window - used() - model().reserve, 0.0) }
+    // (a smaller model's window crossed at once: compacted on its own)
+    root.reacts(fn() { model().window }, at_start=false, fn(_w) {
+      if over() {
+        compact(true)
+      } else {
+        status.set("已切换到 " + signals::untracked(model).name + "，窗口 " + context_count(signals::untracked(model).window) + " tokens")
+      }
+    })
+    ai_card_look(root)
+    root.gap(.Is(20.0)).padding(.Is((20.0, 20.0, 20.0, 20.0))).says(.Is(Some(view::said(.Region, label="上下文窗口")))) |> ignore
+    // (the readout: used, large, beside the window, on one baseline; the share used and what is free; the model)
+    root.box(fn(head) {
+      head.row(.Is(true)).lines_up(.Is(Some(.Start))).gap(.Is(16.0)).min_width(.Is(Some(0.0))) |> ignore
+      ai_grow_col(head, 4.0, fn(read) {
+        read.box(fn(u) {
+          u.row(.Is(true)).lines_up_baseline(.Is(true)).gap(.Is(8.0)).wraps(.Is(Some(4.0))).min_width(.Is(Some(0.0))) |> ignore
+          ai_words(u, fn() { context_count(used()) }, .Heading, fn() { theme().p.text }, weight=600, tabular=true) |> ignore
+          ai_words(u, fn() { "/ " + context_count(model().window) + " tokens" }, .Ui, fn() { theme().p.muted }, tabular=true) |> ignore
+        })
+        |> ignore
+        ai_row(read, 10.0, fn(m) {
+          m.wraps(.Is(Some(2.0))) |> ignore
+          ai_words(m, fn() { "已用 " + context_share_text(used() / model().window) }, .Ui, fn() { theme().p.muted }, tabular=true) |> ignore
+          ai_words(m, fn() { "可用 " + context_count(free()) }, .Ui, fn() { theme().p.muted }, tabular=true) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      ai_row(head, 8.0, fn(m) {
+        m.shrink(.Is(0.0)).min_height(.Is(Some(32.0))) |> ignore
+        m.switch_by(fn() { model().icon }, fn(g, name) { ai_icon(g, name, 16.0, fn() { theme().p.text }) |> ignore })
+        ai_words(m, fn() { model().name }, .Ui, fn() { theme().p.text }, weight=500) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    // (the cells, as the width given them makes them)
+    root.box(fn(gw) {
+      gw.gap(.Is(12.0)).min_width(.Is(Some(0.0))) |> ignore
+      gw.by_room(fn(g, room) {
+        let gap = 3.0
+        let line_room = 7.0
+        let columns = context_columns()
+        let cells = context_cells_count()
+        let size = fn() { dmax((room.width() - gap * (columns - 1).to_double()) / columns.to_double(), 2.0) }
+        let late_row = (threshold * cells.to_double() / columns.to_double()).floor().to_int()
+        g
+        .min_width(.Is(Some(0.0)))
+        .height(.By(fn() { Some(size() * 10.0 + gap * 9.0 + line_room) }))
+        .says(.By(fn() {
+          let its = now.get()
+          let said : Array[String] = []
+          for part in context_parts() {
+            said.push(part.1 + " " + context_count(context_tokens(its, part.0)))
+          }
+          Some(view::said(.Image, label=model().name + "：已用 " + context_count(used()) + "，共 " + context_count(model().window) + " tokens；" + said.join("，") + "；用到 " + at_line + " 时压缩"))
+        }))
+        .rects(.By(fn() {
+          let p = theme().p
+          let s = size()
+          let ks = context_cells(now.get(), model().window, model().reserve, threshold)
+          let l = lit.get()
+          let out : Array[paint::Rect] = []
+          for i, k in ks {
+            let r = i / columns
+            let c = i % columns
+            let y = r.to_double() * (s + gap) + (if r >= late_row { line_room } else { 0.0 })
+            let x = c.to_double() * (s + gap)
+            let dim = l >= 0 && k != l && !(l == 5 && k == 6)
+            if k == 7 {
+              // (the answer's room: outlined, the card's ground in it)
+              out.push(paint::Rect::{ x, y, w: s, h: s, color: if dim { alpha(p.line_strong, 0.28) } else { p.line_strong }, corners: (3.0, 3.0, 3.0, 3.0) })
+              out.push(paint::Rect::{ x: x + 1.0, y: y + 1.0, w: s - 2.0, h: s - 2.0, color: p.card, corners: (2.0, 2.0, 2.0, 2.0) })
+            } else {
+              let ink = context_kind_ink(k)
+              out.push(paint::Rect::{ x, y, w: s, h: s, color: if dim { alpha(ink, 0.28) } else { ink }, corners: (3.0, 3.0, 3.0, 3.0) })
+            }
+          }
+          out
+        }))
+        .lines(.By(fn() {
+          // (where it compacts itself: a dashed line between the rows it falls between)
+          let s = size()
+          let y = late_row.to_double() * (s + gap) - gap + (line_room + gap) * 0.5
+          let out : Array[paint::Line] = []
+          let mut x = 0.0
+          while x < room.width() {
+            out.push(paint::line([(x, y), (dmin(x + 4.0, room.width()), y)], width=1.5, color=theme().p.muted))
+            x = x + 7.0
+          }
+          out
+        }))
+        |> ignore
+      })
+      |> ignore
+      ai_row(gw, 16.0, fn(note) {
+        note.min_width(.Is(Some(0.0))) |> ignore
+        ai_words(note, fn() { "每格 " + context_count(model().window / context_cells_count().to_double()) + " tokens" }, .Meta, fn() { theme().p.muted }, grow=true, tabular=true) |> ignore
+        ai_row(note, 6.0, fn(k) {
+          k.shrink(.Is(0.0)) |> ignore
+          ai_mark(k, 14.0, fn(z) {
+            let ink = theme().p.muted
+            let y = z / 2.0
+            [paint::line([(0.0, y), (4.0, y)], width=1.5, color=ink), paint::line([(6.5, y), (10.5, y)], width=1.5, color=ink), paint::line([(13.0, y), (14.0, y)], width=1.5, color=ink)]
+          })
+          |> ignore
+          ai_words(k, fn() { "用到 " + at_line + " 时压缩" }, .Meta, fn() { theme().p.muted }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    // (the legend: the hand on a row lights its part)
+    root.box(fn(legend) {
+      legend.min_width(.Is(Some(0.0))).says(.Is(Some(view::said(.Group, label="图例")))) |> ignore
+      let rows : Array[(Int, String)] = []
+      for i, part in context_parts() {
+        rows.push((i, part.1))
+      }
+      rows.push((5, "可用"))
+      rows.push((7, "为回答预留"))
+      for i, kr in rows {
+        let (k, name) = kr
+        let tokens = fn() {
+          if k < 5 {
+            context_tokens(now.get(), context_parts()[k].0)
+          } else if k == 5 {
+            free()
+          } else {
+            model().reserve
+          }
+        }
+        let none_yet = fn() { tokens() == 0.0 && k == 3 }
+        legend.box(fn(row) {
+          row
+          .row(.Is(true))
+          .lines_up(.Is(Some(.Middle)))
+          .gap(.Is(10.0))
+          .min_height(.Is(Some(32.0)))
+          .min_width(.Is(Some(0.0)))
+          .alpha(.By(fn() { if lit.get() >= 0 && lit.get() != k { 0.45 } else { 1.0 } }))
+          .says(.By(fn() {
+            Some(view::said(.Group, label=name + "，" + (if none_yet() { "暂无" } else { context_count(tokens()) + " tokens，" + context_share_text(tokens() / model().window) })))
+          }))
+          |> ignore
+          row.reacts(fn() { row.pointed() }, at_start=false, fn(on) {
+            if on {
+              lit.set(k)
+            } else if lit.untracked() == k {
+              lit.set(-1)
+            }
+          })
+          row.box(fn(sw) {
+            sw
+            .width(.Is(Some(10.0)))
+            .height(.Is(Some(10.0)))
+            .radius(.Is(3.0))
+            .shrink(.Is(0.0))
+            .points(.Is(false))
+            .ground(.By(fn() { if k == 7 { 0L } else { context_kind_ink(k) } }))
+            .edge(.By(fn() { if k == 7 { (1.0, theme().p.line_strong) } else { (0.0, 0L) } }))
+            |> ignore
+          })
+          |> ignore
+          ai_words(row, fn() { name }, .Ui, fn() { theme().p.text }, grow=true, max_lines=1) |> ignore
+          ai_words(row, fn() { if none_yet() { "暂无" } else { context_count(tokens()) } }, .Ui, fn() { if tokens() == 0.0 { theme().p.muted } else { theme().p.text } }, tabular=true) |> ignore
+          row.box(fn(pc) {
+            pc.width(.By(fn() { Some(theme().t.ui * pc.words_scale() * 3.4) })).lines_up(.Is(Some(.End))).shrink(.Is(0.0)) |> ignore
+            ai_words(pc, fn() { if tokens() == 0.0 { "" } else { context_share_text(tokens() / model().window) } }, .Ui, fn() { theme().p.muted }, tabular=true) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        if i < rows.length() - 1 {
+          ai_hairline(legend, strong=i == 4)
+        }
+      }
+    })
+    |> ignore
+    // (the foot: what can be done, and what was done last)
+    root.box(fn(foot) {
+      foot.gap(.Is(12.0)).min_width(.Is(Some(0.0))) |> ignore
+      ai_hairline(foot)
+      ai_row(foot, 8.0, fn(acts) {
+        acts.wraps(.Is(Some(8.0))).min_width(.Is(Some(0.0))) |> ignore
+        button_node(acts, fn() { "发送测试消息" }, fn() {
+          if turns.length() == 0 {
+            return
+          }
+          let tn = turns[turn_at.v % turns.length()]
+          turn_at.v = turn_at.v + 1
+          add(ContextItem::new("turn-" + turn_at.v.to_string(), Messages, tn.label, tn.tokens), "已发送：" + tn.label + "，" + context_count(tn.tokens) + " tokens")
+        }, tone=.Primary, icon="send") |> ignore
+        button_node(acts, fn() { "附加文件" }, fn() {
+          if files.length() == 0 {
+            return
+          }
+          let f = files[file_at.v % files.length()]
+          file_at.v = file_at.v + 1
+          add(ContextItem::new("file-" + file_at.v.to_string(), Files, f.label, f.tokens), "已附加 " + f.label + "，" + context_count(f.tokens) + " tokens")
+        }, icon="folder-plus") |> ignore
+        ai_spring(acts)
+        button_node(acts, fn() { "立即压缩" }, fn() { compact(false) }, tone=.Ghost, icon="shrink") |> ignore
+      })
+      |> ignore
+      ai_row(foot, 8.0, fn(st) {
+        st.min_width(.Is(Some(0.0))).says(.By(fn() { Some(view::said(.Status, label=status.get())) })) |> ignore
+        ai_icon(st, "info", 16.0, fn() { theme().p.muted }).points(.Is(false)) |> ignore
+        ai_words(st, fn() { status.get() }, .Ui, fn() { theme().p.muted }, wrap=true, grow=true) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}

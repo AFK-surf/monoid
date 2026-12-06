@@ -1,0 +1,102 @@
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+// The agent timeline (agent_timeline_node.pion): what the run comes to (its time, tokens, cost, how much faster than
+// one span after another); shown whole at first, no clock read; 播放 playing it from the start and settling at its
+// end, 暂停 holding it; a span pressed opening its card; motion reduced, its end at once; no fault of the audit's at
+// 390 and 1280, light and dark, the system's size of words 1 and 1.3.
+
+///|
+fn p0_tl_agents() -> Array[TimelineAgent] {
+  [
+    TimelineAgent::new("lead", "主控", model="opus", price=15.0),
+    TimelineAgent::new("a", "检索", model="sonnet", price=3.0),
+    TimelineAgent::new("b", "分析", model="sonnet", price=3.0),
+  ]
+}
+
+///|
+fn p0_tl_spans() -> Array[TimelineSpan] {
+  [
+    TimelineSpan::new("s1", "lead", Think, 0.0, 2.0, "拆分任务", tokens=1200.0),
+    TimelineSpan::new("s2", "a", ToolUse, 2.2, 6.0, "搜索订单日志", tool="grep", tokens=800.0),
+    TimelineSpan::new("s3", "b", Think, 2.4, 7.5, "对比发布记录", tokens=2400.0),
+    TimelineSpan::new("s4", "b", ToolUse, 7.6, 9.0, "查询数据库", tool="sql", tokens=300.0, failed=true),
+    TimelineSpan::new("s5", "lead", Idle, 2.0, 9.5, "等待子任务"),
+    TimelineSpan::new("s6", "lead", Think, 9.5, 12.0, "汇总结论", tokens=1600.0),
+  ]
+}
+
+///|
+fn p0_tl_handoffs() -> Array[TimelineHandoff] {
+  [TimelineHandoff::new("lead", "a", 2.0), TimelineHandoff::new("lead", "b", 2.0), TimelineHandoff::new("b", "lead", 9.0)]
+}
+
+///|
+test "agent_timeline: its length, tokens and cost by a moment, and its time one span after another" {
+  let sp = p0_tl_spans()
+  p0_ok(timeline_duration(sp) == 12.0, what="L1")
+  p0_ok(timeline_tokens(sp, 12.0) == 6300.0, what="L2")
+  p0_ok((timeline_tokens(sp, 1.0) - 600.0).abs() < 1.0e-9, what="L3")
+  p0_ok((timeline_cost(p0_tl_agents(), sp, 12.0) - (2800.0 * 15.0 + 3500.0 * 3.0) / 1000000.0).abs() < 1.0e-12, what="L4")
+  p0_ok((timeline_sequential(sp) - (2.0 + 3.8 + 5.1 + 1.4 + 2.5)).abs() < 1.0e-9, what="L5")
+}
+
+///|
+test "agent_timeline: whole at first and at rest; 播放 plays it from the start to its end; 暂停 holds it" {
+  let completed = signals::ref_new(0)
+  let t = p0_case(fn(root) { agent_timeline_node(root, p0_tl_agents, p0_tl_spans, handoffs=p0_tl_handoffs, title=fn() { "排查结账转化下降" }, on_complete=fn() { completed.v += 1 }) |> ignore })
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("3 个 Agent") is Some(_), what="L6")
+  p0_ok(t.rect_of("12.0s") is Some(_), what="L7")
+  p0_ok(p0_at_rest(t), what="L8")
+  t.click(.Button, label="播放")
+  t.run_for(3000.0)
+  p0_ok(t.rect_of("运行中") is Some(_), what="L9")
+  p0_ok(!p0_at_rest(t), what="L10")
+  t.click(.Button, label="暂停")
+  t.run_for(500.0)
+  p0_ok(t.rect_of("已暂停") is Some(_), what="L11")
+  // (held: no frame asked for frame after frame; the way it was on at most wakes it once where it would have ended)
+  p0_ok(t.wanted_after() > 0.0, what="L12 " + t.wanted_why())
+  t.click(.Button, label="播放")
+  t.run_for(10000.0)
+  p0_ok(t.rect_of("3 个 Agent") is Some(_), what="L13")
+  p0_ok(completed.v == 1, what="L14")
+  p0_ok(p0_at_rest(t), what="L15")
+  p0_clean(t)
+}
+
+///|
+test "agent_timeline: a span pressed opens its card under the lanes; pressed again it goes" {
+  let picked : Array[String] = []
+  let t = p0_case(fn(root) {
+    agent_timeline_node(root, p0_tl_agents, p0_tl_spans, on_span_select=fn(s) { picked.push(match s { Some(x) => x.id; Option::None => "-" }) }) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=timeline_span_said("分析", p0_tl_spans()[3], 12.0))
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("查询数据库") is Some(_), what="L16")
+  p0_ok(t.rect_of("7.6s – 9.0s") is Some(_), what="L17")
+  p0_clean(t)
+  t.click(.Button, label=timeline_span_said("分析", p0_tl_spans()[3], 12.0))
+  t.run_for(ui::move_most_ms)
+  p0_ok(picked == ["s4", "-"], what="L18")
+  p0_ok(t.rect_of("7.6s – 9.0s") is Option::None, what="L19")
+}
+
+///|
+test "agent_timeline: motion reduced, it plays to its end at once" {
+  let t = p0_case(fn(root) { agent_timeline_node(root, p0_tl_agents, p0_tl_spans, auto_play=true) |> ignore }, reduced=true)
+  t.run_for(100.0)
+  p0_ok(t.rect_of("3 个 Agent") is Some(_), what="L20")
+  p0_ok(p0_at_rest(t), what="L21")
+}
+
+///|
+test "agent_timeline: no audit fault at 390 and 1280, light and dark, words at 1 and 1.3, whole and pinned" {
+  p0_audit_all("agent_timeline", fn(root) { agent_timeline_node(root, p0_tl_agents, p0_tl_spans, handoffs=p0_tl_handoffs, title=fn() { "排查结账转化下降" }) |> ignore })
+  p0_audit_all("agent_timeline pinned", fn(root) { agent_timeline_node(root, p0_tl_agents, p0_tl_spans, handoffs=p0_tl_handoffs) |> ignore }, act=fn(t) { t.click(.Button, label=timeline_span_said("检索", p0_tl_spans()[1], 12.0)) })
+}

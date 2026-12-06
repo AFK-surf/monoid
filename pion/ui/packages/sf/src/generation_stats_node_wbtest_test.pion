@@ -1,0 +1,98 @@
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+// The stats of a streaming reply (generation_stats_node.pion): its cost and speed; its four figures four across when
+// wide and two by two when narrow, each value on its unit's baseline; while it waits for its first token the time
+// counting four times a second, at rest once done; 明细 opening the breakdown; 重试 where it failed; inline, one line
+// of separate words; no fault of the audit's at 390 and 1280, light and dark, the system's size of words 1 and 1.3.
+
+///|
+fn p0_gen_usage() -> GenUsage {
+  GenUsage::new(input=12000.0, cached=8000.0, output=284.0, reasoning=120.0, ttft_ms=412.0, duration_ms=3640.0)
+}
+
+///|
+test "generation_stats: cost from the prices, cached input at its own; speed after the first token" {
+  let u = p0_gen_usage()
+  let c = gen_usage_cost(u, Some(GenPricing::new(3.0, 15.0, cached=0.3)))
+  p0_ok((c - (4000.0 * 3.0 + 8000.0 * 0.3 + 404.0 * 15.0) / 1.0e6).abs() < 1.0e-12)
+  p0_ok((gen_usage_speed(u, 0.0) - 284.0 / 3.228).abs() < 1.0e-9)
+  p0_ok(gen_ms_text(412.0) == "412ms" && gen_ms_text(4180.0) == "4.18s")
+}
+
+///|
+test "generation_stats: four figures across when wide, two by two when narrow; each value on its unit's baseline" {
+  for w in [1280.0, 390.0] {
+    let t = p0_case(fn(root) { generation_stats_node(root, fn() { Finished }, model_name=fn() { "Claude Sonnet" }, usage=p0_gen_usage, pricing=GenPricing::new(3.0, 15.0)) |> ignore }, w=w)
+    t.run_for(ui::move_most_ms)
+    let (_, y0, _, _) = mbt_compat::opt_unwrap(t.rect_of("首字延迟"))
+    let (_, y3, _, _) = mbt_compat::opt_unwrap(t.rect_of("费用"))
+    if w > 1000.0 {
+      p0_ok((y0 - y3).abs() < 0.5, what="four across")
+    } else {
+      p0_ok(y3 > y0 + 20.0, what="two by two")
+    }
+    let runs = t.text_runs()
+    let mut vb = -1.0
+    let mut ub = -2.0
+    for r in runs {
+      if r.text == "284" {
+        vb = r.base
+      }
+      if r.text == "tokens" {
+        ub = r.base
+      }
+    }
+    p0_ok((vb - ub).abs() <= 0.5, what="baseline")
+    p0_ok(t.rect_of("3.64s") is Some(_), what="took")
+    p0_clean(t)
+  }
+}
+
+///|
+test "generation_stats: waiting, its first-token time counts four times a second; done, at rest; 明细 opens the breakdown" {
+  let st = signals::signal(GenStreamStatus::WaitingFirst)
+  let start = signals::ref_new(0.0)
+  let t = p0_case(fn(root) {
+    start.v = ui::wall_ms()
+    generation_stats_node(root, fn() { st.get() }, started_at=fn() { start.v }, usage=p0_gen_usage, pricing=GenPricing::new(3.0, 15.0)) |> ignore
+  })
+  t.run_for(1000.0)
+  p0_ok(!p0_at_rest(t) || t.wanted_after() < 1.0e300, what="ticking")
+  st.set(Finished)
+  t.run_for(ui::move_most_ms * 2.0)
+  p0_ok(p0_at_rest(t), what="rest " + t.wanted_why())
+  p0_ok(t.rect_of("缓存输入") is Option::None, what="closed")
+  t.click(.Button, label="明细")
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("缓存输入") is Some(_), what="open")
+  p0_ok(t.rect_of("$0.0043") is Some(_), what="output cost")
+  p0_clean(t)
+}
+
+///|
+test "generation_stats: failed, its reason and 重试; inline, one line of separate words" {
+  let retried = signals::ref_new(0)
+  let t = p0_case(fn(root) {
+    generation_stats_node(root, fn() { StreamFailed }, error=fn() { "上游超时" }, on_retry=fn() { retried.v += 1 }) |> ignore
+    generation_stats_node(root, fn() { Finished }, usage=p0_gen_usage, pricing=GenPricing::new(3.0, 15.0), inline=true) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  p0_ok(t.rect_of("上游超时") is Some(_), what="reason")
+  t.click(.Button, label="重试")
+  p0_ok(retried.v == 1, what="retried")
+  p0_ok(t.rect_of("首字 412ms") is Some(_) && t.rect_of("284 tokens") is Some(_), what="inline")
+  p0_clean(t)
+}
+
+///|
+test "generation_stats: no audit fault at 390 and 1280, light and dark, words at 1 and 1.3, open and closed" {
+  p0_audit_all("generation_stats", fn(root) {
+    generation_stats_node(root, fn() { Generating }, model_name=fn() { "Claude Sonnet" }, usage=p0_gen_usage, pricing=GenPricing::new(3.0, 15.0), speed_samples=fn() { [60.0, 72.0, 80.0, 84.0, 79.0] }) |> ignore
+    generation_stats_node(root, fn() { Finished }, model_name=fn() { "Claude Sonnet" }, usage=p0_gen_usage, pricing=GenPricing::new(3.0, 15.0, cached=0.3), default_expanded=true, note="价格按每百万 tokens 计") |> ignore
+    generation_stats_node(root, fn() { StreamFailed }, error=fn() { "上游超时，请稍后再试" }, on_retry=fn() { }) |> ignore
+    generation_stats_node(root, fn() { Finished }, usage=p0_gen_usage, inline=true) |> ignore
+  })
+}

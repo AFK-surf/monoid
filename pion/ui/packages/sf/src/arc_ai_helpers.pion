@@ -1,0 +1,594 @@
+import "headless"
+import "motion"
+import "paint"
+import "signals"
+import "text"
+import "ui"
+import "view"
+
+// What the AI process and state cards (text_shimmer_node, tool_call_node, reasoning_block_node, context_window_node,
+// agent_timeline_node, generation_stats_node) share and nothing else needs: the figures they print (durations, token
+// counts, money, grouped whole numbers), a line of words set by the theme's sizes at the system's size of words, a row
+// and a column, a hairline, an icon of the library's table, a chevron turning as what it opens does, a check drawn in,
+// a value owned here or by the caller, a room that opens and closes on a way, a moment later on a node's timeline and
+// a clock that wakes only while something runs. Every colour is read from `theme().p` as it is drawn, so the dark,
+// the accent and the system's asking for more contrast follow; every number is set in tabular figures. No top-level
+// `let`: what is a constant here is a function.
+
+// ---------------------------------------------------------------------------
+// Figures
+
+///|
+/// `x` with `decimals` digits after the point (`12.5`, `3`), rounded half away from zero.
+pub fn ai_fixed(x : Double, decimals : Int) -> String {
+  if decimals <= 0 {
+    return x.round().to_int64().to_string()
+  }
+  let mut k = 1L
+  for _i in 0..<decimals {
+    k = k * 10L
+  }
+  let neg = x < 0.0
+  let n = ((if neg { -x } else { x }) * k.to_double()).round().to_int64()
+  let whole = n / k
+  let frac = (n % k).to_string()
+  let mut pad = ""
+  for _i in 0..<(decimals - frac.length()) {
+    pad = pad + "0"
+  }
+  (if neg && n != 0L { "-" } else { "" }) + whole.to_string() + "." + pad + frac
+}
+
+///|
+/// `n` on two digits (`07`).
+fn ai_two(n : Int) -> String {
+  if n < 10 {
+    "0" + n.to_string()
+  } else {
+    n.to_string()
+  }
+}
+
+///|
+/// `12.0` as `12` (a figure's needless zero after its point).
+fn ai_trim_zero(s : String) -> String {
+  if s.length() > 2 && s.slice(s.length() - 2, s.length()) == ".0" {
+    s.slice(0, s.length() - 2)
+  } else {
+    s
+  }
+}
+
+///|
+/// `x` held between 0 and 1.
+fn ai_unit(x : Double) -> Double {
+  if x < 0.0 {
+    0.0
+  } else if x > 1.0 {
+    1.0
+  } else {
+    x
+  }
+}
+
+///|
+/// A whole number with its thousands grouped (`12,480`).
+pub fn ai_grouped(n : Int64) -> String {
+  let neg = n < 0L
+  let s = (if neg { -n } else { n }).to_string()
+  let sb = StringBuilder::new()
+  let len = s.length()
+  for i in 0..<len {
+    if i > 0 && (len - i) % 3 == 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(s.slice(i, i + 1))
+  }
+  (if neg { "-" } else { "" }) + sb.to_string()
+}
+
+///|
+/// A short duration: `840ms`, `1.9s`, `42s`, `1m 12s`, `1h 4m`.
+pub fn ai_duration_text(ms : Double) -> String {
+  if ms < 1000.0 {
+    return ai_fixed(dmax(ms, 0.0), 0) + "ms"
+  }
+  let s = ms / 1000.0
+  if s < 10.0 {
+    return ai_fixed(s, 1) + "s"
+  }
+  let whole = s.floor().to_int()
+  if whole < 60 {
+    return whole.to_string() + "s"
+  }
+  let m = whole / 60
+  if m < 60 {
+    return m.to_string() + "m " + (whole % 60).to_string() + "s"
+  }
+  (m / 60).to_string() + "h " + (m % 60).to_string() + "m"
+}
+
+///|
+/// A time running: `0:42`, `12:03`, `1:02:03`.
+pub fn ai_clock_text(ms : Double) -> String {
+  let whole = (dmax(ms, 0.0) / 1000.0).floor().to_int()
+  let h = whole / 3600
+  let m = whole / 60 % 60
+  let s = whole % 60
+  if h > 0 {
+    h.to_string() + ":" + ai_two(m) + ":" + ai_two(s)
+  } else {
+    m.to_string() + ":" + ai_two(s)
+  }
+}
+
+///|
+/// A count of tokens as it is printed: `850`, `12.4k`, `1.2M`.
+pub fn ai_tokens_text(n : Double) -> String {
+  if n < 1000.0 {
+    ai_fixed(dmax(n, 0.0), 0)
+  } else if n < 1000000.0 {
+    let k = n / 1000.0
+    ai_trim_zero(ai_fixed(k, if k < 100.0 { 1 } else { 0 })) + "k"
+  } else {
+    ai_trim_zero(ai_fixed(n / 1000000.0, 1)) + "M"
+  }
+}
+
+///|
+/// Dollars: `$0.0042` under a cent, `$1.24` otherwise (its thousands grouped).
+pub fn ai_money_text(x : Double) -> String {
+  if x > 0.0 && x < 0.01 {
+    "$" + ai_fixed(x, 4)
+  } else {
+    let n = (dmax(x, 0.0) * 100.0).round().to_int64()
+    "$" + ai_grouped(n / 100L) + "." + ai_two((n % 100L).to_int())
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Words, rows and marks
+
+///|
+/// How words of `size` (the theme's), `weight` (400 to 700), wrapping or not, on `max_lines` at most (0: no limit),
+/// are set as the tree is drawn now: their size and line the theme's at the system's size of words.
+fn ai_look(size : ui::TextSize, weight : Int, wrap : Bool, max_lines : Int) -> view::WordsLook {
+  let w : ui::Weight = if weight >= 700 {
+    .Bold
+  } else if weight >= 600 {
+    .Semibold
+  } else if weight >= 500 {
+    .Medium
+  } else {
+    .Normal
+  }
+  ui::style_words(ui::text_style(size=size, weight=w, wrap=wrap, max_lines=max_lines))
+}
+
+///|
+/// A line (or a block that wraps) of `text()` in `parent`, set in the theme's `size` at `weight`, inked `ink()` as it
+/// is drawn. `tabular`: its figures all one width (a time, a count, money). `mono`: the library's code face (a key,
+/// a value of a call's arguments). `grow`: it takes the rest of its row and may give way there (`max_lines` cuts it
+/// with an ellipsis). `wrap`: it fills its column across and wraps. `alpha`: how strongly it is drawn. The node.
+fn ai_words(parent : view::View, text : () -> String, size : ui::TextSize, ink : () -> Int64, weight? : Int, wrap? : Bool, max_lines? : Int, grow? : Bool, tabular? : Bool, mono? : Bool, alpha? : () -> Double) -> view::View {
+  let weight = weight.unwrap_or(400)
+  let wrap = wrap.unwrap_or(false)
+  let max_lines = max_lines.unwrap_or(0)
+  let grow = grow.unwrap_or(false)
+  let tabular = tabular.unwrap_or(false)
+  let mono = mono.unwrap_or(false)
+  parent.box(fn(t) {
+    if mono {
+      t.words_runs(.By(fn() { [text::span(text(), mono=true)] })) |> ignore
+    } else {
+      t.words(.By(text)) |> ignore
+    }
+    t.words_look(.By(fn() { ai_look(size, weight, wrap || max_lines > 0, max_lines) })).ink(.By(ink)) |> ignore
+    match alpha {
+      Some(a) => t.alpha(.By(a)) |> ignore
+      Option::None => ()
+    }
+    if tabular {
+      t.words_tabular(.Is(Some(true))) |> ignore
+    }
+    if grow {
+      t.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+    } else if wrap {
+      t.fills_across(.Is(true)).min_width(.Is(Some(0.0))) |> ignore
+    } else {
+      t.shrink(.Is(0.0)) |> ignore
+    }
+    if max_lines > 0 {
+      t.ellipsis_past(.Is(true)).allow_ellipsis(.Is(true)) |> ignore
+    }
+  })
+}
+
+///|
+/// A row in `parent`, `gap` apart, what it holds on its middle across: what `make` makes in it. The node.
+fn ai_row(parent : view::View, gap : Double, make : (view::View) -> Unit) -> view::View {
+  parent.box(fn(r) {
+    r.row(.Is(true)).gap(.Is(gap)).lines_up(.Is(Some(view::Along::Middle))) |> ignore
+    make(r)
+  })
+}
+
+///|
+/// A column in `parent`, `gap` apart, that takes the rest of a row and lets its words wrap. The node.
+fn ai_grow_col(parent : view::View, gap : Double, make : (view::View) -> Unit) -> view::View {
+  parent.box(fn(c) {
+    c.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(gap)) |> ignore
+    make(c)
+  })
+}
+
+///|
+/// Empty room in `parent` that takes the rest of its row.
+fn ai_spring(parent : view::View) -> Unit {
+  parent.box(fn(s) { s.grow(.Is(1.0)).points(.Is(false)) |> ignore }) |> ignore
+}
+
+///|
+/// A hairline across `parent` in the theme's line (`strong`: its strong line), `inset` in from both sides.
+fn ai_hairline(parent : view::View, inset? : Double, strong? : Bool) -> Unit {
+  let inset = inset.unwrap_or(0.0)
+  let strong = strong.unwrap_or(false)
+  parent.box(fn(l) {
+    l
+    .margin(.Is((inset, 0.0, inset, 0.0)))
+    .height(.Is(Some(1.0)))
+    .shrink(.Is(0.0))
+    .fills_across(.Is(true))
+    .points(.Is(false))
+    .ground(.By(fn() { if strong { theme().p.line_strong } else { theme().p.line } }))
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// Icon `name` of the library's table in `parent`, `size` across, inked `ink()` as it is drawn. The node.
+fn ai_icon(parent : view::View, name : String, size : Double, ink : () -> Int64) -> view::View {
+  icon_node(parent, name, size, .By(ink))
+}
+
+///|
+/// How long a chevron takes to turn, a check to draw in and a status mark to come (dur_ms's measured steps).
+fn ai_turn_ms() -> Double {
+  dur_ms * 1.5
+}
+
+///|
+/// A chevron in `parent`, `size` across, inked `ink()`, pointing down while `open()` is false and up while it is true,
+/// turning between the two over ai_turn_ms (at once where motion is reduced). The node.
+fn ai_chevron(parent : view::View, open : () -> Bool, size : Double, ink : () -> Int64) -> view::View {
+  let way = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+  let n = icon_node(parent, "chevron-down", size, .By(ink))
+  n.reacts(open, at_start=false, fn(on) {
+    let to = if on { 1.0 } else { 0.0 }
+    if ui::reduced_motion() {
+      way.put(to)
+    } else {
+      way.go_ms(n, to, ai_turn_ms(), ease=.InOut)
+    }
+  })
+  n.turn(.By(fn() { way.shown(n) * 3.141592653589793 }), drawn=true).points(.Is(false)).shrink(.Is(0.0))
+}
+
+///|
+/// The points of a check `size` across, drawn as far as `share` (0 to 1) of its length.
+pub fn ai_check_points(size : Double, share : Double) -> Array[(Double, Double)] {
+  let k = size / 16.0
+  let a = (3.5 * k, 8.4 * k)
+  let b = (6.6 * k, 11.4 * k)
+  let c = (12.6 * k, 4.8 * k)
+  let len = fn(p : (Double, Double), q : (Double, Double)) -> Double {
+    let dx = q.0 - p.0
+    let dy = q.1 - p.1
+    (dx * dx + dy * dy).sqrt()
+  }
+  let l1 = len(a, b)
+  let l2 = len(b, c)
+  let s = ai_unit(share) * (l1 + l2)
+  if s <= 0.0 {
+    return []
+  }
+  if s <= l1 {
+    let t = s / l1
+    return [a, (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)]
+  }
+  let t = (s - l1) / l2
+  [a, b, (b.0 + (c.0 - b.0) * t, b.1 + (c.1 - b.1) * t)]
+}
+
+///|
+/// A check in `parent`, `size` across, inked `ink()`: drawn in from its start over ai_turn_ms as it is made (`draws`;
+/// whole at once where motion is reduced), else whole. The node.
+fn ai_check(parent : view::View, size : Double, ink : () -> Int64, draws? : Bool) -> view::View {
+  let draws = draws.unwrap_or(true)
+  let way = motion::NodeWay::new(if draws && !signals::untracked(ui::reduced_motion) { 0.0 } else { 1.0 })
+  parent.box(fn(c) {
+    c
+    .width(.Is(Some(size)))
+    .height(.Is(Some(size)))
+    .shrink(.Is(0.0))
+    .points(.Is(false))
+    .lines(.By(fn() {
+      let pts = ai_check_points(size, way.shown(c))
+      if pts.length() < 2 {
+        []
+      } else {
+        [paint::line(pts, width=dmax(1.5, size / 9.0), color=ink())]
+      }
+    }))
+    |> ignore
+    c.reacts(fn() { true }, fn(_) { way.go_ms(c, 1.0, ai_turn_ms()) })
+  })
+}
+
+///|
+/// A disk `size` across as strokes: filled `fill`, ringed `edge_w` wide in `edge` (0: none).
+fn ai_disk_lines(cx : Double, cy : Double, size : Double, fill : Int64, edge_w? : Double, edge? : Int64) -> Array[paint::Line] {
+  let edge_w = edge_w.unwrap_or(0.0)
+  let edge = edge.unwrap_or(0L)
+  let r = size * 0.5
+  let out : Array[paint::Line] = []
+  if (fill & 0xFFL) != 0L && r > 0.0 {
+    out.push(paint::line(paint::arc(cx, cy, r * 0.5, from=0.0, sweep=6.283185307179586), width=r, color=fill))
+  }
+  if edge_w > 0.0 && (edge & 0xFFL) != 0L {
+    out.push(paint::line(paint::arc(cx, cy, r - edge_w * 0.5, from=0.0, sweep=6.283185307179586), width=edge_w, color=edge))
+  }
+  out
+}
+
+///|
+/// The red cross of what failed, `size` across, inked `ink`, about (`cx`, `cy`).
+fn ai_cross_lines(cx : Double, cy : Double, size : Double, ink : Int64, width? : Double) -> Array[paint::Line] {
+  let width = width.unwrap_or(1.5)
+  let h = size * 0.5
+  [paint::line([(cx - h, cy - h), (cx + h, cy + h)], width=width, color=ink), paint::line([(cx + h, cy - h), (cx - h, cy + h)], width=width, color=ink)]
+}
+
+///|
+/// A dot `size` across in `parent`, filled `ink()`. The node.
+fn ai_dot(parent : view::View, size : Double, ink : () -> Int64) -> view::View {
+  parent.box(fn(d) {
+    d.width(.Is(Some(size))).height(.Is(Some(size))).radius(.Is(size / 2.0)).shrink(.Is(0.0)).points(.Is(false)).ground(.By(ink)) |> ignore
+  })
+}
+
+// ---------------------------------------------------------------------------
+// State, rooms and time
+
+///|
+/// A value and its setter: the caller's where `by` is given (the setter only tells `on_change`; the value is the
+/// caller's to move), else kept here from `start`.
+fn ai_owned_state[T : Eq](by : Option[() -> T], start : T, on_change : (T) -> Unit) -> (() -> T, (T) -> Unit) {
+  let own = signals::signal(
+    match by {
+      Some(f) => signals::untracked(f)
+      Option::None => start
+    },
+  )
+  let get = match by {
+    Some(f) => f
+    Option::None => fn() { own.get() }
+  }
+  let set = fn(x : T) {
+    let was = signals::untracked(get)
+    if by is Option::None {
+      own.set(x)
+    }
+    if was != x {
+      on_change(x)
+    }
+  }
+  (get, set)
+}
+
+///|
+/// How long a room opening or closing takes at most (ui::move_most_ms's measured way: a Move as long as it is tall).
+fn ai_fold_spec(tall : Double) -> motion::Spec {
+  motion::moved(points=dmax(tall, 48.0))
+}
+
+///|
+/// What `make` makes in `parent` while `open()`: its room opening from none to all of its height and closing again (a
+/// Move as long as it is tall; at once where motion is reduced), what is under it going with it, its words faded in
+/// from half as it opens, cut to its room only while it moves (a focus ring in it shows whole at rest), made only
+/// while it shows.
+fn ai_folding(parent : view::View, open : () -> Bool, make : (view::View) -> Unit) -> Unit {
+  let share = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+  let closing = signals::signal(false)
+  let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  parent.by_room(fn(b, room) {
+    let inner : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tall = fn() {
+      match inner.v {
+        Some(i) => room.tall(i)
+        Option::None => 0.0
+      }
+    }
+    let moving = fn() { share.goes(b) || share.shown(b) < 1.0 }
+    b
+    .clips(.By(moving))
+    .height(.By(fn() { if moving() { Some(tall() * ai_unit(share.shown(b))) } else { Option::None } }))
+    .min_width(.Is(Some(0.0)))
+    |> ignore
+    inner.v = Some(
+      b.box(fn(i) {
+        i.min_width(.Is(Some(0.0))).alpha(.By(fn() { 0.5 + 0.5 * ai_unit(share.shown(b)) })) |> ignore
+        i.show(at_once=true, fn() { open() || closing.get() }, make)
+      }),
+    )
+    b.reacts(open, at_start=false, fn(on) {
+      let to = if on { 1.0 } else { 0.0 }
+      (stop.v)()
+      stop.v = fn() { }
+      if ui::reduced_motion() {
+        share.put(to)
+        closing.set(false)
+        return
+      }
+      share.go(b, to, ai_fold_spec(signals::untracked(tall)))
+      if !on {
+        closing.set(true)
+        stop.v = b.at_moment(share.end(), fn() { closing.set(false) })
+      }
+    })
+  })
+  |> ignore
+}
+
+///|
+/// `f` done `ms` after the moment of what caused it on `v`'s timeline; what it answers calls it off.
+fn ai_after(v : view::View, ms : Double, f : () -> Unit) -> () -> Unit {
+  v.at_moment(v.cause_at() + dmax(ms, 0.0), f)
+}
+
+///|
+/// A clock that wakes every `step` ms while `live()` and never otherwise: what it answers reads `clock()` as of its
+/// last wake (followed), so what it shows changes as often as that at most and nothing reads the frame clock.
+fn ai_ticking(v : view::View, live : () -> Bool, clock : () -> Double, step? : Double) -> () -> Double {
+  let step = step.unwrap_or(250.0)
+  let now = signals::signal(signals::untracked(clock))
+  let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let tick : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  tick.v = fn() {
+    (wake.v)()
+    wake.v = fn() { }
+    now.set(signals::untracked(clock))
+    if signals::untracked(live) {
+      wake.v = ai_after(v, step, fn() { (tick.v)() })
+    }
+  }
+  v.reacts(live, fn(_on) { (tick.v)() })
+  v.owns(fn() { (wake.v)() }) |> ignore
+  fn() { now.get() }
+}
+
+///|
+/// The face of a card of the AI process and state cards on `v`: the theme's card ground, its line round it, the
+/// library's card corner (card_corner: concentric with a panel it stands in).
+fn ai_card_look(v : view::View) -> Unit {
+  v
+  .radius(.Is(card_corner))
+  .ground(.By(fn() { theme().p.card }))
+  .edge(.By(fn() { (1.0, theme().p.line) }))
+  .fills_across(.Is(true))
+  .min_width(.Is(Some(0.0)))
+  |> ignore
+}
+
+///|
+/// A press under a whole part of a card in `parent` (its header): a disclosure named `label()`, open as `open()`,
+/// `toggle` done at its press, its ground the theme's hover where the hand or the keyboard's focus is on it, round
+/// `corner` (concentric with what it lies in), laid over what stands with it. The node.
+fn ai_disclosure_ground(parent : view::View, label : () -> String, open : () -> Bool, toggle : () -> Unit, corner : Double) -> view::View {
+  headless::disclosure(parent, label, open, fn(_v) { toggle() }, fn(v, d) {
+    v
+    .over(.Is(true))
+    .radius(.Is(corner))
+    .ground(.By(fn() {
+      let p = theme().p
+      if d.pressed() {
+        p.selected
+      } else if d.hovered() || d.focus_shown() {
+        p.hover
+      } else {
+        0L
+      }
+    }))
+    |> ignore
+    v.focus_ring_theme() |> ignore
+  })
+}
+
+///|
+/// A copy button in `parent` (the library's icon button, its icon a check for copied_ms after a press): `text()` put
+/// on the clipboard at its press, named `label()`. The node.
+fn ai_copy_button(parent : view::View, text : () -> String, label : () -> String) -> view::View {
+  let copied = signals::signal(false)
+  let end : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let holder : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let n = icon_button_node(parent, "copy", label, fn() {
+    ui::clipboard_set(signals::untracked(text))
+    (end.v)()
+    copied.set(true)
+    match holder.v {
+      Some(v) => end.v = v.at_moment(v.cause_at() + copied_ms, later=true, fn() { copied.set(false) })
+      Option::None => ()
+    }
+  }, icon_now=fn() { if copied.get() { "check" } else { "copy" } })
+  holder.v = Some(n)
+  n.owns(fn() { (end.v)() }) |> ignore
+  n
+}
+
+///|
+/// The mark of what failed, `size` across about (`cx`, `cy`): a ring and an upright stroke with a dot, in `ink`.
+fn ai_alert_lines(cx : Double, cy : Double, size : Double, ink : Int64) -> Array[paint::Line] {
+  let k = size / 16.0
+  let out = ai_disk_lines(cx, cy, size, 0L, edge_w=1.5 * k, edge=ink)
+  out.push(paint::line([(cx, cy - 3.6 * k), (cx, cy + 0.8 * k)], width=1.6 * k, color=ink))
+  out.push(paint::line(paint::arc(cx, cy + 3.4 * k, 0.45 * k, from=0.0, sweep=6.283185307179586), width=0.9 * k, color=ink))
+  out
+}
+
+///|
+/// The mark of what was refused, `size` across about (`cx`, `cy`): a ring crossed corner to corner, in `ink`.
+fn ai_ban_lines(cx : Double, cy : Double, size : Double, ink : Int64) -> Array[paint::Line] {
+  let k = size / 16.0
+  let out = ai_disk_lines(cx, cy, size, 0L, edge_w=1.5 * k, edge=ink)
+  let d = 4.4 * k
+  out.push(paint::line([(cx - d, cy - d), (cx + d, cy + d)], width=1.5 * k, color=ink))
+  out
+}
+
+///|
+/// A mark drawn by `lines` (given its box's size) in `parent`, `size` square. The node.
+fn ai_mark(parent : view::View, size : Double, lines : (Double) -> Array[paint::Line]) -> view::View {
+  parent.box(fn(m) {
+    m.width(.Is(Some(size))).height(.Is(Some(size))).shrink(.Is(0.0)).points(.Is(false)).lines(.By(fn() { lines(size) })) |> ignore
+  })
+}
+
+///|
+/// `v` coming in as it is made: from nothing and a little smaller to whole over ai_turn_ms (whole at once where motion
+/// is reduced).
+fn ai_comes_in(v : view::View) -> Unit {
+  let way = motion::NodeWay::new(if signals::untracked(ui::reduced_motion) { 1.0 } else { 0.0 })
+  v.reacts(fn() { true }, fn(_) { way.go_ms(v, 1.0, ai_turn_ms()) })
+  v.alpha(.By(fn() { ai_unit(way.shown(v)) })).scale(.By(fn() { 0.8 + 0.2 * ai_unit(way.shown(v)) })) |> ignore
+}
+
+///|
+/// `s` with each digit a 0 (as wide as tabular figures set any digit).
+fn ai_zeroed(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i).to_int()
+    sb.write_string(if c >= 48 && c <= 57 { "0" } else { s.slice(i, i + 1) })
+  }
+  sb.to_string()
+}
+
+///|
+/// A figure that changes in place in `parent` (a time, a count, money as it plays): `text()` in tabular figures, set
+/// in `size` and inked `ink()`, in a box as wide as `widest()` is set (each digit a tabular one), its figures at its
+/// end, so nothing beside it moves as it counts. The node.
+fn ai_reserved(parent : view::View, widest : () -> String, text : () -> String, size : ui::TextSize, ink : () -> Int64) -> view::View {
+  parent.box(fn(b) {
+    b
+    .width(.By(fn() {
+      b.words_redone() |> ignore
+      let px = ui::tree_theme().text_size(size).0 * b.words_scale()
+      Some((ui::text_advance(ai_zeroed(widest()), size=px) + 2.0).ceil())
+    }))
+    .lines_up(.Is(Some(.End)))
+    .shrink(.Is(0.0))
+    |> ignore
+    ai_words(b, text, size, ink, tabular=true) |> ignore
+  })
+}
