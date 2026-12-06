@@ -10,6 +10,16 @@ fn hub_title() -> String {
 }
 
 ///|
+/// The Hub's mark, `size` across: our own (the product's mark, as a place of ours is marked: `sf::place_mark_name`), in
+/// the theme's light or dark, softer while the Hub is not up, as a station's row is.
+pub fn hub_mark_node(parent : view::View, size : Double, online : () -> Bool) -> Unit {
+  parent.pick(fn() { sf::theme().dark }, fn(m, dark) {
+    m.alpha(.By(fn() { if online() { 1.0 } else { 0.45 } })) |> ignore
+    sf::drawable_node(m, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, size) |> ignore
+  })
+}
+
+///|
 /// The Hub's state at the end of its title line, as a station's is (`station_side_state_node`): up, how many of the
 /// workspace's stations it reaches and the green dot; on its way back, the spinner and its words; else the grey ring.
 pub fn hub_state_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJson]) -> Unit {
@@ -125,7 +135,7 @@ pub fn hub_row_node(b : view::View, hub : () -> Option[mbt_compat::MbtJson], pre
         sf::style_node(head, fn() { sl_head })
         head.box(fn(m) {
           sf::style_node(m, fn() { sl_mark_box }, in_row=true)
-          sf::icon_node(m, "link", st_row_glyph, .By(fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } })) |> ignore
+          hub_mark_node(m, st_row_glyph, online)
         })
         |> ignore
         head.box(fn(n) {
@@ -262,7 +272,7 @@ fn hub_head_node(h : view::View, hub : () -> Option[mbt_compat::MbtJson]) -> Uni
       _ => sf::t("web-pages.stations.hub.down")
     }
   }
-  sf::own_head_node(h, fn(m, side) { sf::icon_node(m, "link", side * 0.5, .By(fn() { sf::theme().p.text })) |> ignore }, hub_title, lines=fn() {
+  sf::own_head_node(h, fn(m, side) { hub_mark_node(m, side * 0.62, fn() { settings::flag(hub(), "online") }) }, hub_title, lines=fn() {
     match settings::text(hub(), "host") {
       "" => []
       host => [host]

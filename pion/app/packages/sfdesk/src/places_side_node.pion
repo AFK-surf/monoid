@@ -128,7 +128,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         sf::nav_item_node(line, list_at, fn() { lit("hb") }, hub_label, fn(_) {
           sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Hub)
           sfbase::show_chosen()
-        }, fn(m) { sf::icon_node(m, "link", sf::nav_mark_side, .By(fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } })) |> ignore }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, data) }, lines=fn(ls) {
+        }, fn(m) { sfpages::hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, data) }, lines=fn(ls) {
           sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, data, side=true) })
         }, keep_lines=1, more=more)
       } else if made_as == 0 {

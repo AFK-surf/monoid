@@ -684,6 +684,15 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[mbt_compat::Mbt
             mbt_compat::arr_filter(["P2P", settings::text(p2p, "path"), settings::text(settings::field(p2p, "rtt"), "text")], fn(w) { w != "" }).join(" ")
             _ => ""
           }
+          // (a station the Hub carries read out as its row shows it: its own P2P link, else that the Hub carries it;
+          // never the Hub's round trip, the Hub's own row's)
+          if settings::flag(net(), "hub") {
+            return Some(view::said(.Image, label=if figure().1 != "hub" {
+              mbt_compat::arr_filter(["P2P", settings::text(p2p, "path"), figure().0], fn(w) { w != "" }).join(" ")
+            } else {
+              figure().0
+            }))
+          }
           Some(view::said(.Image, label=mbt_compat::arr_filter([settings::text(net(), "path"), settings::text(settings::field(net(), "loss"), "text"), settings::text(settings::field(net(), "rtt"), "text"), p2p_said], fn(w) { w != "" }).join(" ")))
         }
         _ => Option::None

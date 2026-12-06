@@ -151,7 +151,14 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
           kept.push(next[i])
         }
         held.hub_samples.set(ws, kept)
-        held.hub_last.set(ws, (now, reading))
+        // (the last reading kept where this one came in the same moment, as `hub-shown.ts` keeps it)
+        let same_moment = match held.hub_last.get(ws) {
+          Some((at, _)) => now <= at
+          None => false
+        }
+        if !same_moment {
+          held.hub_last.set(ws, (now, reading))
+        }
         base_codec::json_obj([
           ("path", base_codec::json_str("hub")),
           ("relay", present::cj_at(st, "host")),
