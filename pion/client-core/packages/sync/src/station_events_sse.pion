@@ -490,8 +490,13 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "kept" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     if j_opt_bool(payload, "kept").is_none() { return sql::SqlResult::Ok(0) }
-    changed_chats.push("thread:" + th.to_string())
-    return sql::SqlResult::Ok(1)
+    match self.reproject_shared_thread_in_burst(b, th, changed_chats) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        changed_chats.push("thread:" + th.to_string())
+        return sql::SqlResult::Ok(1)
+      }
+    }
   }
   if ev_name == "pin" {
     return self.apply_sse_pin(b, payload, changed_chats)
@@ -778,7 +783,10 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   let fields = match prev {
     Some(fs) => fs
     None => {
-      self.overview_unread = true
+      match self.overview_fetch {
+        Some(read) if read.stands(self) => () // The active read replays this patch.
+        _ => self.overview_unread = true
+      }
       return sql::SqlResult::Ok(0)
     }
   }
@@ -787,37 +795,9 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   if overview_patch_same(fields, payload) {
     return sql::SqlResult::Ok(0)
   }
-  let next : Array[(String, base_codec::Json)] = []
-  for i in 0..<fields.length() {
-    next.push(fields[i])
-  }
-  match base_codec::json_get(payload, "set") {
-    Some(base_codec::Json::Obj(set)) => {
-      for i in 0..<set.length() {
-        base_codec::json_obj_set(next, set[i].0, set[i].1)
-      }
-    }
-    _ => ()
-  }
-  let dropped : Map[String, Bool] = Map::new()
-  match base_codec::json_get(payload, "del") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(k) => dropped.set(k, true)
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  let kept : Array[(String, base_codec::Json)] = []
-  for i in 0..<next.length() {
-    if dropped.get(next[i].0).is_none() {
-      kept.push(next[i])
-    }
-  }
-  self.write_overview(b, base_codec::json_obj(kept), events)
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  overview_patch_edits(edits, payload)
+  self.write_overview(b, base_codec::json_obj(overview_with_edits(fields, edits)), events)
 }
 
 /// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
@@ -861,71 +841,102 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
   if !self.overview_unread || self.stopped {
     return
   }
+  match self.overview_fetch {
+    Some(read) if read.stands(self) => return
+    _ => ()
+  }
   self.overview_unread = false
-  let epoch = self.stream_epoch
-  // (one read at a time on a stream: a patch told while it is out is answered by what it brings)
-  if self.overview_fetch == Some(epoch) {
-    return
+  let read = OverviewRead::{
+    epoch: self.stream_epoch,
+    auth: self.overview_auth(),
+    account: self.current_account_epoch(),
+    whole: None,
+    edits: Map::new(),
   }
-  self.overview_fetch = Some(epoch)
-  let gen = match self.auth {
-    Some(t) => t.workspace_auth_gen(self.workspace)
-    None => 0
-  }
+  self.overview_fetch = Some(read)
+  self.fetch_overview_k(read, 0)
+}
+
+fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int) -> Unit {
   let req_fn = self.transport.request_k
   req_fn("GET", "/overview", [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-    if self.overview_fetch == Some(epoch) {
-      self.overview_fetch = None
-    }
-    let gen_now = match self.auth {
-      Some(t) => t.workspace_auth_gen(self.workspace)
-      None => 0
-    }
-    if self.stopped || self.stream_epoch != epoch || gen_now != gen {
-      return
-    }
+    if !read.stands(self) { return }
     match ex {
-      effect::Exit::Succeeded(reply) =>
-      if reply.status >= 200 && reply.status < 300 {
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
-          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-            let burst = sql::Burst::new(self.db)
-            let events : Array[CoreEvent] = []
-            match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-              self.write_overview(b, base_codec::Json::Obj(fs), events)
-            }) {
-              sql::SqlResult::Ok(n) => {
-                let was_refused = self.overview_refused.is_some()
-                self.overview_refused = None
-                let mut origin_changed = false
-                for ev in events {
-                  match ev { CoreEvent::OverviewChanged(_, cols) => { for col in cols { if col == "origin" { origin_changed = true } } }; _ => () }
-                  self.outbox.tell(ev)
-                }
-                if was_refused { self.outbox.tell(overview_changed(self.station)) }
-                if n > 0 || was_refused {
-                  let batch_updates : Array[base_codec::Json] = if n > 0 {
-                    match base_codec::json_obj_get(fs, "updates") {
-                      Some(u) => if u is base_codec::Json::Arr(_) { [u] } else { [] }
-                      None => []
-                    }
-                  } else {
-                    []
-                  }
-                  let cb = self.on_overview_written
-                  cb(self.station, origin_changed, batch_updates)
-                }
-              }
-              sql::SqlResult::Err(_) => ()
-            }
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+            self.overview_fetch = None
+            self.finish_overview_read(overview_with_edits(read.whole.unwrap_or(fields), read.edits))
+            self.read_overview_unread()
           }
-          _ => ()
+          _ => self.overview_read_failed(read, attempt, 502, Bytes::new(0))
         }
-      } else if reply.status >= 400 {
-        self.overview_refused = Some((reply.status, reply.body))
-        self.outbox.tell(overview_changed(self.station))
       }
-      _ => ()
+      effect::Exit::Succeeded(reply) if reply.status >= 400 => {
+        self.overview_read_failed(read, attempt, reply.status, reply.body)
+      }
+      effect::Exit::Failed(_) => self.overview_read_failed(read, attempt, 503, Bytes::new(0))
+      _ => self.overview_fetch = None
     }
   })
+}
+
+fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead, attempt : Int, status : Int, body : Bytes) -> Unit {
+  if read.whole.is_some() {
+    // A complete overview told while the read was out has already been committed.
+    self.overview_fetch = None
+    self.read_overview_unread()
+  } else if status >= 500 && attempt < 5 {
+    let _ = self.db.shell.rt.fork_quiet_named("overview retry", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: retry a failed overview read with the station read backoff (sync.ts READ_RETRIES).
+      effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
+        if ex is effect::Exit::Succeeded(_) && read.stands(self) {
+          if read.whole.is_some() {
+            self.overview_fetch = None
+            self.read_overview_unread()
+          } else {
+            self.fetch_overview_k(read, attempt + 1)
+          }
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+  } else {
+    self.overview_fetch = None
+    self.overview_unread = false
+    self.overview_refused = Some((status, body))
+    self.outbox.tell(overview_changed(self.station))
+  }
+}
+
+fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)]) -> Unit {
+  let burst = sql::Burst::new(self.db)
+  let events : Array[CoreEvent] = []
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    self.write_overview(b, base_codec::Json::Obj(fs), events)
+  }) {
+    sql::SqlResult::Ok(n) => {
+      let was_refused = self.overview_refused.is_some()
+      self.overview_refused = None
+      let mut origin_changed = false
+      for ev in events {
+        match ev { CoreEvent::OverviewChanged(_, cols) => { for col in cols { if col == "origin" { origin_changed = true } } }; _ => () }
+        self.outbox.tell(ev)
+      }
+      if was_refused { self.outbox.tell(overview_changed(self.station)) }
+      if n > 0 || was_refused {
+        let batch_updates : Array[base_codec::Json] = if n > 0 {
+          match base_codec::json_obj_get(fs, "updates") {
+            Some(u) => if u is base_codec::Json::Arr(_) { [u] } else { [] }
+            None => []
+          }
+        } else {
+          []
+        }
+        let cb = self.on_overview_written
+        cb(self.station, origin_changed, batch_updates)
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
 }

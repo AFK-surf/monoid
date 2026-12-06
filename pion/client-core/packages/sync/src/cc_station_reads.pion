@@ -211,6 +211,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.station_topic_shown(topic)
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
+  self.rates_topic_moved(topic)
   if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
   if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
     self.profile_pace_shown(topic)
@@ -308,11 +309,7 @@ fn ClientCore::station_stream_opened(
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
-  // (its transfers only while its workspace's list is shown, which reads every station of it as it starts: the stream
-  // tells each change meanwhile, `transfers.ts` `install`)
-  if self.drive_transfers_in_use(st) {
-    self.read_drive_transfers(st)
-  }
+  self.drive_transfers_stream_opened(st)
   self.drive_watch_station_back(st)
   self.projects_info_station_back(st)
   // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
@@ -409,6 +406,8 @@ fn ClientCore::station_stream_opened(
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
   if name == "stationMarks" && j_str(data, "workspace") == choose_scope_of(st) {
     self.read_station_marks(st)
+  } else if name == "overview-pace" {
+    self.read_profile_pace_if_shown(st)
   } else if name == "usage" {
     self.read_profile_pace_if_shown(st)
     self.usage_event_told(st, data)
@@ -475,8 +474,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
       }
     }
   } else if name == "live" {
-    // (a session's live events, of those shown alone: `sync.ts` `#onLive`)
+    self.live_rate_told(st, data)
     self.transcript_live_told(st, data)
+  } else if name == "live-rates-opened" {
+    self.push_station_rates(st)
   } else if name == "host" {
     // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
     self.host_told(st, data)
@@ -507,6 +508,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
+  self.rates_topic_moved(topic)
   if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)

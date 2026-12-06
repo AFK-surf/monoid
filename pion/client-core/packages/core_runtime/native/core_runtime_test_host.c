@@ -586,3 +586,10 @@ void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;
 }
+
+void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len) {
+  (void)ask;
+  (void)ask_len;
+  *out_len = 0;
+  return NULL;
+}

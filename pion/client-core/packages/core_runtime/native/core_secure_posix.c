@@ -924,3 +924,10 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
 
 // kept.read, listen.* and picked.* (core_app_calls.h): linux_core.c's, a saved file read on the core's thread.
 #include "core_app_calls.h"
+
+void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len) {
+  (void)ask;
+  (void)ask_len;
+  *out_len = 0;
+  return NULL;
+}

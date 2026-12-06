@@ -367,7 +367,12 @@ fn ClientCore::answer_chat_view(
         // A failed write leaves the FIFO and its disk row for the next draw.
         let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
       }
-      return Some(protocol::CoreEvent::Value(id, final_view, None))
+      let shown = match page.older {
+        ChatOlder::Reading => j_set_field(final_view, "older", base_codec::json_str("reading"))
+        ChatOlder::Failed(why) => j_set_field(j_set_field(final_view, "older", base_codec::json_str("failed")), "olderFailed", base_codec::json_str(why))
+        ChatOlder::Ready(_) => final_view
+      }
+      return Some(protocol::CoreEvent::Value(id, shown, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

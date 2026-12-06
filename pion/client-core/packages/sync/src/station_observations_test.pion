@@ -12,7 +12,7 @@ test "memory kept: host, link figures, machine logins and transfers show again b
   let params = ",\"station\":\"" + st + "\""
   let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}")
   let _ = core.read_machine_logins(st)
-  core.read_drive_transfers(st)
+  let _ = dt_sub(core, 1)
   let _ = rt.run_ready()
   rdc_answer(station, "GET /machine-logins", 0, 200, "{\"logins\":[{\"id\":\"l0\",\"name\":\"npm\",\"state\":\"done\",\"by\":{\"email\":\"lin@example.com\"},\"startedAt\":1,\"expiresAt\":2,\"endedAt\":3}]}")
   rdc_answer(station, "GET /drive/transfers", 0, 200, "{\"transfers\":[{\"id\":\"t1\",\"state\":\"done\",\"names\":[\"a\"],\"files\":1,\"createdAt\":1}]}")
