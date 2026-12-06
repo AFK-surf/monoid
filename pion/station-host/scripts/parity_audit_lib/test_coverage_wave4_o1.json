@@ -177,13 +177,47 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: log-export diagnostics settings (PUT /diagnostics/settings)"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): what leaves has no home, email, key or quoted text"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): fields people wrote are not sent; a workspace goes by its id, not its name"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): lines wait for enrollment, go in batches with resource attrs, and lines written while disabled never leak on re-enable"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): a batch that cannot go goes next round; one refused is dropped, and lines past what waits are counted"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): past what waits, the oldest INFO lines go before any warning or error"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): a line of a trace carries its id as the record's own traceId, beside log.trace"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding closed streams, while transient ENOSPC keeps trying"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
+          "test": "parity(log-export): signed HTTP transport via station_log_emit -> LogExportHandle retries 503, drops 400, blocks disabled leaks, and flushes"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/log-export.test.ts:19-222 (log redaction, workspace id-only export, batching/retry/drop counters, INFO-before-WARN eviction, traceId propagation, and writeStderr EIO/EPIPE)"
+      "bugs_fixed": [
+        "Implemented OTLP JSON/HTTP log export (host_upkeep/src/log_export.pion, host_upkeep/src/log_export_worker.pion) with secret/email/slug/home/quote/WRITTEN/workspace-id scrubbing, traceId propagation, INFO-before-WARN/ERROR bounded queue eviction, drop counter record, enqueue-time telemetry.logs privacy gate, 4xx drop vs 5xx/network retry with backoff on dedicated worker thread with CancelToken 5s shutdown budget, closed-stream-safe stderr writer (upkeep_write_stderr), and production wiring in host_main/src/{main,rig,actors}.pion"
       ],
-      "notes": "Live PUT /diagnostics/settings manager toggle, validation, and config.json telemetry persistence verified on real stillfail-station-pion binary; OTLP batching/redaction remains."
+      "missing_assertions": [
+        "station/test/log-export.test.ts:45,57,60 (diagnosticsView response check and changed() callback count on PUT /diagnostics/settings)"
+      ],
+      "notes": "OTLP log export, redaction, workspace ID-only export, batching/retry/drop counters, INFO-before-WARN/ERROR eviction, traceId propagation, enqueue-time disabled no-leak privacy check, 5s CancelToken shutdown budget (verified in host_upkeep/tests/contract log-export-shutdown), and writeStderr EIO/EPIPE/ENOSPC handling are ported 1:1; only diagnosticsView response check and changed() callback count in PUT /diagnostics/settings remain partial."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",

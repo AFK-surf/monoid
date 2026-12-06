@@ -46,5 +46,8 @@ fn update_config_now(
     None => []
   }
   if !change(fields)? { return Ok(()) }
-  write_private(path,base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
+  let doc = base_codec::json_obj(fields)
+  write_private(path,base_codec::json_stringify(doc) + "\n")?
+  sync_station_log_enabled_from_doc(data, doc)
+  Ok(())
 }
