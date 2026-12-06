@@ -70,13 +70,18 @@
     },
     {
       "ts_file": "station/test/gamepad-desktop.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/farview_gamepad_parity_test.pion",
+          "test": "parity(gamepad-desktop): dead-zone curve, parse_pad validation, DesktopPads routing, gamepadMode, and release"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "PadDesktop dead-zone quadratic pointer scaling with subpixel carry, button/trigger mapping, release(), and LinuxGamepads setMouse opt-in guard"
+        "LinuxPads subpixel carry + mouse/key injection and opt-in setMouse(false->true->false) guard (requires World/Scope harness)"
       ],
-      "notes": "Gamepad-to-desktop mouse/key translation (station/src/screens/gamepad-desktop.ts) is not yet ported to Pion host."
+      "notes": "linux_pad_travel dead-zone curve, parse_pad validation, and DesktopPads routing/gamepadMode/release verified in host_connects."
     },
     {
       "ts_file": "station/test/git-identity.test.ts",
@@ -246,13 +251,11 @@
     },
     {
       "ts_file": "station/test/host-browser-jobs-main-thread.test.ts",
-      "status": "deferred_gap",
+      "status": "node_only",
       "pion_tests": [],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Node single-threaded main-thread sync-FS budget assertions for Host ticks, Chrome discovery, Codex runner spawn, Jobs, and releaseChannel"
-      ],
-      "notes": "Node main-thread sync-FS budget test; Pion host_upkeep/host_sessions run host sampling and browser probes off the sessions actor."
+      "missing_assertions": [],
+      "notes": "Node single-threaded JS event-loop sync-FS call budget test via timeFiles(); Pion host_upkeep/host_sessions run host sampling and browser probes off the sessions actor."
     },
     {
       "ts_file": "station/test/host-info.test.ts",
@@ -541,13 +544,22 @@
     },
     {
       "ts_file": "station/test/lifecycle-waits.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/machine-sessions.test.ts",
+          "test": "a member lists the machine's own sessions, reads one and goes on with it in a chat"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/machine-sessions.test.ts",
+          "test": "machine-sessions enforces read-only and workspace boundaries, copies Codex rollouts, unarchives continued chats and imports agy in-process"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node main-thread sync-FS call budget assertions via timeFiles() during continueMachineSession and deleteSession"
+        "deleteSession workspace removal check and Node main-thread sync-FS call budget assertions via timeFiles()"
       ],
-      "notes": "Node main-thread sync-FS budget test; Pion host_sessions already runs machine-session copy/import on WaitPool (covered functionally by tests/e2e/machine-sessions.test.ts)."
+      "notes": "Claude Code and Codex multi-rollout transcript continuation verified on real stillfail-station-pion binary in tests/e2e/machine-sessions.test.ts; deleteSession workspace removal and Node timeFiles() budget remain uncovered."
     },
     {
       "ts_file": "station/test/link-preview.test.ts",
