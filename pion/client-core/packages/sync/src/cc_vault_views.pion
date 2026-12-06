@@ -52,10 +52,11 @@ fn ClientCore::vault_vaults_touched(self : ClientCore) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "vaults" })
 }
 
-fn ClientCore::vault_touched_all(self : ClientCore) -> Unit {
+fn ClientCore::vault_touched_all(self : ClientCore, generation_sent : Bool = false) -> Unit {
   self.vault.chats_touched = true
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat"
+    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat"
+    affected && !(generation_sent && is_vault_topic(t.name))
   })
 }
 

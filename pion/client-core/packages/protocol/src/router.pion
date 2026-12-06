@@ -729,6 +729,17 @@ fn Slice1Router::defer_unseen_refresh(self : Slice1Router, sub : ActiveSub) -> B
   false
 }
 
+/// Mark the first frame stale when an observed projection changes. Hidden projections stay dirty until shown.
+pub fn Slice1Router::stage_refresh(self : Slice1Router, id : Int64) -> Bool {
+  match self.subs.get(id) {
+    Some(sub) => {
+      sub.projected_at = -1L
+      !self.defer_unseen_refresh(sub)
+    }
+    None => false
+  }
+}
+
 /// Re-evaluate an active subscription and return an incremental keyed `CoreEvent::Delta`
 /// (or `None` when unchanged, eliminating redundant full-value resends).
 pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : Option[() -> CoreEvent] = None) -> Option[CoreEvent] {
@@ -838,12 +849,13 @@ pub fn Slice1Router::refresh_topics_matching(
   self : Slice1Router,
   include : (Topic) -> Bool,
   timing : Option[RefreshTiming] = None,
+  deferred_only : Bool = false,
 ) -> Array[(Topic, CoreEvent)] {
   let projected : Map[String, (CoreEvent, Bool)] = Map::new()
   let out : Array[(Topic, CoreEvent)] = []
   for sid in self.sub_ids {
     let sub = match self.subs.get(sid) { Some(s) => s; None => continue }
-    if !include(sub.topic) { continue }
+    if (deferred_only && !sub.unseen_change) || !include(sub.topic) { continue }
     // These projections have no subscription-local window or byte payload.
     let result = if evaluate_topic_policy(sub.topic).lazy_when_idle {
       if self.defer_unseen_refresh(sub) { continue }
@@ -892,20 +904,8 @@ pub fn Slice1Router::refresh_topic_with_topics(self : Slice1Router, topic_name :
 pub fn Slice1Router::set_in_view(self : Slice1Router, in_view : Bool) -> Array[(Topic, CoreEvent)] {
   if in_view == self.in_view { return [] }
   self.in_view = in_view
-  let changes : Array[(Topic, CoreEvent)] = []
-  if in_view {
-    for id in self.sub_ids.copy() {
-      match self.subs.get(id) {
-        Some(sub) if sub.unseen_change =>
-        match self.refresh_sub(id) {
-          Some(event) => changes.push((sub.topic, event))
-          None => ()
-        }
-        _ => ()
-      }
-    }
-  }
-  changes
+  if !in_view { return [] }
+  self.refresh_topics_matching(fn(_topic) { true }, deferred_only=true)
 }
 
 /// Force re-evaluation of an active subscription (clearing cached `last_value`/`last_source` first),

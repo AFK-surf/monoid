@@ -115,6 +115,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     return match sess.core.answer_chats_topic(1L,topic,host,changed_keys=if j_b(args,"first") { None } else { Some(keys) }) {
       Some(protocol::CoreEvent::Value(_, v, _)) => ok_resp(base_codec::json_obj([
         ("value",v), ("made",base_codec::json_int(sess.core.rows_memo.rows_made)), ("keys",base_codec::json_int(keys.length())),
+        ("listedPrefixes", base_codec::json_int(sess.core.rows_memo.listed_prefix_builds)),
       ]))
       _ => err_resp("missing chat list")
     }

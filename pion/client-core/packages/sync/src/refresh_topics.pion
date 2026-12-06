@@ -37,7 +37,7 @@ fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "chats", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "chatWatch", "rigs", "devices",
-    "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "shareIn", "connects",
+    "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "otherPresets", "shareIn", "connects",
     "connect", "connectCandidates", "profile", "joinable", "resources", "stationMove", "agentRates",
   ]
 }
@@ -147,7 +147,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
   }
   if key.starts_with("chats:") {
     push_new(out, station_read_topic_names())
-    push_new(out, ["newChat", "pick"])
+    push_new(out, ["newChat", "pick", "otherPresets"])
     push_new(out, form_topic_names())
   }
   out

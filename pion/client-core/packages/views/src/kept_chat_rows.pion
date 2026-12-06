@@ -4,7 +4,8 @@ import "store"
 
 // A key describes the non-record inputs of build_listed_chat. Local drafts and
 // pending overlays bypass the kept row. A record write drops it in SQLite.
-fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, multi : Bool, lang : String, archive_hint : String) -> String {
+fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : ViewerMarks, multi : Bool, lang : String, archive_hint : String) -> String {
+  self.listed_prefix_builds += 1
   let selves : Array[base_codec::Json] = []
   for s in marks.selves { selves.push(base_codec::json_str(s)) }
   let inputs : Array[(String,base_codec::Json)] = [
@@ -22,6 +23,12 @@ fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int]
   }
   push_opt_str(inputs,"emoji",st.emoji)
   push_opt_str(inputs,"icon",st.icon)
+  let encoded = base_codec::json_stringify(base_codec::json_obj(inputs))
+  store::LISTED_CHAT_KEY_PREFIX + lang + "/" + encoded.slice(0, encoded.length() - 1)
+}
+
+fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks) -> String {
+  let inputs : Array[(String, base_codec::Json)] = []
   push_opt_int64(inputs,"pin",marks.pins.get(wr.station + ":" + wr.id))
   match thread {
     Some(th) => {
@@ -34,7 +41,9 @@ fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int]
     }
     None => ()
   }
-  store::LISTED_CHAT_KEY_PREFIX + lang + "/" + base_codec::json_stringify(base_codec::json_obj(inputs))
+  if inputs.length() == 0 { return prefix + "}" }
+  let suffix = base_codec::json_stringify(base_codec::json_obj(inputs))
+  prefix + "," + suffix.slice(1, suffix.length())
 }
 
 // Read kept rows beside their indexed owners. A miss carries its source record

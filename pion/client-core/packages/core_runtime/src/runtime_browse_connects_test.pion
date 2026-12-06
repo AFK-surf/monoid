@@ -152,8 +152,10 @@ test "runtime: a connect page and its candidate picker follow the station's sess
     base_codec::json_arr([base_codec::json_str("{\"key\":\"k3\",\"runtime\":\"codex\",\"process\":\"cold\",\"pending\":0,\"connect\":\"c1\",\"lastActiveAt\":7}")]),
   ])
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-    if stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ?") {
-      return Some(if param_text(p, 0) == station && param_text(p, 1) == "k1" { [base_codec::json_arr([base_codec::json_int(4)])] } else { [] })
+    if stmt.starts_with("SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t ") {
+      return Some(if param_text(p, 0) == station && param_text(p, 1) == "k1" {
+        [base_codec::json_arr([base_codec::json_int(4), base_codec::json_int(0), base_codec::json_int(0)])]
+      } else { [] })
     }
     None
   })

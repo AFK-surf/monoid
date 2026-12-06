@@ -4,6 +4,7 @@ import "effect"
 import "sql"
 import "store"
 import "present"
+import "protocol"
 
 fn restore_thread(core : ClientCore) -> Unit {
   let thread = base_codec::json_obj([
@@ -267,6 +268,79 @@ test "core-flows: an uncached first-send queue survives a failed atomic promotio
   let _ = rt.run_ready()
   ch_must(after.count("POST", "/threads/9/messages") == 2, "the tail survives promotion")
   ch_must(after.body_of("POST", "/threads/9/messages").contains("\"text\":\"second\""), "the tail is sent second")
+}
+
+test "core-flows: first messages keep their view IDs when a session gains its thread" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let row = base_codec::json_obj([
+    ("id", base_codec::json_str("first-page")),
+    ("session", base_codec::json_str("first-page")),
+    ("thread", base_codec::Json::Null),
+    ("title", base_codec::json_str("First page")),
+  ])
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] { upsert_chat_in_burst(b, addr, row) }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let target = "\"station\":\"" + addr + "\",\"session\":\"first-page\""
+  let topic = "{\"topic\":\"chat\"," + target + "}"
+  let page = [ch_topic(core, 1, topic)]
+  let read = fn() -> base_codec::Json {
+    for frame in ops_frames(core) {
+      if present::cj_num(frame, "id") != Some(1.0) { continue }
+      match base_codec::json_get(frame, "value") {
+        Some(value) => page[0] = value
+        None => {
+          let delta = present::cj_arr(frame, "delta")
+          if delta.length() > 0 { page[0] = protocol::apply_keyed(page[0], delta) }
+        }
+      }
+    }
+    page[0]
+  }
+  let first = ch_s(ch_ok(core, 2, "chat.send", "{" + target + ",\"text\":\"first words\"}"), "id")
+  let second = ch_s(ch_ok(core, 3, "chat.send", "{" + target + ",\"text\":\"second words\"}"), "id")
+  let _ = rt.run_ready()
+  ch_must(first != second && station.count("POST", "/threads") == 1, "two messages share a single enlistment")
+  let shown = present::cj_arr(read(), "outbox")
+  ch_must(shown.length() == 2 && ch_s(shown[0], "id") == first && ch_s(shown[1], "id") == second &&
+    ch_s(shown[0], "state") == "sending" && ch_s(shown[1], "state") == "sending", "the session page shows both sends before enlistment")
+  station.answer("POST", "/threads", 503, "{}")
+  let _ = rt.run_ready()
+  let failed = present::cj_arr(read(), "outbox")
+  ch_must(failed.length() == 2 && ch_s(failed[0], "id") == first && ch_s(failed[0], "state") == "failed", "the session page keeps the failed send")
+  let _ = ch_ok(core, 6, "chat.retry", "{" + target + ",\"id\":\"" + first + "\"}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads") == 2, "retry restarts enlistment once")
+  station.answer("POST", "/threads", 200, "{\"id\":9,\"sessions\":[{\"session\":\"first-page\"}]}")
+  let _ = rt.run_ready()
+  let bound = j_set_field(row, "thread", base_codec::json_int(9))
+  let events = match core.station_events(addr) { Some(got) => got; None => panic("station events missing") }
+  let arrivals = base_codec::json_obj([
+    ("chats", base_codec::json_arr([bound])),
+    ("entries", base_codec::json_arr([base_codec::json_obj([
+      ("thread", base_codec::json_int(9)),
+      ("n", base_codec::json_int(1)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("person")),
+      ("author", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("Start here")),
+    ])])),
+  ])
+  match events.apply_snapshot(arrivals) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  rt.advance(50)
+  let _ = rt.run_ready()
+  let enlisted = read()
+  let outbox = present::cj_arr(enlisted, "outbox")
+  ch_must(present::cj_num(ch_at(enlisted, ["thread"]), "id") == Some(9.0) && outbox.length() == 2 &&
+    ch_s(outbox[0], "id") == first && ch_s(outbox[1], "id") == second, "the same session page shows the thread and the original IDs in order: " + base_codec::json_stringify(enlisted))
+  ch_must(station.body_of("POST", "/threads/9/messages").contains("first words"), "the first message reaches the new thread")
 }
 
 test "core-flows: a moved first-send queue retries at the destination after restart" {
