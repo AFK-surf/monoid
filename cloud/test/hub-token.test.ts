@@ -484,7 +484,8 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
   wakeAnswer = { status: 302, body: "{}" };
   await failure(await wake("22:34"), 502, "upstream_error");
 
-  // Hub key rotation: discovery outage returns retryable 503 (never terminal 401); once healthy, new key succeeds.
+  // Hub key rotation: discovery outage returns retryable 503 (never terminal 401), including
+  // subsequent wakes within the 10 s refresh cooldown; once healthy, new key succeeds.
   publishedHubKeys = [hubKey2];
   hubIdentityUnavailable = true;
   const nowRot1 = (await (await h.fetch("/__test/later", {
@@ -493,6 +494,13 @@ test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, 
     body: JSON.stringify({ seconds: 11 }),
   })).json() as { now: number }).now;
   await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot1 } }), 503, "hub_identity_unavailable");
+  // Second wake 2 s later (still inside 10 s cooldown while old key cache is fresh) MUST still return 503, not 401!
+  const nowCooldown = (await (await h.fetch("/__test/later", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ seconds: 2 }),
+  })).json() as { now: number }).now;
+  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowCooldown } }), 503, "hub_identity_unavailable");
   hubIdentityUnavailable = false;
   const nowRot2 = (await (await h.fetch("/__test/later", {
     method: "POST",

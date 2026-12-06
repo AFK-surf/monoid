@@ -59,6 +59,7 @@ export class DirectoryHub {
   #identityCache: { origin: string; gen: number; fetchedAtMs: number; keys: Map<string, string> } | null = null;
   #identityInFlight: { origin: string; gen: number; promise: Promise<Map<string, string> | null> } | null = null;
   #identityLastAttemptMs = 0;
+  #identityLastRefreshFailed = false;
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -123,6 +124,7 @@ export class DirectoryHub {
     this.#identityCache = null;
     this.#identityInFlight = null;
     this.#identityLastAttemptMs = 0;
+    this.#identityLastRefreshFailed = false;
   }
 
   /** Whether a workspace with `hubEnabled` (0/1/null) gets a Hub URL under the current rollout policy. */
@@ -198,6 +200,9 @@ export class DirectoryHub {
       if (typeof input.mode !== "string" || !MODES.includes(input.mode as AdminHubMode)) fail(400, "invalid_hub_mode");
       nextMode = input.mode as AdminHubMode;
     }
+    if (nextUrl && nextMode !== "off" && !hubIdentityOrigin(nextUrl, allowInsecure)) {
+      fail(400, "invalid_hub_url");
+    }
     const urlChanged = nextUrl !== row.url;
     const changed = urlChanged || nextMode !== row.mode;
     const now = nowSeconds();
@@ -266,7 +271,7 @@ export class DirectoryHub {
     const canRefresh =
       this.#identityLastAttemptMs === 0 || nowMs - this.#identityLastAttemptMs >= HUB_IDENTITY_REFRESH_COOLDOWN_MS;
     if (!canRefresh && !this.#identityInFlight) {
-      return fresh ? { status: "unknown" } : { status: "unavailable" };
+      return !fresh || this.#identityLastRefreshFailed ? { status: "unavailable" } : { status: "unknown" };
     }
     let inflight = this.#identityInFlight;
     if (!inflight || inflight.origin !== origin || inflight.gen !== gen) {
@@ -275,8 +280,13 @@ export class DirectoryHub {
         if (this.#identityInFlight?.promise === promise) {
           this.#identityInFlight = null;
         }
-        if (keys && this.#identityGen === gen) {
-          this.#identityCache = { origin, gen, fetchedAtMs: clock.now(), keys };
+        if (this.#identityGen === gen) {
+          if (keys) {
+            this.#identityCache = { origin, gen, fetchedAtMs: clock.now(), keys };
+            this.#identityLastRefreshFailed = false;
+          } else {
+            this.#identityLastRefreshFailed = true;
+          }
         }
         return keys;
       });
