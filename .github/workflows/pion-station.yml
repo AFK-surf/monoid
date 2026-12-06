@@ -300,16 +300,19 @@ jobs:
 
       - name: Plan pion-station jobs from changed paths
         id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
         run: |
           set -euo pipefail
           python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
-          if [ "${{ github.event_name }}" != "push" ]; then
+          if [ "$EVENT_NAME" != "push" ]; then
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          elif [ "$REF_NAME" = "refs/heads/main" ]; then
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
           else
             if bash scripts/git-history.sh main && base="$(git merge-base origin/main HEAD 2>/dev/null)" && [ -n "$base" ]; then
-              plan_out="$(git diff -z --name-only "$base" HEAD | python3 pion/station/scripts/ci_plan_pion_station.py --nul)"
+              plan_out="$(git diff -z --no-renames --name-only "$base" HEAD | python3 pion/station/scripts/ci_plan_pion_station.py --nul)"
             else
               echo "warning: git merge-base origin/main HEAD failed; failing open to all pion-station jobs"
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"

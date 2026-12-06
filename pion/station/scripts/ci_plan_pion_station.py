@@ -73,6 +73,7 @@ SHARED_STATION_TEST_PREFIXES = (
     "vendor/",
     "rules/",
     "pion/rules/js/",
+    "client/core-ts/",
     "client/i18n/",
 )
 
@@ -81,24 +82,24 @@ SHARED_STATION_TEST_EXACT = frozenset({
     "pnpm-lock.yaml",
     "station/package.json",
     "station/pnpm-lock.yaml",
-    "station/test/setup-env.mjs",
 })
 
-WORKERS_SQLITE_SESSION_SRCS = frozenset({
-    "station/src/sessions/footprint.ts",
-    "station/src/sessions/packed-mb.ts",
-    "station/src/sessions/post-block-builder.ts",
-    "station/src/sessions/sandbox-name-builder.ts",
-    "station/src/sessions/session-count-builder.ts",
-    "station/src/sessions/session-directory-builder.ts",
-    "station/src/sessions/workspace-activity-builder.ts",
-})
+DOC_FILENAMES = frozenset({"README.md", "AGENTS.md", "CLAUDE.md"})
 
-SHARED_STORE_SRCS = frozenset({
-    "station/src/store/schema.ts",
-    "station/src/store/chat-list.ts",
-    "station/src/store/backfill.ts",
-})
+
+def _normalize_path(raw: str) -> str:
+    p = raw.strip()
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def _is_pion_station_doc(p: str) -> bool:
+    if not p.startswith("pion/station/"):
+        return False
+    if p.startswith("pion/station/docs/"):
+        return True
+    return p.rsplit("/", 1)[-1] in DOC_FILENAMES
 
 
 def parse_workflow_gate_tests(workflow_text: str) -> dict[str, set[str]]:
@@ -139,97 +140,6 @@ def _finalize(out: dict[str, bool]) -> dict[str, bool]:
     return out
 
 
-def _route_station_src(p: str, out: dict[str, bool]) -> None:
-    if p.startswith("station/src/agents/"):
-        out["gate_w8_sessions_1"] = True
-        out["gate_w7_w8_sessions"] = True
-        return
-    if p in (
-        "station/src/jobs/dirsync.ts",
-        "station/src/jobs/jobs.ts",
-        "station/src/jobs/remote.ts",
-    ):
-        out["gate_w7_w8_sessions"] = True
-        return
-    if p == "station/src/jobs/process-jobs-builder.ts":
-        out["gate_workers_sqlite"] = True
-        return
-    if p.startswith("station/src/replica/"):
-        out["gate_data_1_replica"] = True
-        return
-    if p == "station/src/search/scope-builder.ts":
-        out["gate_workers_sqlite"] = True
-        out["gate_data_1_replica"] = True
-        return
-    if p in ("station/src/search/module.ts", "station/src/search/search.ts"):
-        out["gate_data_1_replica"] = True
-        out["gate_data_2"] = True
-        return
-    if p.startswith("station/src/usage/") or p.startswith("station/src/store/usage-"):
-        out["gate_workers_sqlite"] = True
-        out["gate_data_2"] = True
-        return
-    if (
-        p.startswith("station/src/vault/")
-        or p.startswith("station/src/xshare/")
-        or p.startswith("station/src/share/memory")
-    ):
-        out["gate_workers_sqlite"] = True
-        return
-    if p in WORKERS_SQLITE_SESSION_SRCS:
-        out["gate_workers_sqlite"] = True
-        return
-    if p in (
-        "station/src/sessions/live-locator.ts",
-        "station/src/sessions/live-location-protocol.ts",
-    ):
-        out["gate_data_1_replica"] = True
-        out["gate_w7_w8_sessions"] = True
-        return
-    if p in (
-        "station/src/sessions/actor.ts",
-        "station/src/sessions/agents.ts",
-        "station/src/sessions/hub.ts",
-        "station/src/sessions/live.ts",
-        "station/src/sessions/mb-actor.ts",
-    ):
-        out["gate_w8_sessions_1"] = True
-        out["gate_w7_w8_sessions"] = True
-        return
-    if p.startswith("station/src/store/") and p not in SHARED_STORE_SRCS:
-        out["gate_workers_sqlite"] = True
-        out["gate_data_1_replica"] = True
-        out["gate_data_2"] = True
-        return
-    # Shared station runtime (`main.ts`, `services.ts`, `mesh/`, `move/`, `ops/`, `read/`, `rig/`,
-    # `store/{schema,chat-list,backfill}.ts`, or any unlisted `station/src/` file): run all 5 gates.
-    _enable_all_gates(out)
-
-
-def _route_station_test(
-    p: str,
-    gate_tests: dict[str, set[str]],
-    out: dict[str, bool],
-) -> None:
-    if p in gate_tests:
-        for k in gate_tests[p]:
-            out[k] = True
-        return
-    if p == "station/test/carry-reference.ts":
-        out["gate_data_1_replica"] = True
-        return
-    if p in (
-        "station/test/footprint-mounts.ts",
-        "station/test/footprint-reference.ts",
-        "station/test/memory-program.ts",
-    ) or p.startswith("station/test/reference/backfill/"):
-        out["gate_workers_sqlite"] = True
-        return
-    # Shared test helpers (e.g. `pion-pinned.ts`, `pion-sqlite-tx-scanner.ts`) or unlisted tests:
-    # fail open across all 5 gates (still using prebuilt pion-reader).
-    _enable_all_gates(out)
-
-
 def plan(
     paths: list[str],
     gate_tests: dict[str, set[str]],
@@ -240,7 +150,7 @@ def plan(
     if force_all or main:
         return _all_true()
 
-    cleaned = [p.strip().lstrip("./") for p in paths if p.strip()]
+    cleaned = [_normalize_path(p) for p in paths if p.strip()]
     if not cleaned:
         return _all_true()
 
@@ -251,8 +161,8 @@ def plan(
         if p in WORKFLOW_WIDE_EXACT:
             return _all_true()
 
-        if p == "pion/station/scripts/test_ci_plan_pion_station.py":
-            # Covered directly by the fast unittest step in pion-unit.
+        if p == "pion/station/scripts/test_ci_plan_pion_station.py" or _is_pion_station_doc(p):
+            # Planner test runs unconditionally in pion-unit; docs do not affect binaries or tests.
             matched_any_known = True
             continue
 
@@ -293,13 +203,16 @@ def plan(
             matched_any_known = True
             continue
 
-        if p.startswith("station/test/"):
-            _route_station_test(p, gate_tests, out)
+        if p in gate_tests:
+            for k in gate_tests[p]:
+                out[k] = True
             matched_any_known = True
             continue
 
-        if p.startswith("station/src/"):
-            _route_station_src(p, out)
+        if p.startswith("station/"):
+            # Any station source, test helper, or unlisted station file: run all 5 gates using
+            # prebuilt pion-reader (skipping pionc unit tests and build-linux).
+            _enable_all_gates(out)
             matched_any_known = True
             continue
 
@@ -334,7 +247,6 @@ def main(argv: list[str] | None = None) -> int:
     if wf_path.is_file():
         gate_tests = parse_workflow_gate_tests(wf_path.read_text(encoding="utf-8"))
     elif not (args.force_all or args.main):
-        # Missing workflow file on branch diff: fail open rather than under-testing.
         res = _all_true()
         for k in ALL_OUTPUT_KEYS:
             print(f"{k}={'true' if res[k] else 'false'}")
