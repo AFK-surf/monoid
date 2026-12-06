@@ -225,6 +225,10 @@ fn format_overview_body(kind : PendingOverviewKind, ov : base_codec::Json) -> St
   }
 }
 
+fn answer_overview_compat(ask : host_mesh::MemberAsk, kind : PendingOverviewKind, ov : base_codec::Json) -> Unit {
+  ask.answer_projected(200, "application/json", format_overview_body(kind, ov), once_compat_project)
+}
+
 /// Unified member overview responder for both reads (`GET /overview`) and writes (`PUT /auto-chats`, `POST /profiles`, `POST /comma/connects`, etc.).
 /// Writes execute once before calling this: `Ready` answers 200 immediately, `Err` answers 500 immediately,
 /// and `NotReady` either fails immediately with the worker's recorded terminal error or parks until `run_session_counts_worker` notifies the sessions actor.
@@ -237,7 +241,7 @@ fn PendingOverviews::answer_or_park(
   match ov {
     Ready(j) => {
       self.failed_err = None
-      ask.answer(200, "application/json", format_overview_body(kind, j))
+      answer_overview_compat(ask, kind, j)
     }
     Err(e) => ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     NotReady => {
@@ -326,7 +330,7 @@ fn PendingOverviews::drain(
       item.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
     } else {
       match overview_for(Some(item.ask.viewer)) {
-        Ready(j) => item.ask.answer(200, "application/json", format_overview_body(item.kind, j))
+        Ready(j) => answer_overview_compat(item.ask, item.kind, j)
         Err(e) => item.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
         NotReady => item.ask.answer(503, "application/json", "{\"error\":\"session counts are not ready\"}")
       }
