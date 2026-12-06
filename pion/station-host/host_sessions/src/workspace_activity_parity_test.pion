@@ -533,3 +533,186 @@ test "workspace-activity parity: e2e rejoin detects pre-MCP-ready join, picks la
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "workspace-activity parity: closing unfinished ReadIndexBuilder settles registered waiter immediately" {
+  let dir = wa_test_dir("close-unfinished")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(db.exec("UPDATE workspace_activity_meta SET complete=0, cursor=NULL WHERE id=1").is_ok(), "mark incomplete")
+
+  // Start builder with handover gate closed (previous station still active).
+  let bg = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
+  let ch = bg.register_waiter(KEY_WORKSPACE_ACTIVITY, host_runtime::CancelToken::new())
+  match bg.next_work() {
+    NoneWork => ()
+    _ => panic("handover_open=false must hold work before release")
+  }
+  // Closing unfinished builder settles the waiter immediately with Err("station stopping").
+  bg.stop()
+  match ch.recv_timeout(100L) {
+    Ok(Some(Err(msg))) => debug_assert(msg == "station stopping", "expected station stopping, got: " + msg)
+    _ => panic("closing unfinished builder must settle waiter immediately")
+  }
+  debug_assert(match station_store::workspace_activity_ready(db) { Ok(false) => true; _ => false }, "remains incomplete after close")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "workspace-activity parity: ReadIndexBuilder prepares old recovery waits and awake deadlines after handover without holding activity readiness" {
+  let dir = wa_test_dir("recover-awake")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
+  match station_store::install_recover_waits(db) { Ok(_) => (); Err(e) => panic(e.message) }
+
+  wa_add(db, "waiting", Some("W"), "waiting")
+  debug_assert(
+    db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t','waiting','user',0,1,'completed','waiting',600)").is_ok(),
+    "insert waiting turn",
+  )
+  debug_assert(
+    db.exec("DELETE FROM session_recover_waits; UPDATE session_recover_wait_meta SET cursor=NULL, complete=0 WHERE id=1").is_ok(),
+    "reset recover wait meta",
+  )
+
+  // Phase 1 (TS L174): recover_waits incomplete behind handover; activity lookup remains ready!
+  debug_assert(match station_store::workspace_activity_ready(db) { Ok(true) => true; _ => false }, "activity remains ready")
+  debug_assert(match station_store::awake_wait(db, 100000L, 60000L) { Ok(None) => true; _ => false }, "awake_wait returns None while recover_waits incomplete")
+
+  let bg = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
+  bg.finish_work(ReadIndexWork::JobEnds)
+  bg.enqueue_keys([KEY_AWAKE_WAITS])
+  match bg.next_work() {
+    NoneWork => ()
+    _ => panic("old waits must not run before handover release")
+  }
+  debug_assert(match db.first("SELECT complete FROM session_recover_wait_meta WHERE id=1", []) { Ok(Some(r)) => match sql_db::row_val(r, "complete") { Num(n, _) => n.to_int() == 0; _ => false }; _ => false }, "recover waits not ready before handover")
+
+  // Release handover -> builder drains recover_waits to complete=1.
+  bg.release_handover()
+  let bg_db = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut steps = 0
+  while steps < 64 {
+    match bg.step_one(bg_db) {
+      Ok(true) => steps += 1
+      Ok(false) => break
+      Err(_) => panic("unexpected recover_waits step error")
+    }
+  }
+  debug_assert(steps > 0 && steps < 64, "recover waits converged")
+  debug_assert(match db.first("SELECT complete FROM session_recover_wait_meta WHERE id=1", []) { Ok(Some(r)) => match sql_db::row_val(r, "complete") { Num(n, _) => n.to_int() == 1; _ => false }; _ => false }, "recover waits complete")
+  let rec_rows = match db.all("SELECT session FROM session_recover_waits ORDER BY session", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  debug_assert(rec_rows.length() == 1 && text_column(rec_rows[0], "session") == "waiting", "waiting session indexed in session_recover_waits")
+
+  // Phase 2 (TS L204): recover_waits complete, awake_deadlines incomplete behind handover;
+  // original awake_wait comparison works BEFORE preparation, and indexed comparison works AFTER.
+  debug_assert(
+    db.exec("UPDATE session_recover_waits SET awake_deadline=NULL; UPDATE session_awake_wait_meta SET cursor=NULL, complete=0 WHERE id=1").is_ok(),
+    "reset awake wait meta",
+  )
+  debug_assert(match station_store::workspace_activity_ready(db) { Ok(true) => true; _ => false }, "activity still ready")
+  debug_assert(match station_store::awake_wait(db, 100000L, 60000L) { Ok(Some(true)) => true; _ => false }, "original awake_wait comparison works before preparation")
+  debug_assert(match db.first("SELECT complete FROM session_awake_wait_meta WHERE id=1", []) { Ok(Some(r)) => match sql_db::row_val(r, "complete") { Num(n, _) => n.to_int() == 0; _ => false }; _ => false }, "awake waits not ready before handover")
+
+  let bg2 = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
+  bg2.finish_work(ReadIndexWork::JobEnds)
+  bg2.enqueue_keys([KEY_AWAKE_WAITS])
+  match bg2.next_work() {
+    NoneWork => ()
+    _ => panic("awake waits held before handover release")
+  }
+  bg2.release_handover()
+  let mut steps2 = 0
+  while steps2 < 64 {
+    match bg2.step_one(bg_db) {
+      Ok(true) => steps2 += 1
+      Ok(false) => break
+      Err(_) => panic("unexpected awake_waits step error")
+    }
+  }
+  debug_assert(steps2 > 0 && steps2 < 64, "awake waits converged")
+  debug_assert(match db.first("SELECT complete FROM session_awake_wait_meta WHERE id=1", []) { Ok(Some(r)) => match sql_db::row_val(r, "complete") { Num(n, _) => n.to_int() == 1; _ => false }; _ => false }, "awake waits complete")
+  debug_assert(match station_store::awake_wait(db, 100000L, 60000L) { Ok(Some(true)) => true; _ => false }, "indexed awake_wait still true after preparation")
+
+  bg2.stop()
+  bg.stop()
+  bg_db.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "workspace-activity parity: interrupted worker retries after busy failure and selected-workspace query vm_steps stays bounded" {
+  let dir = wa_test_dir("retry-vm")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic(e) }
+
+  wa_add(db, "active", Some("W2"), "active")
+  debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='active'").is_ok(), "run active")
+  debug_assert(db.exec("DELETE FROM workspace_activity; UPDATE workspace_activity_meta SET cursor=NULL, complete=0 WHERE id=1").is_ok(), "reset meta")
+
+  let bg = ReadIndexBuilder::new(path, host_runtime::CancelToken::new())
+  bg.finish_work(ReadIndexWork::JobEnds)
+  bg.enqueue_keys([KEY_WORKSPACE_ACTIVITY])
+  let holder = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let bg_db = match sql_db::Db::attach(path, wait_ms=1) { Ok(d) => d; Err(e) => panic(e.message) }
+  // First worker attempt fails with SQLITE_BUSY -> work stays queued for retry.
+  match holder.tx_err(
+    fn(_t : sql_db::Db) -> Result[Unit, String] {
+      match bg.step_one(bg_db) {
+        Err(e) => debug_assert(is_step_busy(e), "busy on first attempt")
+        Ok(_) => panic("expected busy")
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  // Retry finishes saved work.
+  let mut steps = 0
+  while steps < 32 {
+    match bg.step_one(bg_db) {
+      Ok(true) => steps += 1
+      Ok(false) => break
+      Err(_) => panic("retry failed")
+    }
+  }
+  debug_assert(steps > 0, "retry executed")
+  let ret = match station_store::returning_sessions_in(db, "W2") { Ok(Some(rs)) => rs; _ => panic("returning_sessions_in") }
+  debug_assert(ret.length() == 1 && text_column(ret[0], "key") == "active", "active returned after retry")
+
+  // Seed 400 other-workspace rows and verify real non-zero vm_steps bound on WORKSPACE_ACTIVITY_SQL.
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<400 {
+        let k = "other-" + i.to_string()
+        t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,'W1',1)", [base_codec::json_str(k)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 400 W1 active rows",
+  )
+  let mut indexed_vm = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { indexed_vm += vm }))
+  let got_w2 = match db.all(station_store::WORKSPACE_ACTIVITY_SQL, [base_codec::json_str("W2")]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  debug_assert(got_w2.length() == 1 && indexed_vm > 0 && indexed_vm < 200, "indexed lookup vm_steps bounded: " + indexed_vm.to_string())
+
+  let mut scan_vm = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { scan_vm += vm }))
+  let _ = db.all("SELECT key FROM sessions WHERE ws='W2' AND running=1 AND title IS NULL", [])
+  db.set_query_observer(None)
+  debug_assert(scan_vm > indexed_vm * 5, "full scan counterexample must cost much more than PK seek: scan=" + scan_vm.to_string() + " indexed=" + indexed_vm.to_string())
+
+  bg.stop()
+  bg_db.close()
+  holder.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

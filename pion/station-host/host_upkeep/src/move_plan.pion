@@ -62,12 +62,44 @@ fn worktree_remote(dir : String) -> Option[(String,String)] {
   if !said.starts_with("gitdir:") { return None }
   let gitdir = said.slice(7,said.length()).trim()
   if gitdir == "" || (!gitdir.starts_with("/") && !(gitdir.length() >= 3 && gitdir.code_unit_at(1) == 58)) { return None }
+  match station_sys::lstat_raw(gitdir) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return None
+  }
   let common = path_parent(path_parent(gitdir))
   let config = match station_sys::read_file_strict(common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
   let url = parse_origin_url(config)
   if url == "" { return None }
   let repo = if path_base(common) == ".git" { path_parent(common) } else { common }
   Some((repo,url))
+}
+
+fn workspace_repo_needs(wd : String) -> Array[String] {
+  let out : Array[String] = []
+  if wd == "" { return out }
+  match station_sys::lstat_raw(wd) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return out
+  }
+  let add = fn(dir : String) -> Unit {
+    match worktree_remote(dir) {
+      Some((_, url)) => {
+        let id = "repo:" + url
+        if !out.contains(id) { out.push(id) }
+      }
+      None => ()
+    }
+  }
+  add(wd)
+  for e in station_sys::read_dir(wd).unwrap_or([]) {
+    if e == "" || e.starts_with(".") { continue }
+    let sub = wd + "/" + e
+    match station_sys::lstat_raw(sub) {
+      Some(st) if st.starts_with("dir|") => add(sub)
+      _ => ()
+    }
+  }
+  out
 }
 
 // All linked worktrees hanging off non-archived, non-handed sessions in workspace `ws` (Node `repos.ts:85-94,172-183`).
@@ -178,6 +210,14 @@ fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving :
         _ => ()
       }
       for n in page_needs.get(key).unwrap_or([]) { needs.push(base_codec::json_str(n)) }
+      if station == "" {
+        match sql_db::row_val(r,"workspace") {
+          Str(wd) if wd != "" => {
+            for rn in workspace_repo_needs(wd) { needs.push(base_codec::json_str(rn)) }
+          }
+          _ => ()
+        }
+      }
       fields.push(("needs",base_codec::json_arr(needs)))
       out.push(base_codec::json_obj(fields))
     }
@@ -520,7 +560,7 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
     to:to,
     modules:[
       MoveModule::{id:"accounts",needs:[],items:logins},
-      MoveModule::{id:"chats",needs:["accounts","connects","vault"],items:chats},
+      MoveModule::{id:"chats",needs:["accounts","connects","repos","vault"],items:chats},
       MoveModule::{id:"connects",needs:["chats"],items:connects},
       MoveModule::{id:"repos",needs:[],items:repos},
       MoveModule::{id:"jobs",needs:["chats"],items:jobs},
