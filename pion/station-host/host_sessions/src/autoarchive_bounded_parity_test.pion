@@ -550,3 +550,194 @@ test "regression(R2 autoarchive own-threads): platform surfaces never hidden, ar
   debug_assert(abp_count(db_pg, "SELECT COUNT(*) AS n FROM threads WHERE id<=40 AND hidden_at IS NOT NULL") == 0L, "none of the 40 pinned-member own threads hidden")
   db_pg.close()
 }
+
+test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_up_job_rows with bounded vm_steps and falls back on prep failure" {
+  // Case 1: manual archive_chat_at / stop_archived_session_jobs prepares unready session_up_job_rows
+  // before stopping exited services, and keeps up_job_ids vm_steps O(1) across 40 vs 400 unrelated jobs.
+  let d = scratch("abp-manual-upjobs")
+  let db = wt_setup_db(d)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  abp_seed_session(db, "mine")
+  abp_seed_job(db, "mine-job", "mine", "exited", Some(9000))
+  for i in 0..<40 {
+    abp_seed_job(db, "other-" + i.to_string(), "other-" + i.to_string(), "exited", Some(10000 + i))
+  }
+  // Reset session_up_job_meta so "mine" is unready (makeOld equivalent).
+  debug_assert(station_store::install_session_up_jobs(db).is_ok(), "install session_up_jobs")
+  debug_assert(db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(), "makeOld 1")
+
+  let mut prep_called_for = ""
+  let mut stopped_before_prep = 0
+  let stopped : Array[String] = []
+  let mut up_steps_40 = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.contains("SELECT j.id FROM session_up_job_rows") { up_steps_40 += vm_steps }
+  }))
+  let res1 = stop_archived_session_jobs(
+    db,
+    jobs,
+    "mine",
+    1000L,
+    prepare_up_jobs=fn(k : String) -> Result[Unit, String] {
+      prep_called_for = k
+      stopped_before_prep = stopped.length()
+      while !(readops_chats::session_up_jobs_ready(db, base_codec::json_str(k)).unwrap_or(false)) {
+        match builders_index::session_up_jobs_step(db, k, limit=16) {
+          Ok(_) => ()
+          Err(e) => return Err(step_error_text(e))
+        }
+      }
+      Ok(())
+    },
+    stop_db_job=Some(fn(id : String) -> Result[Unit, String] { stopped.push(id); Ok(()) }),
+  )
+  db.set_query_observer(None)
+  debug_assert(res1.is_ok(), "stop_archived_session_jobs succeeds after prep")
+  debug_assert(prep_called_for == "mine", "prepare_up_jobs called for mine")
+  debug_assert(stopped_before_prep == 0, "no job stopped before prep finishes")
+  debug_assert(stopped.length() == 1 && stopped[0] == "mine-job", "stops mine-job after prep")
+  debug_assert(up_steps_40 > 0, "real non-zero vm_steps recorded for session_up_job_rows")
+
+  // Scale unrelated exited services from 40 to 400 and re-measure stop_archived_session_jobs vm_steps + EXPLAIN QUERY PLAN.
+  for i in 40..<400 {
+    abp_seed_job(db, "other-" + i.to_string(), "other-" + i.to_string(), "exited", Some(10000 + i))
+  }
+  let mut up_steps_400 = 0
+  let mut up_sql = ""
+  let stopped_400 : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.contains("SELECT j.id FROM session_up_job_rows") {
+      up_steps_400 += vm_steps
+      up_sql = sql
+    }
+  }))
+  let res_400 = stop_archived_session_jobs(
+    db,
+    jobs,
+    "mine",
+    1500L,
+    stop_db_job=Some(fn(id : String) -> Result[Unit, String] { stopped_400.push(id); Ok(()) }),
+  )
+  db.set_query_observer(None)
+  debug_assert(res_400.is_ok(), "stop_archived_session_jobs at 400 succeeds")
+  debug_assert(stopped_400.length() == 1 && stopped_400[0] == "mine-job", "up_job_ids at 400 returns mine-job")
+  debug_assert(
+    up_steps_400 > 0 && up_steps_400 <= up_steps_40 + 20,
+    "O(1) bounded vm_steps across 40 vs 400 unrelated jobs: s40=" + up_steps_40.to_string() + " s400=" + up_steps_400.to_string(),
+  )
+  let eqp_rows = match db.all("EXPLAIN QUERY PLAN " + up_sql, [base_codec::json_str("mine")]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let mut saw_seek = false
+  for er in eqp_rows {
+    let detail = text_column(er, "detail")
+    debug_assert(!detail.contains("SCAN jobs"), "must not full-scan jobs: " + detail)
+    if detail.contains("SEARCH i") && detail.contains("session=?") { saw_seek = true }
+  }
+  debug_assert(saw_seek, "EXPLAIN QUERY PLAN uses index seek on session_up_job_rows")
+
+  // Case 2: failed preparation still falls back and stops the archived session's exited service.
+  debug_assert(db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(), "makeOld 2")
+  let stopped2 : Array[String] = []
+  let res2 = stop_archived_session_jobs(
+    db,
+    jobs,
+    "mine",
+    2000L,
+    prepare_up_jobs=fn(_k : String) -> Result[Unit, String] { Err("preparation failed") },
+    stop_db_job=Some(fn(id : String) -> Result[Unit, String] { stopped2.push(id); Ok(()) }),
+  )
+  debug_assert(res2.is_ok(), "failed prep does not abort manual archive stop")
+  debug_assert(stopped2.length() == 1 && stopped2[0] == "mine-job", "failed prep still stops mine-job via fallback")
+
+  // Case 3: full production archive_chat_at marks session archived and stops DB exited service.
+  debug_assert(archive_chat_at(db, jobs, owner, None, "mine", 3000L).is_ok(), "archive_chat_at succeeds")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='mine' AND archived_by='manual'") == 1L, "mine manually archived")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-job' AND state='stopped'") == 1L, "mine-job marked stopped in DB")
+  db.close()
+}
+
+test "parity(autoarchive-last-bounded): ReadIndexBuilder ArchiveLast waits for handover gate, coalesces callers, and triggers AutoArchiveTimer retry" {
+  let d = scratch("abp-last-worker")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "marks")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "bindings")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'chat','CHAT','last-worker',0)").is_ok(), "thread 10")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(10,1,'message','person','me','message',1)", [])?
+      for n in 2..<150 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(10,?1,'edit','person','me','edit',?1)", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 1 message + 148 edits",
+  )
+  let (known0, _) = archive_last_at_for_autoarchive(db, 10L)
+  debug_assert(!known0, "last message time unknown before ArchiveLast worker runs")
+
+  // Drive ReadIndexBuilder with handover_open=false; register two coalesced waiters for al:10.
+  let parent_stop = host_runtime::CancelToken::new()
+  let gen0 = bindings_ready_gen()
+  let builder = ReadIndexBuilder::new(db_path, parent_stop, handover_open=false)
+  let c1 = host_runtime::CancelToken::new()
+  let c2 = host_runtime::CancelToken::new()
+  let ch1 = builder.register_waiter(KEY_ARCHIVE_LAST_PREFIX + "10", c1)
+  let ch2 = builder.register_waiter(KEY_ARCHIVE_LAST_PREFIX + "10", c2)
+  // While handover gate is closed, step_one must do no work and leave last-message unknown.
+  debug_assert(builder.step_one(db) is Ok(false), "step_one no-ops while handover gate is closed")
+  let (known_held, _) = archive_last_at_for_autoarchive(db, 10L)
+  debug_assert(!known_held, "remains unknown while handover gate is closed")
+  builder.release_handover()
+  for _ in 0..<40 {
+    match builder.step_one(db) {
+      Ok(true) => ()
+      Ok(false) => break
+      Err(e) => panic("step_one: " + step_error_text(e))
+    }
+  }
+  let r1 = match ch1.try_recv() { Ok(Some(r)) => r; _ => Err("missing waiter 1") }
+  let r2 = match ch2.try_recv() { Ok(Some(r)) => r; _ => Err("missing waiter 2") }
+  debug_assert(r1.is_ok() && r2.is_ok(), "both coalesced ArchiveLast waiters succeed after handover release")
+  builder.stop()
+  let (known1, at1) = archive_last_at_for_autoarchive(db, 10L)
+  debug_assert(known1 && at1 == Some(1L), "archive_last_at_for_autoarchive resolves to Some(1) after worker")
+  debug_assert(bindings_ready_gen() > gen0, "ArchiveLast completion bumps AUTOARCHIVE_BINDINGS_GEN")
+
+  // AutoArchiveTimer retries immediately (0ms) after ArchiveLast preparation finishes and hides the thread.
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(11,'chat','CHAT','last-timer',0)").is_ok(), "thread 11")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(11,1,'message','person','me','message',1)", [])?
+      for n in 2..<150 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(11,?1,'edit','person','me','edit',?1)", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed thread 11",
+  )
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let timer = AutoArchiveTimer::new()
+  let now = 10L * 86400000L
+  let mut prep_started = 0
+  timer.fire(db, jobs, owner, 1.0, now, fn(_c : host_runtime::CancelToken) -> Bool {
+    prep_started += 1
+    true
+  })
+  debug_assert(prep_started == 1, "AutoArchiveTimer requests prep when thread 11 archive_last is unknown")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=11 AND hidden_at IS NULL") == 1L, "thread 11 not hidden before prep")
+  let arch = builders_stateful::Archive::new(db)
+  for _ in 0..<20 {
+    if arch.step(11L, limit=64).unwrap_or(false) { break }
+  }
+  timer.on_bindings_ready()
+  debug_assert(timer.next_delay_ms == Some(0L), "AutoArchiveTimer schedules immediate 0ms retry after prep finishes")
+  timer.fire(db, jobs, owner, 1.0, now, fn(_c : host_runtime::CancelToken) -> Bool {
+    prep_started += 1
+    true
+  })
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=11 AND hidden_by='auto'") == 1L, "thread 11 hidden on immediate retry")
+  timer.stop()
+  db.close()
+}
