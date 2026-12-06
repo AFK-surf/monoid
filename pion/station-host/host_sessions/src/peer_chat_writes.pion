@@ -99,15 +99,23 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let model = match optional(field(model_copy,"model")) { Some(v) => Some(v); None => optional(field(ask,"model")) }
     let effort = optional(field(model_copy,"effort")).unwrap_or(field(ask,"effort"))
     let named_profile = field(model_copy,"profile")
-    let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
-    let choose = prop(ask,"choose") is Bool(true) && !(prop(ask,"runtimeGiven") is Bool(true)) && model.is_none() && copy is Null
-    let (runtime, profile, model, effort) = match peer_create_profile(w,r.data,ws,home,requested,model,named_profile,choose) {
-      Ok((rt,p)) => (rt,p,model,effort)
-      Err(_) if inherited => (requested,peer_profile(w,r.data,ws,home,requested,None,named_profile)?,None,"")
-      Err(e) => return Err(e)
-    }
     let title = field(ask,"title")
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
+    let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
+    let choose = prop(ask,"choose") is Bool(true) && model.is_none() && copy is Null
+    let (runtime, profile, model, effort) = if choose {
+      let cfg = match disk_json(w,r.data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
+      let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
+      let chosen = chosen_here(db,cfg,statuses_kept(db),creator,Some(ws),optional(home),rt_filter,now)?
+      let prof = peer_profile(w,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
+      (chosen.runtime,prof,chosen.model,effort)
+    } else {
+      match peer_create_profile(w,r.data,ws,home,requested,model,named_profile,false) {
+        Ok((rt,p)) => (rt,p,model,effort)
+        Err(_) if inherited => (requested,peer_profile(w,r.data,ws,home,requested,None,named_profile)?,None,"")
+        Err(e) => return Err(e)
+      }
+    }
     let (child,tid) = new_chat(w,db,r.data,title,base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))

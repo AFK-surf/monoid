@@ -74,11 +74,20 @@ pub fn drive_op_remove_as(w : World, data : String, viewer : DriveViewer, root :
   drive_op_remove_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, how)
 }
 
-// To the machine's trash; where none takes it, removed (the copy is in place: a move ends with one).
-pub fn drive_remove_or_trash(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[Unit, DriveErr] {
-  match drive_op_remove(w, data, viewer, root, rel, anywhere) {
+fn drive_remove_or_trash_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool, home : TrashHome, now : Int64) -> Result[Unit, DriveErr] {
+  let how = DriveRemoval::{ permanent: false, trash: machine_trash(), home: home, now: now }
+  match drive_op_remove_with_prot(data, prot, viewer, root, rel, anywhere, how) {
     Ok(_) => Ok(())
-    Err(e) if e.code == "no_trash" => { let _ = drive_op_remove(w, data, viewer, root, rel, anywhere, permanent=true)?; Ok(()) }
+    Err(e) if e.code == "no_trash" => {
+      let perm = DriveRemoval::{ permanent: true, trash: None, home: home, now: now }
+      let _ = drive_op_remove_with_prot(data, prot, viewer, root, rel, anywhere, perm)?
+      Ok(())
+    }
     Err(e) => Err(e)
   }
+}
+
+// To the machine's trash; where none takes it, removed (the copy is in place: a move ends with one).
+pub fn drive_remove_or_trash(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[Unit, DriveErr] {
+  drive_remove_or_trash_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, trash_home(w, None), clock_now_ms(w))
 }

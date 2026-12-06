@@ -251,7 +251,7 @@ test "4H-16a ops of 4H-16a: a read goes once over the station, a write queued, a
   let _ = rt.run_ready()
   ch_must(core.local_outbox.total_outbox_count() > before || st1.count("PUT", "/runtimes") == 1, "a write sent its way")
   match ch_call(core, 4, "copies.handoff", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":3}") {
-    Some(f) => ch_must(bc_s(f).contains("bad_params") && bc_s(f).contains("origin"), "no origin: " + bc_s(f))
+    Some(f) => ch_must(bc_s(f).contains("invalid_params") && bc_s(f).contains("origin"), "no origin: " + bc_s(f))
     None => panic("copies.handoff not refused")
   }
 }

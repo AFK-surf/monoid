@@ -55,7 +55,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) })}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) })}
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
@@ -560,6 +560,35 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
             }
             Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+            Some(CatalogRepriced(keys_raw)) => {
+              let rows : Array[base_codec::Json] = []
+              for k in keys_raw.split("\n") {
+                if k != "" {
+                  rows.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(k))]))
+                }
+              }
+              if rows.length() > 0 { remoting.events.changed(rows) }
+              if serving { publish() }
+            }
+            Some(CatalogNewModels(keys_raw)) => {
+              let keys : Array[String] = []
+              for k in keys_raw.split("\n") {
+                if k != "" { keys.push(k) }
+              }
+              for item in catalog_new_model_profiles(db, data, keys) {
+                let (pid, p) = item
+                if is_borrowed(p) && field(prop(p, "access"), "kind") == "subscription" {
+                  let _ = profiles.submit(AskHost(pid, false), None)
+                } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
+                  let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
+                } else {
+                  let (ticket, before) = profiles.tokens.begin_check(pid)
+                  if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, ""), None) {
+                    profiles.tokens.undo_check(pid, before)
+                  }
+                }
+              }
+            }
             Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
             Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
               let due_ws : Array[String] = []

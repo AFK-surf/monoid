@@ -8,7 +8,9 @@ import "readops_core"
 import "readops_local"
 import "readops_usage"
 import "sql_db"
+import "station_common"
 import "station_store"
+import "station_sys"
 
 fn mc_find_row(rows : Array[base_codec::Json], model : String) -> Option[base_codec::Json] {
   for r in rows {
@@ -144,5 +146,144 @@ test "parity(model-catalog): usage_page dynamically reprices calls when ReaderSt
 
   db.close()
   host_native::release_shell()
+  lrm_rm_dir(dir)
+}
+
+struct McResp {
+  mut status : Int
+  mut etag : String
+  mut body : String
+}
+
+fn mc_header_value(headers : Array[(String, String)], name : String) -> String {
+  for h in headers {
+    if h.0 == name || (name == "If-None-Match" && h.0 == "if-none-match") {
+      return h.1
+    }
+  }
+  ""
+}
+
+fn mc_url_path(url : String) -> String {
+  let scheme_idx = url.index_of("://")
+  let rest = if scheme_idx >= 0 { url.slice(scheme_idx + 3, url.length()) } else { url }
+  let slash_idx = rest.index_of("/")
+  if slash_idx >= 0 { rest.slice(slash_idx, rest.length()) } else { "/" }
+}
+
+test "parity(model-catalog): fetch_model_catalog_once mock HTTP 200/304/502/?v=/no-cloud, startup reprice, unpriced-only, newModels, and seesImages" {
+  let dir = lrm_tmp_dir("model-catalog-live")
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+
+  // Seed SQLite with one unpriced session (s-gem) and one already-priced session (s-cc), plus profile checks.
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let _ = db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('s-gem', 'ember', 'all', 'agy', 'agy', '/w', 's-gem', 0, 0, 'W'),('s-cc', 'ember', 'all', 'claude', 'cc', '/w', 's-cc', 0, 0, 'W')", [])
+  debug_assert(db.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('c1', 's-gem', NULL, NULL, 'p', 'agy', 'agy', 'gemini-4-carbon', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1),('c2', 's-cc', NULL, NULL, 'p', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", []).is_ok(), "seed usage")
+  debug_assert(db.run("INSERT INTO session_usage(session, usage) VALUES('s-gem', '{\"modelCalls\":1,\"cost\":0,\"unpricedCalls\":1}'),('s-cc', '{\"modelCalls\":1,\"cost\":4,\"unpricedCalls\":0,\"marker\":\"keep\"}')", []).is_ok(), "seed session_usage")
+  debug_assert(db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('p-anth', '{\"models\":[\"claude-opus-5-5\"]}', NULL),('p-oai', '{\"models\":[\"gpt-6-astra\"]}', NULL),('p-off', '{\"models\":[\"claude-opus-5-5\"]}', NULL)", []).is_ok(), "seed profile_status")
+  db.close()
+
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-anth\",\"runtime\":\"claude\",\"home\":\"h1\"},{\"id\":\"p-oai\",\"runtime\":\"codex\",\"home\":\"h2\"},{\"id\":\"p-off\",\"runtime\":\"claude\",\"home\":\"h3\",\"enabled\":false}]}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config.json")
+
+  let origin = "http://127.0.0.1:19999"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", ("{\"provider\":\"stillfail\",\"origin\":\"" + origin + "\"}\n").to_bytes()), "write cloud.json")
+
+  // In-process mock HTTP responder (zero subprocesses, zero sockets, zero polling).
+  let resp = McResp::{
+    status: 200,
+    etag: "\"one\"",
+    body: "{\"models\":{\"gemini-4-carbon\":{\"name\":\"Gemini 4 Carbon\",\"maker\":\"google\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}},\"claude-opus-5-5\":{\"maker\":\"anthropic\"},\"gpt-6-astra\":{\"maker\":\"openai\"},\"glm-5.3\":{\"input\":[\"text\",\"image\"],\"context\":200000},\"deepseek-v4-pro\":{\"input\":[\"text\"]},\"broken\":{\"input\":\"text\",\"cost\":{\"input\":\"free\"}}}}",
+  }
+  let asked : Array[(String, String)] = []
+  let set_resp = fn(status : Int, etag : String, body : String) -> Unit {
+    resp.status = status
+    resp.etag = etag
+    resp.body = body
+  }
+  let mock_get = fn(url : String, headers : Array[(String, String)], _ms : Int) -> Result[(Int, String, String), String] {
+    asked.push((mc_url_path(url), mc_header_value(headers, "If-None-Match")))
+    Ok((resp.status, resp.body, resp.etag))
+  }
+
+  let repriced_batches : Array[Array[String]] = []
+  let new_model_batches : Array[Array[String]] = []
+  let on_repriced = fn(ks : Array[String]) -> Unit { repriced_batches.push(ks) }
+  let on_new = fn(ks : Array[String]) -> Unit { new_model_batches.push(ks) }
+
+  // 1) Initial 200 fetch: persists ETag, reprices ONLY unpriced s-gem (not s-cc), fires on_repriced, does NOT fire on_new_models on first load.
+  let etag1 = fetch_model_catalog_with_get(dir, "", None, mock_get, on_new_models=Some(on_new), on_repriced=Some(on_repriced))
+  debug_assert(etag1 == "\"one\"", "etag1 == \"one\", got " + etag1)
+  debug_assert(read_saved_catalog_etag(dir) == "\"one\"", "etag persisted")
+  debug_assert(new_model_batches.length() == 0, "no newModels callback on initial load")
+  debug_assert(repriced_batches.length() == 1 && repriced_batches[0].length() == 1 && repriced_batches[0][0] == "s-gem", "repriced only s-gem")
+
+  // Verify s-gem is now priced at 2 and s-cc was untouched (still has marker).
+  let chk_db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let gem_u = text_column(chk_db.first("SELECT usage FROM session_usage WHERE session='s-gem'", []).unwrap_or(None).unwrap_or(Map::new()), "usage")
+  let cc_u = text_column(chk_db.first("SELECT usage FROM session_usage WHERE session='s-cc'", []).unwrap_or(None).unwrap_or(Map::new()), "usage")
+  debug_assert(gem_u.contains("\"unpricedCalls\":0") && gem_u.contains("\"cost\":2"), "s-gem repriced: " + gem_u)
+  debug_assert(cc_u.contains("\"marker\":\"keep\""), "already-priced s-cc untouched: " + cc_u)
+
+  // Verify catalog_sees_images_for + facts("broken") == {} + facts("glm-5.3").context == 200000.
+  debug_assert(catalog_sees_images_for(dir, "zai/glm-5.3") == Some(true), "glm-5.3 sees images")
+  debug_assert(catalog_sees_images_for(dir, "deepseek-v4-pro") == Some(false), "deepseek-v4-pro text only")
+  let st_facts = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  let saved_models = read_saved_catalog_models(dir).unwrap_or(base_codec::json_obj([]))
+  readops_local::learn_catalog(st_facts, saved_models)
+  match readops_local::facts(st_facts, "glm-5.3") {
+    Some(f) => debug_assert(base_codec::json_eq(readops_core::json_val_or_null(f, "context"), base_codec::json_int(200000)), "glm-5.3 context 200000")
+    None => panic("missing glm-5.3 facts")
+  }
+  debug_assert(readops_local::price(st_facts, "broken") is None, "broken entry yields no price")
+  debug_assert(catalog_sees_images_for(dir, "broken") == Some(false), "broken entry sees_images false")
+
+  // 2) 304 Not Modified sends If-None-Match: "one" and preserves catalog.
+  set_resp(304, "", "")
+  let etag2 = fetch_model_catalog_with_get(dir, etag1, None, mock_get)
+  debug_assert(etag2 == "\"one\"", "304 keeps etag")
+
+  // 3) want_etag == last_etag skips HTTP request; want_etag != last_etag requests ?v=%22two%22.
+  let before_count = asked.length()
+  let _ = fetch_model_catalog_with_get(dir, etag1, Some("\"one\""), mock_get)
+  debug_assert(asked.length() == before_count, "same want_etag skips HTTP request")
+
+  let _ = fetch_model_catalog_with_get(dir, etag1, Some("\"two\""), mock_get)
+  let last_req = asked[asked.length() - 1]
+  debug_assert(last_req.0 == "/v1/models?v=%22two%22", "want_etag query param: " + last_req.0)
+  debug_assert(last_req.1 == "\"one\"", "If-None-Match sent: " + last_req.1)
+
+  // 4) 502 Bad Gateway preserves catalog and ETag.
+  set_resp(502, "", "down")
+  let etag3 = fetch_model_catalog_with_get(dir, etag1, None, mock_get)
+  debug_assert(etag3 == "\"one\"", "502 keeps etag")
+
+  // 5) New model added (claude-fable-5-2, maker=anthropic): fires on_new_models and selects ONLY enabled p-anth profile.
+  set_resp(
+    200,
+    "\"two\"",
+    "{\"models\":{\"gemini-4-carbon\":{\"maker\":\"google\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}},\"claude-opus-5-5\":{\"maker\":\"anthropic\"},\"gpt-6-astra\":{\"maker\":\"openai\"},\"claude-fable-5-2\":{\"maker\":\"anthropic\"}}}",
+  )
+  let etag4 = fetch_model_catalog_with_get(dir, etag1, None, mock_get, on_new_models=Some(on_new), on_repriced=Some(on_repriced))
+  debug_assert(etag4 == "\"two\"", "updated etag to \"two\"")
+  debug_assert(new_model_batches.length() == 1 && new_model_batches[0].length() == 1 && new_model_batches[0][0] == "claude-fable-5-2", "newModels fired with claude-fable-5-2")
+  let to_recheck = catalog_new_model_profiles(chk_db, dir, new_model_batches[0])
+  debug_assert(to_recheck.length() == 1 && to_recheck[0].0 == "p-anth", "only enabled anthropic profile matched for recheck")
+
+  // 6) Startup reprice from disk-saved model-catalog.json even when cloud returns 304.
+  let _ = chk_db.run("UPDATE session_usage SET usage='{\"modelCalls\":1,\"cost\":0,\"unpricedCalls\":1}' WHERE session='s-gem'", [])
+  let startup_keys = reprice_saved_catalog_on_startup(dir)
+  debug_assert(startup_keys.length() == 1 && startup_keys[0] == "s-gem", "startup reprice repriced s-gem from disk")
+  let gem_after_startup = text_column(chk_db.first("SELECT usage FROM session_usage WHERE session='s-gem'", []).unwrap_or(None).unwrap_or(Map::new()), "usage")
+  debug_assert(gem_after_startup.contains("\"unpricedCalls\":0") && gem_after_startup.contains("\"cost\":2"), "s-gem repriced on startup: " + gem_after_startup)
+  chk_db.close()
+
+  // 7) No cloud origin -> 0 HTTP requests.
+  let count_before_nocloud = asked.length()
+  let _ = station_sys::unlink(dir + "/mesh/cloud.json")
+  let etag5 = fetch_model_catalog_with_get(dir, etag4, None, mock_get)
+  debug_assert(etag5 == etag4 && asked.length() == count_before_nocloud, "no cloud makes 0 requests")
+
   lrm_rm_dir(dir)
 }

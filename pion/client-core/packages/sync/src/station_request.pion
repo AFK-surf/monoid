@@ -149,7 +149,9 @@ pub fn read_within_k(
       k(effect::Exit::Interrupted)
       return
     }
-    (streams.read_k)(method_name, path, headers, body, on_head, on_piece, k)
+    (streams.read_k)(method_name, path, headers, body, on_head, fn(piece : Bytes) -> Unit {
+      if piece.length() > 0 { on_piece(piece) }
+    }, k)
     return
   }
   let (head_ms, body_ms) = read_idle_bounds(method_name, path, json)
@@ -175,7 +177,7 @@ pub fn read_within_k(
         },
         fn(piece : Bytes) -> Unit {
           last[0] = rt.now()
-          on_piece(piece)
+          if piece.length() > 0 { on_piece(piece) }
         },
         done,
       )

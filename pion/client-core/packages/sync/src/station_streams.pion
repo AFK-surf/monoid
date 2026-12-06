@@ -50,6 +50,7 @@ pub let SCREEN_DGRAM_HEADER : String = "x-screen-dgram"
 pub struct StationStreams {
   /// Number of proven fast paths available for the next batch.
   pub bulk_lanes : () -> Int
+  /// An empty piece signals wire progress while a decoder holds the body.
   pub read_k : (String, String, Array[(String, String)], Bytes, (Int, Array[(String, String)]) -> Unit, (Bytes) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit
   pub duplex_k : Option[(String, String, Array[(String, String)], Array[(String, base_codec::Json)], (effect::Exit[StationDuplex]) -> Unit) -> Unit]
   pub screen_k : Option[(String, Array[(String, String)], Bool, (Bool, Int64) -> base_codec::Json, (effect::Exit[ScreenSocket]) -> Unit) -> Unit]
@@ -92,7 +93,7 @@ fn header_says(headers : Array[(String, String)], name : String, value : String)
 
 /// A station reached only by whole answers (a stand-in, a transport of a test): its answer read whole and handed on
 /// as one piece; no stream both ways.
-pub fn streams_over(tr : StationTransport) -> StationStreams {
+pub fn streams_over(tr : StationTransport, on_wire_bytes : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> StationStreams {
   StationStreams::{
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
@@ -109,6 +110,7 @@ pub fn streams_over(tr : StationTransport) -> StationStreams {
           effect::Exit::Succeeded(r) => {
             on_head(r.status, r.headers)
             if r.body.length() > 0 {
+              on_wire_bytes(r.body.length())
               on_piece(r.body)
             }
             k(effect::Exit::Succeeded(()))

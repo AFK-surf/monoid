@@ -8,6 +8,43 @@ import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 import { formerAccountCases } from "./former-account-cases.mjs";
 
 export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD }) {
+  test("offline restart shows the kept workspace list and station roster", { timeout: 30_000 }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-offline-workspaces-"));
+    const cloud = await new Loopback().listen();
+    const procs = [];
+    t.after(async () => {
+      await Promise.all(procs.map(core => core.stop()));
+      await cloud.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    signedIn(dir, cloud);
+    const start = async () => {
+      const core = new Core(dir, cloud.origin);
+      procs.push(core);
+      const first = await core.waitFor(m => m.auth || m.fatal);
+      assert.ok(first.auth, JSON.stringify(first));
+      return core;
+    };
+    const first = await start();
+    await settle(first, cloud);
+    const synced = await first.call(1, "cloud.sync", { workspace: WS });
+    assert.equal(synced.ok?.stations, 1, JSON.stringify(synced));
+    first.send({ id: 4, subscribe: { topic: "workspaces" } });
+    const online = (await first.waitFor(m => m.id === 4 && m.value)).value;
+    assert.equal(online.find(group => group.account.sub === "u-live")?.loaded, true);
+    first.proc.stdin.end();
+    await first.exited;
+    cloud.cloudDown = true;
+    const offline = await start();
+    offline.send({ id: 2, subscribe: { topic: "workspaces" } });
+    offline.send({ id: 3, subscribe: { topic: "workspace", workspace: WS } });
+    const list = (await offline.waitFor(m => m.id === 2 && m.value)).value;
+    const view = (await offline.waitFor(m => m.id === 3 && m.value)).value;
+    assert.equal(list.find(group => group.account.sub === "u-live")?.workspaces[0]?.id, WS);
+    assert.equal(list.find(group => group.account.sub === "u-live")?.loaded, false);
+    assert.equal(view.stations[0]?.id, STATION_ID);
+  });
+
   test("a sign-out queues each former credential and a signed-out restart retries the refused key", { timeout: 30_000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-credential-delete-"));
     const cloud = await new Loopback().listen();

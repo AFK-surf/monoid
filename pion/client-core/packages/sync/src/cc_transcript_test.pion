@@ -394,6 +394,7 @@ test "transcript: history.older brings the page before into the live topic; a fa
   let _ = rt.run_ready()
   let failed = tr_value(core, "live", "k1")
   tr_must(tr_field(failed, "older") == "\"failed\"", "its failure said: " + base_codec::json_stringify(failed).slice(0, 200))
+  tr_must(tr_field(failed, "olderFailed") == "\"boom\"" && tr_field(failed, "first") == "400", "the failure says why and leaves the page in place")
   // (asked again meanwhile: not sent)
   let _ = tr_wire(core, "{\"id\":10,\"call\":\"history.older\",\"params\":{\"station\":\"" + tr_st() + "\",\"key\":\"k1\"}}")
   let _ = rt.run_ready()

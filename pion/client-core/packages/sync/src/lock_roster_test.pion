@@ -590,3 +590,23 @@ test "roster R6: one email the cloud says both joined and added refuses the whol
   }
   LW_NOW.clear()
 }
+
+test "B6c-2e R2 doing tracks a locked roster write through the Cloud answer" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lr_core(rt, "lr-doing", k, LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let _ = lr_op(core, 51, "workspace.setRole", ",\"member\":\"u-bob\",\"role\":\"admin\"")
+  let signing = bc_topic(core, 52, "{\"topic\":\"doing\"}")
+  lw_must(cloud.asked.length() == 1 && signing.contains("workspace.setRole"), "the signed roster write is visible in doing")
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(ops.asked.length() == 1 && bc_topic(core, 53, "{\"topic\":\"doing\"}").contains("workspace.setRole"), "it remains in doing while the Cloud answer is held")
+  ops.reply(Ok(base_codec::json_obj([])))
+  lw_must(lw_ok(lw_frame(lw_frames(core), 51)) && !bc_topic(core, 54, "{\"topic\":\"doing\"}").contains("workspace.setRole"), "the answer retires the doing entry")
+  LW_NOW.clear()
+}

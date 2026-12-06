@@ -29,6 +29,7 @@ pub fn project_workspaces(
   viewer_email : String = "",
   allow_workspace : Option[(String) -> Bool] = None,
   active_sub : String = "",
+  active_me_loaded : Bool = true,
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -117,7 +118,7 @@ pub fn project_workspaces(
         ("account", account_view_obj(a.sub, a.email, nm, pic)),
         ("workspaces", base_codec::json_arr(wss)),
         ("invitations", base_codec::json_arr([])),
-        ("loaded", base_codec::json_bool(true)),
+        ("loaded", base_codec::json_bool(i == owner_idx && active_me_loaded)),
       ]
       if is_me_entry && me_own_pic {
         entry_fields.push(("ownPicture", base_codec::json_bool(true)))
@@ -185,7 +186,7 @@ pub fn project_workspaces(
         ("account", acct_json),
         ("workspaces", base_codec::json_arr(wss)),
         ("invitations", base_codec::json_arr([])),
-        ("loaded", base_codec::json_bool(true)),
+        ("loaded", base_codec::json_bool(i == owner_idx && active_me_loaded)),
       ]
       if is_me_entry && me_own_pic {
         entry_fields.push(("ownPicture", base_codec::json_bool(true)))
@@ -204,7 +205,7 @@ pub fn project_workspaces(
     ("account", account_view_obj(fallback_sub, fallback_em, fallback_nm, me_pic)),
     ("workspaces", base_codec::json_arr(ws_items)),
     ("invitations", base_codec::json_arr([])),
-    ("loaded", base_codec::json_bool(true)),
+    ("loaded", base_codec::json_bool(active_me_loaded)),
   ]
   if me_own_pic {
     fallback_fields.push(("ownPicture", base_codec::json_bool(true)))
