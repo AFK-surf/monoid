@@ -104,6 +104,8 @@ struct ScreenUi {
   mut lock_mods : Int
   fling : ScrollFling
   ripple : signals::Signal[Option[(Double, Double, Double)]]
+  grab : signals::Signal[(Bool, Double, Double)]
+  mut grab_live : Bool
   mut kb_was : Double
   keys_over : signals::Signal[Bool]
   mut arrow_stop : () -> Unit
@@ -144,6 +146,8 @@ fn screen_ui(key : String) -> ScreenUi {
         lock_mods: 0,
         fling: scroll_fling_new(),
         ripple: signals::signal(Option::None),
+        grab: signals::signal((false, -1.0e9, 0.0)),
+        grab_live: false,
         tapped_at: Option::None,
         at: Option::None,
         covered: signals::signal(false, same=fn(a, b) { a == b }),

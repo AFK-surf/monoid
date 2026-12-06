@@ -321,6 +321,17 @@ pub fn panel_words_in_node(v : view::View) -> ui::Style {
 }
 
 ///|
+/// In by a panel's words' line (panel_words_in_node's) in node `v` of a panel's body, `outside` in where it is in no
+/// panel: what lays out its own words both in a panel and out of one (a row's padding, text_in, as a panel's notes are
+/// outside one).
+pub fn panel_words_in_or_node(v : view::View, outside : Double) -> ui::Style {
+  match v.lent(panel_in_lent) {
+    Some(p) => ui::style(px=room(p.words))
+    None => ui::style(px=room(outside))
+  }
+}
+
+///|
 /// How far apart a panel's body's parts stand in node `v` of it, where the body lays them out itself (one share of
 /// the window tall, its parts in a box of its own): as its presenter lays out a body's parts, a dialog's in the middle
 /// of the window 16 apart (dialog_body), a sheet's 10 (sheet_panel); none outside a panel.
