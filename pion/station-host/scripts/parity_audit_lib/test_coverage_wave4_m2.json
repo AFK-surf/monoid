@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/close-card-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
@@ -18,21 +18,22 @@
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
           "test": "parity(close-card-bounded): untold choices use card_choices_untold, fall back on v13 under write lock, and commit_pending_input marks told per session"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part1_test.pion",
+          "test": "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bound, closed_card_in_db tuple, and all 7+6 cases"
         }
       ],
       "bugs_fixed": [
         "Aligned host_sessions/src/cards.pion close_card 1:1 with Node Store.closeCard (SYSTEM_CARD_AT_SQL, ANSWER_AFTER_SQL with chat/deliveries surface rule, card_posts_ready_in_tx + CLOSED_CARD_AFTER_SQL)",
         "Added safe index-existence fallback in cards.pion choices() (using INDEXED BY card_choices_untold when present and unhinted query when absent) so legacy v13 stores under write lock never block or fail delivery"
       ],
-      "missing_assertions": [
-        "5000-row SQLite UDF visit counter (visited <= 16) via JS Proxy on store.db.prepare; boundedness is verified via EXPLAIN QUERY PLAN on CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL",
-        "Background async backfill creating card_choices_untold on legacy v13 stores that predate the partial index (new stores get it in init_schema; legacy stores use safe unhinted fallback without blocking read_indexes)"
-      ],
-      "notes": "All 7 close_card cases, Slack undelivered person / later login / vault system card parity, v13 missing-index write-lock fallback, and pending_turns::commit_pending_input verified."
+      "missing_assertions": [],
+      "notes": "5,000-row SQLite VM/fullscan step bound via sqlite3_stmt_status, all 7 after-card cases, previously closed card stability, and UNTOLD_CARD_CHOICES_SQL plan verified."
     },
     {
       "ts_file": "station/test/closed-card-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
@@ -41,15 +42,18 @@
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
           "test": "parity(closed-card-bounded): all 6 closed-card wait termination cases"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part1_test.pion",
+          "test": "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bound, closed_card_in_db tuple, and all 7+6 cases"
         }
       ],
       "bugs_fixed": [
-        "Added production CLOSED_CARD_AFTER_SQL and card_ended_after_in_tx in host_sessions/src/cards.pion matching Node Store.#cardEndedAfter"
+        "Added production CLOSED_CARD_AFTER_SQL and card_ended_after_in_tx in host_sessions/src/cards.pion matching Node Store.#cardEndedAfter",
+        "host_sessions/src/cards.pion: added closed_card_in_db returning (n, card, viewer) for closed cards and immediate None for unclosed posts"
       ],
-      "missing_assertions": [
-        "5000-row SQLite UDF visit counter via JS Proxy and Store.closedCard full [MessageRow, Json, viewer] read tuple for unclosed post (visited == 0)"
-      ],
-      "notes": "Tests host_sessions/src/cards.pion CLOSED_CARD_AFTER_SQL EXPLAIN QUERY PLAN and card_ended_after_in_tx across all 6 wait-termination cases (not a standalone Store.closedCard tuple reader)."
+      "missing_assertions": [],
+      "notes": "5,000-row SQLite VM/fullscan step bound, closed_card_in_db tuple/unclosed short-circuit, 3-index EXPLAIN QUERY PLAN, and all 6 after-card cases verified."
     },
     {
       "ts_file": "station/test/cloud-state.test.ts",
@@ -290,18 +294,22 @@
     },
     {
       "ts_file": "station/test/connect-refusal.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
           "test": "Comma's socket refused with 409 says Comma's words in its state, asked again on a backoff, then connected; cut, connected again; Feishu's token answered 503, then its long connection cut: connected again each time, its events taken; the station serving throughout"
+        },
+        {
+          "file": "pion/station-main/packages/station_connects/src/domain_connects_refusal_test.pion",
+          "test": "domain(connect-refusal): refusal_words prioritizes header, JSON error/message, collapses whitespace, and caps at 300 chars"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Standalone unit test for refusalWords header/JSON-error/JSON-message/plain-text extraction with 300-char cap"
+      "bugs_fixed": [
+        "station_connects/src/surface.pion & host_connects/src/net_api.pion: single-source station_connects::refusal_words with UTF-16 code-unit 300-char safe truncation wired into ws_connect_headers"
       ],
-      "notes": "E2E Comma 409 socket refusal wording and backoff reconnect verified on real Pion station in fault-move-and-connects.test.ts."
+      "missing_assertions": [],
+      "notes": "Single-source station_connects::refusal_words (header/JSON error & message/whitespace collapse/UTF-16 300-unit safe truncation including CJK) wired into host_connects::ws_connect_headers."
     },
     {
       "ts_file": "station/test/context-settings.test.ts",

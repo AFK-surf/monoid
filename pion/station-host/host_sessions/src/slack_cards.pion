@@ -667,8 +667,8 @@ fn SlackCardsShown::look(self : SlackCardsShown, w : World, db : sql_db::Db, dat
 fn resolve_slack_card_ended_reason(db : sql_db::Db, thread : Int64, n : Int64, author : String) -> Option[(String, String)] {
   let t = sql_db::int64_to_json(thread)
   let k = sql_db::int64_to_json(n)
-  match db.first("SELECT viewer FROM closed_cards WHERE thread=?1 AND n=?2", [t, k]) {
-    Ok(Some(c)) => return Some((if text_column(c, "viewer") == author { "withdrawn" } else { "closed" }, ""))
+  match closed_card_in_db(db, thread, n) {
+    Ok(Some((_, _, viewer))) => return Some((if viewer == author { "withdrawn" } else { "closed" }, ""))
     Ok(None) => ()
     Err(_) => return None
   }
@@ -717,7 +717,7 @@ fn resolve_slack_card_ended_reason(db : sql_db::Db, thread : Int64, n : Int64, a
 fn build_slack_card_ended_job(db : sql_db::Db, data : String, home_ws : String, words : host_upkeep::Words, answered : SlackAnswered, thread : Int64, n : Int64) -> Option[SlackPressJob] {
   let t = sql_db::int64_to_json(thread)
   let k = sql_db::int64_to_json(n)
-  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 ORDER BY m.joined_at DESC LIMIT 1", [t, k]) { Ok(Some(r)) => r; _ => return None }
+  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 AND th.surface LIKE 'slack:%' ORDER BY m.joined_at DESC LIMIT 1", [t, k]) { Ok(Some(r)) => r; _ => return None }
   let card = match base_codec::json_parse(text_column(row, "card")) { Ok(c) => c; Err(_) => return None }
   let ts = text_column(row, "ts")
   if !slack_asks(card) || ts == "" || answered.has(ts) { return None }

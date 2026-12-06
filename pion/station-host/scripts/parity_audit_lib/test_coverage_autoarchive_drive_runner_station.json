@@ -595,14 +595,19 @@
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
         "test": "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han"
+      },
+      {
+        "file": "pion/station/packages/reader_serve/src/domain_connects_quotes_test.pion",
+        "test": "domain(station-i18n-cards): quotes_for_say resolves localized fallback author from lang and words"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "quotesOf fallback author localization (reader_serve/src/proto.pion:810 hardcodes \"消息\" instead of localized \"Message\")",
-      "modelName fusion sidekick English wording (station_ops lacks model_name parity with station/src/ops/model-name.ts)"
+    "bugs_fixed": [
+      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor"
     ],
-    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are verified; quotes_of_with fallback author localization and station_ops model_name remain production gaps."
+    "missing_assertions": [
+      "modelName fusion sidekick English wording (requires wiring client-core/present/model_names.pion without duplicating in station_ops)"
+    ],
+    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, monoid branding, and localized quotes_for_say fallback author are verified; modelName fusion sidekick English wording awaits client-core/present/model_names.pion wiring."
   },
   {
     "ts_file": "station/test/station-marks.test.ts",
