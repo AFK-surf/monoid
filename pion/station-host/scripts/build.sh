@@ -145,6 +145,7 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$work/pion_rt.o" "$shell_lib" "${libs[@]}"
+if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
 
 # What the binary links: the system's alone.
 fail() { echo "build.sh: $out $1" >&2; rm -f "$out"; exit 1; }

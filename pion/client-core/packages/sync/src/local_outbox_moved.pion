@@ -18,14 +18,17 @@ fn keep_changing_overlay(b : sql::Burst, ov : ChangingOverlay) -> sql::SqlResult
     ("method", base_codec::json_str(ov.http_method)),
     ("path", base_codec::json_str(ov.http_path)),
     ("body", ov.body_json.unwrap_or(base_codec::Json::Null)),
-    ("done", base_codec::json_bool(ov.done)),
   ]
+  if ov.done {
+    fields.push(("done", base_codec::json_obj([("rev", base_codec::json_int(ov.done_rev.unwrap_or(0)))])))
+  }
   let th = overlay_thread_of(ov.http_path)
   if th > 0 {
     fields.push(("thread", base_codec::json_int(th)))
   }
-  if ov.chat_id.length() > 0 && !ov.chat_id.starts_with("thread:") {
-    fields.push(("session", base_codec::json_str(ov.chat_id)))
+  match ov.resolved_session {
+    Some(session) => fields.push(("session", base_codec::json_str(session)))
+    None => ()
   }
   match (ov.fallback_method, ov.fallback_path) {
     (Some(method), Some(path)) => {
@@ -38,7 +41,7 @@ fn keep_changing_overlay(b : sql::Burst, ov : ChangingOverlay) -> sql::SqlResult
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(extra)) => {
       for kv in extra {
         let k = kv.0
-        if k == "title" || k == "pinned" || k == "pinnedAt" || k == "archived" || k == "restore" || k == "restoreGuard" {
+        if k == "title" || k == "pinned" || k == "pinnedAt" || k == "archived" || k == "restore" || k == "restoreGuard" || k == "sendAfterRestore" {
           fields.push(kv)
         }
       }
@@ -88,11 +91,27 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     }
     None => if !matches_session || path.starts_with("/threads/") { return None }
   }
+  let session_path = "/sessions/" + encode_uri_component(session)
+  if dest.session != "" {
+    if path.starts_with(session_path + "/") {
+      path = "/sessions/" + encode_uri_component(dest.session) + path.slice(session_path.length(), path.length())
+    }
+    if chat_id == session { chat_id = dest.session }
+  }
   let t_lane = match dest.thread {
     Some(th) => "t:" + th.to_string()
     None => if dest.session.length() > 0 { dest.session } else { chat_id }
   }
   let res_sess = if dest.session.length() > 0 { Some(dest.session) } else { ov.resolved_session }
+  let fallback_path = match (ov.fallback_path, ov.resolved_session, res_sess) {
+    (Some(old), Some(before), Some(after)) => {
+      let prefix = "/sessions/" + encode_uri_component(before)
+      if old.starts_with(prefix + "/") {
+        Some("/sessions/" + encode_uri_component(after) + old.slice(prefix.length(), old.length()))
+      } else { Some(old) }
+    }
+    _ => ov.fallback_path
+  }
   Some(ChangingOverlay::{
     station: dest.station,
     op_id: ov.op_id,
@@ -102,10 +121,10 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     http_path: path,
     body_json: ov.body_json,
     fallback_method: ov.fallback_method,
-    fallback_path: ov.fallback_path,
+    fallback_path,
     changes_archive: ov.changes_archive,
     previous_chat_json: ov.previous_chat_json,
-    done: ov.done,
+    done: ov.done && restore_message_key(ov).is_none(),
     row_changed: false,
     lane_key: overlay_lane_key(dest.station, ov.op_kind, path, t_lane),
     resolved_session: res_sess,
@@ -113,18 +132,30 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     is_restore: ov.is_restore,
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,
-    done_rev: ov.done_rev,
+    done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
   })
 }
 
-fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station : String, session : String, source : Option[Int], dest : store::ChatLocation) -> Bool {
+fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station : String, session : String, source : Option[Int], dest : store::ChatLocation, route : Option[store::MovedTo] = None, retry_first : Bool = false, send : Option[Int] = None) -> Bool {
+  if station == dest.station && session == dest.session { return true }
   let messages : Array[(Int, OutboxMessage, OutboxMessage)] = []
+  let mut restore_key : Option[String] = None
   match (source, dest.thread) {
     (Some(from), Some(there)) => {
-      let sending = self.in_flight_threads.get(thread_flight_key(station, from)).unwrap_or("")
+      let lane = thread_flight_key(station, from)
+      let sending = self.in_flight_threads.get(lane)
+      if sending.is_some() {
+        for ov in self.queued_overlays {
+          let key = restore_message_key(ov)
+          if ov.station == station && ov.resolved_thread == Some(from) && key == sending {
+            restore_key = key
+            break
+          }
+        }
+      }
       for i in 0..<self.queued_messages.length() {
         let m = self.queued_messages[i]
-        if sending.length() == 0 && m.station == station && m.thread == from {
+        if (sending.is_none() || restore_key.is_some()) && m.station == station && m.thread == from {
           let copy = OutboxMessage::{
             station: dest.station, id: m.id, client_key: m.client_key, thread: there, author: m.author,
             text: m.text, created_at: m.created_at, state: m.state, seq: m.seq,
@@ -147,13 +178,22 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
       None => ()
     }
   }
-  if messages.length() == 0 && overlays.length() == 0 {
-    return true
+  match self.load_first_send(station, session) {
+    sql::SqlResult::Err(_) => return false
+    _ => ()
   }
+  let first = self.first_sends.get(first_sends_key(station, session))
+  if messages.length() == 0 && overlays.length() == 0 && first.is_none() && route.is_none() { return true }
   for item in messages {
     self.queued_messages[item.0] = item.2
   }
-  let write = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let write = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[(FirstChatSends, FirstChatSends)]] {
+    if let Some(to) = route {
+      match store::put_moved_in_burst(b, station, session, Some(to)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     match (source, dest.thread) {
       (Some(from), Some(there)) if messages.length() > 0 => {
         match self.write_thread_outbox_in_burst(b, station, from) {
@@ -177,19 +217,39 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
         _ => ()
       }
     }
-    sql::SqlResult::Ok(())
-  })
-  match write {
-    sql::SqlResult::Err(_) => {
-      for item in messages {
-        self.queued_messages[item.0] = item.1
+    match first {
+      Some(queued) => match self.move_first_in_burst(b, queued, dest, retry_first) {
+        sql::SqlResult::Ok(moved_first) => sql::SqlResult::Ok(Some(moved_first))
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       }
+      None => sql::SqlResult::Ok(None)
+    }
+  })
+  let first_move = match write {
+    sql::SqlResult::Err(_) => {
+      for item in messages { self.queued_messages[item.0] = item.1 }
       return false
+    }
+    sql::SqlResult::Ok(first) => first
+  }
+  self.retarget_send(send, dest)
+  for item in overlays {
+    self.queued_overlays[item.0] = item.2
+  }
+  match (source, restore_key) {
+    (Some(from), Some(key)) => {
+      let lane = thread_flight_key(station, from)
+      if self.in_flight_threads.get(lane) == Some(key) { self.in_flight_threads.remove(lane) }
     }
     _ => ()
   }
-  for item in overlays {
-    self.queued_overlays[item.0] = item.2
+  if let Some((from, next)) = first_move {
+    self.in_flight_pending.remove(first_sends_key(station, session))
+    let target = store::ChatLocation::{ ..dest, thread: next.thread }
+    for m in from.queue { self.retarget_send(self.send_trace_id(station, j_str(m, "id")), target) }
+    self.publish_first_sends(FirstChatSends::{ ..from, queue: [], making: false, failed: None })
+    self.publish_first_sends(next)
+    self.dispatch_first_sends(rt, next)
   }
   if self.online {
     match dest.thread {
@@ -206,18 +266,26 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   true
 }
 
-fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, station : String, reply : HttpReply, thread : Option[Int] = None, overlay : Option[ChangingOverlay] = None, send : Option[Int] = None) -> Bool {
-  if reply.status != 409 {
-    return false
+fn moved_reply_of(station : String, reply : HttpReply) -> Option[(String, store::MovedTo)] {
+  if reply.status != 409 { return None }
+  match base_codec::json_parse(bytes_to_str(reply.body)) {
+    base_codec::JsonParseResult::Ok(body) => match base_codec::json_get(body, "moved") {
+      Some(moved) => match chat_move_of(station, moved) {
+        Some((session, Some(dest))) => Some((session, dest))
+        _ => None
+      }
+      None => None
+    }
+    _ => None
   }
-  let moved = match base_codec::json_parse(bytes_to_str(reply.body)) {
-    base_codec::JsonParseResult::Ok(body) => base_codec::json_get(body, "moved").unwrap_or(base_codec::Json::Null)
-    _ => return false
+}
+
+fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, station : String, reply : HttpReply, thread : Option[Int] = None, overlay : Option[ChangingOverlay] = None, send : Option[Int] = None, first_session : Option[String] = None) -> Bool {
+  let (session, dest) = match moved_reply_of(station, reply) {
+    Some(route) => route
+    None => return false
   }
-  let (session, dest) = match chat_move_of(station, moved) {
-    Some((session, Some(dest))) => (session, dest)
-    _ => return false
-  }
+  if first_session.is_some() && first_session != Some(session) { return false }
   if thread.is_some() && (dest.thread != thread || dest.there.is_none()) {
     return false
   }
@@ -225,21 +293,20 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
     Some(op) if moved_overlay(op, session, dest.thread, store::ChatLocation::{ station: dest.station, session, thread: dest.there }).is_none() => return false
     _ => ()
   }
-  match store::put_moved(self.db, station, session, Some(dest)) {
-    sql::SqlResult::Err(_) => return false
-    _ => ()
-  }
-  (self.on_moved_reply)(station, session)
-  let target = match store::resolve_chat_now(self.db, station, session) {
-    sql::SqlResult::Ok(Some(target)) => target
+  let target = match store::resolve_chat_now(self.db, dest.station, session) {
+    sql::SqlResult::Ok(Some(to)) if to.station != station => to
+    sql::SqlResult::Ok(None) => match store::get_moved(self.db, dest.station, session) {
+      sql::SqlResult::Ok(None) => store::ChatLocation::{ station: dest.station, session, thread: dest.there }
+      _ => return false
+    }
     _ => return false
   }
+  if !self.move_chat_work(rt, station, session, dest.thread, target, route=Some(dest), retry_first=first_session.is_some(), send=send) { return false }
+  (self.on_moved_reply)(station, session)
   if (self.move_draft)(station, target.station, session) {
     self.outbox.tell(CoreEvent::OverlayApplied(station, session, "draft"))
   }
-  self.retarget_send(send, target)
-  let followed = self.move_chat_work(rt, station, session, dest.thread, target)
-  if followed && self.online {
+  if self.online {
     match overlay {
       Some(op) => {
         let current = self.current_overlay(op)
@@ -252,7 +319,7 @@ fn LocalOutbox::follow_moved_reply(self : LocalOutbox, rt : effect::Runtime, sta
   }
   self.outbox.tell(CoreEvent::ChatsChanged(station, [session]))
   self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
-  followed
+  true
 }
 
 fn LocalOutbox::move_queued_thread(self : LocalOutbox, rt : effect::Runtime, st : String, th : Int) -> Bool {

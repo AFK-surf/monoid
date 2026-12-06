@@ -238,11 +238,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // Installing a station: the installer, and the releases it gets; the apps' builds, for their updaters. The installer
   // gets the test channel's release with ?channel=beta (or STILLFAIL_CHANNEL=beta where it runs), and by default when
   // fetched from the test channel's host; either way the station joins PUBLIC_ORIGIN.
-  if ((onPublic || onBeta) && request.method === "GET") {
+  if ((onPublic || onBeta) && (request.method === "GET" || request.method === "HEAD")) {
     const channel = url.searchParams.get("channel") === "beta" || (onBeta && url.searchParams.get("channel") !== "stable") ? "beta" : "stable";
-    if (path === "/install.sh") return new Response(installScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
-    if (path === "/install-tui.sh") return new Response(tuiInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
-    if (path === "/install.ps1") return new Response(windowsInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    if (request.method === "GET") {
+      if (path === "/install.sh") return new Response(installScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
+      if (path === "/install-tui.sh") return new Response(tuiInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
+      if (path === "/install.ps1") return new Response(windowsInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     // The beta Android apps built from #1194 (4608) until #1263 ask their feed's beta twice (their feed android/beta,
     // to which a beta's core adds /beta): theirs is the beta feed, for them to update to a build that asks it right.
     const asked = /^\/releases\/(.+)$/.exec(path)?.[1];
@@ -251,10 +253,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (release && type) {
       const isTuiFeed = TUI_FEED.test(release);
       let feedRequest = request;
-      if (isTuiFeed && request.headers.has("range")) {
+      if (isTuiFeed && (request.headers.has("range") || request.method === "HEAD")) {
         const headers = new Headers(request.headers);
         headers.delete("range");
-        feedRequest = new Request(request.url, { method: request.method, headers });
+        feedRequest = new Request(request.url, { method: "GET", headers });
       }
       let answer = await serveRelease(feedRequest, env.RELEASES, release, type);
       // (a cloud whose bucket holds its own apps' alone: the station's from still.fail's, install.ts sharedRelease)
@@ -262,7 +264,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
         await answer.body?.cancel().catch(() => {});
         answer = await upstreamRelease(feedRequest, env.RELEASES_UPSTREAM, release);
       }
-      return isTuiFeed ? verifyTuiFeedResponse(answer, env.STILLFAIL_RELEASE_KEYS) : answer;
+      if (!isTuiFeed) return answer;
+      const verified = await verifyTuiFeedResponse(answer, env.STILLFAIL_RELEASE_KEYS);
+      if (request.method === "HEAD") {
+        await verified.body?.cancel().catch(() => {});
+        return new Response(null, { status: verified.status, headers: verified.headers });
+      }
+      return verified;
     }
     // The apps' latest builds at links that stay (the site's download buttons; under /releases/, which cloud's routes send here).
     const app = /^\/releases\/latest\/(mac|android|win|mac-beta|android-beta|win-beta|android-mbui|mac-mbui|win-mbui|linux-mbui|linux-arm64-mbui|win-arm64|win-arm64-beta|win-arm64-mbui)$/.exec(path)?.[1];

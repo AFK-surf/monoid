@@ -278,6 +278,8 @@ struct PtWorld {
 }
 
 fn pt_world(name : String, who : String, email : String, role : String, chain : Array[form::Json], k : PtKeys) -> PtWorld {
+  // The new cores start with their own call IDs; earlier fixtures may have left replies.
+  LW_NOW.clear()
   let rt = effect::Runtime::new()
   let t_station = LwStation::new(rt)
   let trusted = pt_core(rt, name + "-t", "u-alice", "alice@example.com", "owner", chain, k.a1_base, Some(k.a1_sign), t_station)

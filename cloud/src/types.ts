@@ -98,33 +98,12 @@ export interface AdminHubConfig {
   mode: AdminHubMode;
   key_id: string;
   public_key: string;
-  keys_url: string;
+  cloud_url: string;
   prev_key_id: string | null;
   prev_expires_at: number | null;
   enabled_workspaces: number;
   updated_at: number;
   updated_by: string;
-  report_url: string;
-  report_token_configured: boolean;
-  report_token_prefix: string | null;
-  report_token_at: number | null;
-  wake_url: string;
-  wake_token_prefix: string | null;
-  wake_token_at: number | null;
-}
-
-export interface AdminHubWakeToken {
-  wake_token: string;
-  wake_token_prefix: string;
-  wake_token_at: number;
-  wake_url: string;
-}
-
-export interface AdminHubReportToken {
-  report_token: string;
-  report_token_prefix: string;
-  report_token_at: number;
-  report_url: string;
 }
 
 /** An Admin API key listed in the console (never includes the secret or its hash). Times in seconds. */

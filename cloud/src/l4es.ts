@@ -1,7 +1,7 @@
-import { bearerToken, readJson, readText, reply } from "./auth";
+import { readText, reply } from "./auth";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
-import { hubReportTokenHash } from "./hub-load";
+import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
 
 const DEFAULT_L4ES = "https://sandbox.l4es.dev";
 const MAX_RESPONSE_BYTES = 16 * 1024;
@@ -75,13 +75,32 @@ const unauthorized = () => refuse(401, "unauthorized", "Hub wake credential is i
 const upstreamError = () => reply({ status: "retry", code: "upstream_error", retry_after_ms: 10_000 }, 502);
 
 export async function receiveHubWake(request: Request, env: Env): Promise<Response> {
-  const token = bearerToken(request);
-  if (!token?.startsWith("mhwake_")) return unauthorized();
-  const input = await readJson(request, 4096).catch(() => null);
+  const token = hubBearerToken(request);
+  if (!token) return unauthorized();
+  let rawBytes: Uint8Array;
+  try {
+    rawBytes = await readRequestBytes(request, 4096);
+  } catch (error) {
+    if (error instanceof Error && error.message === "body_too_large") {
+      return refuse(413, "body_too_large", "wake request body is too large");
+    }
+    return refuse(400, "invalid_request", "wake request body is invalid");
+  }
+  const bsh = await sha256B64Url(rawBytes);
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBytes));
+  } catch {
+    parsed = null;
+  }
+  const input = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   const workspace = typeof input?.workspace === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(input.workspace) ? input.workspace : "";
   const rawStation = input?.station;
   const station = validKeyHex(rawStation) ? rawStation : "";
-  const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(await hubReportTokenHash(token), workspace, station);
+  const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(token, bsh, workspace, station);
+  if (found.error === "identity_unavailable") {
+    return reply({ status: "retry", code: "hub_identity_unavailable", retry_after_ms: 5_000 }, 503);
+  }
   if (found.error === "unauthorized") return unauthorized();
   if (!input || !workspace || !station) return refuse(400, "invalid_request", "workspace and station are required");
   if (found.error === "station_not_member") return refuse(403, found.error, "station is not a full member of a Hub-enabled workspace");

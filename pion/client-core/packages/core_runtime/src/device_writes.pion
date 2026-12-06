@@ -24,7 +24,7 @@ fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
     }
     if op == "storage.delete" && !key.starts_with("credential/") { return None }
     match key {
-      "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" => ()
+      "notify" | "device/prefs" | "device/changelog" | "device/choice" | "device/chat_ref" | "device/drive_place" | "device/verified" | "device/keys" | "device/auth" => ()
       _ => if !(op == "storage.set" && (key.starts_with("db-damaged/") || key.starts_with("former-imported/"))) && !(op == "storage.delete" && key.starts_with("credential/")) { return None }
     }
     writes.pending.set(id, key)

@@ -129,7 +129,7 @@ test "profile.flow: a provider picked, its key typed, added as the station takes
   ch_must(ch_s(failed, "pending") == "false" && ch_s(failed, "error").contains("bad key"), "why: " + base_codec::json_stringify(failed))
 }
 
-test "connect.flow: the Comma path walked and its connect added; a Slack token form verified once; a step not ready refused" {
+test "core-flows: the Comma wizard submits its model and Slack verification still supports legacy callers" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -170,9 +170,16 @@ test "connect.flow: the Comma path walked and its connect added; a Slack token f
   let tokens = fm_form_topic(core, 13, "slackTokens", "w")
   ch_must(ch_text(tokens, ["verified", "team"]) == "Acme" && ch_text(tokens, ["verified", "botImage"]) == "null", "shaped as SlackTokensView: " + base_codec::json_stringify(tokens))
   ch_must(base_codec::json_stringify(ch_ok(core, 14, "slack.tokens.verify", fm_form_params("w", "{}"))) == "true" && st1.count("POST", "/slack/verify") == 1, "not asked again")
+  let _ = ch_call(core, 16, "slack.verify", "{\"station\":\"" + ch_st("st1") + "\",\"appToken\":\"example-app\",\"botToken\":\"example-bot\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/slack/verify") == 2 && st1.body_of("POST", "/slack/verify").contains("example-app"), "the legacy call verifies its own tokens")
+  st1.answer("POST", "/slack/verify", 200, "{\"identity\":{\"teamId\":\"T1\"},\"errors\":[]}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 16), ["ok", "identity", "teamId"]) == "T1", "the legacy caller receives the verified identity")
   // dropped: its tokens with it, its model control cleared
   let _ = ch_ok(core, 15, "connect.flow.drop", fm_form_params("w", "{}"))
   ch_must(core.forms.flows.keys().length() == 0 && core.forms.tokens.keys().length() == 0, "let go")
+  ch_must(ch_s(fm_form_topic(core, 17, "slackTokens", "w"), "appToken") == "", "the token topic is empty after drop")
 }
 
 test "connect.flow: a Feishu bot made by scanning: its connect asked for once the overview says it made, never twice; a station that saved it already: done" {

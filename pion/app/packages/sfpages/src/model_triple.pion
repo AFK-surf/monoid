@@ -978,7 +978,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // the models' room as tall as what it holds at each level, up to a most, scrolling in itself past that (the user,
   // 2026-11-10: 「感觉不用固定高度吧，不能做到撑开吗？定个最大高度」): beside what opened it the web's 360; in a sheet
   // eleven rows and a half (the half row says there is more), less where the sheet at its most has less for it
-  let row_h = fn() { sf::theme().rows.pick + 1.0 }
+  let row_h = fn() { sf::theme().rows.pick + sf::lit_apart }
   let list_most = fn() {
     if sheet {
       let ww = sf::over_room(b).0
@@ -1288,7 +1288,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         // way by the column of how hard it thinks beside them, then pushed the panel on, a second change of one press
         // (switches_still's newchat-station-models); in a sheet, nothing beside them, its rows make their way as ever)
         scrolled.pick(at_once=true, fn() { !sheet && settings::flag(v(), "otherStations") }, fn(scrolled, _) {
-          let back = 1.0
+          let back = sf::lit_apart
           let col = scrolled.box(fn(c) {
             sf::style_node(c, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1418:13-1418:58@stillfail")
             c.margin(.Is(if up { (0.0, -back, 0.0, 0.0) } else { (0.0, 0.0, 0.0, -back) }), loc="src/sfpages/model_triple.mbt:1419:13-1419:91@stillfail") |> ignore
@@ -1298,9 +1298,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           col.each(first_keys, fn(k) { k }, fn(r, k) {
             let k = k.untracked()
             // (each with the room between it and the next in its own, on its side towards the panel's far end from what
-            // opened it, a part of what it holds, so that room opens and closes with it)
+            // opened it, a part of what it holds, so that room opens and closes with it; `apart/` is already an S2 group
+            // spacer between non-adjacent sections and is never first or last)
             sf::style_node(r, fn() { triple_first_rows }, loc="src/sfpages/model_triple.mbt:1427:13-1427:58@stillfail")
-            let apart = fn() { r.box(fn(g) { sf::style_node(g, fn() { triple_first_gap }, loc="src/sfpages/model_triple.mbt:1428:46-1428:90@stillfail") }, loc="src/sfpages/model_triple.mbt:1428:32-1428:93@stillfail") |> ignore }
+            let apart = fn() {
+              if !k.starts_with("apart/") {
+                r.box(fn(g) { sf::style_node(g, fn() { triple_first_gap }, loc="src/sfpages/model_triple.mbt:1428:46-1428:90@stillfail") }, loc="src/sfpages/model_triple.mbt:1428:32-1428:93@stillfail") |> ignore
+              }
+            }
             if up {
               apart()
             }
@@ -1720,7 +1725,18 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             // (as wide as the column and as far past it as the lines across it reach: to the line between the columns
             // and to the panel's right edge, what it holds in as far)
             // (its sections end to end: the room round each line its box's own, as far over it as under it)
-            sf::capped_node(col, fn() { triple_list_h + 44.0 }, bleed=false, fn(sc) {
+            let param_cap = fn() {
+              let scale = col.words_scale()
+              let rows = all_efforts().length() + (if has_speed() { all_speeds().length() } else { 0 }) + all_contexts().length()
+              let sections = (if !all_efforts().is_empty() { 1 } else { 0 }) + (if has_speed() { 1 } else { 0 }) + (if !all_contexts().is_empty() { 1 } else { 0 })
+              let line = sf::theme().t.ui_line
+              let row_pad = 2.0 * ui::Space::px(.S1)
+              let row_grow = sf::dmax(0.0, row_pad + line * scale - sf::theme().rows.pick)
+              let head_grow = sf::dmax(0.0, scale - 1.0) * line
+              let gap_extra = sf::dmax(0.0, sf::lit_apart - 1.0) * (rows + sections).to_double()
+              triple_list_h + 44.0 + gap_extra + rows.to_double() * row_grow + sections.to_double() * head_grow
+            }
+            sf::capped_node(col, param_cap, bleed=false, fn(sc) {
               sc.show(at_once=true, fn() { !all_efforts().is_empty() }, fn(sec) {
                 param_section(sec, h_effort, fn() { true }, fn(sec) {
                   triple_choices_node(sec, h_effort, all_efforts, effort_now, pick_effort)
@@ -2634,10 +2650,22 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
   let tip_of = match tip_of { Some(__mbt_v) => __mbt_v, None => fn(_) { "" } }
 
   // (@sf.radio_rows_node's: one radio group named by its column's head, one stop of Tab's, ↑ ↓ picking along it; its
-  // rows the column's hair apart, triple_effort_column's)
-  sf::radio_rows_node(parent, fn() { label }, choices, now, pick, gap=ui::Space::SPx.px(), fn(b, words, row) {
-    sf::style_node(b, fn() { triple_option_look(row.picked() || row.lit()) }, loc="src/sfpages/model_triple.mbt:2994:5-2994:78@stillfail")
+  // rows lit_apart apart, matching triple_effort_column's)
+  sf::radio_rows_node(parent, fn() { label }, choices, now, pick, gap=sf::lit_apart, fn(b, words, row) {
+    sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.mbt:2994:5-2994:78@stillfail")
     b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:2995:5-2995:31@stillfail") |> ignore
+    sf::hover_ground_node(b, extra=fn() { row.picked() }, lit=Some(fn() { row.lit() }))
+    motion::press_feel(b, hovers=false, loc="src/sfpages/model_triple.mbt:2994:5-2994:78@stillfail") |> ignore
+    let picked_w = motion::NodeWay::new(if signals::untracked(fn() { row.picked() }) { 1.0 } else { 0.0 })
+    b.reacts(fn() { row.picked() }, at_start=false, fn(on) {
+      if view::answering_now() {
+        picked_w.put(if on { 1.0 } else { 0.0 }, loc="src/sfpages/model_triple.mbt:3005:7-3011:9@stillfail")
+      } else if on {
+        picked_w.go_from(b, 0.0, 1.0, motion::snappy_damped, loc="src/sfpages/model_triple.mbt:3005:7-3011:9@stillfail")
+      } else {
+        picked_w.put(0.0, loc="src/sfpages/model_triple.mbt:3005:7-3011:9@stillfail")
+      }
+    })
     let w0 = signals::untracked(words)
     let ic = icon_of(w0)
     if ic != "" {
@@ -2649,7 +2677,9 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
       e.basis(.Is(Option::None), loc="src/sfpages/model_triple.mbt:3004:7-3004:24@stillfail").shrink(.Is(0.0), loc="src/sfpages/model_triple.mbt:3004:7-3004:40@stillfail") |> ignore
       e.pick(fn() { row.picked() }, fn(x, checked) {
         if checked {
-          sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3007:11-3007:82@stillfail") |> ignore
+          sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3007:11-3007:82@stillfail")
+          .scale(.By(fn() { 0.35 + 0.65 * sf::dmax(0.0, picked_w.shown(x)) }), moves_besides=false, loc="src/sfpages/model_triple.mbt:3007:11-3007:82@stillfail")
+          |> ignore
         } else {
           x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:3009:25-3009:83@stillfail") }, loc="src/sfpages/model_triple.mbt:3009:11-3009:86@stillfail") |> ignore
         }
@@ -2696,8 +2726,10 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
   }
   sf::action_box_node(parent, label, fn(_) { press() }, disabled=fn() { !able() }, fn(b) {
     // (across its column, as wide as its words need at least: what the column needs, the panel's columns laid out by it)
-    sf::style_node(b, fn() { triple_option_look(on() || active() || sf::lit_node(b)) }, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail")
+    sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail")
     b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.mbt:3064:5-3064:31@stillfail") |> ignore
+    sf::hover_ground_node(b, lit=Some(fn() { able() && sf::lit_node(b) }), extra=fn() { on() || active() })
+    motion::press_feel(b, live=able, hovers=false, loc="src/sfpages/model_triple.mbt:3063:5-3063:88@stillfail") |> ignore
     body(b)
     // what is at its end, at the end: the room left, never less than it needs
     b.box(fn(e) {
@@ -2713,9 +2745,21 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
         Option::None => ()
       }
       if checks {
+        let picked_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+        b.reacts(on, at_start=false, fn(v) {
+          if view::answering_now() {
+            picked_w.put(if v { 1.0 } else { 0.0 }, loc="src/sfpages/model_triple.mbt:3080:9-3086:11@stillfail")
+          } else if v {
+            picked_w.go_from(b, 0.0, 1.0, motion::snappy_damped, loc="src/sfpages/model_triple.mbt:3080:9-3086:11@stillfail")
+          } else {
+            picked_w.put(0.0, loc="src/sfpages/model_triple.mbt:3080:9-3086:11@stillfail")
+          }
+        })
         e.pick(on, fn(x, checked) {
           if checked {
-            sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3082:13-3082:84@stillfail") |> ignore
+            sf::icon_node(x, "check", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/model_triple.mbt:3082:13-3082:84@stillfail")
+            .scale(.By(fn() { 0.35 + 0.65 * sf::dmax(0.0, picked_w.shown(x)) }), moves_besides=false, loc="src/sfpages/model_triple.mbt:3082:13-3082:84@stillfail")
+            |> ignore
           } else if keep_check {
             x.box(fn(k) { sf::style_node(k, fn() { triple_check_room }, in_row=true, loc="src/sfpages/model_triple.mbt:3084:27-3084:85@stillfail") }, loc="src/sfpages/model_triple.mbt:3084:13-3084:88@stillfail") |> ignore
           }
@@ -2731,10 +2775,9 @@ fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool
 }
 
 ///|
-/// A row of a column's look (triple_option_node's, triple_choices_node's): its ground while `lit` (under the hand, or
-/// picked), as high as the screen's picker rows at least.
-fn triple_option_look(lit : Bool) -> ui::Style {
-  (if lit { triple_option_on } else { triple_option_style }).then(ui::style(min_h=.Fixed(sf::theme().rows.pick)))
+/// A row of a column's base layout (triple_option_node's, triple_choices_node's), as high as the screen's picker rows at least.
+fn triple_option_look() -> ui::Style {
+  triple_option_style.then(ui::style(min_h=.Fixed(sf::theme().rows.pick)))
 }
 
 ///|
@@ -3013,7 +3056,7 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
 // moved to 00_init_order.pion: triple_models_least
 
 ///|
-/// A column's rows, 1 apart.
+/// A column's rows, lit_apart (2) apart.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: triple_rows
 

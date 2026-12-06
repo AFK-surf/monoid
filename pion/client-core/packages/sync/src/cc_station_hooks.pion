@@ -217,6 +217,13 @@ fn ClientCore::wire_station_hooks(
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
+    if ev_name == "chat-changed" {
+      let thread = proto_int(payload, "thread")
+      let session = proto_str(payload, "session")
+      if thread.is_some() || session.is_some() {
+        self.check_restores(station, matching_thread=thread, matching_session=session)
+      }
+    }
     let scoped_sessions : Array[String] = []
     let scoped_threads : Array[Int] = []
     if ev_name == "chat-mark" {
