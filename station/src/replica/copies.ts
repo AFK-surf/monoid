@@ -1499,7 +1499,7 @@ export class Copies {
         for (const peer of should) {
           if (this.#old.has(peer)) continue;
           try {
-            if (!(await handOver(this.kept, new PeerPlace(peer, this.#ask), ws, origin))) all = false;
+            if (!(await handOver(this.kept, new PeerPlace(peer, this.#ask), ws, origin, { mine }))) all = false;
           } catch {
             all = false;
           }

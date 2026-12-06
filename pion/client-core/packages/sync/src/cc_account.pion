@@ -114,8 +114,11 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.log_indices.logs.clear()
   self.log_indices.total = 0
   self.account_epoch += 1L
+  self.run_epoch += 1L
+  self.restore_check_seqs.clear()
   // (the update notices a page held open, and a chat's wait for its agent's cache to run out, are the account's)
   self.device_pages.notices_open.clear()
+  self.device_pages.focus_chats.clear()
   self.device_pages.cold_at = None
   self.device_pages.cold_turn += 1
   // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
@@ -132,6 +135,9 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (a relay sends what it takes to the account's station: let go of with it)
   self.relays_close()
   self.composer_uploads.clear()
+  self.pills.clear()
+  self.uploaded_here.clear()
+  self.uploaded_here_order.clear()
   self.ws_settings_read.clear()
   self.ways_let_go()
   self.gi_let_go()
@@ -156,6 +162,9 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.search_stamps.clear()
   self.search_stamps.profiles.clear()
   self.workspace_marks.clear()
+  self.pending_chats_changed_scopes.clear()
+  self.pending_drawn_pages_by_station.clear()
+  self.subchats_deps.clear()
   self.profile_pace_reads.clear()
   self.link_cards.clear()
   self.station_resources.clear()

@@ -202,14 +202,18 @@ fn dec_recommends(r : ChoiceResult, p : DecisionPolicy, threshold : Double) -> B
 /// Whether profile `p` may decide for chats of workspace `ws` (`Some(None)`: the home one's): allowed there
 /// (config.ts `allowedIn`) and usable now (pool.ts `usable`: not asking for a sign-in, failed or over its allowance;
 /// an endpoint with no allowance told is usable). `None` asks for none of it (every profile, as before).
+fn dec_profile_usable_with(db : sql_db::Db, prof : station_drivers::Profile, at : Option[String], home : Option[String], now_ms : Int64) -> Bool {
+  if !station_drivers::allowed_in(prof, at, home) { return false }
+  let health = candidate_health(db, prof.id)
+  match health.check { Some(c) if c.state == "login" || c.state == "failed" => return false; _ => () }
+  !station_drivers::quota_unavailable(health) && station_drivers::quota_used_max(health.quota, now_ms) < 100
+}
+
 fn dec_profile_usable(w : World, db : sql_db::Db, data : String, p : base_codec::Json, ws : Option[Option[String]]) -> Bool {
   let at = match ws { Some(a) => a; None => return true }
   let id = field(p, "id")
   let prof = match profile_config(w, data, id, field(p, "runtime")) { Ok(x) => x; Err(_) => return false }
-  if !station_drivers::allowed_in(prof, at, home_workspace(w, data)) { return false }
-  let health = candidate_health(db, id)
-  match health.check { Some(c) if c.state == "login" || c.state == "failed" => return false; _ => () }
-  !station_drivers::quota_unavailable(health) && station_drivers::quota_used_max(health.quota, clock_now_ms(w)) < 100
+  dec_profile_usable_with(db, prof, at, home_workspace(w, data), clock_now_ms(w))
 }
 
 fn dec_models_list(w : World, db : sql_db::Db, data : String, ws : Option[Option[String]] = None) -> Array[base_codec::Json] {

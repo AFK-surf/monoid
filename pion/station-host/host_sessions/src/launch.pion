@@ -201,11 +201,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
   let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
-  let instructions = launch_instructions(w, db, data, row, cwd, home, site)?
+  let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
-  let skills = if text_column(row,"cwd") != "" { None } else { match station_sessions::workspace_skills_dir(agent_root(w,data)?,optional(text_column(row,"ws")),home) { Ok(d) => Some(d); Err(_) => None } }
+  let skills = launch_workspace_skills(data, row, home)?
   if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
@@ -318,8 +318,14 @@ fn build_planned_launch_spec(
   )
 }
 
+fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], home : Option[String]) -> Result[Option[String], String] {
+  if text_column(row, "cwd") != "" { return Ok(None) }
+  let root = agent_root(data)?
+  Ok(match station_sessions::workspace_skills_dir(root, optional(text_column(row, "ws")), home) { Ok(d) => Some(d); Err(_) => None })
+}
+
 // A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
-fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
+fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
   let key = text_column(row, "key")
   let channel = if key.starts_with("channel:") {
     db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
@@ -328,8 +334,11 @@ fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[Stri
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
   let project = optional(text_column(row, "cwd"))
   if !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
-  let own_name = match disk_json(w, data + "/mesh/cloud.json") {
-    Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
+  let own_name = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
+      Err(_) => station_sys::hostname()
+    }
     Err(_) => station_sys::hostname()
   }
   let repos = data + "/repos"
@@ -339,7 +348,7 @@ fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[Stri
     return Ok(if extra == "" { rules } else { rules + "\n\n" + extra })
   }
   let workspace = optional(text_column(row, "ws"))
-  let agent = station_sessions::workspace_agent_home_path(agent_root(w, data)?, workspace, home)?
+  let agent = station_sessions::workspace_agent_home_path(agent_root(data)?, workspace, home)?
   let mem_path = agent + "/MEMORY.md"
   let raw = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string(); Err(_) => "" }
   let comma = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", key) { Some(cm) => Some(cm.content); None => None }

@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.host.disk_left" => Some(LangEntries::{ zh: CatalogEntry::Plain("可用磁盘"), zh_tw: CatalogEntry::Plain("可用磁碟"), en: CatalogEntry::Plain("Disk left"), ja: CatalogEntry::Plain("空きディスク"), ko: CatalogEntry::Plain("사용 가능 디스크") })
+    "core-views.present.host.disk_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("磁盘"), zh_tw: CatalogEntry::Plain("磁碟"), en: CatalogEntry::Plain("Disk"), ja: CatalogEntry::Plain("ディスク"), ko: CatalogEntry::Plain("디스크") })
     "core-views.present.host.disk_total" => Some(LangEntries::{ zh: CatalogEntry::Plain("总磁盘 {size}"), zh_tw: CatalogEntry::Plain("總磁碟 {size}"), en: CatalogEntry::Plain("of {size}"), ja: CatalogEntry::Plain("総ディスク {size}"), ko: CatalogEntry::Plain("총 디스크 {size}") })
     "core-views.present.host.disk_value" => Some(LangEntries::{ zh: CatalogEntry::Plain("剩余 {free} / {total}"), zh_tw: CatalogEntry::Plain("剩餘 {free} / {total}"), en: CatalogEntry::Plain("{free} free / {total}"), ja: CatalogEntry::Plain("空き {free} / {total}"), ko: CatalogEntry::Plain("{free} 여유 / {total}") })
     "core-views.present.host.egress" => Some(LangEntries::{ zh: CatalogEntry::Plain("出口 {place}"), zh_tw: CatalogEntry::Plain("出口 {place}"), en: CatalogEntry::Plain("Egress {place}"), ja: CatalogEntry::Plain("出口 {place}"), ko: CatalogEntry::Plain("출구 {place}") })
@@ -1401,8 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.signin.card.hintLink" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 中打开此画面登录，登录后在此回复：\n{link}"), zh_tw: CatalogEntry::Plain("請在 still.fail 中開啟此畫面登入，登入後在此回覆：\n{link}"), en: CatalogEntry::Plain("Open this screen in still.fail to sign in, then reply here:\n{link}"), ja: CatalogEntry::Plain("still.fail でこの画面を開いてログインし、完了したらここに返信してください：\n{link}"), ko: CatalogEntry::Plain("still.fail에서 이 화면을 열어 로그인한 뒤 여기에 답장하세요:\n{link}") })
     "station.signin.card.onScreen" => Some(LangEntries::{ zh: CatalogEntry::Plain("在画面中登录"), zh_tw: CatalogEntry::Plain("在畫面中登入"), en: CatalogEntry::Plain("Sign in on the screen"), ja: CatalogEntry::Plain("画面でログイン"), ko: CatalogEntry::Plain("화면에서 로그인") })
     "station.signin.card.onScreenDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("打开此网页，自行输入"), zh_tw: CatalogEntry::Plain("開啟此網頁，自行輸入"), en: CatalogEntry::Plain("Open the page and type it yourself"), ja: CatalogEntry::Plain("このページを開いて自分で入力します"), ko: CatalogEntry::Plain("이 웹페이지를 열어 직접 입력합니다") })
-    "station.signin.card.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("要登录 {site}：{reason}"), zh_tw: CatalogEntry::Plain("要登入 {site}：{reason}"), en: CatalogEntry::Plain("Sign in to {site}: {reason}"), ja: CatalogEntry::Plain("{site} へのログインが必要です：{reason}"), ko: CatalogEntry::Plain("{site}에 로그인해야 합니다: {reason}") })
-    "station.signin.keepReason" => Some(LangEntries::{ zh: CatalogEntry::Plain("登录 {site} 后保存，下次 agent 申请使用就不用再登录"), zh_tw: CatalogEntry::Plain("登入 {site} 後儲存，下次 agent 申請使用就不用再登入"), en: CatalogEntry::Plain("Saved after signing in to {site}, so the agent need not sign in again next time"), ja: CatalogEntry::Plain("{site} にログインした後に保存し、次回 agent が使うときに再ログインが不要になります"), ko: CatalogEntry::Plain("{site}에 로그인한 뒤 저장하여, 다음에 agent가 사용할 때 다시 로그인하지 않아도 됩니다") })
     _ => catalog_entries_3(key)
   }
 }

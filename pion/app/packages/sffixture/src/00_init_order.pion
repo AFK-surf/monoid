@@ -917,6 +917,10 @@ pub let fix_srt : String =
 // origin: preview_fixture.mbt:49:5:50:91
 pub let preview_coming : signals::Ref[Option[(String, Option[mbt_compat::MbtJson])]] = mbt_compat::ref_new(Option::None)
 
+///|
+/// The picture past big_file (MBUI_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
+pub let preview_big : String = "全景原图.png"
+
 // origin: preview_fixture.mbt:53:5:41:60
 pub let preview_broken : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
 

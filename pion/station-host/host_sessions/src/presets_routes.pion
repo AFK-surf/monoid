@@ -8,7 +8,7 @@ import "station_sys"
 fn presets_at(w : World, data : String, ws : Option[String]) -> Result[PresetsAt,String] {
   let cloud = match disk_json(w,data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = optional(field(cloud,"workspace"))
-  let root = agent_root(w,data)?
+  let root = agent_root(data)?
   let place = station_sessions::workspace_agent_home_path(root,match ws { Some(s) if s != "" => Some(s); _ => None },home)?
   let me = field(cloud,"station")
   let workspace = match ws { Some(s) if s != "" => s; _ => home.unwrap_or("") }

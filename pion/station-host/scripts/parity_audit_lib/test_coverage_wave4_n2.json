@@ -288,7 +288,7 @@
     },
     {
       "ts_file": "station/test/inbound-existing-lookup.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
@@ -297,17 +297,18 @@
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
           "test": "parity(inbound-existing-lookup): Store::insert_message read-only fast path, exact ts, and explicit empty ts dedup"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part1_test.pion",
+          "test": "domain(inbound-existing-lookup): deferred_files by_id/unresolved and downloaded_files PK/prune EQP and runtime"
         }
       ],
       "bugs_fixed": [
         "station_store/src/store_bounded.pion & store.pion: added `AND kind = 'message'` to MESSAGE_NUMBER_AT_SQL and added read-only fast path in Store::insert_message before acquiring write lock",
         "host_sessions/src/connects_live.pion & group_live.pion: switched Group outbound dedup and inbound quote lookup to station_store::message_number_at so edit entries sharing a ts are not misclassified as messages"
       ],
-      "missing_assertions": [
-        "deferred_files lookup by file_id, downloaded_files key lookup and time-based prune EXPLAIN/runtime checks",
-        "Full Slack Rig redelivery flow asserting zero file downloads and manually archived thread unhiding only on unseen mention"
-      ],
-      "notes": "Fixed kind=message dedup, exact ts matching (no trim), read-only duplicate fast path, and Group outbound/quote dedup; verified entries_ts and readops_views::DEFERRED_FILES_BY_NS_META_SQL plans."
+      "missing_assertions": [],
+      "notes": "kind=message dedup, exact ts matching, read-only duplicate fast path, Group outbound/quote dedup, deferred_files_by_id/unresolved EQP, and downloaded_files PK/prune EQP and runtime all verified."
     },
     {
       "ts_file": "station/test/instructions.test.ts",

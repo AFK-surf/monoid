@@ -221,9 +221,10 @@ pub fn ClientCore::answer_chat_topic(
   topic : protocol::Topic,
   host : TopicHost,
   for_sub : Bool = true,
+  attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
-  match self.answer_chat_view(id, topic, host, for_sub=for_sub) {
+  match self.answer_chat_view(id, topic, host, for_sub=for_sub, attend_session=attend_session) {
     Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(present::chat_known_runtime_agents(v), topic), extra))
     other => other
   }
@@ -235,6 +236,7 @@ fn ClientCore::answer_chat_view(
   topic : protocol::Topic,
   host : TopicHost,
   for_sub : Bool = true,
+  attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
@@ -347,11 +349,18 @@ fn ClientCore::answer_chat_view(
       let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang), final_st, eff_th, host.lang)
       // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
       let asked_by = if th_opt.is_none() { sess_opt } else { None }
+      let attend_sess = match attend_session {
+        Some(asess) => Some(asess)
+        None => match final_sess {
+          Some(fs) => Some(fs)
+          None => sess_opt
+        }
+      }
       let kept = self.chat_outbox_kept(final_st, eff_th)
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
       let final_view = match eff_th {
-        Some(th) if for_sub => self.attend_chat_view(final_st, th, final_sess, station_styled)
+        Some(th) if for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled)
         _ => station_styled
       }
       for pending in settlements {
@@ -496,7 +505,7 @@ fn ClientCore::answer_pending_chat_topic(
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
         }
-        return match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host) {
+        return match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
           Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
           other => other
         }
@@ -511,7 +520,7 @@ fn ClientCore::answer_pending_chat_topic(
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }
-      match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host) {
+      match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         other => other
       }
@@ -522,6 +531,7 @@ fn ClientCore::answer_pending_chat_topic(
         self.ensure_confirmed_station_refresh(st, confirm_key, thread=None)
         return Some(protocol::CoreEvent::Waiting(id))
       }
+      self.note_pending_chat_shown(st, key)
       let view = views::project_pending_chat(
         op.queue,
         op.failed,
@@ -537,7 +547,7 @@ fn ClientCore::answer_pending_chat_topic(
   }
 }
 
-/// The `chatSearch` topic.
+/// The `chatSearch` topic (`views.ts` `#chatSearch` + `refs.ts` `search`).
 fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -559,8 +569,29 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   let words = present::search_terms(q)
   let station = topic_text(topic, "station")
   let briefs = self.confirmed_station_briefs(ws_scope)
+  let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
+  let exclude = topic_text(topic, "exclude")
+  let state = self.search_chat_state(topic, ws_scope, briefs, messages > 0 && words.length() > 0, opened=opened, scope_ok=scope_ok)
+  let cached_hits = match self.search_picker_chat_matches(state, briefs, words, exclude, lim + 1, opened) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
   let active : Map[String, Int64] = Map::new()
-  match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words), exclude=topic_text(topic, "exclude"), show_chat=Some(self.search_chat_output(active))) {
+  match views::project_chat_search(
+    self.db,
+    ws_scope,
+    briefs,
+    q,
+    limit=lim,
+    include_workspace_doc=scope_ok,
+    include_messages=false,
+    lang=self.lang,
+    terms=Some(words),
+    exclude=exclude,
+    opened=opened,
+    show_chat=Some(self.search_chat_output(active)),
+    cached_chats=Some(cached_hits),
+  ) {
     sql::SqlResult::Ok(j) => {
       let items : Array[base_codec::Json] = []
       for item in present::cj_arr(j, "items") {
