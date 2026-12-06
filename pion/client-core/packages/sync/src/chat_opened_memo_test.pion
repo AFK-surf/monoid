@@ -9,6 +9,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "wire"
 
 fn com_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -389,4 +390,109 @@ test "chat_opened_memo_strict_invalidation_brand_workspace_archived_auth_drop_sw
     Err(e) => panic("switch_account_db failed: " + e)
   }
   com_must(core.opened_kept.entries.length() == 0 && core.opened_kept.order.length() == 0, "switch_account_db clears opened_kept")
+}
+
+test "chat_opened_memo_workspace_auth_gate_hides_and_revalidates_station_name" {
+  let (_, _, core, opened_list, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let parent = com_parent_row(opened_list, 1, "初始消息", now)
+
+  // `chats:ws/a` is preconfirmed while `workspace:ws` is still unconfirmed:
+  // stationName MUST be hidden (must not leak workspace record before confirmation).
+  let next_ag = (core.auth.workspace_auth_gen("ws") + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm("ws", next_ag, 2L, preconfirm_keys=["chats:ws/a"])
+  let _ = core.auth.bump_workspace("ws")
+  com_must(core.can_read_station_key(st, "chats:ws/a"), "setup: chats:ws/a confirmed")
+  com_must(!core.can_read_confirmed_key("ws", "workspace:ws"), "setup: workspace:ws unconfirmed")
+
+  let unconfirmed = core.chat_opened(st, parent, "zh")
+  match com_opened_find(unconfirmed, "sub-0") {
+    Some(item) => com_must(base_codec::json_get(item, "stationName").is_none(), "unconfirmed workspace:ws must hide stationName")
+    None => panic("sub-0 missing while workspace:ws unconfirmed")
+  }
+
+  // Confirming `workspace:ws` later MUST invalidate the cached entry and reveal `Station A`.
+  let gen = core.auth.workspace_auth_gen("ws").to_int64()
+  com_must(core.membership.confirm_cloud_auth_key("ws", "workspace:ws", gen, captured_cred_epoch=2L), "confirm workspace:ws key")
+  let confirmed = core.chat_opened(st, parent, "zh")
+  match com_opened_find(confirmed, "sub-0") {
+    Some(item) => com_must(j_str(item, "stationName") == "Station A", "confirmed workspace:ws must show Station A: " + j_str(item, "stationName"))
+    None => panic("sub-0 missing after workspace:ws confirmed")
+  }
+}
+
+test "chat_opened_memo_child_insert_same_burst_edit_and_removal" {
+  let (_, _, core, _, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let opened : Array[base_codec::Json] = [
+    base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-0")), ("title", base_codec::json_str("raw 0"))]),
+    base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-1")), ("title", base_codec::json_str("raw 1"))]),
+    base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-99")), ("title", base_codec::json_str("raw 99"))]),
+  ]
+  let parent = com_parent_row(opened, 1, "m1", now)
+
+  // 1) Child with no row initially falls back to raw title; inserting its row invalidates cache.
+  let first = core.chat_opened(st, parent, "zh")
+  match com_opened_find(first, "sub-99") {
+    Some(item) => com_must(j_str(item, "title") == "raw 99", "before insert raw 99: " + j_str(item, "title"))
+    None => panic("sub-99 missing")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_arr([com_sub_row(99, "row 99", now + 500L, false)]))
+  let after_insert = core.chat_opened(st, parent, "zh")
+  match com_opened_find(after_insert, "sub-99") {
+    Some(item) => com_must(j_str(item, "title") == "row 99", "after insert row 99: " + j_str(item, "title"))
+    None => panic("sub-99 missing after insert")
+  }
+
+  // 2) Child edit arriving in the same burst as a parent row update invalidates cache.
+  let parent2 = com_parent_row(opened, 2, "m2", now + 900L)
+  let _ = core.events.apply_snapshot(base_codec::json_arr([parent2, com_sub_row(1, "row 1 burst", now + 900L, false)]))
+  let after_burst = core.chat_opened(st, parent2, "zh")
+  match com_opened_find(after_burst, "sub-1") {
+    Some(item) => com_must(j_str(item, "title") == "row 1 burst", "same-burst edit title: " + j_str(item, "title"))
+    None => panic("sub-1 missing after same-burst edit")
+  }
+
+  // 3) Child row removed via SSE session-removed invalidates cache and falls back to raw title.
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"sub-0\"}" }])
+  let after_removed = core.chat_opened(st, parent2, "zh")
+  match com_opened_find(after_removed, "sub-0") {
+    Some(item) => com_must(j_str(item, "title") == "raw 0", "removed child falls back to raw 0: " + j_str(item, "title"))
+    None => panic("sub-0 missing after removal")
+  }
+}
+
+test "chat_opened_memo_sql_failure_resets_draw_opened_cache_id" {
+  let (_, sim, core, _, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let draw = DrawReads::new()
+  let row_a = com_parent_row([
+    base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-0"))]),
+  ], 1, "a", now)
+  let row_b = com_parent_row([
+    base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-1"))]),
+  ], 1, "b", now)
+
+  // Warm `row_a` through `draw`: populates `opened_kept` and records a non-zero `opened_cache_id`.
+  let first_a = core.chat_opened(st, row_a, "zh", draw=Some(draw))
+  com_must(first_a.length() == 1, "row_a returns 1 item")
+  let id_a = draw.opened_cache_id
+  com_must(id_a > 0L, "draw.opened_cache_id set on cached success")
+  let entries_before = core.opened_kept.entries.length()
+
+  // Inject a SQL read failure on `row_b`: must NOT cache `row_b` and MUST reset `draw.opened_cache_id` to 0L.
+  sim.fail_sql_contains = store::sql_chat_named_many()
+  let _ = core.chat_opened(st, row_b, "zh", draw=Some(draw))
+  sim.fail_sql_contains = ""
+  com_must(draw.opened_cache_id == 0L, "SQL error must reset draw.opened_cache_id to 0L")
+  com_must(core.opened_kept.entries.length() == entries_before, "SQL error must not insert failed entry into opened_kept")
+
+  // Re-reading `row_a` hits the cache and cleanly resyncs `draw.opened` + `draw.opened_cache_id`.
+  let second_a = core.chat_opened(st, row_a, "zh", draw=Some(draw))
+  com_must(physical_equal(second_a, first_a), "row_a cache hit preserved after row_b failure")
+  com_must(draw.opened_cache_id == id_a, "row_a cache hit restores draw.opened_cache_id")
+  com_must(draw.opened.contains("ws/a\u{1}sub-0") && !draw.opened.contains("ws/a\u{1}sub-1"), "draw.opened synced cleanly to row_a targets")
 }

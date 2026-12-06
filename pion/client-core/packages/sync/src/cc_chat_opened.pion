@@ -17,7 +17,7 @@ struct OpenedKeptEntry {
   workspace_gen : Int64
   mut dirty : Bool
   dep_stations : Map[String, Bool]
-  dep_station_auth : Array[(String, Bool, Bool)]
+  dep_station_auth : Array[(String, Bool, Bool, Bool)]
   dep_targets : Map[String, Option[store::ChatNamed]]
   items : Array[base_codec::Json]
   items_json : base_codec::Json
@@ -264,8 +264,10 @@ fn ClientCore::opened_entry_valid(
     return false
   }
   for auth in entry.dep_station_auth {
-    let (at, was_read, was_chats) = auth
-    if self.can_read_station(at) != was_read || self.can_read_station_key(at, "chats:" + at) != was_chats {
+    let (at, was_read, was_chats, was_ws) = auth
+    let ws = choose_scope_of(at)
+    let cur_ws = ws.length() > 0 && self.can_read_confirmed_key(ws, "workspace:" + ws)
+    if self.can_read_station(at) != was_read || self.can_read_station_key(at, "chats:" + at) != was_chats || cur_ws != was_ws {
       return false
     }
   }
@@ -273,6 +275,9 @@ fn ClientCore::opened_entry_valid(
 }
 
 fn ClientCore::chat_opened_ws_stations(self : ClientCore, ws : String, failed : Option[Array[Bool]]) -> Array[base_codec::Json] {
+  if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return []
+  }
   match store::get_workspace(self.db, ws) {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
@@ -292,7 +297,7 @@ fn ClientCore::chat_opened_ws_stations(self : ClientCore, ws : String, failed : 
 
 struct OpenedEntriesDeps {
   dep_stations : Map[String, Bool]
-  dep_station_auth : Array[(String, Bool, Bool)]
+  dep_station_auth : Array[(String, Bool, Bool, Bool)]
   dep_targets : Map[String, Option[store::ChatNamed]]
   failed : Array[Bool]
 }
@@ -417,6 +422,11 @@ fn ClientCore::chat_opened_cached(
       }
       None => ()
     }
+  } else {
+    match draw {
+      Some(d) => d.opened_cache_id = 0L
+      None => ()
+    }
   }
   (next_items, next_json)
 }
@@ -489,7 +499,13 @@ pub fn ClientCore::chat_opened_entries(
         d.dep_stations.set(at, true)
         if !auth_seen.contains(at) {
           auth_seen.set(at, true)
-          d.dep_station_auth.push((at, can_read, self.can_read_station_key(at, "chats:" + at)))
+          let aws = choose_scope_of(at)
+          d.dep_station_auth.push((
+            at,
+            can_read,
+            self.can_read_station_key(at, "chats:" + at),
+            aws.length() > 0 && self.can_read_confirmed_key(aws, "workspace:" + aws),
+          ))
         }
       }
       None => ()
