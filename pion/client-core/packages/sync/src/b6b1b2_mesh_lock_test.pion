@@ -214,7 +214,7 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
   core.stop()
 }
 
-fn b6b1b2_moved_mesh(approved : Bool) -> (R4MeshHarness, ClientCore, MeshStationTransport, String) {
+fn b6b1b2_moved_mesh(approved : Bool, address : String = DA_ST1) -> (R4MeshHarness, ClientCore, MeshStationTransport, String) {
   let (h, core) = b6b1b2_fixture_mesh("b6b1b2-r2-moved-admit-" + approved.to_string())
   let keys = lw_keys()
   let root = b6b1b2_mesh_genesis(keys)
@@ -234,7 +234,7 @@ fn b6b1b2_moved_mesh(approved : Bool) -> (R4MeshHarness, ClientCore, MeshStation
   b6b1b2_cloud_must(policy.moved && !policy.live && policy.approved == approved, "fixture must hold a moved lock without live local standing")
   h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(lock_head_json(1, lw_hash(moved), lw_hash(root))) +
   ",\"left\":{\"first\":false,\"approvers\":[]}"
-  let transport = b6b1b2_attach_mesh(h, core)
+  let transport = b6b1b2_attach_mesh(h, core, address=address)
   core.start()
   let _ = h.rt.run_ready()
   (h, core, transport, lw_hash(moved))
@@ -268,4 +268,59 @@ test "b6b1b2 R2: a fresh moved pair gets five fast retries while station placeme
   h.rt.advance(60000)
   b6b1b2_cloud_must(h.dial_count[0] > 6 && transport.active_link.is_some(), "regular reconnect must finish the approved pair after propagation")
   core.stop()
+}
+
+test "b6b1b2 R3: approval wakes a moved station from normal backoff into five fast retries" {
+  for address in [DA_ST1, DA_WS1 + "/st-da-extra"] {
+    let (h, core, transport, _) = b6b1b2_moved_mesh(false, address=address)
+    let events = match core.station_events(address) {
+      Some(ev) => ev
+      None => panic("missing station stream")
+    }
+    let wait = if address == DA_ST1 { 60000 } else { OFFLINE_RETRY_MS }
+    if address != DA_ST1 {
+      events.set_cloud_online(false)
+    }
+    for _ in 0..<8 {
+      match events.connection_state() {
+        ConnectionState::Reconnecting(ms) if ms < wait => h.rt.advance(ms)
+        _ => break
+      }
+    }
+    b6b1b2_cloud_must((events.connection_state() is ConnectionState::Reconnecting(ms) && ms >= wait) &&
+      events.woke.back_waiting.is_some() && events.link.lock && !events.is_paused_for_admission(),
+      "the moved station must be sleeping in ordinary lock-refusal backoff")
+    let dials = h.dial_count[0]
+    // The PAKE confirmation reached the trusted device, then its reply was lost.
+    let trying = PairTry::{
+      run: core.pair.runs, begin_seq: core.pair.begin_seq, epoch: core.account_epoch,
+      sub: core.membership.effective_sub(), base: core.device_id, state: "code", asking: false, left: None,
+      error: None, lost: false, approved_in: None, workspaces: [DA_WS1], met: Map::new(),
+      met_order: [], approvers: Map::new(), credential_errors: Map::new(), searching: false,
+      last_ends: [], off_reread: false, answering: Map::new(), answered: [], asked: [],
+      active: 0, credentialed: [], hello: None, hello_parts: None, boxed: None,
+      oversized: false, on_signed: None, personal: None, adopt: None,
+    }
+    core.pair.trying = Some(trying)
+    let (_, _, peer, _) = pt_link(h.rt, 1)
+    let met = PairMet::{
+      uid: 1, id: lw_pub_hex(lw_keys().a1_base), line: PairLine::new(peer), hello: base_codec::json_null(),
+      workspaces: [DA_WS1], until: h.rt.now(), confirmed: true, roots: None,
+    }
+    core.pair_signed_anyway_k(trying, [(met, PairTried::Ended(lock_err("pair_gone", "reply lost")))],
+      fn(_ : Option[base_codec::Json]) -> Unit {})
+    let _ = h.rt.run_ready()
+    b6b1b2_cloud_must(b6b1b2_mesh_retry(core).approved, "lost pair reply must record approval for the held root")
+    b6b1b2_cloud_must(h.dial_count[0] == dials + 1, "approval must interrupt the station's long backoff immediately")
+    for retry in 1..<6 {
+      h.rt.advance(3000 * retry - 1)
+      b6b1b2_cloud_must(h.dial_count[0] == dials + retry, "the moved pair must wait for its fast deadline")
+      h.rt.advance(1)
+      b6b1b2_cloud_must(h.dial_count[0] == dials + retry + 1, "the woken station must use all five fast retries: " + address + ", retry " + retry.to_string() +
+        ", dials " + h.dial_count[0].to_string() + " from " + dials.to_string() + ", tries " + transport.ordinary_lock_tries.to_string() +
+        ", approved " + b6b1b2_mesh_retry(core).approved.to_string())
+    }
+    b6b1b2_cloud_must(!transport.is_admission_blocked_by_lock(), "a moved station must return to normal backoff")
+    core.stop()
+  }
 }

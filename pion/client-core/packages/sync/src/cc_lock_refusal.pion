@@ -443,8 +443,8 @@ fn ClientCore::recover_held_lock_signer(self : ClientCore, ws : String, effectiv
   }
   self.lock_writes.recovered_signers.set(key, true)
   let _ = self.rt.fork_quiet_named("lock-signer-recovery", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    recover(key, may, fn(wrote : Bool) -> Unit {
-      if !wrote && self.account_epoch == epoch {
+    recover(key, may, fn(settled : Bool) -> Unit {
+      if !settled && self.account_epoch == epoch {
         self.lock_writes.recovered_signers.remove(key)
       }
       k(effect::Exit::Succeeded(()))

@@ -442,12 +442,13 @@ fn DeviceIdentity::seal_signer_k(self : DeviceIdentity, seed : Bytes, id : Strin
 }
 
 /// Read the previous store only for a key still named by a held lock. Serialize the replacement with key loads and makes.
+/// Reply with whether the lookup is settled and whether it installed a signer.
 fn DeviceIdentity::recover_signer_k(
   self : DeviceIdentity,
   id : String,
   may : () -> Bool,
   past : (String, (Result[Array[Bytes], String]) -> Unit) -> Unit,
-  k : (Bool) -> Unit,
+  k : (Bool, Bool) -> Unit,
 ) -> Unit {
   self.run(fn(done : () -> Unit) -> Unit {
     let can_replace = match self.signer {
@@ -456,7 +457,7 @@ fn DeviceIdentity::recover_signer_k(
     }
     if self.closed || !can_replace || !may() {
       done()
-      k(false)
+      k(false, false)
       return
     }
     past(SIGNER_KEY, fn(read : Result[Array[Bytes], String]) -> Unit {
@@ -479,16 +480,17 @@ fn DeviceIdentity::recover_signer_k(
             SignerRead::Kept(got) => got == id
             _ => false
           }
-          k(wrote)
+          k(wrote, wrote)
           done()
         }, preserve_signer=true)
         _ => {
+          let settled = found.is_none() && (read is Ok(_)) && !self.closed && may()
           match found {
             Some(seed) => wipe(seed)
             None => ()
           }
           done()
-          k(false)
+          k(settled, false)
         }
       }
     })

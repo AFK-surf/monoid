@@ -1352,6 +1352,8 @@ fn ClientCore::pair_signed_anyway_k(
       answer()
     }
   }
+  // Wake once per workspace root so rereads do not reset its admission retry budget.
+  let woken_roots : Map[String, String] = Map::new()
   // (each lock of the person's not found yet looked for first, then each place not signed in yet read)
   let look = fn(lk : () -> Unit) -> Unit {
     let joins = if unheard { roots } else { [] }
@@ -1364,12 +1366,19 @@ fn ClientCore::pair_signed_anyway_k(
       }
       let inn = signed_in()
       let unread : Array[String] = []
-      for i in 0..<places.length() {
-        if !inn.contains(places[i]) {
-          if unheard && self.moved_held(places[i]).is_some() {
-            self.wake_paused_stations_on_lock_change(places[i])
+      for ws in places {
+        if !inn.contains(ws) {
+          if unheard && !answered[0] && self.pair_current(y) && self.can_read_workspace(ws) && self.moved_held(ws).is_some() {
+            match self.held_genesis_of(ws) {
+              Some(root) if woken_roots.get(ws) != Some(root) => {
+                woken_roots.set(ws, root)
+                self.lock_read_part(ws).approved_root = Some(root)
+                self.wake_paused_stations_on_lock_change(ws)
+              }
+              _ => ()
+            }
           }
-          unread.push(places[i])
+          unread.push(ws)
         }
       }
       self.pair_read_all_k(y.sub, unread, lk)

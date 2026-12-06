@@ -14,11 +14,11 @@ fn wire_lock_signer_recovery(
   changed : () -> Unit,
 ) -> Unit {
   core.set_lock_signer_recovery(fn(id : String, may : () -> Bool, replied : (Bool) -> Unit) -> Unit {
-    identity.recover_signer_k(id, may, past, fn(wrote : Bool) -> Unit {
+    identity.recover_signer_k(id, may, past, fn(settled : Bool, wrote : Bool) -> Unit {
       if wrote {
         changed()
       }
-      replied(wrote)
+      replied(settled)
     })
   })
 }

@@ -745,8 +745,16 @@ fn StationEvents::schedule_reconnect_k(
   }
   // (a stream that took over and did not open is opened as any other: what it may have missed is read)
   self.clear_handover()
-  let delay = self.compute_reconnect_delay_ms(tried_at)
   let wait_from = rt.now()
+  // The SSE open watchdog may end the stream while a bounded lock retry is still due.
+  let retry_at = match self.woke.mesh_lock_retry_at {
+    Some(at) => at()
+    None => None
+  }
+  let delay = match retry_at {
+    Some(at) => if at > wait_from { (at - wait_from).to_int() } else { 0 }
+    None => self.compute_reconnect_delay_ms(tried_at)
+  }
   if self.is_recording() {
     let reason = self.reconnect_wait_reason(tried_at)
     let misses = self.attempts

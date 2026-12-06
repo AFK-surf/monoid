@@ -56,6 +56,20 @@ fn b6b1b2_signer_recovery(failure : String, advance_auth : Bool) -> Unit {
     let _ = sess.core.auth.bump_workspace(IT_WS1)
     lr_must(sess.core.auth.workspace_auth_gen(IT_WS1) != gen, "startup must advance the workspace authorization generation")
   }
+
+  if failure == "empty" || failure == "unrelated" {
+    let ignored = copy_bytes(unrelated)
+    replies[0](Ok(if failure == "empty" { [] } else { [ignored] }))
+    let _ = drain_and_emit(sess)
+    send(h, sess, sub.replace("\"id\":81", "\"id\":82"))
+    send(h, sess, sub.replace("\"id\":81", "\"id\":83"))
+    lr_must(past_calls[0] == 1, "a completed previous-store miss must not be looked up again")
+    lr_must(emitted("\"unsigned\":true") > 0 && publications[0] == 0 &&
+      identity.signer_id() == signer_id_of(current), "a miss keeps the active signer and unsigned workspace view")
+    lr_must(failure == "empty" || same_bytes(ignored, Bytes::new(32)), "an unrelated seed was wiped")
+    identity.forget()
+    return
+  }
   if failure != "" {
     if failure == "set" {
       disk.sealed_set_err = Some("Keychain write failed")
@@ -98,4 +112,9 @@ test "b6b1b2 R2: failed Keychain write or readback preserves the active iOS sign
 
 test "b6b1b2 R2: an authorization generation advance does not poison iOS signer recovery" {
   b6b1b2_signer_recovery("", true)
+}
+
+test "b6b1b2 R3: a completed iOS previous-store miss is cached across lock subscriptions" {
+  b6b1b2_signer_recovery("empty", false)
+  b6b1b2_signer_recovery("unrelated", false)
 }
