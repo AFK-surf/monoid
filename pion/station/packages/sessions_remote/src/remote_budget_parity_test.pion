@@ -1,0 +1,389 @@
+///| Parity tests for station/test/remote-budget.test.ts.
+/// Exercises real `RemoteCtx::expire_k` (500-item `jobsEnds` batching, incoming + outgoing expiry)
+/// and `RemoteCtx::budget_k` (mirror-first eviction, oldest-unused room, running/recent preservation, zero-freed re-check).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn rbp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("remote-budget parity failed: " + msg)
+  }
+}
+
+fn rbp_pump_with_mtimes(
+  host : sessions_core::SessionHost,
+  gen : sessions_core::HubGen,
+  mem : sessions_core::MemHostTransport,
+  fs : MemFs,
+  cur : PumpCursor,
+  mtimes : Map[String, Double],
+  rpc : (String, Array[base_codec::Json]) -> base_codec::Json,
+) -> Unit {
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      let (json, err) = if call.op == "fs.lstat" || call.op == "fs.meta" {
+        let a_json = match sessions_core::parse_json_strict(call.json) {
+          Ok(v) => v
+          Err(_) => base_codec::json_null()
+        }
+        let p = sessions_core::text_of(a_json, "path")
+        match mtimes.get(p) {
+          Some(mt) => {
+            let is_f = fs.files.contains(p)
+            let is_d = fs.dirs.contains(p)
+            if is_f || is_d {
+              (
+                base_codec::json_stringify(
+                  base_codec::json_obj([
+                    ("kind", sessions_core::jstr(if is_d { "dir" } else { "file" })),
+                    ("mtimeMs", sessions_core::jnum(mt)),
+                    ("size", sessions_core::jint(1)),
+                  ]),
+                ),
+                "",
+              )
+            } else {
+              fs.handle_shell(call)
+            }
+          }
+          None => fs.handle_shell(call)
+        }
+      } else {
+        fs.handle_shell(call)
+      }
+      host.dispatch_event(
+        host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+          id: call.id,
+          error: err,
+          json: json,
+          bytes: None,
+        }),
+      )
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => {
+          match sessions_core::jget(msg, "rpc") {
+            Some(base_codec::Json::Num(id_f, _)) => {
+              let f = sessions_core::text_of(msg, "fn")
+              let args = match sessions_core::field_of(msg, "args") {
+                base_codec::Json::Arr(a) => a
+                _ => []
+              }
+              let reply_v = rpc(f, args)
+              gen.handle_answer(host, id_f.to_int(), base_codec::json_obj([("value", reply_v)]))
+              progressed = true
+            }
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+}
+
+fn rbp_run_expire(
+  host : sessions_core::SessionHost,
+  gen : sessions_core::HubGen,
+  mem : sessions_core::MemHostTransport,
+  fs : MemFs,
+  cur : PumpCursor,
+  ctx : RemoteCtx,
+  now : Double,
+  mtimes : Map[String, Double],
+  rpc : (String, Array[base_codec::Json]) -> base_codec::Json,
+) -> Int {
+  let out : Array[Option[Int]] = [None]
+  fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.expire_k(now, fn(ex : effect::Exit[Int]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(n) => out[0] = Some(n)
+        effect::Exit::Failed(e) => panic("expire_k failed: " + sessions_core::error_message(e))
+        effect::Exit::Interrupted => panic("expire_k interrupted")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let mut rounds = 0
+  while out[0] is None && rounds < 30 {
+    rounds = rounds + 1
+    rbp_pump_with_mtimes(host, gen, mem, fs, cur, mtimes, rpc)
+  }
+  match out[0] {
+    Some(n) => n
+    None => panic("expire_k produced no result")
+  }
+}
+
+test "remote-budget parity: expire_k batches 550 incoming dirs as [500, 50] via jobsEnds without getJob" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
+
+  let now = 1_800_000_000_000.0
+  let expired_at = now - TASKS_KEPT_MS - 60_000.0
+  let kept_at = now - 60_000.0
+  let ends_map : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<550 {
+    let name = "task" + i.to_string()
+    let dir = "/data/remote/incoming/" + name
+    fs.add_file(dir + "/task.json", "{}")
+    let ended = if i < 10 { expired_at } else { kept_at }
+    ends_map.set(
+      "remote_" + name,
+      base_codec::json_obj([("state", sessions_core::jstr("exited")), ("endedAt", sessions_core::jnum(ended))]),
+    )
+  }
+
+  let get_job_calls = [0]
+  let batch_sizes : Array[Int] = []
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsUp" {
+      base_codec::json_arr([])
+    } else if f == "store.getJob" {
+      get_job_calls[0] = get_job_calls[0] + 1
+      base_codec::json_null()
+    } else if f == "store.jobsEnds" {
+      let ids = match args[0] {
+        base_codec::Json::Arr(a) => a
+        _ => []
+      }
+      batch_sizes.push(ids.length())
+      let pairs : Array[(String, base_codec::Json)] = []
+      for i in 0..<ids.length() {
+        let id = sessions_core::str_of(Some(ids[i])).unwrap_or("")
+        match ends_map.get(id) {
+          Some(v) => pairs.push((id, v))
+          None => ()
+        }
+      }
+      base_codec::json_obj(pairs)
+    } else {
+      base_codec::json_null()
+    }
+  }
+
+  let gone = rbp_run_expire(host, gen, mem, fs, cur, ctx, now, Map::new(), rpc)
+  rbp_must(gone == 10, "expected gone == 10, got " + gone.to_string())
+  rbp_must(get_job_calls[0] == 0, "expire must use jobsEnds, never per-dir getJob")
+  rbp_must(batch_sizes.length() == 2, "expected 2 batches, got " + batch_sizes.length().to_string())
+  let hi = if batch_sizes[0] >= batch_sizes[1] { batch_sizes[0] } else { batch_sizes[1] }
+  let lo = if batch_sizes[0] >= batch_sizes[1] { batch_sizes[1] } else { batch_sizes[0] }
+  rbp_must(hi == 500 && lo == 50, "expected batch sizes [500, 50], got [" + hi.to_string() + ", " + lo.to_string() + "]")
+  for i in 0..<10 {
+    rbp_must(!fs.files.contains("/data/remote/incoming/task" + i.to_string() + "/task.json"), "expired task" + i.to_string() + " removed")
+  }
+  for i in 10..<550 {
+    rbp_must(fs.files.contains("/data/remote/incoming/task" + i.to_string() + "/task.json"), "kept task" + i.to_string() + " preserved")
+  }
+}
+
+test "remote-budget parity: expire_k batches 520 incoming dirs as [500, 20] and handles outgoing delivered vs untold" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
+
+  let now = 1_800_000_000_000.0
+  let expired_at = now - TASKS_KEPT_MS - 60_000.0
+  let kept_at = now - 60_000.0
+  let ends_map : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<520 {
+    let name = "t" + i.to_string()
+    fs.add_file("/data/remote/incoming/" + name + "/task.json", "{}")
+    let is_live = i == 519
+    let ended = if i < 5 { expired_at } else { kept_at }
+    if is_live {
+      ends_map.set("remote_" + name, base_codec::json_obj([("state", sessions_core::jstr("running")), ("endedAt", base_codec::json_null())]))
+    } else {
+      ends_map.set("remote_" + name, base_codec::json_obj([("state", sessions_core::jstr("exited")), ("endedAt", sessions_core::jnum(ended))]))
+    }
+  }
+  let mtimes : Map[String, Double] = Map::new()
+  let long_ago = now - TASKS_KEPT_MS - 60_000.0
+  // Unrecorded old incoming dir ("gone"): absent from store.jobsEnds, removed by lstat mtime
+  let gone_name = "t_gone"
+  fs.add_file("/data/remote/incoming/" + gone_name + "/task.json", "{}")
+  mtimes.set("/data/remote/incoming/" + gone_name + "/task.json", long_ago)
+  mtimes.set("/data/remote/incoming/" + gone_name, long_ago)
+
+  // Outgoing receipts: told (old + delivered -> deleted), untold (old + !delivered -> kept), fresh (recent + delivered -> kept)
+  fs.add_file("/data/remote/outgoing/told.json", "{\"workspace\":\"ws\",\"session\":\"s\",\"station\":\"peer-a\",\"key\":\"told\",\"delivered\":true}")
+  mtimes.set("/data/remote/outgoing/told.json", long_ago)
+  fs.add_file("/data/remote/outgoing/untold.json", "{\"workspace\":\"ws\",\"session\":\"s\",\"station\":\"peer-a\",\"key\":\"untold\",\"delivered\":false}")
+  mtimes.set("/data/remote/outgoing/untold.json", long_ago)
+  fs.add_file("/data/remote/outgoing/fresh.json", "{\"workspace\":\"ws\",\"session\":\"s\",\"station\":\"peer-a\",\"key\":\"fresh\",\"delivered\":true}")
+  mtimes.set("/data/remote/outgoing/fresh.json", now)
+
+  let batch_sizes : Array[Int] = []
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsUp" {
+      base_codec::json_arr([])
+    } else if f == "store.jobsEnds" {
+      let ids = match args[0] {
+        base_codec::Json::Arr(a) => a
+        _ => []
+      }
+      batch_sizes.push(ids.length())
+      let pairs : Array[(String, base_codec::Json)] = []
+      for i in 0..<ids.length() {
+        let id = sessions_core::str_of(Some(ids[i])).unwrap_or("")
+        match ends_map.get(id) {
+          Some(v) => pairs.push((id, v))
+          None => ()
+        }
+      }
+      base_codec::json_obj(pairs)
+    } else {
+      base_codec::json_null()
+    }
+  }
+
+  let gone = rbp_run_expire(host, gen, mem, fs, cur, ctx, now, mtimes, rpc)
+  rbp_must(gone == 7, "expected 5 expired incoming + 1 unrecorded old incoming + 1 delivered outgoing = 7, got " + gone.to_string())
+  rbp_must(batch_sizes.length() == 2, "expected 2 batches for 521 dirs")
+  let hi = if batch_sizes[0] >= batch_sizes[1] { batch_sizes[0] } else { batch_sizes[1] }
+  let lo = if batch_sizes[0] >= batch_sizes[1] { batch_sizes[1] } else { batch_sizes[0] }
+  rbp_must(hi == 500 && lo == 21, "expected [500, 21], got [" + hi.to_string() + ", " + lo.to_string() + "]")
+  rbp_must(!fs.files.contains("/data/remote/incoming/" + gone_name + "/task.json"), "unrecorded old incoming dir removed via lstat")
+  rbp_must(!fs.files.contains("/data/remote/outgoing/told.json"), "old delivered outgoing removed")
+  rbp_must(fs.files.contains("/data/remote/outgoing/untold.json"), "old untold outgoing preserved")
+  rbp_must(fs.files.contains("/data/remote/outgoing/fresh.json"), "recent delivered outgoing preserved")
+  rbp_must(fs.files.contains("/data/remote/incoming/t519/task.json"), "running incoming task preserved")
+  rbp_must(fs.files.contains("/data/remote/incoming/t10/task.json"), "lately ended incoming task preserved initially")
+
+  // Second round a week after lately ended: lately ended tasks go, running t519 stays
+  let week_later = kept_at + TASKS_KEPT_MS + 1.0
+  let gone2 = rbp_run_expire(host, gen, mem, fs, cur, ctx, week_later, mtimes, rpc)
+  rbp_must(gone2 == 514, "week later expires remaining 514 ended incoming dirs (519-5), got " + gone2.to_string())
+  rbp_must(!fs.files.contains("/data/remote/incoming/t10/task.json"), "lately ended task expired on second round")
+  rbp_must(fs.files.contains("/data/remote/incoming/t519/task.json"), "running incoming task still preserved after a week")
+}
+
+test "remote-budget parity: budget_k evicts oldest unused room while keeping running and recent rooms" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
+
+  let now = 1_800_000_000_000.0
+  let mib = 1024.0 * 1024.0
+  let h_old = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("old")]))
+  let h_older = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("older")]))
+  let h_recent = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("recent")]))
+
+  let dir_old = "/data/remote/sessions/" + h_old
+  let dir_older = "/data/remote/sessions/" + h_older
+  let dir_recent = "/data/remote/sessions/" + h_recent
+  fs.add_file(dir_old + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"old\",\"seen\":" + (now - 3.0 * 86_400_000.0).to_int64().to_string() + "}")
+  fs.add_file(dir_older + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"older\",\"seen\":" + (now - 5.0 * 86_400_000.0).to_int64().to_string() + "}")
+  fs.add_file(dir_recent + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"recent\",\"seen\":" + (now - ROOM_RECENT_MS / 2.0).to_int64().to_string() + "}")
+
+  // Task running in "older"
+  let task_h = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("older"), sessions_core::jstr("k")]))
+  fs.add_file("/data/remote/incoming/" + task_h + "/task.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"older\",\"key\":\"k\",\"layout\":\"session\",\"spec\":{\"command\":\"x\"}}")
+
+  let removed_rooms : Array[String] = []
+  let removed_set : Map[String, Bool] = Map::new()
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.diskLow" {
+      sessions_core::jbool(false)
+    } else if f == "node.roomInfo" {
+      let p = sessions_core::str_of(Some(args[0])).unwrap_or("")
+      if removed_set.contains(p) {
+        base_codec::json_obj([("bytes", sessions_core::jnum(0.0))])
+      } else if p == dir_old {
+        base_codec::json_obj([("bytes", sessions_core::jnum(4.0 * mib)), ("seenAt", sessions_core::jnum(now - 3.0 * 86_400_000.0))])
+      } else if p == dir_older {
+        base_codec::json_obj([("bytes", sessions_core::jnum(2.0 * mib)), ("seenAt", sessions_core::jnum(now - 5.0 * 86_400_000.0))])
+      } else if p == dir_recent {
+        base_codec::json_obj([("bytes", sessions_core::jnum(2.0 * mib)), ("seenAt", sessions_core::jnum(now - ROOM_RECENT_MS / 2.0))])
+      } else {
+        base_codec::json_obj([("bytes", sessions_core::jnum(0.0))])
+      }
+    } else if f == "store.jobsRunning" || f == "store.jobsUp" {
+      base_codec::json_arr([
+        base_codec::json_obj([("id", sessions_core::jstr("remote_" + task_h)), ("state", sessions_core::jstr("running"))]),
+      ])
+    } else if f == "node.closeRoom" {
+      let rdir = sessions_core::str_of(Some(args[0])).unwrap_or("")
+      let gone = rdir + ".gone-12345678"
+      removed_set.set(rdir, true)
+      fs.remove_path(rdir, true)
+      base_codec::json_obj([("room", sessions_core::jstr(gone))])
+    } else if f == "node.removeTask" {
+      let p = sessions_core::str_of(Some(args[0])).unwrap_or("")
+      removed_rooms.push(p)
+      base_codec::json_null()
+    } else {
+      base_codec::json_null()
+    }
+  }
+
+  let run_budget = fn(limit : Double) -> Double {
+    let out : Array[Option[Double]] = [None]
+    fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.budget_k(now, limit, fn(ex : effect::Exit[Double]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(n) => out[0] = Some(n)
+          effect::Exit::Failed(e) => panic("budget_k failed: " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("budget_k interrupted")
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    let mut rounds = 0
+    while out[0] is None && rounds < 20 {
+      rounds = rounds + 1
+      pump_all(host, gen, mem, fs, cur, rpc)
+    }
+    match out[0] {
+      Some(v) => v
+      None => panic("budget_k produced no result")
+    }
+  }
+
+  let freed1 = run_budget(4.5 * mib)
+  rbp_must(freed1 >= 4.0 * mib, "expected freed >= 4 MiB, got " + freed1.to_string())
+  rbp_must(removed_rooms.length() == 1 && removed_rooms[0].starts_with(dir_old), "only old unused room evicted")
+  rbp_must(fs.files.contains(dir_older + "/session.json"), "running room older stays")
+  rbp_must(fs.files.contains(dir_recent + "/session.json"), "recent room stays")
+  let freed2 = run_budget(4.5 * mib)
+  rbp_must(freed2 == 0.0, "within budget: second call frees 0, got " + freed2.to_string())
+  // Over budget (1 MiB) when only running + recent rooms remain: still frees 0 and preserves both
+  let freed3 = run_budget(1.0 * mib)
+  rbp_must(freed3 == 0.0, "only running + recent rooms over 1 MiB budget frees 0, got " + freed3.to_string())
+  rbp_must(fs.files.contains(dir_older + "/session.json"), "running room still stays under tight 1 MiB budget")
+  rbp_must(fs.files.contains(dir_recent + "/session.json"), "recent room still stays under tight 1 MiB budget")
+}

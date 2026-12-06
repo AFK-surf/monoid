@@ -1,0 +1,172 @@
+///| Randomized multi-seed parity fuzz tests for station/test/rules-vault.test.ts.
+/// Uses `vault_must` (never `debug_assert`) so `--release` test builds enforce every assertion.
+
+test "rules-vault parity: 40-seed randomized cert_ok, vault_ok, item_ok, signer_of, and browser_listing_ok fuzzing" {
+  let ws = "01HVAULTFUZZ00000000000000"
+  let devs : Array[String] = [
+    "0000000000000000000000000000000000000000000000000000000000000011",
+    "0000000000000000000000000000000000000000000000000000000000000022",
+    "0000000000000000000000000000000000000000000000000000000000000033",
+  ]
+  let sks : Array[String] = [
+    "ed25519:0000000000000000000000000000000000000000000000000000000000000111",
+    "ed25519:0000000000000000000000000000000000000000000000000000000000000222",
+    "ed25519:0000000000000000000000000000000000000000000000000000000000000333",
+  ]
+  let spare_sk = "ed25519:0000000000000000000000000000000000000000000000000000000000000999"
+  let boxes : Array[String] = [
+    "x25519:0000000000000000000000000000000000000000000000000000000000001111",
+    "x25519:0000000000000000000000000000000000000000000000000000000000002222",
+    "x25519:0000000000000000000000000000000000000000000000000000000000003333",
+  ]
+  let people : Array[String] = ["alice", "bob", "carol"]
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  let devices : form::OrderedMap[Device] = form::OrderedMap::new()
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  let role_list : Array[String] = ["owner", "admin", "member"]
+  for i in 0..<3 {
+    members.set(people[i], true)
+    roles.set(people[i], role_list[i])
+    devices.set(devs[i], Device::{ sub: people[i], kind: "app", sign_key: Some(sks[i]), own: true })
+    sign_keys.set(devs[i], [sks[i]])
+  }
+  let lock = LockView::{ ws: ws, members: members, roles: roles, devices: devices, sign_keys: sign_keys, extra_devices: [] }
+  let crypto = Crypto::{
+    record_sig_valid: fn(sig : form::Json, _tag : String, _text : String) -> Bool {
+      match sig {
+        form::Json::Obj(pairs) => {
+          for i in 0..<pairs.length() {
+            if pairs[i].0 == "sig" {
+              return match pairs[i].1 {
+                form::Json::Str(s) => s == "aa"
+                _ => false
+              }
+            }
+          }
+          false
+        }
+        _ => false
+      }
+    },
+  }
+
+  let mut cert_ok_n = 0
+  let mut cert_ref_n = 0
+  let mut vault_ok_n = 0
+  let mut vault_ref_n = 0
+  let mut item_ok_n = 0
+  let mut item_ref_n = 0
+  let mut listing_ok_n = 0
+  let mut listing_ref_n = 0
+
+  for seed in 1..<41 {
+    let rng = [(1000 + seed).to_int64() * 2654435761L]
+    let next_int = fn(n : Int) -> Int {
+      rng[0] = ((rng[0] * 1664525L) + 1013904223L) & 0xFFFFFFFFL
+      (((rng[0] >> 16) & 0xFFFFL) % n.to_int64()).to_int()
+    }
+    // Check signer_of invariants for known & unknown keys
+    for i in 0..<3 {
+      match signer_of(lock, sks[i]) {
+        Some((sub, dev)) => vault_must(sub == people[i] && dev == devs[i], "signer_of matches person/device")
+        None => vault_must(false, "signer_of must find known key")
+      }
+    }
+    vault_must(signer_of(lock, spare_sk) is None, "signer_of refuses spare key")
+
+    // 10 random certs per seed
+    for _ in 0..<10 {
+      let i = next_int(3)
+      let bad_ws = next_int(6) == 0
+      let bad_box = next_int(6) == 0
+      let bad_sig = next_int(6) == 0
+      let c_ws = if bad_ws { "other" } else { ws }
+      let c_box = if bad_box { "x25519:zz" } else { boxes[i] }
+      let c_sig = if bad_sig { "00" } else { "aa" }
+      let c_sk = if next_int(5) == 0 { spare_sk } else { sks[i] }
+      let cert = vp_parse("{\"v\":1,\"ws\":\"" + c_ws + "\",\"device\":\"" + devs[i] + "\",\"box\":\"" + c_box + "\",\"at\":1000,\"sig\":{\"key\":\"" + c_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"" + c_sig + "\"}}")
+      let cert_res = cert_ok(lock, Some(cert), false, crypto)
+      if bad_ws || bad_box || bad_sig || c_sk == spare_sk {
+        vault_must(cert_res is Some(_), "invalid cert must be refused (bad_ws=" + bad_ws.to_string() + ", bad_box=" + bad_box.to_string() + ", bad_sig=" + bad_sig.to_string() + ")")
+      }
+      match cert_res {
+        None => cert_ok_n = cert_ok_n + 1
+        Some(_) => cert_ref_n = cert_ref_n + 1
+      }
+    }
+
+    // 12 vault versions + items + browser listings per seed
+    let vid = "v_01HZZZZZZZZZZZZZZZZZZZZZZZ"
+    let mut held : Option[form::Json] = None
+    let mut held_seq = 0
+    let held_epoch = 0
+    let mut held_owner = "alice"
+    let mut item_prev : Option[form::Json] = None
+    let mut item_ver = 0
+    for n in 0..<12 {
+      let seq = match held {
+        Some(_) => held_seq + (if next_int(4) == 0 { 2 } else { 1 })
+        None => if next_int(4) == 0 { 2 } else { 0 }
+      }
+      let owner_i = match held {
+        Some(_) => if held_owner == "alice" { 0 } else if held_owner == "bob" { 1 } else { 2 }
+        None => next_int(3)
+      }
+      let owner = people[owner_i]
+      let signer_sk = if next_int(4) == 0 { spare_sk } else { sks[owner_i] }
+      let k_ent = vp_key_entry(ws, devs[owner_i], boxes[owner_i], sks[owner_i], "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+      let v_ws = if next_int(10) == 0 { "other" } else { ws }
+      let v_rec = vp_parse("{\"v\":1,\"ws\":\"" + v_ws + "\",\"id\":\"" + vid + "\",\"seq\":" + seq.to_string() + ",\"owner\":\"" + owner + "\",\"name\":\"V" + n.to_string() + "\",\"members\":[\"" + owner + "\"],\"epoch\":" + held_epoch.to_string() + ",\"keys\":[" + k_ent + "],\"at\":1000,\"sig\":{\"key\":\"" + signer_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+      let v_res = vault_ok(lock, held, v_rec, false, crypto)
+      if v_ws != ws {
+        vp_eq_opt(v_res, "a vault is {v: 1, ws, …} of this workspace", "wrong ws must be refused with exact message")
+      } else if signer_sk == spare_sk {
+        vault_must(v_res is Some(_), "spare signer vault must be refused")
+      }
+      match v_res {
+        None => {
+          vault_ok_n = vault_ok_n + 1
+          held = Some(v_rec)
+          held_seq = seq
+          held_owner = owner
+        }
+        Some(_) => vault_ref_n = vault_ref_n + 1
+      }
+      match held {
+        Some(hv) => {
+          let iv = match item_prev {
+            Some(_) => item_ver + (if next_int(4) == 0 { 2 } else { 1 })
+            None => if next_int(4) == 0 { 2 } else { 0 }
+          }
+          let i_ep = if next_int(3) == 0 { held_epoch + 1 } else { held_epoch }
+          let i_sk = if next_int(3) == 0 { spare_sk } else { sks[owner_i] }
+          let it = vp_parse("{\"v\":1,\"ws\":\"" + ws + "\",\"vault\":\"" + vid + "\",\"id\":\"i_01HZZZZZZZZZZZZZZZZZZZZZZZ\",\"version\":" + iv.to_string() + ",\"epoch\":" + i_ep.to_string() + ",\"ct\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"at\":1000,\"sig\":{\"key\":\"" + i_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+          let i_res = item_ok(lock, hv, item_prev, it, false, crypto)
+          if i_ep != held_epoch || i_sk == spare_sk {
+            vault_must(i_res is Some(_), "invalid epoch/signer item must be refused")
+          }
+          match i_res {
+            None => {
+              item_ok_n = item_ok_n + 1
+              item_prev = Some(it)
+              item_ver = iv
+            }
+            Some(_) => item_ref_n = item_ref_n + 1
+          }
+        }
+        None => ()
+      }
+      let l_modes = if next_int(2) == 0 { ["browser"] } else { ["browser", "env"] }
+      let l_hosts = if next_int(2) == 0 { ["github.com"] } else { [] }
+      match browser_listing_ok("browser", l_modes, l_hosts) {
+        None => listing_ok_n = listing_ok_n + 1
+        Some(_) => listing_ref_n = listing_ref_n + 1
+      }
+    }
+  }
+  vault_must(cert_ok_n > 40 && cert_ref_n > 40, "certs ok=" + cert_ok_n.to_string() + " ref=" + cert_ref_n.to_string())
+  vault_must(vault_ok_n > 40 && vault_ref_n > 40, "vaults ok=" + vault_ok_n.to_string() + " ref=" + vault_ref_n.to_string())
+  vault_must(item_ok_n > 40 && item_ref_n > 40, "items ok=" + item_ok_n.to_string() + " ref=" + item_ref_n.to_string())
+  vault_must(listing_ok_n > 40 && listing_ref_n > 40, "listings ok=" + listing_ok_n.to_string() + " ref=" + listing_ref_n.to_string())
+}
