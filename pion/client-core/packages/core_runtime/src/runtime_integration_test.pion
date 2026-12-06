@@ -436,7 +436,12 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   }
 }
 
-fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
+fn Harness::new(
+  hub_key : Bool = false,
+  hold_damage : Bool = false,
+  verify : (base_codec::Json) -> Option[Bool] = fn(_args) { None },
+  verified_storage : Option[Map[String, Bytes]] = None,
+) -> Harness {
   let rt = effect::Runtime::new()
   let holder : Array[Harness] = []
   let held : Array[HeldCall] = []
@@ -444,6 +449,14 @@ fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
   let sh = shell::Shell::stood_in(
     rt,
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
+      if op == "storage.get" && base_codec::json_get(args, "key") is Some(base_codec::Json::Str(key)) &&
+      (key == vault_verified_storage_key || key == vault_keys_shown_storage) && verified_storage is Some(kept) {
+        match kept.get(key) {
+          Some(raw) => holder[0].sh.answer(id, base_codec::json_obj([]), bytes=Some(raw))
+          None => holder[0].sh.answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+        return
+      }
       match base_codec::json_get(args, "key") {
         Some(base_codec::Json::Str(key)) if (key.starts_with("db-damaged/") || key.starts_with("former-imported/")) && !(hold_damage && op == "storage.set") => {
           if op == "storage.get" {
@@ -474,6 +487,12 @@ fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
         return shell::AskResult::Ok(base_codec::json_obj([
           ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
         ]))
+      }
+      if op == "crypto.verify" {
+        return match verify(args) {
+          Some(ok) => shell::AskResult::Ok(base_codec::json_bool(ok))
+          None => shell::AskResult::Err(shell::ShellError::{ message: "no native verifier" })
+        }
       }
       holder[0].sql(op, args)
     },
