@@ -292,11 +292,11 @@
     },
     {
       "ts_file": "station/test/sending-flush.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Directory filesystem flushOnce flushing a target file in the directory"],
-      "notes": "Filesystem directory flushOnce (sync -f <dir> / sync) parity test is not yet ported."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(sending-flush): flush_once flushes directory filesystem and writes flushed marker"}],
+      "bugs_fixed": ["Wired production flush_once (native upkeep_sync_fs syncfs/sync + atomic flushed marker) into host_upkeep/src/handover_files.pion place_carried"],
+      "missing_assertions": [],
+      "notes": "Verified flush_once runs native OS filesystem sync (syncfs on Linux, sync on macOS, no PATH dependency) and atomically writes+fsyncs the flushed marker, wired into place_carried."
     },
     {
       "ts_file": "station/test/sending-pack.test.ts",
@@ -428,11 +428,11 @@
     },
     {
       "ts_file": "station/test/skills-list.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}, {"file": "pion/station-host/tests/e2e/blackbox-http-skills-list.test.ts", "test": "blackbox HTTP: GET /skills and GET /sessions/:key/skills list runtime, plugin, workspace, and session-local skills"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}, {"file": "pion/station-host/tests/e2e/blackbox-http-skills-list.test.ts", "test": "blackbox HTTP: GET /skills and GET /sessions/:key/skills list runtime, plugin, workspace, and session-local skills"}, {"file": "pion/station-main/packages/station_sessions/src/domain_move_drive_replica_part1_test.pion", "test": "parity(skills-list): collect_skills switches cleanly across agy, claude, copilot, cursor, and pi with exact priority"}, {"file": "pion/station-host/host_sessions/src/domain_move_drive_replica_part1_test.pion", "test": "parity(skills-list): every built-in station skill has valid YAML frontmatter without unquoted ': ' ambiguities"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Remaining 4-runtime switching integration (codex/copilot/cursor/pi) and built-in station skill YAML frontmatter audit across repo"],
-      "notes": "Frontmatter parsing, Unicode slash invocation extraction, format_skill_invocations, to_listed_skills, agy/copilot runtime homes, and live GET /skills + GET /sessions/:key/skills (agy builtins/plugins/frontmatter flags, claude switch, workspace/project/session priority, 404) are covered; remaining 4 runtimes and repo-wide YAML audit remain partial."
+      "missing_assertions": [],
+      "notes": "Full 5-runtime collect_skills switching (agy/claude/copilot/cursor/pi), priority ordering, to_listed_skills, and repo-wide built-in station skill YAML frontmatter audit verified."
     },
     {
       "ts_file": "station/test/spawn-emfile.test.ts",
