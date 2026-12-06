@@ -65,6 +65,7 @@ pub enum Request {
   Serving
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
+  ConnectRouteSettled(String, String, String, String, String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])

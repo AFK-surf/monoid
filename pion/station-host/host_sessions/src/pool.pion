@@ -109,6 +109,7 @@ enum Job {
   PeerRead(PeerRead)
   PeerConnectCall(PeerConnectCall)
   PeerConnectForward(PeerConnectForward)
+  PeerConnectRoute(PeerConnectRouteJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
@@ -304,6 +305,7 @@ struct ConnectPostJob {
   reply_ts_opt : Option[String]
   explicit_reply_to : Option[String]
   edit_ts_opt : Option[String]
+  opening_fold : Option[PendingOpening]
   existing_tid : Int64
   to : String
   text : String
@@ -370,6 +372,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRead(job)) => job.run(w)
           Some(PeerConnectCall(job)) => job.run(w)
           Some(PeerConnectForward(job)) => job.run(w)
+          Some(PeerConnectRoute(job)) => job.run(w)
           Some(PeerConnectBots(job)) => job.run(w)
           Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
@@ -467,6 +470,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
+    PeerConnectRoute(j) => { let _ = thread_route_finish(j.route_key) }
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)

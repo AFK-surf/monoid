@@ -637,7 +637,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
-                if slack_pressed(w, db, data, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev) {
+                if slack_pressed(w, db, data, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
@@ -645,6 +645,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
+              }
+              Some(ConnectRouteSettled(route_key, cid, ch, tts, pin_st, drop_old)) => {
+                settle_connect_route_in_actor(
+                  w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop,
+                  route_key, cid, ch, tts, pin_st, drop_old,
+                  on_delivered=Some(fn(dw : World) -> Unit {
+                    match deliver_pending(dw,s,engine,db,owner) { Err(e) => io_eprintln(dw,e); _ => () }
+                  }),
+                )
               }
               Some(CommaRpc(rpc)) => {
                 handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)

@@ -1,8 +1,68 @@
 import "base_codec"
+import "host_runtime"
 import "http"
 
 // Extended Slack and Feishu surface operations used by `connect.call`
 // (Node `station/src/slack/surface.ts` and `station/src/feishu/surface.ts`).
+
+let SLACK_SURFACE_RETRIES : Int = 5
+
+fn slack_surface_retry_after_ms(head : String) -> Int {
+  for raw_line in head.split("\n") {
+    let line = raw_line.trim()
+    let colon = line.index_of(":")
+    if colon > 0 && http::ascii_lower(line.slice(0, colon).trim()) == "retry-after" {
+      let said = line.slice(colon + 1, line.length()).trim()
+      if said.length() == 0 { return 1000 }
+      let mut all_digits = true
+      for i in 0..<said.length() {
+        let c = said.code_unit_at(i)
+        if c < 48 || c > 57 { all_digits = false; break }
+      }
+      if !all_digits { return 1000 }
+      match base_codec::parse_int64_str(said) {
+        Some(secs) if secs >= 0L => {
+          let capped = if secs > 300L { 300L } else { secs }
+          return (capped * 1000L).to_int()
+        }
+        _ => return 1000
+      }
+    }
+  }
+  1000
+}
+
+fn slack_surface_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int) -> Bool {
+  match stop {
+    Some(tok) => {
+      if host_runtime::cancelled(tok) { return false }
+      if ms <= 0 { return true }
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+      match opened {
+        Ok(poll) => {
+          let ok = poll.wait(w, ms).is_ok() && !host_runtime::cancelled(tok)
+          poll.close(w)
+          ok
+        }
+        Err(_) => {
+          sleep_ms(w, ms)
+          !host_runtime::cancelled(tok)
+        }
+      }
+    }
+    None => {
+      if ms > 0 { sleep_ms(w, ms) }
+      true
+    }
+  }
+}
+
+fn slack_surface_429_wait_step(attempt : Int, head : String, wait_fn : (Int) -> Bool) -> Result[Bool, String] {
+  if attempt >= SLACK_SURFACE_RETRIES { return Ok(false) }
+  let wait_ms = slack_surface_retry_after_ms(head)
+  if !wait_fn(wait_ms) { return Err("Slack request cancelled") }
+  Ok(true)
+}
 
 fn slack_post_form(
   w : World,
@@ -12,22 +72,35 @@ fn slack_post_form(
   home_ws : String,
   method : String,
   params : Array[(String, base_codec::Json)],
+  stop : Option[host_runtime::CancelToken] = None,
 ) -> Result[base_codec::Json, String] {
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
   let url = slack_base_url(w) + "/" + method
-  let (status, resp, _) = match http_request(
-    "POST",
-    url,
-    [
-      ("Authorization", "Bearer " + cfg.slack_bot_token),
-      ("Content-Type", "application/x-www-form-urlencoded"),
-    ],
-    form_encode_json(base_codec::json_obj(params)),
-    15000,
-  ) {
-    Ok(r) => r
-    Err(_) => return Err("Slack " + method + " failed")
+  let body = form_encode_json(base_codec::json_obj(params))
+  let req_headers = [
+    ("Authorization", "Bearer " + cfg.slack_bot_token),
+    ("Content-Type", "application/x-www-form-urlencoded"),
+  ]
+  let mut attempt = 0
+  let mut status = 0
+  let mut resp = ""
+  while true {
+    match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("Slack " + method + " cancelled"); _ => () }
+    let (st, text, head) = match match stop {
+      Some(tok) => http_request_head_cancel(w, tok, "POST", url, req_headers, body, 15000)
+      None => http_request_head("POST", url, req_headers, body, 15000)
+    } {
+      Ok(r) => r
+      Err(e) => return Err("Slack " + method + " failed: " + e)
+    }
+    if st == 429 {
+      let should_retry = slack_surface_429_wait_step(attempt, head, fn(ms : Int) -> Bool { slack_surface_sleep_cancellable(w, stop, ms) })?
+      if should_retry { attempt = attempt + 1; continue }
+    }
+    status = st
+    resp = text
+    break
   }
   if status < 200 || status >= 300 {
     return Err("Slack " + method + " returned HTTP " + status.to_string())
@@ -113,6 +186,7 @@ pub fn slack_edit_message(
   ts : String,
   text : String,
   blocks : Option[base_codec::Json] = None,
+  stop : Option[host_runtime::CancelToken] = None,
 ) -> Result[Bool, String] {
   let params : Array[(String, base_codec::Json)] = [
     ("channel", base_codec::json_str(channel)),
@@ -126,7 +200,7 @@ pub fn slack_edit_message(
     }
     None => ()
   }
-  let _ = slack_post_form(w, data, connect_id, want_ws, home_ws, "chat.update", params)?
+  let _ = slack_post_form(w, data, connect_id, want_ws, home_ws, "chat.update", params, stop=stop)?
   Ok(true)
 }
 

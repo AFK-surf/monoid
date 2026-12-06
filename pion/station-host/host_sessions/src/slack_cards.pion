@@ -486,6 +486,8 @@ fn slack_pressed(
   stop : host_runtime::CancelToken,
   answered : SlackAnswered,
   ev : host_connects::ConnectInboundEvent,
+  owner_box : Option[host_runtime::Mailbox[Request]] = None,
+  groups : Option[host_connects::GroupBridge] = None,
 ) -> Bool {
   let payload = match base_codec::json_parse(ev.text) { Ok(p) => p; Err(_) => return false }
   match slack_login_code_of(payload) {
@@ -510,11 +512,14 @@ fn slack_pressed(
         Ok(Some(r)) => text_column(r, "station")
         _ => ""
       }
-      if routed_target != "" && routed_target != here {
+      if (routed_target != "" && routed_target != here) || thread_route_is_active(thread_route_key(ev.connect_id, channel, thread)) {
         let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.feishu.sent", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
         let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
-        let on_done = Some(fn(fw : World, ok : Bool) -> Unit { if ok { ok_job.run(fw) } else { err_job.run(fw) } })
-        match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, login_ev, on_done=on_done) {
+        let slc = SlackLoginCodeLocal::{ ev: login_ev, home: home, channel: channel, thread: thread, asked: asked, user: user, code: code, ok_job: ok_job, err_job: err_job }
+        let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
+          let _ = pool.submit(SlackPress(if ok { ok_job } else { err_job }))
+        })
+        match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, login_ev, on_done=on_done, owner_box=owner_box, groups=groups, local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
           Handled => return false
           ForwardFailed => { tell_job(words.tr("station.slack.answerUnconfirmed", [])); return false }
           Local => ()
@@ -549,20 +554,20 @@ fn slack_pressed(
     Ok(Some(r)) => text_column(r, "station")
     _ => ""
   }
-  if routed_target != "" && routed_target != here {
+  if (routed_target != "" && routed_target != here) || thread_route_is_active(thread_route_key(ev.connect_id, channel, thread)) {
     if answered.has(asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
     answered.add(asked)
     let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: said, words: words, ended: "", card_type: "", text: "" }
     let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
-    let on_done = Some(fn(fw : World, ok : Bool) -> Unit {
+    let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
       if ok {
-        ok_job.run(fw)
+        let _ = pool.submit(SlackPress(ok_job))
       } else {
         answered.drop(asked)
-        err_job.run(fw)
+        let _ = pool.submit(SlackPress(err_job))
       }
     })
-    match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, message, on_done=on_done) {
+    match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, message, on_done=on_done, owner_box=owner_box, groups=groups) {
       Handled => return false
       ForwardFailed => {
         answered.drop(asked)
@@ -585,6 +590,91 @@ fn slack_pressed(
       job(words.tr("station.slack.answerUnconfirmed", []), "")
       false
     }
+  }
+}
+
+/// Resolves the login card for `slc` in SQLite, hands the code to `answer_fn`, and enqueues the
+/// Slack ephemeral acknowledgement onto `pool` so the sessions actor never performs synchronous HTTP.
+fn handle_slack_login_code_with_answer(
+  db : sql_db::Db,
+  pool : WaitPool,
+  slc : SlackLoginCodeLocal,
+  answer_fn : (String, String, Option[station_devices::InWorkspace]) -> Result[Unit, String],
+) -> Unit {
+  let res : Result[Unit, String] = if slc.channel == "" || slc.thread == "" || slc.asked == "" || slc.code == "" {
+    Err("this message is no login card")
+  } else {
+    let eff_ws = if slc.ev.workspace != "" { slc.ev.workspace } else { slc.home }
+    match find_workspace_thread_in_tx(db, slc.ev.surface, slc.channel, slc.thread, eff_ws, slc.home, slc.ev.connect_id) {
+      Ok((Some((tid, _)), _)) => {
+        let card_raw = match db.first(
+          "SELECT card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
+          [sql_db::int64_to_json(tid), sj(slc.asked)],
+        ) {
+          Ok(Some(r)) => text_column(r, "card")
+          _ => ""
+        }
+        match base_codec::json_parse(card_raw) {
+          Ok(card) if card is Obj(_) && sfield(card, "type") == "login" && sfield(card, "login") != "" && sfield(card, "station") == "" => {
+            let inws = if eff_ws != "" {
+              Some(station_devices::InWorkspace::{ workspace: eff_ws, home: slc.home != "" && eff_ws == slc.home })
+            } else {
+              None
+            }
+            answer_fn(sfield(card, "login"), slc.code, inws)
+          }
+          _ => Err("this message is no login card")
+        }
+      }
+      _ => Err("this message is no login card")
+    }
+  }
+  match res {
+    Ok(_) => { let _ = pool.submit(SlackPress(slc.ok_job)) }
+    Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: msg })) }
+  }
+}
+
+/// Handles a `slack-login-code` press locally on the sessions actor, enqueueing the Slack ephemeral
+/// acknowledgement onto `pool` so the actor thread never performs synchronous Slack HTTP.
+fn handle_slack_login_code_local(
+  db : sql_db::Db,
+  remoting : Remoting,
+  pool : WaitPool,
+  slc : SlackLoginCodeLocal,
+) -> Unit {
+  handle_slack_login_code_with_answer(db, pool, slc, fn(login_id : String, code : String, inws : Option[station_devices::InWorkspace]) -> Result[Unit, String] {
+    match remoting.logins.manager.answer_for(login_id, code, None, inws) {
+      Ok(_) => {
+        remoting.logins.flush(login_id)
+        remoting.logins_said()
+        Ok(())
+      }
+      Err(r) => Err(r.message)
+    }
+  })
+}
+
+fn dispatch_slack_login_code_local(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  slc : SlackLoginCodeLocal,
+) -> Unit {
+  let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
+    let _ = pool.submit(SlackPress(if ok { slc.ok_job } else { slc.err_job }))
+  })
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, slc.ev, on_done=on_done, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
+    Handled => ()
+    ForwardFailed => { let _ = pool.submit(SlackPress(slc.err_job)) }
+    Local => handle_slack_login_code_local(db, remoting, pool, slc)
   }
 }
 
