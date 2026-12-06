@@ -67,13 +67,13 @@ fn ClientCore::vault_pair_cert_next(
       let h = VaultHeldEdit::of(x)
       for c in vault_all_boxes(h) {
         if vj_num(c, "v") == 1L && vj_field(c, "ws") == Some(ws) && vj_field(c, "device") == Some(device) && vj_sig_key(c) == key &&
-        vj_num(c, "at") > prev && vault_core::signed_ok(codec_to_form(c), vault_core::tag_box) {
+        vj_num(c, "at") > prev && vault_core::signed_ok(codec_to_form(c), vault_core::tag_box, checks=self.vault_verify_crypto()) {
           prev = vj_num(c, "at")
         }
       }
       match self.vault_lock_of(ws) {
         Ok(lock) => {
-          let kept = vault_verified_box_at(h, lock, device, sub)
+          let kept = vault_verified_box_at(h, lock, device, sub, checks=self.vault_verify_crypto())
           if kept > prev {
             prev = kept
           }

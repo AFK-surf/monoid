@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "form"
+import "lock"
 import "protocol"
 import "vault"
 import "vault_core"
@@ -41,88 +42,114 @@ fn vault_moved_roster_change(
     (Some(a), Some(b)) if a.moved && b.moved && a.moved_root == b.moved_root && a.on == "on" && b.on == "on" => (a, b)
     _ => return None
   }
-  let old = lock_view_of(before.state)
-  let now = lock_view_of(after.state)
-  if old.members.length() != now.members.length() || before.state.stations.length() != after.state.stations.length() {
+  let old = before.state
+  let now = after.state
+  if old.ws != now.ws || old.genesis != now.genesis || before.root_sub != after.root_sub || before.root_in != after.root_in {
     return None
   }
-  for kv in old.roles.entries() {
-    if now.roles.get(kv.0) != Some(kv.1) { return None }
+  if now.devices.length() + now.extra_devices.length() != old.devices.length() + old.extra_devices.length() + 1 {
+    return None
   }
-  for station in before.state.stations.keys() {
-    if !after.state.stations.contains(station) { return None }
-  }
-  let identity = fn(l : vault::LockView) -> Array[(String, String, String, Option[String])] {
-    let out : Array[(String, String, String, Option[String])] = []
-    for entry in vault_entries(l) {
-      let (id, d, _) = entry
-      out.push((id, d.sub, d.kind, d.sign_key))
+  let mut addition : Option[(lock::Device, Array[String])] = None
+  let mut omit_device : Option[String] = None
+  for entry in now.devices.entries() {
+    let (id, d) = entry
+    if !old.devices.contains(id) {
+      if addition.is_some() || old.sign_keys.contains(id) { return None }
+      addition = Some((d, now.sign_keys.get(id).unwrap_or([])))
+      omit_device = Some(id)
     }
-    out
   }
-  let old_id = identity(old)
-  let now_id = identity(now)
-  if now_id.length() != old_id.length() + 1 {
-    return None
+  let old_extras = vault_extra_device_rows(old)
+  let now_extras = vault_extra_device_rows(now)
+  if now_extras.length() < old_extras.length() { return None }
+  for row in old_extras {
+    if !now_extras.contains(row) { return None }
   }
-  for entry in old_id {
-    if !now_id.contains(entry) { return None }
+  for i in 0..<now_extras.length() {
+    if !old_extras.contains(now_extras[i]) {
+      if addition.is_some() { return None }
+      addition = Some(now.extra_devices[i])
+    }
   }
-  for entry in now_id {
-    if !old_id.contains(entry) {
-      let (id, sub, kind, signer) = entry
-      return if id != me && kind == "app" && signer.is_some() {
-        Some(VaultRosterChange::Admitted((id, sub)))
-      } else {
-        None
+  if canonical_lock_digest(old).0 != canonical_lock_digest(now, omit_device~).0 { return None }
+  match addition {
+    Some((d, history)) if d.id != me && d.kind == "app" && d.own && d.sign_key.is_some() => {
+      for key in history {
+        if d.sign_key != Some(key) { return None }
       }
+      Some(VaultRosterChange::Admitted((d.id, d.sub)))
     }
+    _ => None
   }
-  None
+}
+
+fn vault_extra_device_rows(st : lock::LockState) -> Array[String] {
+  let out : Array[String] = []
+  for entry in st.extra_devices {
+    let (d, keys) = entry
+    let sorted : Array[String] = []
+    for key in keys { sorted.push(key) }
+    vault_sort(sorted)
+    let history : Array[base_codec::Json] = []
+    for key in sorted { history.push(base_codec::json_str(key)) }
+    out.push(base_codec::json_stringify(base_codec::json_arr([
+      lock_device_json(d.id, d), base_codec::json_arr(history),
+    ])))
+  }
+  out
 }
 
 /// A key that the new capability may only use for one device and one exact header.
 /// A rekey in flight needs an independent proof that its station now holds the header.
 struct VaultRosterKey {
   slot : String
-  target : (String, String)
+  target : Option[(String, String)]
   device : String
   header : base_codec::Json
   key : Bytes
   epoch : Int64
   mut cap : VaultCapability
-  mut host : Option[String]
+  until : Int64
+  attempted : Array[String]
+  mut awaiting_commit : Bool
   mut advanced : Bool
   mut active : Bool
   mut giving : Bool
 }
 
 fn ClientCore::vault_hold_roster_key(
-  self : ClientCore, cap : VaultCapability, epoch : Int64, target : (String, String), device : String,
-  header : base_codec::Json, key : Bytes, until : Int64, host : Option[String],
-) -> VaultRosterKey {
+  self : ClientCore, cap : VaultCapability, epoch : Int64, target : Option[(String, String)], device : String,
+  header : base_codec::Json, key : Bytes, until : Int64, awaiting_commit : Bool,
+) -> Option[VaultRosterKey] {
+  let remaining = until - self.rt.now()
+  if remaining <= 0L || !self.vault_cap_ok(cap, epoch) {
+    vault_core::zero_bytes(key)
+    return None
+  }
   let slot = cap.workspace + "/" + cap.vault_id
   match self.vault.roster_keys.get(slot) {
     Some(previous) => self.vault_drop_roster_key(previous)
     None => ()
   }
-  let p = VaultRosterKey::{ slot, target, device, header, key, epoch, cap, host, advanced: false, active: true, giving: false }
+  let p = VaultRosterKey::{ slot, target, device, header, key, epoch, cap, until, awaiting_commit, attempted: [], advanced: false, active: true, giving: false }
   self.vault.roster_keys.set(slot, p)
   // timer: bound a handed key's lifetime by the original unlock, including when a station never answers.
-  self.rt.after_with((until - self.rt.now()).to_int(), fn() -> Unit {
+  self.rt.after_with(remaining.to_int(), fn() -> Unit {
     self.vault_drop_roster_key(p)
   }, true, "vault:roster-key-end")
-  p
+  Some(p)
 }
 
 fn ClientCore::vault_wait_for_rekey_commit(
-  self : ClientCore, a : RekeyAt, carried : VaultRemovalKey, header : base_codec::Json, key : Bytes, host : String,
+  self : ClientCore, a : RekeyAt, header : base_codec::Json, key : Bytes,
 ) -> Option[VaultRosterKey] {
-  match carried.removed {
-    Some(target) if host.length() > 0 =>
-    Some(self.vault_hold_roster_key(a.cap, a.epoch, target, carried.device, header, key, carried.held.until, Some(host)))
-    _ => None
-  }
+  let target = match a.carried { Some(carried) => carried.removed; None => None }
+  self.vault_hold_roster_key(a.cap, a.epoch, target, self.device_id, header, key, a.until, true)
+}
+
+fn ClientCore::vault_roster_key_live(self : ClientCore, p : VaultRosterKey) -> Bool {
+  p.active && p.until > self.rt.now() && self.vault_cap_ok(p.cap, p.epoch) && self.device_id == p.device
 }
 
 fn ClientCore::vault_finish_roster_key(self : ClientCore, p : VaultRosterKey) -> Unit {
@@ -142,7 +169,7 @@ fn ClientCore::vault_drop_roster_key(self : ClientCore, p : VaultRosterKey) -> U
 fn ClientCore::vault_give_roster_keys(self : ClientCore, ws : String) -> Unit {
   for slot in self.vault.roster_keys.keys() {
     match self.vault.roster_keys.get(slot) {
-      Some(p) if p.cap.workspace == ws && p.host.is_none() && !p.giving =>
+      Some(p) if p.cap.workspace == ws && !p.awaiting_commit && !p.giving =>
       self.vault_give_roster_key(p)
       _ => ()
     }
@@ -151,7 +178,7 @@ fn ClientCore::vault_give_roster_keys(self : ClientCore, ws : String) -> Unit {
 
 fn ClientCore::vault_give_roster_key(self : ClientCore, p : VaultRosterKey) -> Unit {
   let ws = p.cap.workspace
-  if !p.active || !self.vault_cap_ok(p.cap, p.epoch) || self.device_id != p.device {
+  if !self.vault_roster_key_live(p) {
     self.vault_drop_roster_key(p)
     return
   }
@@ -163,45 +190,62 @@ fn ClientCore::vault_give_roster_key(self : ClientCore, p : VaultRosterKey) -> U
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
   }
-  let (device, sub) = p.target
+  let (device, sub) = match p.target { Some(who) => who; None => return }
   let cert = match vault_box_for(h, lock, device, sub, checks=self.vault_verify_crypto()) {
     Some(v) => v
     None => return
   }
   p.giving = true
   self.vault_give_k(ws, p.cap.vault_id, vj_num(p.header, "epoch"), p.key, Some(device), Some(sub), Some(vj_text(cert, "box")),
-    p.cap, fn(_ : Result[Int, protocol::CoreError]) -> Unit { self.vault_drop_roster_key(p) }, expected=Some(vj_sig(p.header)))
+    p.cap, fn(_ : Result[Int, protocol::CoreError]) -> Unit { self.vault_drop_roster_key(p) }, expected=Some(vj_sig(p.header)), may=fn() -> Bool { self.vault_roster_key_live(p) })
 }
 
 /// A stale PUT receipt is never taken. Read a new proof under the capability minted on readmission.
 fn ClientCore::vault_read_rekey_commit(self : ClientCore, p : VaultRosterKey) -> Bool {
-  if !p.advanced || !p.active || !self.vault_cap_ok(p.cap, p.epoch) {
+  if !p.advanced || !self.vault_roster_key_live(p) || p.attempted.length() == 0 {
     return false
   }
-  let host = match p.host { Some(host) => host; None => return false }
+  self.vault_read_rekey_commit_at(p, p.attempted.length() - 1)
+  true
+}
+
+/// Verify the exact header at the most recently attempted eligible holder first.
+fn ClientCore::vault_read_rekey_commit_at(self : ClientCore, p : VaultRosterKey, index : Int) -> Unit {
+  if index < 0 || !self.vault_roster_key_live(p) {
+    self.vault_drop_roster_key(p)
+    return
+  }
   let ws = p.cap.workspace
-  let drop = fn() -> Unit { self.vault_drop_roster_key(p) }
-  let may = fn() -> Bool { p.active && self.vault_cap_ok(p.cap, p.epoch) }
-  self.vault_get(ws + "/" + host, "/vault/vaults", fn(status : Int, reply : base_codec::Json) -> Unit {
-    if !may() || !vault_ok_status(status) {
-      drop()
+  let host = p.attempted[index]
+  let next = fn() -> Unit { self.vault_read_rekey_commit_at(p, index - 1) }
+  let may = fn() -> Bool { self.vault_roster_key_live(p) && self.vault_write_hosts(ws, p.cap.vault_id).contains(host) }
+  if !may() {
+    next()
+    return
+  }
+  let sent = self.vault_get(ws + "/" + host, "/vault/vaults", fn(status : Int, reply : base_codec::Json) -> Unit {
+    if !vault_ok_status(status) {
+      next()
       return
     }
     let lock = match self.vault_ready(ws) {
       Ok((lock, device, me)) if device == p.device && self.vault_has_current_wrap(lock, p.header, device, me) => lock
-      _ => { drop(); return }
+      _ => { self.vault_drop_roster_key(p); return }
     }
-    let sig = vj_sig(p.header)
+    let exact = vault_canonical(p.header)
     for v in vj_arr(base_codec::json_get(reply, "vaults")) {
-      if vj_text(v, "id") == p.cap.vault_id && vj_sig(v) == sig && self.vault_trusted(lock, v) {
+      if vj_text(v, "id") == p.cap.vault_id && exact.is_some() && vault_canonical(v) == exact && self.vault_trusted(lock, v) {
         let fit = self.vault_fits(ws)
         if self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_holds(h, v, host, None, fit) }) {
-          p.host = None
+          p.awaiting_commit = false
           self.vault_give_roster_key(p)
           return
         }
       }
     }
-    drop()
-  }, on_drop=drop, may~)
+    next()
+  }, on_drop=next, may~)
+  if !sent {
+    next()
+  }
 }

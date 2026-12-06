@@ -178,7 +178,7 @@ fn ClientCore::vault_device_text(self : ClientCore, ws : String, device : String
       }
     }
     if chain.length() > 0 {
-      match lock::fold_person(chain, sub, native_person_crypto()) {
+      match lock::fold_person(chain, sub, self.verified_person_crypto()) {
         Ok(p) => {
           for e in p.devices.entries() {
             if e.1.id == device {
@@ -286,13 +286,13 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
     Some(v) => v
     None => return Ok(none)
   }
-  let lock = match self.vault_lock_of(ws) {
+  let lock = match self.vault_lock_of(ws, shown=true) {
     Ok(l) => l
     Err(_) => return Ok(none)
   }
   let sub = self.membership.effective_sub()
   // (one waiting to be keyed anew too, where this device holds a key of it: `readAs`)
-  let me = match self.vault_me(ws, lock) { Some((d, _)) => Some(d); None => None }
+  let me = match self.vault_me_shown(ws, lock) { Some((d, _)) => Some(d); None => None }
   let read_by = match self.vault_read_as(ws, lock, v, me) {
     Some(l) => l
     None => return Ok(none)
@@ -307,7 +307,7 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
       last.push((item, vault_core::vault_use_without_item(u)))
     }
   }
-  let key = self.vault_kept_key(ws, v)
+  let key = if self.device_sign_key.is_some() { self.vault_kept_key(ws, v) } else { None }
   let epoch = vj_num(v, "epoch")
   let rows : Array[(String, String, base_codec::Json)] = []
   let all = match self.vault_items(ws, id) {
@@ -528,7 +528,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     names.push((s.id, s.name))
   }
   let safe = self.vault_safe(ws)
-  let locked = self.vault_lock_of(ws)
+  let locked = self.vault_lock_of(ws, shown=true)
   let refused : Array[base_codec::Json] = []
   for f in h.map("refused") {
     match vault_name_of(names, f.0) {
@@ -980,7 +980,7 @@ fn ClientCore::vault_row(
   }
   let asked_to = match (keyed_here, here.me, here.mine) {
     (false, Some((_, ms)), Some(mine)) =>
-    match vault_asked(lock, h, ws, id, mine, Some(ms)) {
+    match self.vault_asked(lock, h, ws, id, mine, Some(ms)) {
       Some(a) => vj_field(a, "to")
       None => None
     }

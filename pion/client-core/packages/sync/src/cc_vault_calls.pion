@@ -172,7 +172,7 @@ fn ClientCore::vault_run(
     match self.vault_disk_refusal(Some(ws)) {
       Some(e) => Some(protocol::CoreEvent::Err(id, e))
       None =>
-      match self.vault_browse_of(ws, true) {
+      match self.vault_browse_of(ws, true, shown=true) {
         Ok(b) => ok(vault_browse_json(b))
         Err(e) => Some(protocol::CoreEvent::Err(id, e))
       }
@@ -1012,7 +1012,7 @@ fn ClientCore::vault_delete_k(self : ClientCore, ws : String, id : String, k : (
               None => ()
             }
             if self.vault_cap_ok(cap, epoch) {
-              self.vault_forget_items(ws, id)
+              let _ = self.vault_forget_items(ws, id)
             }
             k(Ok(base_codec::json_obj([("deleted", base_codec::json_str(id))])))
           }

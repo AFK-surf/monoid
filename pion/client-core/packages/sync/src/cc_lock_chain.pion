@@ -754,11 +754,16 @@ fn ClientCore::lock_auth_moved(
   }
   let gen_from = self.auth.workspace_auth_gen(ws)
   if sec_changed {
+    if same_trust && vault_roster.is_some() {
+      self.vault.handoff_ws = Some(ws)
+    }
     let _ = self.auth.bump_workspace_and_vault(ws, dependent_workspaces=self.vault_dependents(ws))
   } else {
     let _ = self.auth.bump_workspace(ws, dependent_workspaces=self.vault_dependents(ws))
   }
+  self.vault.handoff_ws = None
   resume_vault()
+  self.vault_prune_keys()
   self.note_lock_gen_move(ws, gen_from, self.auth.workspace_auth_gen(ws), enter_safe, newly, person_only=person_only)
   if enter_safe {
     self.pause_workspace_streams_if_unadmitted(ws)

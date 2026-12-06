@@ -27,6 +27,10 @@ fn ClientCore::vault_get(
     path,
     "vault",
     fn(got : StationGot) -> Unit {
+      if !may() {
+        on_drop()
+        return
+      }
       match got {
         StationGot::Answered(status, said) => k(status, said)
         StationGot::NotAnswered(_) => k(0, base_codec::json_null())
@@ -112,6 +116,9 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
     done()
     return
   }
+  let epoch = self.account_epoch
+  let cap = self.vault_ws_cap(ws)
+  let ok = fn() -> Bool { self.vault_ws_cap_ok(cap, epoch) && self.can_read_workspace(ws) }
   let sent = self.vault_get(address, "/vault/plain", fn(pst : Int, plain : base_codec::Json) -> Unit {
     let plain_items = if vault_ok_status(pst) { Some(vj_arr(base_codec::json_get(plain, "items"))) } else { None }
     if plain_items.is_some() || pst == 404 {
@@ -162,12 +169,12 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
     }
     let asked = self.vault_get(address, "/vault/requests", fn(rst : Int, rq : base_codec::Json) -> Unit {
       let requests = if vault_ok_status(rst) { vj_arr(base_codec::json_get(rq, "requests")) } else { [] }
-      self.vault_read_vaults(address, ws, station, requests, force, done)
-    }, on_drop=done)
+      self.vault_read_vaults(address, ws, station, requests, force, ok, done)
+    }, on_drop=done, may=ok)
     if !asked {
       done()
     }
-  }, on_drop=done)
+  }, on_drop=done, may=ok)
   if !sent {
     done()
   }
@@ -178,7 +185,7 @@ fn vault_core_scope(s : String) -> Bool {
 }
 
 /// `readStation`'s vaults: what was held as they were asked (a listing says nothing of a vault written there after).
-fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, done : () -> Unit) -> Unit {
+fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, ok : () -> Bool, done : () -> Unit) -> Unit {
   let then = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => {
@@ -186,7 +193,6 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
       return
     }
   }
-  let ok = fn() -> Bool { self.can_read_workspace(ws) }
   let read = self.vault_get(address, "/vault/vaults", fn(vst : Int, vs : base_codec::Json) -> Unit {
     if !vault_ok_status(vst) {
       if vst >= 400 && vst < 500 {
@@ -213,7 +219,13 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
         done()
         return
       }
-      let all = vj_arr(base_codec::json_get(its, "items"))
+      let all = match base_codec::json_get(its, "items") {
+        Some(base_codec::Json::Arr(items)) => items
+        _ => {
+          done()
+          return
+        }
+      }
       let b = self.vault_get(address, "/vault/boxes", fn(bst : Int, bx : base_codec::Json) -> Unit {
         if !vault_ok_status(bst) {
           done()
@@ -223,22 +235,24 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
           let asks = if vault_ok_status(ast) { vj_arr(base_codec::json_get(ak, "asks")) } else { [] }
           // (a station from before joins answers none: no joins read)
           self.vault_read_joins_pages(address, ok, fn(joins : Option[VaultJoinsRead]) -> Unit {
-            self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins)
+            if ok() {
+              self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins)
+            }
             done()
-          })
-        }, on_drop=done)
+          }, done)
+        }, on_drop=done, may=ok)
         if !c {
           done()
         }
-      }, on_drop=done)
+      }, on_drop=done, may=ok)
       if !b {
         done()
       }
-    }, on_drop=done)
+    }, on_drop=done, may=ok)
     if !a {
       done()
     }
-  }, on_drop=done)
+  }, on_drop=done, may=ok)
   if !read {
     done()
   }
@@ -333,10 +347,10 @@ fn ClientCore::vault_took_station(
     match joins {
       Some(r) => {
         for j in r.joins {
-          vault_merge_join(h, j, lock)
+          self.vault_merge_join(h, j, lock)
         }
         for d in r.dismisses {
-          vault_merge_join_dismiss(h, d, lock)
+          self.vault_merge_join_dismiss(h, d, lock)
         }
       }
       None => ()
@@ -351,17 +365,16 @@ fn ClientCore::vault_took_station(
   for v in list {
     let id = vj_text(v, "id")
     if self.vault_deleted_here(ws, id) {
-      self.vault_forget_items(ws, id)
-      let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+      let forgotten = self.vault_forget_items(ws, id)
+      let asks_cleared = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
         if h.get_in("asks", id).is_some() { h.set_in("asks", id, None) }
         if h.get_in("extraAsks", id).is_some() { h.set_in("extraAsks", id, None) }
       })
-    } else {
-      if self.vault_take_items(ws, id, all) {
-        self.vault_settle_before(ws, id)
-      } else {
+      if !forgotten || !asks_cleared {
         items_saved = false
       }
+    } else if !self.vault_take_items(ws, id, all) || !self.vault_settle_before(ws, id) {
+      items_saved = false
     }
   }
   if items_saved {
@@ -483,19 +496,19 @@ fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all
 
 /// After a whole list is saved, forget earlier envelopes unused by any held item (`settleBefore`).
 /// A copy receipt covers a single item. A different device's earlier item may still be on its way.
-fn ClientCore::vault_settle_before(self : ClientCore, ws : String, id : String) -> Unit {
+fn ClientCore::vault_settle_before(self : ClientCore, ws : String, id : String) -> Bool {
   let under : Array[String] = []
   // (items that cannot be read say nothing of what sits under which key: nothing let go of)
   let all = match self.vault_items(ws, id) {
     Ok(xs) => xs
-    Err(_) => return
+    Err(_) => return false
   }
   for it in all {
     if !vj_true(it.1, "deleted") {
       under.push(vj_num(it.1, "epoch").to_string())
     }
   }
-  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+  self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
     vault_edit_nested(h, "before", id, fn(m : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
       let out : Array[(String, base_codec::Json)] = []
       for e in m {
@@ -522,6 +535,8 @@ fn ClientCore::vault_read_items_k(self : ClientCore, address : String, id : Stri
 /// answering, a failure (`readItems`'s).
 fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : String, done : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   let (ws, station) = self.vault_station_of(address)
+  let cap = self.vault_cap(ws, id)
+  let epoch = self.account_epoch
   let ended = [false]
   let end_with = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     if !ended[0] {
@@ -534,13 +549,18 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
       end_with(Err(if st == 0 { vault_err("offline", i18n::tr(self.lang, "core-misc.vault.noStation", [])) } else { self.station_refusal(st, said) }))
       return
     }
-    let all = vj_arr(base_codec::json_get(said, "items"))
+    let all = match base_codec::json_get(said, "items") {
+      Some(base_codec::Json::Arr(items)) => items
+      _ => {
+        end_with(Err(vault_err("bad_response", i18n::tr(self.lang, "core-misc.vault.noStation", []))))
+        return
+      }
+    }
     // (what came not written down here is no read: a failure, never taken as read)
-    if !self.vault_take_items(ws, id, all) {
+    if !self.vault_take_items(ws, id, all) || !self.vault_settle_before(ws, id) {
       end_with(Err(self.vault_unwritten()))
       return
     }
-    self.vault_settle_before(ws, id)
     let noted = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
       match h.get_in("on", id) {
         Some(on) =>
@@ -568,7 +588,7 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
     })
     self.vault_spread_all(ws)
     end_with(if noted { Ok(()) } else { Err(self.vault_unwritten()) })
-  }, on_drop=fn() -> Unit { end_with(Err(self.vault_stale())) })
+  }, on_drop=fn() -> Unit { end_with(Err(self.vault_stale())) }, may=fn() -> Bool { self.vault_cap_ok(cap, epoch) })
   if !sent {
     end_with(Err(vault_err("offline", i18n::tr(self.lang, "core-misc.vault.noStation", []))))
   }

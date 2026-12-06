@@ -366,36 +366,69 @@ test "vault B6b-3c: a nonmember's earlier item is refused while the genuine item
 
 fn b6b3c_readmission_case(mode : String) -> Unit {
   let rt = effect::Runtime::new()
-  let st = VtStation::new()
+  let first = VtStation::new()
   let h = VtHost::new()
-  let (core, _, vid) = vk_world(rt, "b6b3c-return-during-rekey", st, h)
+  let (core, _, vid) = vk_world(rt, "b6b3c-return-during-rekey-" + mode, first, h)
   let other_station = VtStation::new()
   let phone = vt_core(rt, "b6b3c-return-phone", other_station, VtHost::new(), phone=true)
   let keys = lw_keys()
   let device = vs_phone_device()
-  let old = vk_station_vault(st, vid)
+  let old = vk_station_vault(first, vid)
   other_station.vaults.set(vid, old)
   let _ = vt_topic(phone, 1, "vaults", "")
   let _ = rt.run_ready()
   vt_must(vt_topic(phone, 2, "vaults", "").contains("\"keyed\":true"), "the phone begins with the old key")
   let root = lw_genesis(keys, LW_WS)
-  let removed = lw_entry(keys.a2_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(device))]))
-  let admitted = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(removed)), 2.0, "device", form::Json::Obj([
+  let failover = mode == "failover"
+  let prefix = [root]
+  let st = if failover {
+    let second = VtStation::new()
+    let add = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "station", form::Json::Obj([
+      ("key", lw_s(LW_ST2)), ("name", lw_s("Second Station")),
+    ]))
+    prefix.push(add)
+    r2_apply(core, prefix)
+    let _ = core.commit_cloud_workspace(mt_make_ws(LW_WS, "W", "owner", [LW_ST, LW_ST2]),
+      req_seq=core.membership.next_cloud_seq(), captured_cred_epoch=core.membership.cred_epoch_of(LW_WS))
+    second.vaults.set(vid, old)
+    let item = vk_station_item(first, vid)
+    second.items.set(vid + "/" + vj_text(item, "id"), item)
+    for box in first.boxes { second.boxes.push(box) }
+    core.attach_station_transport(LW_WS + "/" + LW_ST2, second.transport(), workspace=LW_WS)
+    core.vault_read_station(LW_WS + "/" + LW_ST2, true)
+    let _ = rt.run_ready()
+    let opened = vt_call(core, 79, "vault.open", "{" + vt_ws() + ",\"item\":\"" + vj_text(item, "id") + "\"}")
+    let _ = vt_ok(opened)
+    vt_must(core.vault_write_hosts(LW_WS, vid) == [LW_ST, LW_ST2], "the rekey will prefer the first of two signed vault holders")
+    first.routes.set("PUT /vault/vaults", (503, "{}"))
+    second
+  } else { first }
+  let seq = prefix.length()
+  let removed = lw_entry(keys.a2_sign, LW_WS, seq, Some(lw_hash(prefix[seq - 1])), seq.to_double(), "device.remove", form::Json::Obj([("id", lw_s(device))]))
+  let admitted = lw_entry(keys.a1_sign, LW_WS, seq + 1, Some(lw_hash(removed)), (seq + 1).to_double(), "device", form::Json::Obj([
     ("id", lw_s(device)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Phone")),
     ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
   ]))
-  let _ = phone.apply_lock_chain([root, removed], lw_hash(root))
+  let removed_chain = prefix.copy()
+  removed_chain.push(removed)
+  let admitted_chain = removed_chain.copy()
+  admitted_chain.push(admitted)
+  let _ = phone.apply_lock_chain(removed_chain, lw_hash(root))
   b6b3c_confirm_vault_view(phone)
   let _ = rt.run_ready()
   st.hold_before_request = Some("PUT /vault/vaults")
-  let _ = core.apply_lock_chain([root, removed], lw_hash(root))
+  let _ = core.apply_lock_chain(removed_chain, lw_hash(root))
   let _ = rt.run_ready()
   vt_must(st.held.length() == 1 && vj_num(vk_station_vault(st, vid), "epoch") == 0L, "the new header waits before it reaches the station")
   let new_key = core.vault.roster_keys.get(LW_WS + "/" + vid)
+  if failover {
+    vt_must(r2_some(new_key, "no in-flight rekey").attempted == [LW_ST, LW_ST2] && vj_sig(vk_station_vault(first, vid)) == vj_sig(old),
+      "the rekey tried both hosts and its signed version reached only the fallback")
+  }
   let stale = core.vault_cap(LW_WS, vid)
   let next = vs_body(st, "PUT /vault/vaults")
   vt_must(vj_num(next, "epoch") == 1L && !vk_devices(next).contains(device), "that header excludes the removed phone")
-  match core.apply_lock_chain([root, removed, admitted], lw_hash(root)) {
+  match core.apply_lock_chain(admitted_chain, lw_hash(root)) {
     Ok(_) => ()
     Err(e) => panic("phone readmission: " + e)
   }
@@ -446,7 +479,7 @@ fn b6b3c_readmission_case(mode : String) -> Unit {
   vr_release(rt, st.held)
   let _ = rt.run_ready()
   let updated = vk_station_vault(st, vid)
-  if mode != "admitted" {
+  if mode != "admitted" && !failover {
     vt_must(vj_num(updated, "seq") == vj_num(next, "seq") && !vk_devices(updated).contains(device),
       "the stale receipt alone cannot authorize giving a new wrap")
     vt_must(core.vault.roster_keys.get(LW_WS + "/" + vid).is_none(), "the unused key is discarded")
@@ -461,7 +494,7 @@ fn b6b3c_readmission_case(mode : String) -> Unit {
   let _ = rt.run_ready()
   let while_removed = vt_topic(phone, 3, "vaults", "")
   vt_must(!while_removed.contains(vid), "a header alone cannot bring a removed device back")
-  let _ = phone.apply_lock_chain([root, removed, admitted], lw_hash(root))
+  let _ = phone.apply_lock_chain(admitted_chain, lw_hash(root))
   b6b3c_confirm_vault_view(phone)
   let _ = rt.run_ready()
   let after = vt_topic(phone, 4, "vaults", "")
@@ -470,6 +503,10 @@ fn b6b3c_readmission_case(mode : String) -> Unit {
 
 test "vault B6b-3c: a phone readmitted during rekey receives the new key, even when its wrap arrives first" {
   b6b3c_readmission_case("admitted")
+}
+
+test "vault B6b-3c R2: readmission verifies the rekey at the station that accepted the fallback PUT" {
+  b6b3c_readmission_case("failover")
 }
 
 test "vault B6b-3c: readmission never shares after a lock, revoked trust or a different station header" {

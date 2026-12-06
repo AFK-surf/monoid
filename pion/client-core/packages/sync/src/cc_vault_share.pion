@@ -162,11 +162,11 @@ fn vault_keys_with(kept : Array[base_codec::Json], devices : Array[String], adde
 }
 
 /// How many of `keys` are of `sub`'s devices (`certOwners` with `ever`).
-fn vault_keyed_of(lock : vault::LockView, keys : Array[base_codec::Json], sub : String) -> Int {
+fn ClientCore::vault_keyed_of(self : ClientCore, lock : vault::LockView, keys : Array[base_codec::Json], sub : String) -> Int {
   let mut n = 0
   for k in keys {
     match base_codec::json_get(k, "cert") {
-      Some(c) => if vault_cert_owners(lock, c, true).contains(sub) { n += 1 }
+      Some(c) => if self.vault_cert_owners(lock, c, true).contains(sub) { n += 1 }
       None => ()
     }
   }
@@ -187,12 +187,17 @@ fn ClientCore::vault_give_k(
   cap : VaultCapability,
   k : (Result[Int, protocol::CoreError]) -> Unit,
   expected : Option[String] = None,
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let ep = self.account_epoch
   self.vault_giving_k(ws, id, fn(end : () -> Unit) -> Unit {
     let k = fn(r : Result[Int, protocol::CoreError]) -> Unit {
       end()
       k(r)
+    }
+    if !may() {
+      k(Err(self.vault_stale()))
+      return
     }
     if !self.vault_cap_ok(cap, ep) {
       k(Ok(0))
@@ -230,6 +235,10 @@ fn ClientCore::vault_give_k(
       k(Ok(0))
       return
     }
+    if !may() {
+      k(Err(self.vault_stale()))
+      return
+    }
     let (added, devices) = self.vault_seal_to(add, key, vault_core::key_context(ws, id, epoch))
     if added.length() == 0 && !fresh {
       k(Ok(0))
@@ -243,7 +252,7 @@ fn ClientCore::vault_give_k(
           Ok(_) => k(Ok(added.length()))
           Err(e) => k(Err(e))
         }
-      })
+      }, fence=fn() -> Option[protocol::CoreError] { if may() { None } else { Some(self.vault_stale()) } })
     }
   }, fn() -> Unit { k(Err(self.vault_stale())) })
 }
@@ -411,7 +420,7 @@ fn ClientCore::vault_resolve_ask(self : ClientCore, a : VaultMemberAsk, lock : v
       }
       let sig = match base_codec::json_get(j, "sig") { Some(s) => vj_field(s, "sig"); None => None }
       if vj_num(j, "at") == at && vj_field(j, "state") == Some("pending") && same(a.ask_device, vj_field(j, "device")) &&
-      same(a.ask_box, vj_field(j, "box")) && same(a.ask_sig, sig) && vault_core::join_ask_ok(lock, codec_to_form(j), false).is_none() {
+      same(a.ask_box, vj_field(j, "box")) && same(a.ask_sig, sig) && vault_core::join_ask_ok(lock, codec_to_form(j), false, checks=self.vault_verify_crypto()).is_none() {
         a.ask_device = vj_field(j, "device")
         a.ask_box = vj_field(j, "box")
         a.ask_sig = sig
@@ -460,7 +469,7 @@ fn ClientCore::vault_add_member_try(self : ClientCore, a : VaultMemberAsk, attem
     return
   }
   if vault_members(v).contains(a.sub) {
-    k(Ok(vault_member_answer(v, vault_members(v), false, vault_keyed_of(lock, vault_keys(v), a.sub))))
+    k(Ok(vault_member_answer(v, vault_members(v), false, self.vault_keyed_of(lock, vault_keys(v), a.sub))))
     return
   }
   let host = self.vault_host_of(a.ws, a.vid)
@@ -551,7 +560,7 @@ fn ClientCore::vault_add_member_sealed(self : ClientCore, a : VaultMemberAsk, at
     None => ()
   }
   if vault_members(v).contains(a.sub) {
-    k(Ok(vault_member_answer(v, vault_members(v), false, vault_keyed_of(lock, vault_keys(v), a.sub))))
+    k(Ok(vault_member_answer(v, vault_members(v), false, self.vault_keyed_of(lock, vault_keys(v), a.sub))))
     return
   }
   self.vault_key_k(a.ws, v, me_device, i18n::tr(self.lang, "core-misc.vault.reason.unlock", [("name", vj_text(v, "name"))]), a.cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
@@ -588,7 +597,7 @@ fn ClientCore::vault_add_member_sealed(self : ClientCore, a : VaultMemberAsk, at
       k(Err(vault_err("vault_box_missing", i18n::tr(self.lang, "core-misc.vault.joinBoxMissing", []))))
       return
     }
-    let keyed = vault_keyed_of(lock, keys, a.sub)
+    let keyed = self.vault_keyed_of(lock, keys, a.sub)
     let next = match self.vault_sign(self.vault_next_of(v, [], [("members", vj_json_strings(next_members)), ("keys", base_codec::json_arr(keys))]), vault_core::tag_vault) {
       Ok(n) => n
       Err(e) => {
@@ -619,7 +628,7 @@ fn ClientCore::vault_add_member_sealed(self : ClientCore, a : VaultMemberAsk, at
         Ok(_) => {
           // (their asks to join, up to the one approved, put away for every manager)
           let held_at = match self.vault_held(a.ws) {
-            Ok(x) => vault_verified_join_at(lock, VaultHeldEdit::of(x), a.vid, a.sub)
+            Ok(x) => self.vault_verified_join_at(lock, VaultHeldEdit::of(x), a.vid, a.sub)
             Err(_) => -1L
           }
           let ask_at = match a.ask_at { Some(x) => x; None => -1L }

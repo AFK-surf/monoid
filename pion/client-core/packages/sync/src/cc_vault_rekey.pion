@@ -355,10 +355,28 @@ fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(Str
 
 /// An already unsealed current-epoch key, available only to rekey the exact signed version.
 struct VaultRemovalKey {
+  slot : String
   signature : String
   device : String
-  held : VaultKeyHeld
+  key : Bytes
+  until : Int64
   removed : Option[(String, String)]
+  removed_devices : Array[String]
+  cap : VaultCapability
+  epoch : Int64
+  mut active : Bool
+}
+
+fn ClientCore::vault_drop_removal_key(self : ClientCore, key : VaultRemovalKey) -> Unit {
+  if key.active {
+    key.active = false
+    self.vault.removal_keys.remove(key.slot)
+    vault_core::zero_bytes(key.key)
+  }
+}
+
+fn ClientCore::vault_removal_key_live(self : ClientCore, key : VaultRemovalKey) -> Bool {
+  key.active && key.until > self.rt.now() && self.vault_cap_ok(key.cap, key.epoch)
 }
 
 /// At a verified, same-trust lock commit, prepare work that can run only after its one auth and vault boundary.
@@ -380,34 +398,46 @@ fn ClientCore::vault_roster_handoff(
     Err(_) => return noop
   }
   let local_removals = self.vault.out.get(ws).unwrap_or([])
-  let candidates : Array[(String, Int64, VaultRemovalKey)] = []
+  let candidates : Array[(base_codec::Json, Bytes, Int64, Array[(String, String)])] = []
   let admitted_keys : Array[(base_codec::Json, VaultKeyHeld, (String, String))] = []
   let pending : Array[VaultRosterKey] = []
   if roster is VaultRosterChange::Admitted(added) {
     for slot in self.vault.roster_keys.keys() {
       match self.vault.roster_keys.get(slot) {
-        Some(p) if p.host.is_some() && !p.advanced && p.target == added &&
-        p.cap.workspace == ws && self.vault_cap_ok(p.cap, p.epoch) && p.device == device => pending.push(p)
+        Some(p) if p.awaiting_commit && p.attempted.length() > 0 && !p.advanced && p.target == Some(added) &&
+        p.cap.workspace == ws && self.vault_roster_key_live(p) => pending.push(p)
         _ => ()
       }
     }
   }
   for f in h.map("vaults") {
     let v = f.1
-    let opened = match self.vault.keys.get(vault_key_slot(ws, f.0, vj_num(v, "epoch"))) {
-      Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, self.account_epoch) => k
-      _ => continue
-    }
     if vj_true(v, "deleted") || !vault_can_manage(lock, v, sub) || !self.vault_has_current_wrap(lock, v, device, sub) {
       continue
     }
-    let removed = match roster {
-      VaultRosterChange::Removed(ids) => ids
+    let opened = match self.vault.keys.get(vault_key_slot(ws, f.0, vj_num(v, "epoch"))) {
+      Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, self.account_epoch) => Some(k)
+      _ => None
+    }
+    let mut removed = match roster {
+      VaultRosterChange::Removed(ids) => ids.copy()
       VaultRosterChange::Admitted(who) => {
-        if vault_members(v).contains(who.1) && self.vault_trusted(lock, v) {
-          admitted_keys.push((v, opened, who))
+        if opened is Some(key) && vault_members(v).contains(who.1) && self.vault_trusted(lock, v) {
+          admitted_keys.push((v, key, who))
         }
         continue
+      }
+    }
+    let (key, until) = match opened {
+      Some(k) => (k.key, k.until)
+      None => match self.vault.removal_keys.get(ws + "/" + f.0) {
+        Some(k) if self.vault_removal_key_live(k) && k.signature == vj_sig(v) && k.device == device => {
+          for id in k.removed_devices {
+            if !removed.contains(id) { removed.push(id) }
+          }
+          (k.key, k.until)
+        }
+        _ => continue
       }
     }
     let was = match self.vault_waiting_as(ws, lock, v) {
@@ -415,7 +445,7 @@ fn ClientCore::vault_roster_handoff(
       None => continue
     }
     let gone = vault_core::gone_of(lock, Some(was), codec_to_form(v))
-    // Local removals already own a rekey and its prompt. Do not race that path with a handoff.
+    // Local removals already own a rekey and its prompt.
     if vault_core::taken_out_by(local_removals, gone) {
       continue
     }
@@ -427,7 +457,7 @@ fn ClientCore::vault_roster_handoff(
       }
     }
     if matches_removal {
-      candidates.push((f.0, vj_num(v, "seq"), VaultRemovalKey::{ signature: vj_sig(v), device, held: opened, removed: if gone.length() == 1 { Some(gone[0]) } else { None } }))
+      candidates.push((v, key, until, gone))
     }
   }
   if candidates.length() == 0 && admitted_keys.length() == 0 && pending.length() == 0 {
@@ -443,7 +473,7 @@ fn ClientCore::vault_roster_handoff(
       return
     }
     for p in pending {
-      if p.active {
+      if p.active && p.until > self.rt.now() {
         p.cap = self.vault_cap(ws, p.cap.vault_id)
         p.advanced = true
       }
@@ -451,16 +481,35 @@ fn ClientCore::vault_roster_handoff(
     for admission in admitted_keys {
       let (v, opened, who) = admission
       let cap = self.vault_cap(ws, vj_text(v, "id"))
-      self.vault_hold_roster_key(cap, epoch, who, device, v, vault_bytes_copy(opened.key), opened.until, None)
+      if opened.until > self.rt.now() {
+        let _ = self.vault_hold_roster_key(cap, epoch, Some(who), device, v, vault_bytes_copy(opened.key), opened.until, false)
+      }
     }
     if admitted_keys.length() > 0 {
       self.vault_give_kept_soon(ws)
     }
     for candidate in candidates {
-      let (id, seq, key) = candidate
+      let (v, original, until, gone) = candidate
+      let remaining = until - self.rt.now()
+      if remaining <= 0L {
+        continue
+      }
+      let id = vj_text(v, "id")
+      let slot = ws + "/" + id
       let cap = self.vault_cap(ws, id)
+      let gone_ids : Array[String] = []
+      for lost in gone { gone_ids.push(lost.0) }
+      let key = VaultRemovalKey::{
+        slot, signature: vj_sig(v), device, key: vault_bytes_copy(original), until, epoch, cap, active: true,
+        removed: if gone.length() == 1 { Some(gone[0]) } else { None }, removed_devices: gone_ids,
+      }
+      if self.vault.removal_keys.get(slot) is Some(previous) { self.vault_drop_removal_key(previous) }
+      self.vault.removal_keys.set(slot, key)
+      // timer: expires even if a pending turn or a station never answers.
+      self.rt.after_with(remaining.to_int(), fn() -> Unit { self.vault_drop_removal_key(key) }, true, "vault:removal-key-end")
       let _ = self.rt.fork_quiet_named("vault:rekey-removed:" + ws, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.vault_rekey_k(ws, id, seq, cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
+        self.vault_rekey_k(ws, id, vj_num(v, "seq"), cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
+          self.vault_drop_removal_key(key)
           done(effect::Exit::Succeeded(()))
         }, carried=Some(key))
       })
@@ -576,12 +625,11 @@ fn ClientCore::vault_rekey_at(
   if vj_num(v, "seq") != seq || self.vault_trusted(lock, v) || !vault_can_manage(lock, v, me) {
     return Ok(None)
   }
-  let old = match self.vault_kept_key(ws, v) {
-    Some(x) => x
-    None =>
-    match carried {
-      Some(key) if key.signature == vj_sig(v) && key.device == me_device && key.held.until > self.rt.now() &&
-      self.vault_has_current_wrap(lock, v, me_device, me) => key.held.key
+  let (old, until) = match self.vault.keys.get(vault_key_slot(ws, id, vj_num(v, "epoch"))) {
+    Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, epoch) => (k.key, k.until)
+    _ => match carried {
+      Some(key) if self.vault_removal_key_live(key) && key.signature == vj_sig(v) &&
+      key.device == me_device && self.vault_has_current_wrap(lock, v, me_device, me) => (key.key, key.until)
       _ => return Ok(None)
     }
   }
@@ -607,7 +655,7 @@ fn ClientCore::vault_rekey_at(
   if !mine {
     return Ok(None)
   }
-  Ok(Some(RekeyAt::{ ws, id, seq, cap, epoch, v, old, lock, me, h, to, members, carried }))
+  Ok(Some(RekeyAt::{ ws, id, seq, cap, epoch, v, old, until, lock, me, h, to, members, carried }))
 }
 
 /// What a keying anew of one vault goes by once its key, its lock and whom it is sealed to are known (`#rekey`'s).
@@ -619,6 +667,7 @@ struct RekeyAt {
   epoch : Int64
   v : base_codec::Json
   old : Bytes
+  until : Int64
   lock : vault::LockView
   me : String
   h : VaultHeldEdit
@@ -690,22 +739,18 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
       done(Err(self.vault_stale()))
       return
     }
-    let pending = match a.carried {
-      Some(carried) => self.vault_wait_for_rekey_commit(a, carried, next, key, host)
-      None => None
+    let pending = match self.vault_wait_for_rekey_commit(a, next, key) {
+      Some(p) => p
+      None => { done(Err(self.vault_stale())); return }
     }
     self.vault_put_vault_k(ws, next, host, cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Err(e) => {
-          if pending is Some(candidate) {
-            if e.code == "auth_stale" && self.vault_read_rekey_commit(candidate) {
-              done(Err(e))
-              return
-            }
-            self.vault_drop_roster_key(candidate)
-          } else {
-            vault_core::zero_bytes(key)
+          if e.code == "auth_stale" && self.vault_read_rekey_commit(pending) {
+            done(Err(e))
+            return
           }
+          self.vault_drop_roster_key(pending)
           if e.code != "vault_conflict" || host.length() == 0 {
             done(Err(e))
             return
@@ -733,23 +778,28 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
           })
         }
         Ok(nv) => {
-          if pending is Some(candidate) {
-            if !candidate.active {
-              done(Err(self.vault_stale()))
-              return
-            }
-            self.vault_finish_roster_key(candidate)
+          if !self.vault_roster_key_live(pending) {
+            self.vault_drop_roster_key(pending)
+            done(Err(self.vault_stale()))
+            return
           }
+          self.vault_finish_roster_key(pending)
           // (a certificate waiting to carry this vault's recovery key sent past what a station may hold)
           self.vault_flush_pending_cert_soon(ws, me, None, Some(id))
           // (the key before kept a while too: an item not written again yet is carried on with it, nobody asked)
-          let _ = self.vault_keep_key(ws, v, old, cap)
+          let history = if a.carried.is_some() { vault_bytes_copy(old) } else { old }
+          if !self.vault_keep_key(ws, v, history, cap) {
+            if a.carried.is_some() { vault_core::zero_bytes(history) }
+            vault_core::zero_bytes(key)
+            done(Err(self.vault_stale()))
+            return
+          }
           if vj_num(nv, "epoch") != next_epoch || !self.vault_keep_key(ws, nv, key, cap) {
             vault_core::zero_bytes(key)
             done(Ok(()))
             return
           }
-          self.vault_carry_now_k(ws, id, [(vj_num(v, "epoch"), old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit {
+          self.vault_carry_now_k(ws, id, [(vj_num(v, "epoch"), history), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit {
             // (a device that came back meanwhile, looked at against the version before: given the new key after this,
             // as it waits its turn)
             self.vault_give_kept_soon(ws)
@@ -757,6 +807,10 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
           })
         }
       }
+    }, attempted=fn(s : String) -> Unit {
+      if !pending.attempted.contains(s) { pending.attempted.push(s) }
+    }, fence=fn() -> Option[protocol::CoreError] {
+      if pending.active && pending.until > self.rt.now() { None } else { Some(self.vault_stale()) }
     })
   }
 }

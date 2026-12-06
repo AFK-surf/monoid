@@ -333,7 +333,7 @@ fn ClientCore::vault_setup_box_at_k(self : ClientCore, s : VaultSetup, k : (Resu
   match self.vault_held(s.ws) {
     Err(e) => k(Err(e))
     Ok(held) => {
-      let signed = vault_verified_box_at(VaultHeldEdit::of(held), s.lock, s.device, s.sub)
+      let signed = vault_verified_box_at(VaultHeldEdit::of(held), s.lock, s.device, s.sub, checks=self.vault_verify_crypto())
       let prev = if signed > s.box_at { signed } else { s.box_at }
       self.vault_next_box_at_k(s.ws, s.device, s.sub, prev, k)
     }

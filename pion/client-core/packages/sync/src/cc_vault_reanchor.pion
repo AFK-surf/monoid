@@ -58,7 +58,7 @@ fn ClientCore::vault_verified_roots(self : ClientCore, ws : String, sub : String
     if x.0 == root || vault_root_of(x.1) != x.0 {
       continue
     }
-    match vault_fold_of(x.1, sub) {
+    match vault_fold_of(x.1, sub, pc=self.verified_person_crypto()) {
       Some(p) => if p.recovery_pubs.get(tag) == Some(spub) {
         match self.vault_personal_lock_on(ws, views::PersonalLockStanding::Member, x.1) {
           Ok(l) => out.push((x.0, l))
@@ -377,7 +377,7 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
     Err(_) => ()
   }
   let said : Array[String] = []
-  match vault_fold_of(self.vault_pinned_of(r.sub), r.sub) {
+  match vault_fold_of(self.vault_pinned_of(r.sub), r.sub, pc=self.verified_person_crypto()) {
     Some(p) => {
       for s in vault_fold_succeeds(p, r.tag) {
         if !said.contains(s.root) {
@@ -488,7 +488,7 @@ fn ClientCore::vault_reanchor_cert_k(self : ClientCore, r : VaultRecovering, k :
 
 fn ClientCore::vault_reanchor_cert_at_k(self : ClientCore, r : VaultRecovering, box_pub : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let prev = match self.vault_held(r.ws) {
-    Ok(x) => vault_verified_box_at(VaultHeldEdit::of(x), r.lock, r.device, r.sub)
+    Ok(x) => vault_verified_box_at(VaultHeldEdit::of(x), r.lock, r.device, r.sub, checks=self.vault_verify_crypto())
     Err(e) => {
       k(Err(e))
       return

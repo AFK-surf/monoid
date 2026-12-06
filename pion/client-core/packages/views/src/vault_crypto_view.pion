@@ -290,7 +290,7 @@ pub fn personal_lock_of(
 
   // Fold and verify own pinned personal chain first.
   if own_pinned.length() > 0 {
-    let own_folded = match lock::fold_person(own_pinned, own_sub, views_person_crypto()) {
+    let own_folded = match lock::fold_person(own_pinned, own_sub, c) {
       Ok(f) => f
       Err(e) => return Err("vault_lock_invalid: " + lock::error_msg(e))
     }
@@ -325,7 +325,7 @@ pub fn personal_lock_of(
     if m_sub == own_sub || m_sub.length() == 0 || m_chain.length() == 0 {
       continue
     }
-    match lock::fold_person(m_chain, m_sub, views_person_crypto()) {
+    match lock::fold_person(m_chain, m_sub, c) {
       Ok(mf) => {
         let m_devs = mf.devices.entries()
         for j in 0..<m_devs.length() {

@@ -86,7 +86,7 @@ fn ClientCore::vault_prefix_took(self : ClientCore, ws : String, v : base_codec:
   if entries.length() <= 1 {
     return None
   }
-  let c = if own { native_person_crypto() } else { native_lock_crypto() }
+  let c = if own { self.verified_person_crypto() } else { self.verified_lock_crypto() }
   let at = (if own { "own\n" } else { "chain\n" }) + ws + "\n" + lock_entry_hash(entries[0], c) + "\n" +
   entries.length().to_string() + "\n" + lock_entry_hash(entries[entries.length() - 1], c) + "\n" +
   crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())

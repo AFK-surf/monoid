@@ -100,6 +100,8 @@ struct VaultMem {
   took_cache : Map[String, Option[vault::LockView]]
   /// Keys held solely to resume one verified roster change, never used to open a vault.
   roster_keys : Map[String, VaultRosterKey]
+  removal_keys : Map[String, VaultRemovalKey]
+  mut handoff_ws : Option[String]
   /// `device/vault-oauth`'s turns, the device's (`vault_oauth_turn_k`): one under way, and those waiting.
   mut oauth_busy : Bool
   oauth_waiting : Array[(() -> Unit) -> Unit]
@@ -143,7 +145,7 @@ struct VaultMem {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), roster_keys: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -277,9 +279,14 @@ fn ClientCore::vault_change_items(self : ClientCore, ws : String, vault_id : Str
 }
 
 /// A vault's items let go of here (`forgetRecord("vaultItems")`).
-fn ClientCore::vault_forget_items(self : ClientCore, ws : String, vault_id : String) -> Unit {
-  let _ = store::delete_workspace_pref(self.db, ws, "vaultItems:" + vault_id)
-  self.vault_touched(ws)
+fn ClientCore::vault_forget_items(self : ClientCore, ws : String, vault_id : String) -> Bool {
+  match store::delete_workspace_pref(self.db, ws, "vaultItems:" + vault_id) {
+    sql::SqlResult::Ok(_) => {
+      self.vault_touched(ws)
+      true
+    }
+    sql::SqlResult::Err(_) => false
+  }
 }
 
 // ── a record being changed ──
@@ -543,6 +550,7 @@ fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Js
           }
           let _ = self.auth.bump_vault(ws, vault_id=id, dependent_workspaces=self.vault_dependents(ws))
         }
+        self.vault_prune_keys()
         self.vault_touched(ws)
       }
       None => ()
@@ -563,6 +571,33 @@ fn vault_core_same(a : Bytes, b : Bytes) -> Bool {
   true
 }
 
+/// Retire expired or fenced-out keys after an authorization change. A lock commit gets one synchronous
+/// handoff before its workspace is swept.
+fn ClientCore::vault_prune_keys(self : ClientCore, except : Option[String] = None) -> Unit {
+  for slot in self.vault.roster_keys.keys() {
+    match self.vault.roster_keys.get(slot) {
+      Some(p) if except != Some(p.cap.workspace) && !self.vault_roster_key_live(p) => self.vault_drop_roster_key(p)
+      _ => ()
+    }
+  }
+  for slot in self.vault.removal_keys.keys() {
+    match self.vault.removal_keys.get(slot) {
+      Some(key) if except != Some(key.cap.workspace) && !self.vault_removal_key_live(key) => self.vault_drop_removal_key(key)
+      _ => ()
+    }
+  }
+  for slot in self.vault.keys.keys() {
+    match self.vault.keys.get(slot) {
+      Some(key) if except != Some(key.cap.workspace) &&
+      !self.vault_cap_ok(key.cap, self.account_epoch) => {
+        vault_core::zero_bytes(key.key)
+        self.vault.keys.remove(slot)
+      }
+      _ => ()
+    }
+  }
+}
+
 /// Every vault key unsealed here wiped and let go of, of workspace `ws` (all for None).
 fn ClientCore::vault_wipe_keys(self : ClientCore, ws : Option[String]) -> Unit {
   for slot in self.vault.roster_keys.keys() {
@@ -571,6 +606,12 @@ fn ClientCore::vault_wipe_keys(self : ClientCore, ws : Option[String]) -> Unit {
         Some(pending) => self.vault_drop_roster_key(pending)
         None => ()
       }
+    }
+  }
+  for slot in self.vault.removal_keys.keys() {
+    match self.vault.removal_keys.get(slot) {
+      Some(key) if ws.is_none() || ws == Some(key.cap.workspace) => self.vault_drop_removal_key(key)
+      _ => ()
     }
   }
   let ks = self.vault.keys.keys()

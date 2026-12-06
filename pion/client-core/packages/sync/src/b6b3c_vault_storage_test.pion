@@ -378,9 +378,6 @@ test "vault B6b-3c: rekey and item writes use the station still in the workspace
   let first_seen = first.seen.length()
   first.down = true
   core.note_station_link(vt_addr(), ConnectionState::Disconnected("offline"))
-  let only_second = mt_make_ws(LW_WS, "W", "owner", [LW_ST2])
-  let committed = core.commit_cloud_workspace(only_second, req_seq=core.membership.next_cloud_seq(), captured_cred_epoch=core.membership.cred_epoch_of(LW_WS))
-  vt_must(committed == Ok(true) && core.vault_station_ids(LW_WS) == [LW_ST2], "the new directory view includes only the second station")
   let removed_station = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(added)), 2.0, "station.remove", form::Json::Obj([("key", lw_s(LW_ST))]))
   let removed_phone = lw_entry(keys.a2_sign, LW_WS, 3, Some(lw_hash(removed_station)), 3.0, "device.remove", form::Json::Obj([("id", lw_s(phone))]))
   match core.apply_lock_chain([root, added, removed_station, removed_phone], lw_hash(root)) {
@@ -388,6 +385,8 @@ test "vault B6b-3c: rekey and item writes use the station still in the workspace
     Err(e) => panic(e)
   }
   b6b3c_confirm_vault_view(core)
+  vt_must(list_workspace_stations(core.db, LW_WS).length() == 2 && core.vault_write_hosts(LW_WS, vault) == [LW_ST2],
+    "the signed station removal excludes the old holder while the cloud directory still lists both")
   let opened = vt_ok(vt_call(core, 82, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}"))
   vt_must(base_codec::json_stringify(opened).contains("existing-example"), "the original ciphertext still opens")
   let next_item = vs_item(core, vault, "next-example")
