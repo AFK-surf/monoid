@@ -69,6 +69,7 @@ struct MeshDir {
   jobs : Map[String, DirJob]
   asks : Map[Int64, DirAsked]
   watchers : Map[Int64, RelayWatcher]
+  cache : AnnouncementCache
   mut next : Int64
   mut active : Int
   mut configuring : Bool
@@ -99,7 +100,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, "mesh directory: " + e.message); return } }
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
-      asks: Map::new(), watchers: Map::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
+      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
       last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
     }
     dir.run(w, h)
@@ -310,6 +311,15 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   self.scopes.clear()
   self.by_ws.clear()
   for sid in next.keys() { self.scopes.set(sid, next[sid]); self.by_ws.set(next[sid].workspace, sid) }
+  let live_scopes : Map[String, Array[String]] = Map::new()
+  for sid in self.scopes.keys() { live_scopes.set(sid, self.scopes[sid].nodes) }
+  self.cache.retain_scopes(live_scopes)
+  for sid in self.scopes.keys() {
+    match announcements(self.db, sid, self.scopes[sid].nodes) {
+      Ok(recs) => self.cache.hydrate(sid, recs, live_scopes)
+      Err(_) => ()
+    }
+  }
   self.jobs_for_rosters()
   self.reconcile()
   for ws in removed_ws { let _ = self.plane.leaf_scope_update(ws, None) }

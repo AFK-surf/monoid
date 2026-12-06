@@ -67,6 +67,7 @@ struct FrontLink {
   mut forgotten_next : Int
   remotes : Map[Int64,String]
   alpns : Map[Int64,String]
+  vias : Map[Int64,String]
   // Per-connection `conn.closed` subscriptions (`conn -> true`, `ask_id -> conn`), matching `front.ts:545`.
   watched_conns : Map[Int64,Bool]
   closed_asks : Map[Int64,Int64]
@@ -83,7 +84,7 @@ fn dir_of(path : String) -> String {
 // Its streams' socket is named as Node names its own (front.ts `Front.open`, `mesh-<pid>-<n>.sock`, Node's `n` from 1),
 // so whichever engine comes next takes away the one a process that is gone left (`sweep_streams`, front.ts `sweepStreams`).
 fn FrontLink::new(path : String, pid : Int) -> FrontLink {
-  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
+  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),vias:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
 }
 
 fn rest(xs : Array[Int64]) -> Array[Int64] {
@@ -301,10 +302,10 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
   }
 }
 
-// What a connection's handle says of it (`remoteId`, `alpn`): told by the front as it was accepted.
+// What a connection's handle says of it (`remoteId`, `alpn`, `via`): told by the front as it was accepted or seen.
 fn Plane::conn_value(self : Plane, conn : Int64, what : String) -> String {
   match self.front {
-    Some(f) => if what=="remoteId" { f.remotes.get(conn).unwrap_or("") } else { f.alpns.get(conn).unwrap_or("") }
+    Some(f) => if what=="remoteId" { f.remotes.get(conn).unwrap_or("") } else if what=="via" { f.vias.get(conn).unwrap_or("") } else { f.alpns.get(conn).unwrap_or("") }
     None => station_common::json_str_field(decoded(host_shim::shell_sync("conn."+what,base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(conn))])))),"value").unwrap_or("")
   }
 }
@@ -345,6 +346,7 @@ fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
   for sid in f.socks.keys() { if f.socks[sid].conn==conn { self.sock_close(sid) } }
   let _=f.remotes.remove(conn)
   let _=f.alpns.remove(conn)
+  let _=f.vias.remove(conn)
 }
 
 fn Plane::sock_close(self : Plane, sid : Int64) -> Unit {
@@ -563,6 +565,7 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
       if conn<0L { self.deliver(asked.serial,"the front's endpoint ended",base_codec::json_obj([]),None); return }
       f.remotes.set(conn,match base_codec::json_get(ok,"remote") { Some(Str(s)) => s; Some(v) => station_common::json_str_field(v,"value").unwrap_or(""); None => "" })
       f.alpns.set(conn,match base_codec::json_get(ok,"alpn") { Some(Str(s)) => s; Some(v) => station_common::json_str_field(v,"value").unwrap_or(""); None => "" })
+      match base_codec::json_get(ok,"via") { Some(Str(s)) if s != "" => f.vias.set(conn,s); _ => () }
       self.front_watch_closed(conn)
       self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(conn))]),None)
     }

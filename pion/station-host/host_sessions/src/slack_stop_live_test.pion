@@ -169,3 +169,65 @@ test "parity(slack-stop): cross-station forward defers ACK to peer RPC and recei
   debug_assert(r_dup.is_ok() && calls == 2, "duplicate event_ts on next turn deduplicated on receiving station")
   db.close()
 }
+
+test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(1, 'slack:T1', 'C1', '1700000000.000100', 't', 1700000600000); " +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at, ws) VALUES('cl-s:C1:1700000000.000100', 'cl-s', 's', 'claude', 'cc', '.', 'tok-s', 1, 1700000600000, 1700000600000, 'ws1'); " +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 'cl-s:C1:1700000000.000100', 'cl-s', 1700000600000); " +
+    "INSERT INTO turns(id, session_key, kind, started_at) VALUES('turn-start-1', 'cl-s:C1:1700000000.000100', 'message', 1700000600000);",
+  ).is_ok(), "seed startup session + clock-ahead turn")
+
+  let owner = wt_test_owner("")
+  let jobs = station_jobs::JobManager::new("", station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let run = ssl_mk_running("turn-start-1", 1L, "1700000000.000100")
+  owner.active.set("cl-s:C1:1700000000.000100", run)
+
+  // 1) Stop arrives while runtime is still starting (no Date header -> compares against Slack trigger_ts 1700000000.000100).
+  //    stop_session_at sets owner.stopping and cancels run.stop immediately so startup aborts as soon as runtime is ready.
+  let ok = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl-s", "1700000001.000000"), "ws1", fn(sk : String) -> Bool {
+    stop_session_at(db, owner, sk, jobs, 1700000601000L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok()
+  })
+  debug_assert(ok, "startup stop succeeded")
+  debug_assert(owner.stopping.get("cl-s:C1:1700000000.000100") == Some("turn-start-1"), "owner.stopping latched during startup")
+  debug_assert(host_runtime::cancelled(run.stop), "run.stop CancelToken cancelled immediately during runtime startup")
+
+  // 2) Same-second older stop (at < trigger_ts) MUST NOT stop a newer turn even when local_at >= turn.started_at.
+  let _ = owner.stopping.remove("cl-s:C1:1700000000.000100")
+  debug_assert(db.exec("INSERT INTO turns(id, session_key, kind, started_at) VALUES('turn-start-2', 'cl-s:C1:1700000000.000100', 'message', 1700000002000);").is_ok(), "seed turn-start-2")
+  let run2 = ssl_mk_running("turn-start-2", 1L, "1700000002.500000")
+  owner.active.set("cl-s:C1:1700000000.000100", run2)
+  let mut killed_newer = false
+  let ok_old = apply_slack_stop_in_db(db, owner, ssl_mk_stop_ev("cl-s", "1700000002.100000"), "ws1", fn(_sk : String) -> Bool {
+    killed_newer = true
+    true
+  })
+  debug_assert(ok_old && !killed_newer && !host_runtime::cancelled(run2.stop), "same-second stop older than trigger_ts must not kill newer turn")
+
+  // 3) Cross-station `handle_remote_slack_stop_reply(..., local_at_override=...)` flows through
+  //    `slack_stop_live.pion:116` (`local_at_opt`): when `at >= trigger_ts` is true but
+  //    `local_at < turn.started_at`, `local_at_opt` MUST block the stop!
+  //    (Forcing `local_at_opt` at `slack_stop_live.pion:116` to `None` immediately fails this assertion.)
+  let later_start = 1700000060000L
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at, ws) VALUES('cl-date:C1:1700000000.000100', 'cl-date', 's', 'claude', 'cc', '.', 'tok-d', 1, 1700000060000, 1700000060000, 'ws1'); " +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 'cl-date:C1:1700000000.000100', 'cl-date', 1700000060000); " +
+    "INSERT INTO turns(id, session_key, kind, started_at) VALUES('turn-date-1', 'cl-date:C1:1700000000.000100', 'message', 1700000060000);",
+  ).is_ok(), "seed cl-date session + later turn")
+  owner.active.set("cl-date:C1:1700000000.000100", ssl_mk_running("turn-date-1", 1L, "1700000000.000100"))
+
+  let mut remote_calls = 0
+  let r_early = handle_remote_slack_stop_reply(db, owner, "cl-date", "slack:T1", "C1", "1700000000.000100", "1700000006.000000", "ws1", "ws1", fn(_sk : String) -> Bool {
+    remote_calls += 1
+    true
+  }, local_at_override=Some(later_start - 1000L))
+  debug_assert(r_early.is_ok() && remote_calls == 0, "remote localAt < turn.started_at must not stop even when at >= trigger_ts")
+  let r_after = handle_remote_slack_stop_reply(db, owner, "cl-date", "slack:T1", "C1", "1700000000.000100", "1700000007.000000", "ws1", "ws1", fn(_sk : String) -> Bool {
+    remote_calls += 1
+    true
+  }, local_at_override=Some(later_start + 1000L))
+  debug_assert(r_after.is_ok() && remote_calls == 1, "remote localAt >= turn.started_at stops turn")
+  db.close()
+}
