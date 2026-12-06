@@ -49,15 +49,7 @@ pub struct ReadIndexBuilder {
   parent_stop : host_runtime::CancelToken
 }
 
-struct WorkspaceActivitySinkState {
-  sinks : Map[String, host_runtime::Mailbox[Request]]
-  undelivered : Map[String, Bool]
-}
-
 let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
-let WORKSPACE_ACTIVITY_SINKS : Mutex[WorkspaceActivitySinkState] = Mutex::new(
-  WorkspaceActivitySinkState::{ sinks: Map::new(), undelivered: Map::new() },
-)
 let AUTOARCHIVE_BINDINGS_GEN : AtomicInt = AtomicInt::new(0)
 let AUTOARCHIVE_BINDINGS_FAIL_GEN : AtomicInt = AtomicInt::new(0)
 
@@ -67,78 +59,6 @@ pub fn bindings_ready_gen() -> Int {
 
 pub fn bindings_fail_gen() -> Int {
   AUTOARCHIVE_BINDINGS_FAIL_GEN.load()
-}
-
-fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  st.sinks.set(db_path, box)
-  let pending = st.undelivered.get(db_path).unwrap_or(false)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-  if pending {
-    let _ = flush_workspace_activity_ready(db_path)
-  }
-}
-
-fn unregister_workspace_activity_sink(db_path : String) -> Unit {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let _ = st.sinks.remove(db_path)
-  let _ = st.undelivered.remove(db_path)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-}
-
-fn has_undelivered_workspace_activity_ready(db_path : String) -> Bool {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let pending = st.undelivered.get(db_path).unwrap_or(false)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-  pending
-}
-
-fn should_retry_workspace_activity_ready(db_path : String) -> Bool {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let retry = st.undelivered.get(db_path).unwrap_or(false) && st.sinks.contains(db_path)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-  retry
-}
-
-fn take_undelivered_workspace_activity_ready(db_path : String) -> Bool {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let pending = st.undelivered.get(db_path).unwrap_or(false)
-  if pending {
-    let _ = st.undelivered.remove(db_path)
-  }
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-  pending
-}
-
-fn flush_workspace_activity_ready(db_path : String) -> Bool {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  if !st.undelivered.get(db_path).unwrap_or(false) {
-    WORKSPACE_ACTIVITY_SINKS.unlock()
-    return true
-  }
-  let sink = st.sinks.get(db_path)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-  match sink {
-    Some(box) => {
-      if box.try_send(Request::WorkspaceActivityReady) {
-        wake()
-        let st2 = WORKSPACE_ACTIVITY_SINKS.lock()
-        let _ = st2.undelivered.remove(db_path)
-        WORKSPACE_ACTIVITY_SINKS.unlock()
-        true
-      } else {
-        false
-      }
-    }
-    None => false
-  }
-}
-
-fn notify_workspace_activity_ready(db_path : String) -> Unit {
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  st.undelivered.set(db_path, true)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
-  let _ = flush_workspace_activity_ready(db_path)
 }
 
 fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
@@ -487,81 +407,6 @@ pub fn ReadIndexBuilder::prepare_session_chat(self : ReadIndexBuilder, sessions 
   Ok(())
 }
 
-pub fn enqueue_job_ends() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_JOB_ENDS])
-    None => ()
-  }
-}
-
-pub fn enqueue_workspace_activity() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_WORKSPACE_ACTIVITY])
-    None => ()
-  }
-}
-
-pub fn enqueue_archive_policy() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_ARCHIVE_POLICY])
-    None => ()
-  }
-}
-
-fn enqueue_legacy_said() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_LEGACY_SAID])
-    None => ()
-  }
-}
-
-pub fn enqueue_session_bindings() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_SESSION_BINDINGS])
-    None => ()
-  }
-}
-
-pub fn enqueue_session_bindings_with_cancel(cancel : host_runtime::CancelToken) -> Bool {
-  match active_read_index_builder() {
-    Some(b) => b.try_register_waiter(KEY_SESSION_BINDINGS, cancel).is_some()
-    None => false
-  }
-}
-
-pub fn enqueue_session_directory() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_SESSION_DIR])
-    None => ()
-  }
-}
-
-pub fn enqueue_session_chat(session : String) -> Unit {
-  if session == "" { return }
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_CHAT_PREFIX + session])
-    None => ()
-  }
-}
-
-pub fn enqueue_read_signals(signals : readops_core::ReadSignals) -> Unit {
-  let keys : Array[String] = []
-  if signals.prepare_workspace_up_jobs {
-    keys.push(KEY_WORKSPACE_UP)
-  }
-  match signals.prepare_up_jobs {
-    Some(session) => keys.push(KEY_SESSION_PREFIX + session)
-    None => ()
-  }
-  if keys.length() == 0 {
-    return
-  }
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys(keys)
-    None => ()
-  }
-}
-
 enum ReadIndexWork {
   NoneWork
   SessionList
@@ -772,40 +617,6 @@ fn step_error_text(e : builders_core::StepError) -> String {
     builders_core::StepError::App(m) => m
     builders_core::StepError::Fallback => "index step fell back"
   }
-}
-
-fn step_legacy_said(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match db.has_schema("view", "legacy_said") {
-    Ok(false) => return Ok(true)
-    Ok(true) => ()
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  match db.first("SELECT version,scanned FROM legacy_said_meta WHERE id=1", []) {
-    Ok(Some(r)) if sql_db::row_int(r, "version") == 1 && sql_db::row_int(r, "scanned") == 1 => {
-      match db.first("SELECT 1 FROM legacy_said_dirty LIMIT 1", []) {
-        Ok(None) => return Ok(true)
-        Ok(Some(_)) => ()
-        Err(e) => return Err(builders_core::StepError::Sql(e))
-      }
-    }
-    Ok(_) => ()
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  builders_legacy::said_maintenance(db)
-}
-
-fn step_legacy_login(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match db.has_schema("table", "login_card_meta") {
-    Ok(false) => return Ok(true)
-    Ok(true) => ()
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  match db.first("SELECT version,scanned FROM login_card_meta WHERE id=1", []) {
-    Ok(Some(r)) if sql_db::row_int(r, "version") == 1 && sql_db::row_int(r, "scanned") == 1 => return Ok(true)
-    Ok(_) => ()
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  builders_legacy::login_cards_maintenance(db)
 }
 
 fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
