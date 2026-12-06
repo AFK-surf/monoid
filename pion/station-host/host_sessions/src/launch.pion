@@ -188,6 +188,13 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
   }
 }
 
+fn prepare_runtime_hooks(runtime : String, assets : String, home : String) -> Result[Unit,String] {
+  if runtime == "agy" {
+    install_agy_hook(assets, home)?
+  }
+  Ok(())
+}
+
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
@@ -206,7 +213,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
   let skills = launch_workspace_skills(data, row, home)?
-  if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
+  prepare_runtime_hooks(runtime, assets, profile.home)?
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
