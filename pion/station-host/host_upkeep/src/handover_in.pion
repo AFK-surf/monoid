@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_common"
 import "station_conv"
@@ -35,6 +36,43 @@ pub struct HandIns {
   pub release : (String) -> Unit
   // What is known of this machine's own logins (`MachineLogins::snapshot`), taken once for a hand-over.
   pub machines : () -> Map[String,Bool]
+  // Process-wide automatic-update holds per incoming `coming` handover id (station/src/replica/handover.ts `#holdIn`).
+  pub update_holds : Mutex[Map[String, host_runtime::UpdateHold]]
+}
+
+fn HandIns::hold_update(self : HandIns, id : String) -> Unit {
+  let held = self.update_holds.lock()
+  if !held.contains(id) {
+    held.set(id, host_runtime::UpdateHold::acquire())
+  }
+  self.update_holds.unlock()
+}
+
+fn HandIns::release_update(self : HandIns, id : String) -> Unit {
+  let held = self.update_holds.lock()
+  let h = held.get(id)
+  let _ = held.remove(id)
+  self.update_holds.unlock()
+  match h {
+    Some(hold) => hold.release()
+    None => ()
+  }
+}
+
+pub fn HandIns::release_all_update_holds(self : HandIns) -> Unit {
+  let held = self.update_holds.lock()
+  let all : Array[host_runtime::UpdateHold] = []
+  for k in held.keys() {
+    match held.get(k) {
+      Some(h) => all.push(h)
+      None => ()
+    }
+  }
+  held.clear()
+  self.update_holds.unlock()
+  for h in all {
+    h.release()
+  }
 }
 
 // The station's words as its config and its control plane's brand say them now (move/AGENTS.md: words to people
@@ -433,6 +471,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   // (begun here for these chats, every check passed: what earlier hand-overs of them here kept let go)
   self.recycle(w,keys)
   save_meta(self.data,id,meta)?
+  self.hold_update(id)
   let (free,total) = match disk_space(self.data) { Some(ft) => { let (f,t) = ft; (base_codec::json_int64(f),base_codec::json_int64(t)) }; None => (base_codec::json_null(),base_codec::json_null()) }
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(false)),("usage",base_codec::json_bool(true)),
@@ -648,6 +687,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   }
   let shown = match with_step(meta,"shown") { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"shownAt",base_codec::json_int64(clock_now_ms(w))); base_codec::json_obj(c) }; o => o }
   save_meta(self.data,id,shown)?
+  self.release_update(id)
   // (shown kept first; only then what only a drop would undo let go: a chat shown here is never dropped, and a stop
   // between the two leaves it shown, its undo let go at its next show or start)
   self.keep_shown_now(w,id)
@@ -659,30 +699,37 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
 // Not to be shown here: its rows out (the import's own record of what it put in, overwrote or numbered), the files
 // its placing made taken away, what it came with let go (handover.ts `#dropSoon`).
 fn HandIns::drop(self : HandIns, w : World, id : String, meta : base_codec::Json) -> Result[Unit,String] {
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let r = db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
-    match station_store::load_handover_in(t,id) {
-      Ok(Some(raw)) => match base_codec::json_parse(raw) {
-        // (what it put in as this host keeps it, or as Node kept it before the station's engine changed; anything else
-        // is kept as it is and the drop refused, never let go unrolled)
-        Ok(note) => {
-          let state = match base_codec::json_get(note,"state") {
-            Some(s) => import_state_of(s)
-            None => match node_import_state(note) { Some(s) => s; None => return Err("hand-over " + id + " kept in a form this station does not read: kept for the station that wrote it") }
+  let run_drop = fn() -> Result[Unit,String] {
+    let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let r = db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
+      match station_store::load_handover_in(t,id) {
+        Ok(Some(raw)) => match base_codec::json_parse(raw) {
+          // (what it put in as this host keeps it, or as Node kept it before the station's engine changed; anything else
+          // is kept as it is and the drop refused, never let go unrolled)
+          Ok(note) => {
+            let state = match base_codec::json_get(note,"state") {
+              Some(s) => import_state_of(s)
+              None => match node_import_state(note) { Some(s) => s; None => return Err("hand-over " + id + " kept in a form this station does not read: kept for the station that wrote it") }
+            }
+            match station_store::drop_import_in_tx(t,state) { Ok(_) => (); Err(e) => return Err(e.message) }
           }
-          match station_store::drop_import_in_tx(t,state) { Ok(_) => (); Err(e) => return Err(e.message) }
+          Err(e) => return Err(e)
         }
-        Err(e) => return Err(e)
+        Ok(None) => ()
+        Err(e) => return Err(e.message)
       }
-      Ok(None) => ()
-      Err(e) => return Err(e.message)
-    }
-    match forget_import(t,id) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
-  },fn(e : sql_db::SqlError) -> String { e.message })
-  db.close()
-  r?
-  unplace_carried(w,self.data,id)?
-  save_meta(self.data,id,with_step(meta,"dropped"))
+      match forget_import(t,id) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    },fn(e : sql_db::SqlError) -> String { e.message })
+    db.close()
+    r?
+    unplace_carried(w,self.data,id)?
+    save_meta(self.data,id,with_step(meta,"dropped"))
+  }
+  let res = run_drop()
+  // Unconditionally release UpdateHold on drop (even on error) so a failed drop never permanently pins updates.
+  // Unlike Node `#dropIn` (which holds until dropped), Pion's startup `HandIns::settle` re-drops any `coming` handover after restart.
+  self.release_update(id)
+  res
 }
 
 // At start: a hand-over still coming here when this station stopped is dropped (its sender asks again or fails it);

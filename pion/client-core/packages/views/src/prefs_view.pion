@@ -85,6 +85,7 @@ pub fn project_prefs(
   device_locale : String = "",
   device_phone : Bool = false,
   font_origin_of : String = "",
+  font_path : (String) -> Option[String] = fn(_ : String) -> Option[String] { None },
   test_channel : Bool = false,
   product_name : String = "still.fail",
   product : String = "still.fail",
@@ -212,7 +213,7 @@ pub fn project_prefs(
     ("barsBy", bars_by_of(prefs_m.get("barsBy"))),
     ("fonts", store::font_chosen(fonts_kept)),
     ("typography", store::typography_of(typography_kept, fonts_kept)),
-    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val)),
+    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val, path_of=font_path)),
     ("keymap", keymap_view(base_codec::json_obj([
       ("device", device_val),
       ("keys", match prefs_m.get("keys") { Some(k) => k; None => base_codec::Json::Null }),

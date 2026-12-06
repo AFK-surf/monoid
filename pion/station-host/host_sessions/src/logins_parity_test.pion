@@ -192,19 +192,22 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   let dir = "/tmp/sf-logins-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
-  match db.run(
-    "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s1', 'chat', 'claude', 'p', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'ws1')",
-    [base_codec::json_str(dir)],
-  ) { Ok(_) => (); Err(e) => panic("insert session failed: " + e.message) }
-  match db.run(
-    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES(1, 'chat', 'CHAT', '1000.1', 'Test', 'alice@example.com', 1000, 's1')",
-    [],
-  ) { Ok(_) => (); Err(e) => panic("insert thread failed: " + e.message) }
-  match db.run(
-    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's1', 'chat', 1000)",
-    [],
-  ) { Ok(_) => (); Err(e) => panic("insert thread_sessions failed: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.exec(station_store::core_schema_ddl())?
+    let _ = t.run(
+      "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s1', 'chat', 'claude', 'p', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'ws1')",
+      [base_codec::json_str(dir)],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES(1, 'chat', 'CHAT', '1000.1', 'Test', 'alice@example.com', 1000, 's1')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's1', 'chat', 1000)",
+      [],
+    )?
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("ddl/seed failed: " + e.message) }
   // Verify login.told workspace-scoped session lookup matches ws1 and rejects ws2.
   let ws1_hit = match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3", [base_codec::json_str("s1"), base_codec::json_str("ws1"), base_codec::json_str("ws1")]) {
     Ok(Some(_)) => true

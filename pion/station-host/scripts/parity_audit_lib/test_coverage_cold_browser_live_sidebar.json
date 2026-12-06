@@ -3,20 +3,25 @@
   "scope": "station/test/cold*.test.ts (8) + browser*.test.ts (7) + live*.test.ts (7) + sidebar*.test.ts (7)",
   "total": 29,
   "summary": {
-    "ported_new": 10,
-    "partial": 18,
-    "deferred_gap": 1
+    "partial": 22,
+    "deferred_gap": 2,
+    "ported_new": 5
   },
   "entries": [
     {
       "ts_file": "station/test/cold-archive-batches.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and ArchiveCadence cursor state"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Bounded page sweep for emptying workspaces on low disk, rechecking free space before emptying, stopping once room is freed, and bounded-page transcript segmentation"
+        "Production bounded 64-row archive page sweep excluding future archives, low-disk workspace-emptying relieveArchived scheduler (free-space recheck before emptying and stopping once room is freed), and ColdRooms.segmentHistories bounded-page transcript segmentation."
       ],
-      "notes": "Pion host_upkeep implements pack_workspace/restore_workspace/restore_transcript, but has no bounded-page cold-archive sweep or low-disk workspace-emptying scheduler yet."
+      "notes": "Verifies sessions_put_away EXPLAIN QUERY PLAN (no TEMP B-TREE) and real production ArchiveCadence::from_cursor/cursor roundtrip; production archive sweep scheduler, low-disk relieveArchived, and transcript segmentation remain partial."
     },
     {
       "ts_file": "station/test/cold-archive.test.ts",
@@ -348,13 +353,18 @@
     },
     {
       "ts_file": "station/test/live-follow-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live locator yielding cooperatively with bounded path/row work (<= 256) per slice while following a new transcript past many old rollouts"
+        "Per-slice row/path count bound (<= 256) and new transcript content ('new') delivery notification assertion"
       ],
-      "notes": "No Pion test asserts the per-slice cooperative yield work bound while following a transcript past many old rollouts."
+      "notes": "Drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources; per-slice row/path <= 256 bound and 'new' content notification remain partial."
     },
     {
       "ts_file": "station/test/live-follow-order.test.ts",
@@ -377,13 +387,18 @@
     },
     {
       "ts_file": "station/test/live-locate-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live subscription yielding cooperatively with bounded row/path visits (<= 256) per slice while locating a session"
+        "Per-slice scanned row/path bound (<= 256) and final locate completion assertion (current Locator snapshot reads all 513 rows once)"
       ],
-      "notes": "No Pion test asserts the <= 256 per-yield scan bound during live session location."
+      "notes": "Drives real locate::Locator::heard and locate::history_sources over 513 runtime_sessions rows with sql_db::Db::set_query_observer verifying single-snapshot SQL reads and 0 extra SQL reads across cooperative hints/accepted rounds; per-slice scanned row bound and final locate completion remain partial."
     },
     {
       "ts_file": "station/test/live-locate-hints.test.ts",

@@ -307,3 +307,31 @@ fn scd_text(v : Option[base_codec::Json]) -> String {
     None => "none"
   }
 }
+
+test "memory kept: only the latest opened job logs stay in memory and restart reads fresh" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let address = OPS_WS + "/st1"
+  for i in 0..<40 {
+    core.job_log_told(address, scd_json("{\"id\":\"j" + i.to_string() + "\",\"lines\":300,\"text\":\"saved\",\"outputAt\":1}"))
+  }
+  let first = scd_sub(core, 1, "jobLog", ",\"job\":\"j0\",\"lines\":300")
+  scd_must(first.contains("saved"), "reopened the oldest log")
+  core.job_log_told(address, scd_json("{\"id\":\"j40\",\"lines\":300,\"text\":\"latest\",\"outputAt\":2}"))
+  scd_must(core.station_cards.logs.length() == 40 && core.station_cards.logs.get(log_key(address, "j0", 300)).is_some() &&
+    core.station_cards.logs.get(log_key(address, "j1", 300)).is_none(), "evicts the least recently opened log")
+  scd_must(sk_doc(core, "jobLog\nj40\n300").is_none(), "the log is never on disk")
+  let remote = HeldStation::new()
+  let cold = ClientCore::new(OPS_WS, address, rt, core.db, remote.transport(), fn() {})
+  let _ = cold.set_db_account_sub("u-alice")
+  let request = ",\"job\":\"j40\",\"lines\":300"
+  let unopened = scd_sub(cold, 2, "jobLog", request)
+  scd_must(!unopened.contains("latest"), "old bytes are absent on restart")
+  let _ = rt.run_ready()
+  scd_must(rdc_asked(remote, "GET /jobs/j40/log?lines=300") == 1, "restart reads it from the station")
+  rdc_answer(remote, "GET /jobs/j40/log?lines=300", 0, 200, "{\"text\":\"fresh\",\"outputAt\":3}")
+  let _ = rt.run_ready()
+  scd_must(scd_sub(cold, 3, "jobLog", request).contains("fresh"), "fresh output")
+  scd_must(rdc_asked(remote, "GET /jobs/j40/log?lines=300") == 1, "only once per run")
+}

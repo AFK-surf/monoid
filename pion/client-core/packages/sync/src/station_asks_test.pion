@@ -292,9 +292,10 @@ test "7H-1 linkPreview: read as its card shows it, its pictures by their tokens;
   ch_must(other == "no_picture", "not read: " + other)
   let (which, msg) = ch_refused(core, 6, "link.preview.picture", "{\"station\":\"" + ch_st("st1") + "\",\"url\":\"https://x.dev/p\",\"which\":\"face\"}")
   ch_must(which == "invalid_params" && msg == "which: face", "which: " + which + " " + msg)
-  // the account's: let go of with it
-  core.clear_account_scoped_runtime_state()
-  let (gone, _) = ch_refused(core, 7, "link.preview.picture", "{\"station\":\"" + ch_st("st1") + "\",\"url\":\"https://x.dev/p\",\"which\":\"icon\"}")
+  // A core mounted to another account has neither the picture nor its disk cache.
+  core.stop()
+  let (other_account, _) = sa_core(rt, ChStation::new())
+  let (gone, _) = ch_refused(other_account, 7, "link.preview.picture", "{\"station\":\"" + ch_st("st1") + "\",\"url\":\"https://x.dev/p\",\"which\":\"icon\"}")
   ch_must(gone == "no_picture", "let go of: " + gone)
 }
 

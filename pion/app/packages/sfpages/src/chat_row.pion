@@ -344,6 +344,12 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     })))
     _ => ()
   }
+  if sfbase::live_watch_supported() && !src.read_only && item.station != "" && item.session != "" {
+    let watching = sfbase::live_watch_is(item.station, item.session)
+    items.push(Some(sf::menu_item_of(sf::t(if watching { "android-misc.liveWatch.menu.stop" } else { "android-misc.liveWatch.menu.start" }), icon="watch", fn() {
+      sfbase::live_watch_toggle(src, r)
+    }),))
+  }
   // with the chat's own state (pinned, kept), not last: a sheet's last row is over the screen's foot, where a thumb
   // going home or back lands on it
   items.push(Some(sf::menu_item_of(sf::t("web-main.chat.archive"), icon="archive", fn() {
