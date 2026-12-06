@@ -55,14 +55,25 @@ fn lp_int64_or(j : base_codec::Json, k : String) -> Int64 {
 }
 
 fn lp_parse_item(raw : base_codec::Json) -> Option[LockPendingItem] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
   let id = lp_str_or(raw, "id")
   let state = lp_str_or(raw, "state")
   if id.length() == 0 || (state != "waiting" && state != "failed") {
     return None
   }
   let entry = match base_codec::json_get(raw, "entry") {
-    Some(e) => codec_to_form(e)
-    None => return None
+    Some(base_codec::Json::Obj(fs)) => {
+      let fe = codec_to_form(base_codec::Json::Obj(fs))
+      match form_str(fe, "kind") {
+        Some(k) => if k.length() == 0 { return None }
+        None => return None
+      }
+      fe
+    }
+    _ => return None
   }
   let act = match base_codec::json_get(raw, "act") {
     Some(base_codec::Json::Str(a)) => if a.length() > 0 { Some(a) } else { None }
@@ -165,7 +176,7 @@ fn ClientCore::lock_pending_read_pair_checked(
               for i in 0..<xs.length() {
                 match lp_parse_item(xs[i]) {
                   Some(it) => items.push(it)
-                  None => ()
+                  None => return Err(protocol::CoreError::{ code: "storage", message: "corrupt lockPending: invalid item" })
                 }
               }
             }
@@ -353,10 +364,24 @@ fn ClientCore::find_waiting_added_pending(
   for i in 0..<items.length() {
     let x = items[i]
     if x.state == "waiting" && form_str(x.entry, "kind") == Some("member") {
-      let body = form::json_field(Some(x.entry), "body")
-      let sub_ok = match form::json_field(body, "sub") { Some(form::Json::Str(s)) => s == pending_name; _ => false }
-      if sub_ok {
-        let role = match form::json_field(body, "role") { Some(form::Json::Str(r)) => r; _ => "member" }
+      let body = match form::json_field(Some(x.entry), "body") {
+        Some(form::Json::Obj(fs)) => Some(form::Json::Obj(fs))
+        _ => return Err("corrupt lockPending: invalid member body")
+      }
+      let entry_sub = match form::json_field(body, "sub") {
+        Some(form::Json::Str(s)) => if s.length() > 0 { s } else { return Err("corrupt lockPending: empty member sub") }
+        _ => return Err("corrupt lockPending: missing member sub")
+      }
+      if entry_sub == pending_name {
+        let role = match form::json_field(body, "role") {
+          Some(form::Json::Str(r)) =>
+          if r == "owner" || r == "admin" || r == "member" || r == "viewer" {
+            r
+          } else {
+            return Err("corrupt lockPending: invalid member role")
+          }
+          _ => return Err("corrupt lockPending: missing member role")
+        }
         return Ok(Some((x.id, role)))
       }
     }

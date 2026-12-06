@@ -333,11 +333,18 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
   }
   let sub = self.membership.effective_sub()
   let epoch = self.account_epoch
-  // (all of it the account's that asked: another mounted meanwhile, nothing asked of the cloud, no try touched)
+  let seq = self.pair_claim_begin_seq()
+  // (all of it the account's and this request's alone: another mounted, cancelled, or begun meanwhile, nothing asked of
+  // the cloud and no newer try touched)
   let gone = fn() -> Bool { self.account_epoch != epoch || self.membership.effective_sub() != sub }
+  let ended = fn() -> protocol::CoreError { lock_err("pair_ended", pair_ended_text(self.lang, [])) }
   self.adopt_probe_k(ws, old_genesis, expected, fn(pr : Result[Array[AdoptProbe], protocol::CoreError]) -> Unit {
     if gone() {
       k(Err(signed_out_error(self.lang)))
+      return
+    }
+    if self.pair.begin_seq != seq {
+      k(Err(ended()))
       return
     }
     match pr {
@@ -346,6 +353,10 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
       self.adopt_cloud_k(ws, expected, fn(cr : Result[(LockHeadSaid, Array[form::Json]), protocol::CoreError]) -> Unit {
         if gone() {
           k(Err(signed_out_error(self.lang)))
+          return
+        }
+        if self.pair.begin_seq != seq {
+          k(Err(ended()))
           return
         }
         let (_, entries) = match cr {
@@ -363,12 +374,16 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
           }
         }
         let begin = fn(approvers : Array[String]) -> Unit {
-          if approvers.length() == 0 {
-            k(Err(self.adopt_conflict()))
-            return
-          }
           if gone() {
             k(Err(signed_out_error(self.lang)))
+            return
+          }
+          if self.pair.begin_seq != seq {
+            k(Err(ended()))
+            return
+          }
+          if approvers.length() == 0 {
+            k(Err(self.adopt_conflict()))
             return
           }
           self.adopt_begin_k(PairAdopt::{ ws: ws, expected: expected, old_genesis: old_genesis, old_hash: old_hash }, approvers, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -382,7 +397,7 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
                 k(Ok(base_codec::json_obj([("started", base_codec::json_bool(true)), ("genesis", base_codec::json_str(expected)), ("approvers", base_codec::json_arr(ids))])))
               }
             }
-          })
+          }, begin_seq=Some(seq))
         }
         // (a root whose chain moved: whom to ask, of what its admitting stations give, its person's own lock and the
         // chain as it moved, `cc_lock_adopt_moved.pion`)
@@ -411,7 +426,13 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
 
 /// A try of a root's confirmation begun (`beginAdoptRoot`): the hello says only `{ws, genesis}`; its `later` says only
 /// `{label, sub}`.
-fn ClientCore::adopt_begin_k(self : ClientCore, a : PairAdopt, approvers : Array[String], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::adopt_begin_k(
+  self : ClientCore,
+  a : PairAdopt,
+  approvers : Array[String],
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  begin_seq : Option[Int64] = None,
+) -> Unit {
   let pair_host = match self.pair.host {
     Some(h) => h
     None => {
@@ -419,7 +440,25 @@ fn ClientCore::adopt_begin_k(self : ClientCore, a : PairAdopt, approvers : Array
       return
     }
   }
-  let seq = self.pair_claim_begin_seq()
+  let seq = match begin_seq {
+    Some(s) => {
+      if self.pair.begin_seq != s {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+        return
+      }
+      match self.pair.trying {
+        Some(before) => {
+          pair_drop(before)
+          before.on_signed = None
+          self.pair.trying = None
+          self.pair.moved_hook = None
+        }
+        None => ()
+      }
+      s
+    }
+    None => self.pair_claim_begin_seq()
+  }
   self.pair.runs += 1
   let sub = self.membership.effective_sub()
   let appr : Map[String, Array[String]] = Map::new()

@@ -128,6 +128,10 @@ fn ClientCore::personal_begin_k(
     Some(s) => s
     None => self.pair_claim_begin_seq()
   }
+  if self.pair.begin_seq != seq || !still() {
+    k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+    return
+  }
   let epoch = self.account_epoch
   // (this device's key on the lock, made where none is kept, nobody asked: `makeKey`)
   self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {

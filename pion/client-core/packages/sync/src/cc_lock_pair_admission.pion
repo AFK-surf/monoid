@@ -23,11 +23,13 @@ fn ClientCore::pair_begin_as_k(
   base : String,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   begin_seq : Option[Int64] = None,
+  was_first : Bool = false,
 ) -> Unit {
   let seq = match begin_seq {
     Some(s) => s
     None => self.pair_claim_begin_seq()
   }
+  let was_first_mode = was_first || (self.device_kind == "app" && self.lock_left_first(requested))
   if self.lock_rebound(requested, self.held_effective_lock(requested)) {
     let word = if self.membership.role_of(requested) == Some("owner") {
       i18n::tr_branded(self.lang, "core-misc.lock.reboundOwner", self.cloud_origin)
@@ -38,26 +40,36 @@ fn ClientCore::pair_begin_as_k(
     return
   }
   let (waiting, approvers) = self.pair_waiting_in(base)
-  let checked = self.device_kind == "app" && self.lock_left_first(requested)
+  let checked = self.device_kind == "app" && waiting.contains(requested) && self.lock_left_first(requested)
+  let still_first_here = self.device_kind == "app" && self.lock_left_first(requested)
   let workspaces : Array[String] = []
   for ws in waiting {
-    if checked { if ws == requested { workspaces.push(ws) } }
-    else if !self.lock_left_first(ws) { workspaces.push(ws) }
+    if checked {
+      if ws == requested {
+        workspaces.push(ws)
+      }
+    } else if !was_first_mode && !self.lock_left_first(ws) {
+      workspaces.push(ws)
+    }
   }
-  if (checked || workspaces.length() == 0) && self.lock_outside_own(requested) {
+  if ((was_first_mode && still_first_here) || (!was_first_mode && workspaces.length() == 0)) && self.lock_outside_own(requested) {
     let fence = self.personal_fence()
     self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => k(Err(e))
         None => if self.pair.begin_seq != seq {
           k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
-        } else if self.personal_standing() == "member" {
+        } else if (was_first_mode && !self.lock_left_first(requested)) || self.personal_standing() == "member" {
           k(Ok(base_codec::json_null()))
         } else {
           self.personal_begin_k(None, k, begin_seq=Some(seq))
         }
       }
     })
+    return
+  }
+  if was_first_mode && !checked {
+    k(Ok(base_codec::json_null()))
     return
   }
   if !workspaces.contains(requested) && self.lock_left_needs_app(requested) {
@@ -680,9 +692,12 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
               Some(handle) => (host.release)(handle)
               None => ()
             }
+            if !self.pair_current(y) {
+              return
+            }
             k(Ok(Some(key)))
           }
-          Err(e) => k(Err(self.personal_key_refused(e)))
+          Err(e) => if self.pair_current(y) { k(Err(self.personal_key_refused(e))) }
         }
       })
       return
@@ -695,6 +710,7 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
       Some(x) => x.no
       None => self.lock_writes.personal.read.read_no
     }
+    let still = fn() -> Bool { self.pair_current(y) }
     self.personal_begin_quietly_k(fence, true, read, fn(quiet : Result[Bool, protocol::CoreError]) -> Unit {
       if !self.pair_current(y) {
         return
@@ -712,14 +728,16 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
                   Some(host) => (host.release)(handle)
                   None => ()
                 }
-                k(Ok(None))
+                if self.pair_current(y) {
+                  k(Ok(None))
+                }
               }
-              Err(e) => k(Err(e))
+              Err(e) => if self.pair_current(y) { k(Err(e)) }
             }
-          })
+          }, still=still)
         }
       }
-    })
+    }, still=still)
   })
 }
 

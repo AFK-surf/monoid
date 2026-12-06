@@ -911,13 +911,14 @@ fn ClientCore::pair_look_again(
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
 fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let was_first = self.device_kind == "app" && self.lock_left_first(requested)
   let base = self.device_id
   if base.length() > 0 {
-    self.pair_begin_as_k(requested, base, k)
+    self.pair_begin_as_k(requested, base, k, was_first=was_first)
     return
   }
   // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
-  // begun with it under the account it was asked under)
+  // begun with it under the account and initial mode it was asked under)
   let no_key = protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }
   let key_k = match self.pair.host {
     Some(h) =>
@@ -946,7 +947,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
     match r {
-      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k, begin_seq=Some(seq)) } else { k(Err(no_key)) }
+      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(requested, id, k, begin_seq=Some(seq), was_first=was_first) } else { k(Err(no_key)) }
       Err(_) => k(Err(no_key))
     }
   })

@@ -185,6 +185,7 @@ fn ClientCore::personal_sign_genesis_k(
   restart : Bool,
   replace : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let sub = fence.sub
   let st = self.lock_writes.personal
@@ -309,6 +310,11 @@ fn ClientCore::personal_sign_genesis_k(
       }
       Ok(_) => ()
     }
+    if !still() {
+      self.personal_clear_genesis(fence)
+      k(Err(self.personal_begun_err()))
+      return
+    }
     self.personal_genesis_post(post, target, 0, fn(step : CloudLockStep) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
@@ -419,11 +425,12 @@ fn ClientCore::personal_begin_here_k(
   replace : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   decided_on : Option[Int] = None,
+  still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-    // (its turn come after the account was let go of: nothing begun for it)
+    // (its turn come after the account or asking try was let go of: nothing begun for it)
     match self.personal_fence_broken(fence) {
       Some(e) => {
         done()
@@ -431,6 +438,11 @@ fn ClientCore::personal_begin_here_k(
         return
       }
       None => ()
+    }
+    if !still() {
+      done()
+      k(Err(self.personal_begun_err()))
+      return
     }
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       st.beginning = None
@@ -475,7 +487,7 @@ fn ClientCore::personal_begin_here_k(
           return
         }
         st.beginning = Some(over)
-        self.personal_sign_genesis_k(fence, handle, body, false, None, finish)
+        self.personal_sign_genesis_k(fence, handle, body, false, None, finish, still=still)
         return
       }
       None => ()
@@ -496,7 +508,7 @@ fn ClientCore::personal_begin_here_k(
       return
     }
     st.beginning = Some(over)
-    self.personal_sign_genesis_k(fence, handle, body, true, replace, finish)
+    self.personal_sign_genesis_k(fence, handle, body, true, replace, finish, still=still)
   })
 }
 

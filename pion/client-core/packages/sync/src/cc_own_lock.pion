@@ -682,10 +682,17 @@ fn personal_entry_sig_key(g : base_codec::Json) -> Option[String] {
 /// signs its genesis; begun, the key is taken up and the seed `DeviceIdentity` keeps beside it (`#freshSeed`, also
 /// for a retry of a genesis whose answer was lost) puts on the devices approved in workspaces' locks (`keep_fresh`,
 /// `#addApproved`); where nothing is kept that may still land, the key is forgotten (`forget_fresh`). Whether it began.
-fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence, acted : Bool, read : Option[LockRead], k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_begin_quietly_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  acted : Bool,
+  read : Option[LockRead],
+  k : (Result[Bool, protocol::CoreError]) -> Unit,
+  still : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
-  if !self.personal_may_begin_quietly() || !self.personal_heard_none(acted, read) || (!acted && !self.personal_answered()) {
+  if !still() || !self.personal_may_begin_quietly() || !self.personal_heard_none(acted, read) || (!acted && !self.personal_answered()) {
     k(Ok(false))
     return
   }
@@ -765,7 +772,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         Some(b) => codec_to_form(b)
         None => form::Json::Null
       }
-      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, None, r) }, decided_on=Some(decided))
+      self.personal_begin_here_k(fence, -1, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(m, None, r) }, decided_on=Some(decided), still=still)
       return
     }
     _ => ()
@@ -782,7 +789,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         return
       }
     }
-    if self.personal_fence_broken(fence).is_some() {
+    if self.personal_fence_broken(fence).is_some() || !still() {
       (host.release)(handle)
       (host.forget_fresh)(key, fn(_ : Bool) -> Unit { k(Ok(false)) })
       return
@@ -790,7 +797,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
     // (the seed made in hand is this begin's alone: it signs the genesis, approves as it lands, and is let go of as the
     // begin ends)
     let with_signer = fn() -> Unit {
-      if self.personal_fence_broken(fence).is_some() {
+      if self.personal_fence_broken(fence).is_some() || !still() {
         (host.release)(handle)
         (host.forget_fresh)(key, fn(_ : Bool) -> Unit { k(Ok(false)) })
         return
@@ -805,7 +812,7 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
         None => ()
       }
       let body = form::Json::Obj([("sub", form::Json::Str(fence.sub)), ("device", form::Json::Obj(device))])
-      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, Some(handle), r) }, decided_on=Some(decided))
+      self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit { landed(key, Some(handle), r) }, decided_on=Some(decided), still=still)
     }
     match self.personal_sign_key() {
       Some(_) => with_signer()

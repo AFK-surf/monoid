@@ -1093,10 +1093,13 @@ fn pair_pending_of(email : String) -> Option[String] {
 /// letting this device approve them, the name held for their email and this device's own role there. One the lock has
 /// heard of since is not signed over; a name held for them taken out meanwhile is left taken out.
 fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking, sub : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  match self.held_lock_state(fence.ws) {
-    Some(st) => if st.members.contains(sub) {
-      k(Ok(()))
-      return
+  let init_st = match self.held_lock_state(fence.ws) {
+    Some(st) => {
+      if st.members.contains(sub) {
+        k(Ok(()))
+        return
+      }
+      st
     }
     None => {
       k(Err(lock_err("lock_none", "the workspace has no lock")))
@@ -1105,15 +1108,23 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
   }
   let email = a.email
   let name = pair_pending_of(email)
-  let held_added : Option[(String, String)] = match name {
-    Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
-      Ok(found) => found
-      Err(msg) => {
-        k(Err(lock_err("storage", msg)))
-        return
+  let init_chain_pending = match name {
+    Some(n) => init_st.members.contains(n)
+    None => false
+  }
+  let init_added : Option[(String, String)] = if init_chain_pending {
+    None
+  } else {
+    match name {
+      Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
+        Ok(found) => found
+        Err(msg) => {
+          k(Err(lock_err("storage", msg)))
+          return
+        }
       }
+      None => None
     }
-    None => None
   }
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", email)]) }
   // (the name taken out after it, where the role it held was given: as the body signed last said)
@@ -1140,13 +1151,30 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
       Some(n) => now_st.members.get(n)
       None => None
     }
-    let added_role = if pending.is_none() {
-      match held_added {
-        Some((_, r)) => Some(r)
+    let now_added : Option[(String, String)] = if pending.is_some() {
+      None
+    } else {
+      match name {
+        Some(n) => match self.find_waiting_added_pending(fence.ws, n) {
+          Ok(found) => found
+          Err(msg) => return Err(lock_err("storage", msg))
+        }
         None => None
       }
-    } else {
-      None
+    }
+    match init_added {
+      Some((id0, r0)) => match (pending, now_added) {
+        (Some(m), _) => if m.role != r0 { return Err(changed) }
+        (None, Some((id1, r1))) => if id1 != id0 || r1 != r0 { return Err(changed) }
+        (None, None) => return Err(changed)
+      }
+      None => if !init_chain_pending && now_added.is_some() {
+        return Err(changed)
+      }
+    }
+    let added_role = match now_added {
+      Some((_, r)) => Some(r)
+      None => None
     }
     let role = match pending {
       Some(m) => m.role
@@ -1156,7 +1184,7 @@ fn ClientCore::pair_admit_k(self : ClientCore, fence : LockFence, a : PairAsking
     if gives && pending.is_some() {
       gave[0] = name
     } else if gives {
-      used_added_id[0] = match held_added {
+      used_added_id[0] = match now_added {
         Some((aid, _)) => Some(aid)
         None => None
       }
