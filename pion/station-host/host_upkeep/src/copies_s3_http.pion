@@ -1,7 +1,6 @@
 import "host_runtime"
+import "station_common"
 import "station_replica"
-
-extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
 
 fn s3_request_timeout_ms(method : String, size : Int) -> Int {
   // The native deadline includes the request body. Allow 16 bytes/ms for the
@@ -9,7 +8,49 @@ fn s3_request_timeout_ms(method : String, size : Int) -> Int {
   if method == "PUT" { 30000 + ((size.to_int64() + 15L) / 16L).to_int() } else { 30000 }
 }
 
-fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+fn parse_s3_headers(raw : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for line in raw.split("\n") {
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let k = station_common::ascii_lower(station_common::trim_ascii(line.slice(0, colon)))
+      let v = station_common::trim_ascii(line.slice(colon + 1, line.length()))
+      if k != "" { out.set(k, v) }
+    }
+  }
+  out
+}
+
+fn s3_pace_sleep(w : World, stop : host_runtime::CancelToken, ms : Double) -> Bool {
+  if host_runtime::cancelled(stop) { return false }
+  if !(ms > 0.0) { return true }
+  let deadline = clock_monotonic_us() + (ms * 1000.0).to_int64()
+  while !host_runtime::cancelled(stop) {
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L { return true }
+    // timer: backup.uploadMbps pacing, checked in short steps for cancellation.
+    sleep_ms(w, if remaining > 50000L { 50 } else { ((remaining + 999L) / 1000L).to_int() })
+  }
+  false
+}
+
+pub fn s3_pace(
+  w : World,
+  stop : host_runtime::CancelToken,
+  pace : station_replica::Pace,
+  mbps : Double,
+  rtts : () -> Array[station_replica::RttSample],
+) -> station_replica::S3Pace {
+  station_replica::S3Pace::{
+    pace: pace,
+    rate: fn() -> Double { station_replica::bytes_per_second(mbps) },
+    now_ms: fn() -> Double { (clock_monotonic_us() / 1000L).to_double() },
+    rtts: rtts,
+    sleep: fn(ms : Double) -> Bool { s3_pace_sleep(w, stop, ms) },
+  }
+}
+
+pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
   if host_runtime::cancelled(stop) { return Err("S3 request cancelled") }
   let lines = StringBuilder()
   for key in headers.keys() {
@@ -22,9 +63,9 @@ fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : S
   let raw_headers = lines.to_string()
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cannot watch S3 request cancellation") }
-  let out = ptr_alloc(8L)
+  let out = ptr_alloc(12L)
   let most = if method == "GET" && url.contains("list-type=2") { station_replica::S3_KNOWN_MAX_PAGE_BYTES } else { PLACE_MOST }
-  let raw = hn_http_bytes(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, s3_request_timeout_ms(method, body.length()), most, out, ptr_offset(out, 4L))
+  let raw = hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, s3_request_timeout_ms(method, body.length()), most, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
   let _ = body.length()
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
@@ -32,10 +73,13 @@ fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : S
     return Err("S3 request failed")
   }
   let status = ptr_read_i32(out, 0L)
-  let bytes = bytes_from_ptr(raw, ptr_read_i32(out, 4L))
+  let head_len = ptr_read_i32(out, 4L)
+  let body_len = ptr_read_i32(out, 8L)
+  let head_text = if head_len > 0 { bytes_from_ptr(raw, head_len).to_string() } else { "" }
+  let bytes = if body_len > 0 { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) } else { Bytes::new(0) }
   ptr_free(out)
   ptr_free(raw)
-  Ok(station_replica::S3HttpResponse::{ status: status, headers: Map::new(), body: bytes })
+  Ok(station_replica::S3HttpResponse::{ status: status, headers: parse_s3_headers(head_text), body: bytes })
 }
 
 fn s3_request(client : station_replica::S3Client, method : String, key : String, query : Map[String, String], body : Bytes) -> Result[Bytes, S3Failure] {

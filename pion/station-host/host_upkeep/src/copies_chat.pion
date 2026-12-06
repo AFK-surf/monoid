@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "proc"
 import "station_replica"
 import "station_sys"
@@ -36,6 +37,8 @@ pub struct ChatJob {
 pub struct ChatReads {
   jobs : Channel[ChatJob]
   waiting : AtomicInt
+  stop : host_runtime::CancelToken
+  timeout_ms : Int64
   // The readings done, by copy and chat (`key`), as their JSON; their order, oldest first.
   done : Mutex[Map[String, String]]
   order : Mutex[Array[String]]
@@ -44,8 +47,8 @@ pub struct ChatReads {
   reading : Mutex[Map[String, Array[host_mesh::PeerRequest]]]
 }
 
-pub fn ChatReads::new() -> ChatReads {
-  ChatReads::{ jobs: Channel::new(CHAT_READS_WAITING + 1), waiting: AtomicInt::new(0), done: Mutex::new(Map::new()), order: Mutex::new([]), reading: Mutex::new(Map::new()) }
+pub fn ChatReads::new(timeout_ms~ : Int64 = CHAT_READ_MS) -> ChatReads {
+  ChatReads::{ jobs: Channel::new(CHAT_READS_WAITING + 1), waiting: AtomicInt::new(0), stop: host_runtime::CancelToken::new(), timeout_ms: timeout_ms, done: Mutex::new(Map::new()), order: Mutex::new([]), reading: Mutex::new(Map::new()) }
 }
 
 fn answer_chat(req : host_mesh::PeerRequest, text : String) -> Unit {
@@ -146,7 +149,10 @@ pub fn ChatReads::asked(self : ChatReads, root : String, ws : String, origin : S
   if !self.jobs.send(move job) { let _ = self.waiting.fetch_add(-1); let _ = self.sharing(key) }
 }
 
-pub fn ChatReads::close(self : ChatReads) -> Unit { self.jobs.close() }
+pub fn ChatReads::close(self : ChatReads) -> Unit {
+  host_runtime::cancel(self.stop)
+  self.jobs.close()
+}
 
 // The readings' thread: one at a time, in the order asked.
 pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
@@ -155,17 +161,23 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
   for name in leftover { if name.starts_with("chat-") && name.contains(".db") { let _ = station_sys::unlink(data + "/replica/" + name) } }
   while true {
     let job = match self.jobs.recv() { Some(j) => j; None => break }
-    let answer : Result[String, String] = match self.kept(job.key) {
-      Some(text) => Ok(text)
-      None => match read_chat_copy(w, data, job.dir, job.thread) {
-        Ok(text) => {
-          let chat = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-          if jstr(chat, "origin") != job.origin || jstr(chat, "gen") != job.gen { Err("the reading was of another copy") } else {
-            self.keep(job.key, text)
-            Ok(text)
+    let answer : Result[String, String] = if host_runtime::cancelled(self.stop) {
+      Err("called off")
+    } else {
+      match self.kept(job.key) {
+        Some(text) => Ok(text)
+        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, self.timeout_ms) {
+          Ok(text) => {
+            let chat = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+            if jstr(chat, "origin") != job.origin || jstr(chat, "gen") != job.gen { Err("the reading was of another copy") } else {
+              self.keep(job.key, text)
+              Ok(text)
+            }
           }
+          Err(ChatReadError::Cancelled) => Err("called off")
+          Err(ChatReadError::TimedOut) => Err("the chat's reading took too long")
+          Err(ChatReadError::Failed(e)) => Err(e)
         }
-        Err(e) => Err(e)
       }
     }
     // (every ask of it that came meanwhile answered with it; one that failed is read again when asked again)
@@ -214,20 +226,46 @@ fn chat_program(w : World) -> String {
   station_sys::readlink("/proc/self/exe").unwrap_or(if args.length() > 0 { args[0] } else { "" })
 }
 
-// One reading (chat.ts `readChatSoon`): the chat as the program says it, its JSON; killed past CHAT_READ_MS.
-fn read_chat_copy(w : World, data : String, dir : String, thread : Int64) -> Result[String, String] {
+enum ChatReadError {
+  Cancelled
+  TimedOut
+  Failed(String)
+}
+
+// One reading (chat.ts `readChatSoon`): the chat as the program says it, its JSON;
+// killed at once on `stop` (`Cancelled`) or past `timeout_ms` (`TimedOut`).
+fn read_chat_copy(
+  w : World,
+  data : String,
+  dir : String,
+  thread : Int64,
+  stop : host_runtime::CancelToken,
+  timeout_ms : Int64 = CHAT_READ_MS,
+) -> Result[String, ChatReadError] {
+  if host_runtime::cancelled(stop) { return Err(ChatReadError::Cancelled) }
   let _ = station_sys::mkdir_p(data + "/replica")
   let work = data + "/replica/chat-" + random_hex(6) + ".db"
   let argv = [chat_program(w), "--builder", "replica-chat", "--dir", dir, "--work", work, "--thread", thread.to_string(), "--entries", CHAT_ENTRIES.to_string(), "--text", CHAT_TEXT.to_string(), "--bytes", CHAT_BYTES.to_string(), "--sep", "/", "--shell-dir", data + "/shell"]
   let line : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let reason = AtomicInt::new(0)
   let started = clock_monotonic_us() / 1000L
   let ran = host_runtime::with_child(w, argv, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
     proc::child_close_stdin(w, child)
     let out = StringBuilder()
     while true {
-      if clock_monotonic_us() / 1000L - started > CHAT_READ_MS { return Err("the chat's reading took too long") }
+      if host_runtime::cancelled(stop) {
+        reason.store(1)
+        return Err("called off")
+      }
+      let elapsed = clock_monotonic_us() / 1000L - started
+      if elapsed >= timeout_ms {
+        reason.store(2)
+        return Err("the chat's reading took too long")
+      }
+      let left = timeout_ms - elapsed
+      let step = if left > 50L { 50 } else if left > 0L { left.to_int() } else { 1 }
       let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
-      match proc::child_read_stdout_timeout(w, child, 65536, 200)? {
+      match proc::child_read_stdout_timeout(w, child, 65536, step)? {
         Data(b) => {
           out.write_string(b.to_string())
           let text = out.to_string()
@@ -242,7 +280,15 @@ fn read_chat_copy(w : World, data : String, dir : String, thread : Int64) -> Res
   })
   let _ = station_sys::unlink(work)
   for s in ["-wal", "-shm", "-journal"] { let _ = station_sys::unlink(work + s) }
-  ran?
+  match ran {
+    Ok(_) => ()
+    Err(e) => {
+      let why = reason.load()
+      if why == 1 { return Err(ChatReadError::Cancelled) }
+      if why == 2 { return Err(ChatReadError::TimedOut) }
+      return Err(ChatReadError::Failed(e))
+    }
+  }
   let m = line.lock()
   let said = m.get("line").unwrap_or("")
   line.unlock()
@@ -250,8 +296,8 @@ fn read_chat_copy(w : World, data : String, dir : String, thread : Int64) -> Res
     // (its reading as the program wrote it, byte for byte)
     Ok(j) => match base_codec::json_get(j, "chat") {
       Some(c) => Ok(if said.starts_with("{\"chat\":") && said.ends_with("}") { said.slice(8, said.length() - 1) } else { base_codec::json_stringify(c) })
-      None => Err(if jstr(j, "error") != "" { jstr(j, "error") } else { "the chat's reading said nothing of the copy" })
+      None => Err(ChatReadError::Failed(if jstr(j, "error") != "" { jstr(j, "error") } else { "the chat's reading said nothing of the copy" }))
     }
-    Err(_) => Err("the chat's reading ended saying nothing")
+    Err(_) => Err(ChatReadError::Failed("the chat's reading ended saying nothing"))
   }
 }
