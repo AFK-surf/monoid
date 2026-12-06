@@ -399,6 +399,7 @@ jobs:
             --include-file-substr menu_node_beside \
             --include-file-substr panel_live_motion \
             --include-file-substr panel_steps_motion \
+            --include-file key_pad_bar_node_wbtest_test.pion \
             --include-file progress_node_wbtest_test.pion \
             --include-file-substr switch_node_wbtest \
             --chunk-size 4 --jobs 4
@@ -562,7 +563,14 @@ jobs:
             --shard 1/1 \
             --fps 60,120 \
             --include-file chat_body_keyed_wbtest_test.pion \
+            --include-file chat_body_node_wbtest_test.pion \
+            --include-file chat_row_parts_wbtest_test.pion \
+            --include-file message_decision_node_wbtest_test.pion \
+            --include-file message_working_glyphs_wbtest_test.pion \
+            --include-file accounts_wbtest_test.pion \
+            --include-file screen_panel_wbtest_test.pion \
             --include-file screen_keys_hold_wbtest_test.pion \
+            --include-file screen_wbtest_test.pion \
             --include-file screen_keyboard_fit_wbtest_test.pion \
             --include-file screen_gestures_wbtest_test.pion \
             --chunk-size 4 --jobs 4
