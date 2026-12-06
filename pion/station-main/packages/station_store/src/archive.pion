@@ -138,3 +138,55 @@ pub fn hide_thread(
     }
   })
 }
+
+/// Bounded keyset page over `runtime_sessions` joined with `sessions` by primary key `(session_key, id)`.
+pub let RUNTIME_SESSIONS_PAGE_SQL : String =
+"SELECT r.session_key AS key, r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile, s.runtime_session_id AS current, s.archived_at AS archived_at FROM runtime_sessions r CROSS JOIN sessions s ON s.key = r.session_key WHERE (r.session_key, r.id) > (?1, ?2) ORDER BY r.session_key, r.id LIMIT ?3"
+
+pub struct RuntimeSessionPageRow {
+  pub key : String
+  pub id : String
+  pub runtime : String
+  pub profile : Option[String]
+  pub current : Option[String]
+  pub archived_at : Option[Int64]
+}
+
+/// Reads at most `limit` runtime session rows after `(after_key, after_id)` in primary-key order.
+pub fn runtime_sessions_page(
+  db : sql_db::Db,
+  after_key : String,
+  after_id : String,
+  limit : Int = 256,
+) -> Result[Array[RuntimeSessionPageRow], sql_db::SqlError] {
+  let cap = if limit <= 0 { 256 } else { limit }
+  let rows = db.all(
+    RUNTIME_SESSIONS_PAGE_SQL,
+    [base_codec::json_str(after_key), base_codec::json_str(after_id), base_codec::json_int(cap)],
+  )?
+  let out : Array[RuntimeSessionPageRow] = []
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let prof = match sql_db::row_val(r, "profile") {
+      base_codec::Json::Str(s) => Some(s)
+      _ => None
+    }
+    let cur = match sql_db::row_val(r, "current") {
+      base_codec::Json::Str(s) => Some(s)
+      _ => None
+    }
+    let arch = match sql_db::row_val(r, "archived_at") {
+      base_codec::Json::Num(v, _) => Some(v.to_int64())
+      _ => None
+    }
+    out.push(RuntimeSessionPageRow::{
+      key: row_str(r, "key", ""),
+      id: row_str(r, "id", ""),
+      runtime: row_str(r, "runtime", ""),
+      profile: prof,
+      current: cur,
+      archived_at: arch,
+    })
+  }
+  Ok(out)
+}

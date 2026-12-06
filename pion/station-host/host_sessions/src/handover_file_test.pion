@@ -364,3 +364,56 @@ test "handover-claim parity: preserves claimed file before settle and on read er
   debug_assert(station_sys::read_dir(run4).unwrap_or([]).length() == 0, "both winner dead claim and superseded canonical cleaned after settle")
   let _ = (station_jobs::sys_fs().remove_dir_all)(d4)
 }
+
+test "handover-kept-sends parity: write_handover_file leaves target dir untouched on rename failure with zero .tmp leftovers" {
+  let d = scratch("handover-atomic-dir")
+  let run = d + "/run"
+  let target_dir = run + "/handover.json"
+  debug_assert(station_sys::mkdir_p(target_dir), "mkdir handover.json as directory")
+  debug_assert(station_sys::write_file_mode(target_dir + "/keep", "ok".to_bytes(), 384, false), "seed keep file")
+
+  let snap = left_snapshot("chat:a", "claude", 10L, base_codec::json_null(), None)
+  debug_assert(write_handover_file(run, [snap]).is_err(), "write_handover_file refuses when target is a directory")
+  debug_assert(station_sys::lstat_raw(target_dir + "/keep").is_some(), "existing directory contents untouched")
+  for name in station_sys::read_dir(run).unwrap_or([]) {
+    debug_assert(!name.ends_with(".tmp") && !name.contains(".part"), "no temporary file left after failed publish: " + name)
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(target_dir)
+  debug_assert(write_handover_file(run, [snap]).is_ok(), "write_handover_file succeeds once target cleared")
+  for name in station_sys::read_dir(run).unwrap_or([]) {
+    debug_assert(!name.ends_with(".tmp") && !name.contains(".part"), "no temporary file left after success: " + name)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
+
+test "parity(handover-undeclared-end): production MCP chat_state post_state_at rejects late declaration after turn end and preserves DB state" {
+  let d = scratch("hue-mcp-late-state")
+  let db = wt_setup_db(d)
+  let owner = wt_test_owner(d)
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','cl','s1','claude','cc','/w/s1','tok',100,100)").is_ok(),
+    "seed session s1",
+  )
+  debug_assert(
+    db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t1','s1','message',100,200,'completed','all_done','initial done')").is_ok(),
+    "seed completed turn t1",
+  )
+  let late_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("need_human")),
+    ("need", base_codec::json_str("late overwrite")),
+  ])
+  let res = post_state_at(db, owner, "s1", late_args, false, 300L)
+  debug_assert(prop(res, "isError") is Bool(true), "late MCP chat_state must fail with isError=true")
+  let res_str = base_codec::json_stringify(res)
+  debug_assert(res_str.contains("no active turn"), "late MCP chat_state explains no active turn: " + res_str)
+  // Verify DB turn declaration was not overwritten.
+  match db.first("SELECT declared, need FROM turns WHERE id='t1'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "declared") == "all_done", "original declared preserved")
+      debug_assert(text_column(r, "need") == "initial done", "original need/done preserved")
+    }
+    _ => panic("turn t1 must remain intact")
+  }
+  db.close()
+}

@@ -6,62 +6,84 @@ import "sql"
 import "store"
 import "views"
 
-/// Restore persisted notification settings (`on`, `asked`, `preview`, `kinds`, `muted`) from SQLite.
+/// Restore the device's settings, or the account copy made by an older core.
 fn ClientCore::restore_notify_state(self : ClientCore) -> Unit {
-  match store::get_account_doc(self.db, "notify") {
-    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => {
-        match base_codec::json_get(j, "on") {
-          Some(base_codec::Json::Bool(b)) => {
-            self.notify_on = b
-            self.notify_push = b
-          }
-          _ => ()
-        }
-        match base_codec::json_get(j, "asked") {
-          Some(base_codec::Json::Bool(b)) => { self.notify_asked = b }
-          _ => ()
-        }
-        match base_codec::json_get(j, "preview") {
-          Some(base_codec::Json::Bool(b)) => { self.notify_preview = b }
-          _ => ()
-        }
-        match base_codec::json_get(j, "muted") {
-          Some(base_codec::Json::Arr(xs)) => {
-            self.notify_muted.clear()
-            for i in 0..<xs.length() {
-              match xs[i] {
-                base_codec::Json::Str(s) => if s.length() > 0 { self.notify_muted.push(s) }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        match base_codec::json_get(j, "kinds") {
-          Some(kj) => match kj {
-            base_codec::Json::Obj(_) => {
-              let cur = self.notify_kinds
-              let next_done = match proto_str(kj, "done") {
-                Some(s) => if s == "off" || s == "away" || s == "always" { s } else { cur.done }
-                None => cur.done
-              }
-              self.notify_kinds = views::NotifyKindsInput::{
-                wait: match base_codec::json_get(kj, "wait") { Some(base_codec::Json::Bool(b)) => b; _ => cur.wait },
-                failed: match base_codec::json_get(kj, "failed") { Some(base_codec::Json::Bool(b)) => b; _ => cur.failed },
-                done: next_done,
-                message: match base_codec::json_get(kj, "message") { Some(base_codec::Json::Bool(b)) => b; _ => cur.message },
-                billed: match base_codec::json_get(kj, "billed") { Some(base_codec::Json::Bool(b)) => b; _ => cur.billed },
-              }
-            }
-            _ => ()
-          }
-          None => ()
-        }
+  match self.device_notify {
+    Some(doc) => self.read_notify_settings(doc)
+    None => match store::get_account_doc(self.db, "notify") {
+      sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(doc) => self.read_notify_settings(doc)
+        base_codec::JsonParseResult::Err(_) => ()
       }
-      base_codec::JsonParseResult::Err(_) => ()
+      _ => ()
+    }
+  }
+}
+
+pub fn ClientCore::set_device_notify(self : ClientCore, doc : Option[base_codec::Json], save : (base_codec::Json) -> Unit) -> Unit {
+  self.save_device_notify = Some(save)
+  match doc {
+    Some(j) => self.hydrate_device_notify(j)
+    None => ()
+  }
+}
+
+pub fn ClientCore::hydrate_device_notify(self : ClientCore, doc : base_codec::Json) -> Unit {
+  if self.device_notify.is_some() { return }
+  if base_codec::json_get(doc, "on") is Some(base_codec::Json::Bool(_)) {
+    self.device_notify = Some(doc)
+    self.read_notify_settings(doc)
+    self.push_topic_changes("notify")
+  }
+}
+
+fn ClientCore::read_notify_settings(self : ClientCore, j : base_codec::Json) -> Unit {
+  match base_codec::json_get(j, "on") {
+    Some(base_codec::Json::Bool(b)) => {
+      self.notify_on = b
+      self.notify_push = b
     }
     _ => ()
+  }
+  match base_codec::json_get(j, "asked") {
+    Some(base_codec::Json::Bool(b)) => { self.notify_asked = b }
+    _ => ()
+  }
+  match base_codec::json_get(j, "preview") {
+    Some(base_codec::Json::Bool(b)) => { self.notify_preview = b }
+    _ => ()
+  }
+  match base_codec::json_get(j, "muted") {
+    Some(base_codec::Json::Arr(xs)) => {
+      self.notify_muted.clear()
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => if s.length() > 0 { self.notify_muted.push(s) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(j, "kinds") {
+    Some(kj) => match kj {
+      base_codec::Json::Obj(_) => {
+        let cur = self.notify_kinds
+        let next_done = match proto_str(kj, "done") {
+          Some(s) => if s == "off" || s == "away" || s == "always" { s } else { cur.done }
+          None => cur.done
+        }
+        self.notify_kinds = views::NotifyKindsInput::{
+          wait: match base_codec::json_get(kj, "wait") { Some(base_codec::Json::Bool(b)) => b; _ => cur.wait },
+          failed: match base_codec::json_get(kj, "failed") { Some(base_codec::Json::Bool(b)) => b; _ => cur.failed },
+          done: next_done,
+          message: match base_codec::json_get(kj, "message") { Some(base_codec::Json::Bool(b)) => b; _ => cur.message },
+          billed: match base_codec::json_get(kj, "billed") { Some(base_codec::Json::Bool(b)) => b; _ => cur.billed },
+        }
+      }
+      _ => ()
+    }
+    None => ()
   }
 }
 

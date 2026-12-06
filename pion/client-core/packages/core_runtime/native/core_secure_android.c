@@ -656,6 +656,14 @@ static void sa_app(int64_t id, const char *op, const char *json, size_t jn, cons
   free(dir);
 }
 
+void pion_core_kept_stage(int64_t id, const char *json, int64_t json_len, const uint8_t *bytes, int64_t len) {
+  if (!json || json_len <= 0 || len < 0 || len > 4LL * 1024 * 1024 || (len > 0 && !bytes)) {
+    cs_answer(cs_now_gen(), id, NULL, "invalid stage request", NULL, 0, 0);
+    return;
+  }
+  sa_app(id, "kept.stage", json, (size_t)json_len, bytes, (size_t)len);
+}
+
 void pion_core_kept_read(int64_t id, const char *at, int64_t at_len, int64_t start, int64_t end) {
   if (!at || at_len <= 0 || start < 0 || end < start) {
     cs_answer(cs_now_gen(), id, NULL, "kept.read: at, start and end", NULL, 0, 0);
