@@ -243,30 +243,83 @@ test "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and
     ).is_ok(),
     "seed merge rows",
   )
-  let msgs = match mdb.all(station_store::PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str("s1"), base_codec::json_int(10)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
-  let lets = match mdb.all(station_store::PENDING_HANDED_LETTERS_SQL, [base_codec::json_str("s1"), base_codec::json_int(10)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
-  // Merge by (at, apart) ascending (messages before letters on ties, matching Store.pendingHanded).
-  let merged : Array[(Int64, Int64, Bool)] = []
-  let mut mi = 0
-  let mut li = 0
-  while mi < msgs.length() || li < lets.length() {
-    let take_msg = if mi >= msgs.length() { false } else if li >= lets.length() { true } else { int_column(msgs[mi], "at") <= int_column(lets[li], "at") }
-    if take_msg {
-      merged.push((int_column(msgs[mi], "thread"), int_column(msgs[mi], "n"), false))
-      mi = mi + 1
-    } else {
-      merged.push((int_column(lets[li], "thread"), int_column(lets[li], "n"), true))
-      li = li + 1
-    }
+  let to_tuples = fn(xs : Array[station_store::HandedToken]) -> Array[(Int64, Int64, Bool)] {
+    let out : Array[(Int64, Int64, Bool)] = []
+    for h in xs { out.push((h.thread, h.n, h.apart)) }
+    out
   }
+  // Full merged list via production station_store::pending_handed_db (mirrors Store.pendingHanded).
+  let all_handed = match station_store::pending_handed_db(mdb, "s1") { Ok(xs) => xs; Err(e) => panic(e.message) }
   debug_assert(
-    merged == [(1L, 1L, false), (1L, 1L, true), (1L, 2L, false), (1L, 2L, true), (1L, 3L, true)],
+    to_tuples(all_handed) == [(1L, 1L, false), (1L, 1L, true), (1L, 2L, false), (1L, 2L, true), (1L, 3L, true)],
     "merged order matches Store.pendingHanded",
   )
-  // Limit=0 returns empty for both production queries.
-  let lim0_m = match mdb.all(station_store::PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str("s1"), base_codec::json_int(0)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
-  let lim0_l = match mdb.all(station_store::PENDING_HANDED_LETTERS_SQL, [base_codec::json_str("s1"), base_codec::json_int(0)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
-  debug_assert(lim0_m.length() == 0 && lim0_l.length() == 0, "limit=0 returns empty")
+  // limit=3 truncates the merged stream at 3 items.
+  let lim3 = match station_store::pending_handed_db(mdb, "s1", limit=3) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  debug_assert(
+    to_tuples(lim3) == [(1L, 1L, false), (1L, 1L, true), (1L, 2L, false)],
+    "limit=3 returns first 3 merged tokens",
+  )
+  // limit=0 returns empty immediately.
+  let lim0 = match station_store::pending_handed_db(mdb, "s1", limit=0) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  debug_assert(lim0.length() == 0, "limit=0 returns empty")
+  // Production drop_pending (session_actions.pion) captures at most 1000 HandedTokens and marks only those delivered.
+  debug_assert(drop_pending(mdb, "s1", 100L) is Ok(true), "drop_pending returns true when real pending exists")
+  debug_assert(mdb.exec("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,99,'s1',NULL)").is_ok(), "seed orphan")
+  debug_assert(drop_pending(mdb, "s1", 101L) is Ok(false), "drop_pending returns false for orphan-only delivery")
+
+  // Bounded 1000-token consumption: 1006 pending deliveries -> first drop_pending marks 1000 and leaves 6;
+  // second drop_pending marks the remaining 6 and leaves 0.
+  debug_assert(
+    mdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s_big','ember','thread','claude','cc','/w','s_big',1,1);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s_big','ember',1);",
+      )?
+      for n in 10..<1016 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','m',?1)", [base_codec::json_int(n), base_codec::json_str("b." + n.to_string())])?
+        let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s_big',NULL)", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 1006 pending for s_big",
+  )
+  debug_assert(drop_pending(mdb, "s_big", 200L) is Ok(true), "first bounded drop_pending returns true")
+  let rem1 = match mdb.first("SELECT COUNT(*) AS n FROM deliveries WHERE session='s_big' AND delivered_at IS NULL", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+  debug_assert(rem1 == 6L, "1006 pending -> bounded drop_pending(1000) must leave exactly 6, got " + rem1.to_string())
+  debug_assert(drop_pending(mdb, "s_big", 201L) is Ok(true), "second drop_pending clears remaining 6")
+  let rem2 = match mdb.first("SELECT COUNT(*) AS n FROM deliveries WHERE session='s_big' AND delivered_at IS NULL", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+  debug_assert(rem2 == 0L, "remaining 6 cleared on second drop_pending")
+
+  // >2^53 64-bit sequence precision: real message n=9007199254740993 + adjacent orphan n=9007199254740992.
+  // Production drop_pending must mark 9007199254740993 delivered=1 and leave orphan 9007199254740992 delivered=0.
+  debug_assert(
+    mdb.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s_i64','ember','thread','claude','cc','/w','s_i64',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s_i64','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9007199254740993,'message','hi64','person','p','m',500);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,9007199254740993,'s_i64',NULL);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,9007199254740992,'s_i64',NULL);",
+    ).is_ok(),
+    "seed >2^53 real message and adjacent orphan",
+  )
+  debug_assert(drop_pending(mdb, "s_i64", 300L) is Ok(true), "drop_pending marks >2^53 message")
+  let hi_delivered = match mdb.first("SELECT delivered_at IS NOT NULL AS d FROM deliveries WHERE thread=1 AND n=9007199254740993 AND session='s_i64'", []) {
+    Ok(Some(r)) => int_column(r, "d")
+    _ => -1L
+  }
+  let orphan_delivered = match mdb.first("SELECT delivered_at IS NOT NULL AS d FROM deliveries WHERE thread=1 AND n=9007199254740992 AND session='s_i64'", []) {
+    Ok(Some(r)) => int_column(r, "d")
+    _ => -1L
+  }
+  debug_assert(hi_delivered == 1L, "n=9007199254740993 must be marked delivered=1, got " + hi_delivered.to_string())
+  debug_assert(orphan_delivered == 0L, "adjacent orphan n=9007199254740992 must stay delivered=0, got " + orphan_delivered.to_string())
   let _ = mdb.close()
 }
 
@@ -337,6 +390,109 @@ test "parity(pending-existence): 2000 pending messages stops after 1 row, never 
   let plan = sn_eqp(mdb, pending_sql, [])
   debug_assert(plan.contains("deliveries_pending (session>?)") && plan.contains("letter_deliveries_pending (session>?)"), "seeks both pending indexes: " + plan)
   let _ = mdb.close()
+
+  // Rejoining workspace resumes running sessions and valid pending messages/letters only (never orphans, offline, or other ws).
+  let wdb = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(wdb, 1).is_ok(), "init wdb")
+  debug_assert(station_store::install_workspace_activity(wdb).is_ok(), "install workspace_activity")
+  debug_assert(
+    wdb.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES" +
+      " ('running','cl','thread','claude','cc','/w/r','running',1,9,'W2',1)," +
+      " ('message','cl','thread','claude','cc','/w/m','message',1,8,'W2',0)," +
+      " ('letter','cl','thread','claude','cc','/w/l','letter',1,7,'W2',0)," +
+      " ('orphan','cl','thread','claude','cc','/w/o','orphan',1,6,'W2',0)," +
+      " ('offline','offline','thread','claude','cc','/w/off','offline',1,5,'W2',1)," +
+      " ('other','cl','thread','claude','cc','/w/ot','other',1,4,'W1',1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'cl','cl','chat',1),(2,'offline','offline','chat',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'running','cl',1),(1,'message','cl',1),(1,'letter','cl',1),(1,'orphan','cl',1),(1,'other','cl',1),(2,'offline','offline',1);" +
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','a','body',1);" +
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,2,'l','agent','a','letter',1,'{}');" +
+      "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'message'),(1,1,'running'),(1,999,'orphan');" +
+      "INSERT INTO letter_deliveries(thread,n,session) VALUES(1,2,'letter');",
+    ).is_ok(),
+    "seed rejoin fixture",
+  )
+  let awaiting : Map[String, Bool] = Map::new()
+  let resumed : Array[String] = []
+  let ok_rejoin = match back_in_workspace_with(
+    wdb,
+    "W2",
+    awaiting,
+    fn(_ : String) -> Bool { true },
+    fn(conn : String) -> Bool { conn != "offline" },
+    fn(k : String) -> Unit { resumed.push("recover:" + k) },
+    fn(k : String) -> Unit { resumed.push("kick:" + k) },
+  ) {
+    Ok(b) => b
+    Err(e) => panic("back_in_workspace_with failed: " + e)
+  }
+  debug_assert(ok_rejoin, "back_in_workspace_with succeeded")
+  debug_assert(resumed == ["recover:running", "kick:message", "kick:letter"], "rejoin resumes running/message/letter only (no orphan/offline/other)")
+  let _ = wdb.close()
+
+  // Single-snapshot WAL test for back_in_workspace_with: moving the only pending delivery from z-new to a-old
+  // on a second WAL connection after WORKSPACE_ACTIVITY_SQL must NOT tear the snapshot into [].
+  let sdir = nodepath::join(sep, [station_sys::tmpdir(), "pe-snap-" + clock_monotonic_us().to_string()])
+  debug_assert(station_sys::mkdir_p(sdir), "mkdir pe-snap")
+  let spath = nodepath::join(sep, [sdir, "stillfail.db"])
+  let sdb = match sql_db::Db::create(spath) { Ok(d) => d; Err(e) => panic(e.message) }
+  let w2 = match sql_db::Db::attach(spath) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(sdb, 1).is_ok(), "init snap")
+  debug_assert(station_store::install_workspace_activity(sdb).is_ok(), "install wa snap")
+  debug_assert(
+    sdb.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES" +
+      " ('z-new','cl','thread','claude','cc','/w/z','z-new',1,20,'W2',0)," +
+      " ('a-old','cl','thread','claude','cc','/w/a','a-old',1,10,'W2',0);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'cl','cl','chat',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'z-new','cl',1),(1,'a-old','cl',1);" +
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','p','hi',1),(1,2,'message','person','p','hi2',2);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'z-new',NULL);",
+    ).is_ok(),
+    "seed snap",
+  )
+  let mut moved = false
+  sdb.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) -> Unit {
+    if !moved && sql.contains("FROM workspace_activity") {
+      moved = true
+      debug_assert(w2.exec("UPDATE deliveries SET delivered_at = 5 WHERE thread = 1 AND n = 1 AND session = 'z-new'; INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'a-old',NULL);").is_ok(), "w2 move pending")
+    }
+  }))
+  let snap_res1 : Array[String] = []
+  let snap_await : Map[String, Bool] = Map::new()
+  let snap_ok1 = match back_in_workspace_with(
+    sdb,
+    "W2",
+    snap_await,
+    fn(_ : String) -> Bool { true },
+    fn(_ : String) -> Bool { true },
+    fn(k : String) -> Unit { snap_res1.push("recover:" + k) },
+    fn(k : String) -> Unit { snap_res1.push("kick:" + k) },
+  ) {
+    Ok(b) => b
+    Err(e) => panic("snap1 failed: " + e)
+  }
+  sdb.set_query_observer(None)
+  debug_assert(moved && snap_ok1, "observer fired and rejoin ok")
+  debug_assert(snap_res1 == ["kick:z-new"], "single snapshot must see z-new, not torn []: " + snap_res1.join(","))
+  let snap_res2 : Array[String] = []
+  let snap_ok2 = match back_in_workspace_with(
+    sdb,
+    "W2",
+    snap_await,
+    fn(_ : String) -> Bool { true },
+    fn(_ : String) -> Bool { true },
+    fn(k : String) -> Unit { snap_res2.push("recover:" + k) },
+    fn(k : String) -> Unit { snap_res2.push("kick:" + k) },
+  ) {
+    Ok(b) => b
+    Err(e) => panic("snap2 failed: " + e)
+  }
+  debug_assert(snap_ok2 && snap_res2 == ["kick:a-old"], "second call sees committed a-old: " + snap_res2.join(","))
+  let _ = w2.close()
+  let _ = sdb.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(sdir)
 }
 
 test "parity(policy-decisions-bounded): 100 vs 1000 unrelated checks stays O(1) via decision_checks_session, mode before global scan, and 64-bit id isolation" {

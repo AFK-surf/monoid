@@ -321,7 +321,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   fake.stations.push((
     "ws-1/st-on",
     "overview",
-    "{\"id\":\"st-on\",\"name\":\"Studio\",\"online\":true,\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true},\"archiveReview\":{\"enabled\":true}}},\"software\":{\"updatable\":true,\"auto\":false,\"newer\":true,\"version\":\"1.0.0\",\"latest\":\"1.1.0\",\"channel\":\"stable\",\"builtAt\":" +
+    "{\"id\":\"st-on\",\"name\":\"Studio\",\"online\":true,\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true}}},\"software\":{\"updatable\":true,\"auto\":false,\"newer\":true,\"version\":\"1.0.0\",\"latest\":\"1.1.0\",\"channel\":\"stable\",\"builtAt\":" +
     old_built.to_string() +
     "}}",
   ))
@@ -409,6 +409,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   }
   assert_opt_eq(j_opt_int(st_j, "decisionsOn"), Some(1))
   assert(!j_bool(st_j, "hintNoReview"))
+  assert_eq(j_str(st_j, "hintReviewText"), "")
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
     sql::SqlResult::Ok(v) => v
@@ -507,12 +508,12 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
   }
   assert(base_codec::json_stringify(rates_j).contains("≈ 125 token/s"))
 
-  let cj = match project_chat_jobs(db, "ws-1/st-1", 7, open_jobs, now_ms) {
+  let cj = match collect_chat_jobs(db, "ws-1/st-1", 7, open_jobs) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("chatJobs failed")
   }
-  assert(j_bool(cj, "hasServices"))
-  assert_eq(j_arr(cj, "jobs").length(), 1)
+  assert_eq(cj.length(), 1)
+  assert(j_opt_int(cj[0], "port").is_some())
 
   let lj = match project_long_jobs(db, "ws-1", briefs, open_jobs, now_ms) {
     sql::SqlResult::Ok(v) => v

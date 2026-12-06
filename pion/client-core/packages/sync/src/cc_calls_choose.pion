@@ -207,7 +207,10 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
 }
 
 /// Someone else's preset of a workspace as last read (`views/presets.ts` `othersFound`), as a record.
-fn ClientCore::choose_others_found(self : ClientCore, id : String) -> Option[base_codec::Json] {
+fn ClientCore::choose_others_found(self : ClientCore, ws : String, id : String) -> Option[base_codec::Json] {
+  let (records, _) = self.other_presets_all(ws, self.choose_listed(ws))
+  if let Some(r) = records.get(id) { return Some(r) }
+  if ws != self.workspace { return None }
   for i in 0..<self.other_presets_held.length() {
     let r = self.other_presets_held[i]
     if r.id != id || r.gone {
@@ -308,7 +311,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       // (someone else's: kept with its content as read now, so that the page and what it binds hold with its station
       // away)
       let (records, _) = self.choose_presets_held(scope_ws)
-      let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(preset) } else { None }
+      let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
       let kept : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(preset)), ("station", base_codec::json_str(preset_station))]
       match other {
         Some(o) => kept.push(("record", o))

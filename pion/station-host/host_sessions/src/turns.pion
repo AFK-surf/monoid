@@ -336,9 +336,9 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   if !station_sessions::is_retryable_turn(outcome, declared, detail) {
     return Err((409, "turn is not retryable"))
   }
-  let has_pending = match db.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT 1 FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL LIMIT 1", [target]) {
-    Ok(Some(_)) => true
-    _ => false
+  let has_pending = match station_store::has_pending_db(db, key) {
+    Ok(b) => b
+    Err(_) => false
   }
   if !cap_paused && has_pending {
     return Err((409, "session has pending messages"))

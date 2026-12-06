@@ -96,6 +96,12 @@ fn debug_logs_copy_node(k : view::View, d : DebugLogs) -> Unit {
 
 ///|
 /// What the last thing done came to, and why what was asked failed, in `t` (debug_said's).
+///|
+/// Whether nothing is said under a tab of 日志 (debug_said_node's): its last row then at the panel's foot.
+fn debug_said_none(d : DebugLogs) -> Bool {
+  d.failed.get() == "" && d.acted.get() == ""
+}
+
 fn debug_said_node(t : view::View, d : DebugLogs) -> Unit {
   t.show(fn() { d.failed.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.failed.get() }, loc="src/sfpages/screen_debug_node.mbt:96:49-96:96@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:96:3-96:99@stillfail")
   t.show(fn() { d.acted.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.acted.get() }, loc="src/sfpages/screen_debug_node.mbt:97:48-97:94@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:97:3-97:97@stillfail")
@@ -195,7 +201,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.memoryWarning") }, fn() {
       debug_device_input(s, "memory_warning")
       d.acted.set(done())
-    }, icon=fn() { "info" }, loc="src/sfpages/screen_debug_node.mbt:191:5-194:29@stillfail")
+    }, icon=fn() { "info" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.mbt:191:5-194:29@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:182:3-195:5@stillfail")
 }
 
@@ -271,7 +277,7 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     }, icon=fn() { "bell" }, loc="src/sfpages/screen_debug_node.mbt:269:5-273:29@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:261:3-274:5@stillfail")
   sf::panel_group_node(t, fn() { "" }, fn(g) {
-    sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, loc="src/sfpages/screen_debug_node.mbt:276:5-276:165@stillfail")
+    sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.mbt:276:5-276:165@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:275:3-277:5@stillfail")
 }
 fn __mbt_local_debug_lines_node_ask_1(__mbt_cap_1_d : DebugLogs, __mbt_cap_1_s : ScreenSess, __mbt_cap_1_t : view::View) -> Unit {

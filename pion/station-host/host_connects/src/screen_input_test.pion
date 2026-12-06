@@ -325,3 +325,27 @@ test "desktop pointer lock reflects only the native helper's typed event" {
   helper.pointer_event(4,"{\"pointerLock\":false}".to_bytes())
   debug_assert(!helper.pointer_lock,"release detected")
 }
+
+test "parity(screen-input): HelperView suppresses release writes once the desktop helper pipe closes" {
+  let options = desktop_video_options(base_codec::json_obj([]))
+  let helper = desktop_pipe(
+    host_runtime::CancelToken::new(),
+    Helper,
+    options,
+    "h264",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(Some(Bytes::new(0))) },
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+  )
+  let w = CapturedWires::new()
+  let pipe = ScreenCapture::{ ..test_capture(w), desktop: Some(helper) }
+  let inp = ScreenInput::new()
+  send_key(inp, pipe, "down", "ShiftLeft", 8)
+  debug_assert(w.mac.length() == 1, "key down forwarded while helper pipe is open")
+  // Helper pipe hits EOF on read -> marks DesktopFrames closed.
+  let eof = helper.fill(Bytes::new(5), clock_monotonic_us() + 1000000L)
+  debug_assert(eof is Err(_), "helper EOF returns error")
+  debug_assert(helper.closed, "helper marked closed on EOF")
+  // Release after pipe close must suppress all writes.
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 1, "release_helper emits 0 writes after helper pipe close")
+}

@@ -1712,17 +1712,81 @@ pub let PENDING_HANDED_LETTERS_SQL : String =
 "JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
 "WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.rowid LIMIT ?2"
 
-pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db::SqlError] {
-  match self.db.first(HAS_PENDING_MESSAGE_SQL, [base_codec::json_str(session)]) {
+pub fn has_pending_db(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
+  match db.first(HAS_PENDING_MESSAGE_SQL, [base_codec::json_str(session)]) {
     Ok(Some(_)) => return Ok(true)
     Ok(None) => ()
     Err(e) => return Err(e)
   }
-  match self.db.first(HAS_PENDING_LETTER_SQL, [base_codec::json_str(session)]) {
+  match db.first(HAS_PENDING_LETTER_SQL, [base_codec::json_str(session)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
   }
+}
+
+pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db::SqlError] {
+  has_pending_db(self.db, session)
+}
+
+/// Mirrors `station/src/store/store.ts` `pendingHanded`: merges pending message and apart-letter
+/// deliveries by timestamp (`at`), breaking ties in favor of messages, bounded to `limit`.
+pub fn pending_handed_db(
+  db : sql_db::Db,
+  session : String,
+  limit : Int = 1000,
+) -> Result[Array[HandedToken], sql_db::SqlError] {
+  if limit <= 0 { return Ok([]) }
+  let params = [base_codec::json_str(session), base_codec::json_int(limit)]
+  let said = db.all(PENDING_HANDED_MESSAGES_SQL, params)?
+  let letters = db.all(PENDING_HANDED_LETTERS_SQL, params)?
+  let out : Array[HandedToken] = []
+  let mut i = 0
+  let mut j = 0
+  while out.length() < limit && (i < said.length() || j < letters.length()) {
+    let take_said = if j >= letters.length() {
+      true
+    } else if i >= said.length() {
+      false
+    } else {
+      row_i64(said[i], "at") <= row_i64(letters[j], "at")
+    }
+    if take_said {
+      let r = said[i]
+      i += 1
+      out.push(HandedToken::{ thread: row_i64(r, "thread"), n: row_i64(r, "n"), apart: false })
+    } else {
+      let r = letters[j]
+      j += 1
+      out.push(HandedToken::{ thread: row_i64(r, "thread"), n: row_i64(r, "n"), apart: true })
+    }
+  }
+  Ok(out)
+}
+
+/// Mirrors `station/src/store/store.ts` `markDelivered`: marks only the captured `(thread, n, apart)`
+/// deliveries for `session` as delivered in one write transaction and returns the updated row count.
+pub fn mark_handed_delivered_db(
+  db : sql_db::Db,
+  session : String,
+  handed : Array[HandedToken],
+  now_ms : Int64,
+) -> Result[Int, sql_db::SqlError] {
+  if handed.length() == 0 { return Ok(0) }
+  let now = sql_db::int64_to_json(now_ms)
+  let s = base_codec::json_str(session)
+  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let mut marked = 0
+    for h in handed {
+      let sql = if h.apart {
+        "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+      } else {
+        "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+      }
+      marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s])?
+    }
+    Ok(marked)
+  })
 }
 
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──

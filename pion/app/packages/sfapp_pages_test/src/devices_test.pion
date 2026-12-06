@@ -535,3 +535,23 @@ test "小屏 1.3x: Android TV detail and scan panels pass audit without overflow
   { let __mbt_aa_179 = t.find("补充 / 重配协议") is Some(_); if !(__mbt_aa_179) { panic("assertion failed at devices_test.mbt:519: expected true") } }
   { let __mbt_aa_180 = t.audit(); if !(__mbt_aa_180 == []) { panic("assert_eq failed at devices_test.mbt:520") } }
 }
+
+///|
+test "小屏: an AirPlay and an Android TV device's panel, its last row 重新配对 / 补充 / 重配协议 at its foot: every corner true, at rest and every row lit" {
+  for d in [("客厅 Apple TV", "重新配对"), ("影音室 Shield TV", "补充 / 重配协议")] {
+    let (name, last) = d
+    let calls : Array[sfapptest::Made] = []
+    let t = sfapptest::wide_tester(calls, mode="settings-stations-devices", w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/devices_test.pion:last-rows")
+    sfbase::app.nav.replace(.Place("stations"))
+    t.run_for(ui::move_most_ms)
+    t.wheel(195.0, 500.0, 2000.0)
+    t.run_for(ui::move_most_ms)
+    let (x, y) = mbt_compat::opt_unwrap(t.find(name))
+    t.tap(x, y)
+    t.run_for(ui::move_most_ms)
+    { if t.find(last) is Option::None { panic(name + ": no " + last) } }
+    { let f = t.audit(); if !(f == []) { panic(name + " audit: " + f.join("; ")) } }
+    { let f = t.corner_faults(); if !(f == []) { panic(name + " corners: " + f.join("; ")) } }
+    { let f = t.lit_all_faults(); if !(f == []) { panic(name + " lit: " + f.join("; ")) } }
+  }
+}
