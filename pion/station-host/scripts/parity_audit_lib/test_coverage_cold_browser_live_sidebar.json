@@ -108,18 +108,26 @@
     },
     {
       "ts_file": "station/test/cold-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/drive-members.test.ts",
           "test": "members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-cold-files.test.ts",
+          "test": "blackbox HTTP: cold-routes archived workspace uploads shown from archive and restored when sent again"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-cold-files.test.ts",
+          "test": "blackbox HTTP: cold-routes big >8 MiB file streamed, /parts offset/length/traversal, /poster 404, unknown session 404"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "offset=size+10 past-EOF read, length=8 MiB+1 cap, name=../x traversal 404, whole-file >8 MiB streaming, resending an archived attachment, /sessions/:key/poster 404 on non-video/corrupt video, and serving chat files when readers do not answer"
+      "bugs_fixed": [
+        "host_sessions/src/uploads.pion: async tar.file + tar_settle restore_archived_attachments_async extracts archived uploads from <room>/workspace.tar.zst under archive.lock without blocking sessions actor when re-sent via POST /threads/:id/messages"
       ],
-      "notes": "drive-members.test.ts (lines 273-295, 317-334, 405-414) covers /sessions/:key/parts 200, stillfail-total, tail truncation, EOF empty body, invalid length 400, 20 MiB chunked reassembly SHA-256, and archived workspace.tar.zst reads; past-EOF offset=size+10, 8 MiB+1 cap, ../x traversal 404, >8 MiB whole-file streaming, archived attachment resend, poster 404, and reader-unavailable fallback remain partial."
+      "missing_assertions": [],
+      "notes": "All cold-routes.test.ts assertions covered end-to-end against compiled stillfail-station-pion binary in blackbox-http-cold-files.test.ts (archived workspace.tar.zst /files read, attachment resend restore, >8 MiB streaming, /parts offset/length/EOF/traversal, /poster 404, and direct WaitPool serving without external reader)."
     },
     {
       "ts_file": "station/test/cold-shared-transcripts.test.ts",
@@ -387,7 +395,7 @@
         },
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
-          "test": "Finder cache_dirs: Unicode/APFS folding (.j\u017fonl) & NFC/NFD aliases without polluting failed_dirs"
+          "test": "Finder cache_dirs: Unicode/APFS folding (.jſonl) & NFC/NFD aliases without polluting failed_dirs"
         }
       ],
       "bugs_fixed": [],

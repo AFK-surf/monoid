@@ -420,6 +420,15 @@ fn bind_of(cfg : base_codec::Json, words : host_upkeep::Words, bind : base_codec
     }
     _ => ()
   }
+  match effort {
+    Some(eff) if moved || base_codec::json_get(bind,"model").is_some() || base_codec::json_get(bind,"effort").is_some() || base_codec::json_get(bind,"profile").is_some() || base_codec::json_get(bind,"profiles").is_some() => {
+      let allowed = cmft_fallback_efforts(runtime)
+      if allowed.length() > 0 && !allowed.contains(eff) {
+        return Err(bad(words.tr("station.profile.efforts",[("runtime",runtime),("efforts",allowed.join(words.tr("station.list.separator",[])))])))
+      }
+    }
+    _ => ()
+  }
   let b : Array[(String,base_codec::Json)] = [("runtime",base_codec::json_str(runtime))]
   match model { Some(m) => b.push(("model",base_codec::json_str(m))); None => () }
   match effort { Some(e) => b.push(("effort",base_codec::json_str(e))); None => () }

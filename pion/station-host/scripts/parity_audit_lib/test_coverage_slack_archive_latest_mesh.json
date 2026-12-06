@@ -89,13 +89,24 @@
         {
           "file": "pion/station-host/tests/e2e/connects-routes.test.ts",
           "test": "connects' routes over the member door and the station's own: Slack, Feishu, Comma and group connects, each workspace's own"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-connects-slack.test.ts",
+          "test": "blackbox HTTP: connects CRUD, blank-token preservation, 0600 config, invalid edits, owner transfer, Feishu collision, workspace isolation, viewer 403"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-connects-slack.test.ts",
+          "test": "blackbox HTTP: single-session connect binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, /connects/:id/reconnect"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "All 17 HTTP admin/member route edge cases including blank-token preservation on edit, private 0600 config.json write check, and out-of-workspace disconnect diagnostics"
+      "bugs_fixed": [
+        "host_sessions/src/overview_admin.pion: populate overview.slackUsers from SQLite identities table for viewer instead of returning hardcoded []",
+        "host_sessions/src/connect_put.pion: validate bind.effort against runtime allowed efforts in bind_of"
       ],
-      "notes": "Core connect slug, putConnect, single-session binding, peer connect.list fingerprint, and E2E connects routes covered; remaining route edge cases remain partial."
+      "missing_assertions": [
+        "Slack app OAuth install & manifest edit/icon routes (/slack/apps, /slack/installs, /connects/:id/slack-app), live Socket Mode app_mention -> hub turn delivery, and out-of-workspace stopAll disconnect diagnostics"
+      ],
+      "notes": "Black-box HTTP routes for connects CRUD, blank-token preservation, 0600 config.json, invalid edit/effort refusal, owner transfer, Feishu collision, workspace isolation, viewer 403, single-session binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, and /connects/:id/reconnect verified against stillfail-station-pion; Slack app OAuth/manifest edit and live Socket Mode inbound delivery remain partial."
     },
     {
       "ts_file": "station/test/slack-stop.test.ts",
@@ -440,11 +451,11 @@
         },
         {
           "file": "pion/station-host/tests/e2e/cross-engine-front.test.ts",
-          "test": "a handover by the launcher with its mesh front: Node \u2192 Pion \u2192 Node, the front's endpoint taken up as it is, the station on the mesh, answering its members and its peer"
+          "test": "a handover by the launcher with its mesh front: Node → Pion → Node, the front's endpoint taken up as it is, the station on the mesh, answering its members and its peer"
         },
         {
           "file": "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
-          "test": "a handover by the launcher: Node \u2192 Pion \u2192 Pion \u2192 Node, the session answers, its job runs on in its group, the event stream resumes"
+          "test": "a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes"
         }
       ],
       "bugs_fixed": [],
