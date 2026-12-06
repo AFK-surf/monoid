@@ -457,12 +457,50 @@ fn ClientCore::vault_set_up_here(self : ClientCore, ws : String, lock : vault::L
   }
 }
 
+/// Read a newly authorized workspace whose vaults have never been seen here, once per account run.
+fn ClientCore::vault_read_on_admission(self : ClientCore, ws : String) -> Unit {
+  if !self.vault_able() || !self.vault_ws_shown(ws) || self.vault.came_read.contains(ws) {
+    return
+  }
+  match self.vault_held(ws) {
+    Ok(x) => {
+      let h = VaultHeldEdit::of(x)
+      if h.map("vaults").length() != 0 || h.map("boxes").length() != 0 {
+        return
+      }
+    }
+    Err(_) => return
+  }
+  match self.vault_lock_of(ws) {
+    Ok(lock) => if self.vault_me(ws, lock).is_none() { return }
+    Err(_) => return
+  }
+  let reached : Array[String] = []
+  for s in self.vault_station_ids(ws) {
+    let address = ws + "/" + s
+    if self.stars_reached(address) && !self.station_down(address) {
+      reached.push(address)
+    }
+  }
+  if reached.length() == 0 {
+    return
+  }
+  self.vault.came_read.set(ws, true)
+  for address in reached {
+    self.vault_read_station(address, false)
+  }
+}
+
 /// This device set up by itself where it is in the lock, not set up, and the person's vault is on already on another
 /// device of theirs (`autoBox`): its box key made where none is (asking nobody) and its certificate published
 /// (`autoSetUp`), in the workspace's certifying turn, everything looked at again there and the signer as kept, never
 /// made; once a workspace at a time (`auto_boxing`), the account's.
 fn ClientCore::vault_auto_box(self : ClientCore, ws : String) -> Unit {
-  if !self.vault_able() || self.vault.auto_boxing.contains(ws) {
+  if !self.vault_able() || !self.vault_ws_shown(ws) {
+    return
+  }
+  self.prereg_soon(ws)
+  if self.vault.auto_boxing.contains(ws) {
     return
   }
   let lock = match self.vault_lock_of(ws) {
@@ -473,6 +511,7 @@ fn ClientCore::vault_auto_box(self : ClientCore, ws : String) -> Unit {
     Some(x) => x
     None => return
   }
+  self.vault_read_on_admission(ws)
   if self.vault_set_up_here(ws, lock, device, sub) || !self.vault_on_elsewhere(ws, lock, device, sub) {
     return
   }
