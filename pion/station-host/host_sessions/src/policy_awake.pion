@@ -501,8 +501,22 @@ fn autoarchive_config(w : World, data : String) -> (Double, Bool) {
   (days, reviewed)
 }
 
+fn enqueue_autoarchive_prep_with_cancel(db : sql_db::Db, cancel : host_runtime::CancelToken) -> Bool {
+  if !archive_pin_index_ready(db) {
+    enqueue_archive_marks_with_cancel(cancel)
+  } else {
+    enqueue_session_bindings_with_cancel(cancel)
+  }
+}
+
 fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, reviewed : Bool, now : Int64) -> Unit {
-  autoarchive_pass_with_hooks(db, jobs, owner, days, reviewed, now, fn() -> Unit { enqueue_session_bindings() })
+  autoarchive_pass_with_hooks(db, jobs, owner, days, reviewed, now, fn() -> Unit {
+    if !archive_pin_index_ready(db) {
+      enqueue_archive_marks()
+    } else {
+      enqueue_session_bindings()
+    }
+  })
 }
 
 pub fn autoarchive_pass_with_hooks(
@@ -517,6 +531,21 @@ pub fn autoarchive_pass_with_hooks(
   let _ = autoarchive_pass_core(db, jobs, owner, days, reviewed, now, on_need_bindings)
 }
 
+fn archive_marks_handover_open() -> Bool {
+  match active_read_index_builder() {
+    Some(b) => b.handover_open.load() != 0
+    None => true
+  }
+}
+
+/// Computes the sessions-actor wait delay (ms) for the auto-archive timer.
+/// Returns `-1L` while `!serving` (handover) or disabled (`auto_iv <= 0L`) so
+/// `engine.wait` never busy-spins with a `0L` deadline before serving begins.
+fn autoarchive_wait_delay_ms(serving : Bool, auto_iv : Int64, auto_next_at : Int64, now_tick : Int64) -> Int64 {
+  if !serving || auto_iv <= 0L { return -1L }
+  if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
+}
+
 fn autoarchive_pass_core(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -528,6 +557,10 @@ fn autoarchive_pass_core(
 ) -> Bool {
   if days <= 0.0 || reviewed { return false }
   if !archive_pin_index_ready(db) {
+    if !archive_marks_handover_open() {
+      on_need_prep()
+      return false
+    }
     let _ = station_store::install_archive_mark_index(db)
     if !archive_pin_index_ready(db) {
       let _ = builders_core::archive_marks_step(db, limit=256)

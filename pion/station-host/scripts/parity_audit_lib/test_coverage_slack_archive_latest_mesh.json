@@ -4,8 +4,8 @@
   "total": 25,
   "summary": {
     "ported_new": 14,
-    "partial": 10,
-    "deferred_gap": 1
+    "partial": 11,
+    "deferred_gap": 0
   },
   "entries": [
     {
@@ -205,13 +205,28 @@
     },
     {
       "ts_file": "station/test/archive-mark-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Archive mark reader waiting for handover, sharing preparation with cancellation, abandoned check not starting after handover, and stopped worker resuming"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): abandoned check does not start preparing marks after handover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): stopped archive mark worker resumes its pending request"
+        }
       ],
-      "notes": "Archive mark reader handover/cancellation orchestration is not yet tested in Pion."
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_helpers,policy_awake,actor}.pion: added ReadIndexWork::ArchiveMarks, prepare_archive_marks, enqueue_archive_marks_with_cancel, and handover gating in AutoArchiveTimer / autoarchive_pass_core (zero synchronous DB writes while handover is closed)"
+      ],
+      "missing_assertions": [
+        "Single in-flight prepareArchiveMarks/readyIndex promise resuming automatically across worker process exit/respawn (archive-mark-reader.test.ts:54-65)"
+      ],
+      "notes": "Handover gate deferral (including zero synchronous DB writes in autoarchive_pass_core before handover releases), shared waiter coalescing with single-waiter cancel, abandoned-check no-op after handover, and stopped-worker station-stopping error + new-builder recovery are ported on real SQLite; single-promise auto-resume across worker subprocess respawn remains partial."
     },
     {
       "ts_file": "station/test/archive-policy-current-bounded.test.ts",

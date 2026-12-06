@@ -22,6 +22,7 @@ let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
 let KEY_LEGACY_SAID : String = "\u{0}legacy_said"
 let KEY_LEGACY_LOGIN : String = "\u{0}legacy_login"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
+let KEY_ARCHIVE_MARKS : String = "\u{0}archive_marks"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
 let KEY_SESSION_DIR : String = "\u{0}session_dir"
@@ -381,37 +382,10 @@ fn ReadIndexBuilder::prune_cancelled_key(self : ReadIndexBuilder, key : String) 
   }
 }
 
-pub fn ReadIndexBuilder::prepare_session_bindings(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_BINDINGS, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_list(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_LIST, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_directory(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_DIR, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_up_jobs(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  for s in sessions {
-    if s == "" { continue }
-    self.wait_key(KEY_SESSION_PREFIX + s, cancel)?
-  }
-  Ok(())
-}
-
-pub fn ReadIndexBuilder::prepare_session_chat(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  for s in sessions {
-    if s == "" { continue }
-    self.wait_key(KEY_CHAT_PREFIX + s, cancel)?
-  }
-  Ok(())
-}
-
 enum ReadIndexWork {
   NoneWork
   SessionList
+  ArchiveMarks
   SessionBindings
   WorkspaceUp
   SessionUp(String)
@@ -430,6 +404,7 @@ enum ReadIndexWork {
 fn work_key(work : ReadIndexWork) -> String {
   match work {
     SessionList => KEY_SESSION_LIST
+    ArchiveMarks => KEY_ARCHIVE_MARKS
     SessionBindings => KEY_SESSION_BINDINGS
     WorkspaceUp => KEY_WORKSPACE_UP
     SessionUp(s) => KEY_SESSION_PREFIX + s
@@ -507,6 +482,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
   }
   let work = if p.contains(KEY_SESSION_LIST) {
     ReadIndexWork::SessionList
+  } else if p.contains(KEY_ARCHIVE_MARKS) {
+    ReadIndexWork::ArchiveMarks
   } else if p.contains(KEY_SESSION_BINDINGS) {
     ReadIndexWork::SessionBindings
   } else if p.contains(KEY_WORKSPACE_UP) {
@@ -577,7 +554,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
     let _ = waiter.done.send(result)
   }
   match work {
-    SessionBindings => {
+    SessionBindings | ArchiveMarks => {
       if result.is_ok() {
         let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
       } else {
@@ -626,6 +603,12 @@ fn ReadIndexBuilder::run_work_with(
   }
   let stepped = match work {
     SessionList => builders_index::session_list_step(db, limit=64)
+    ArchiveMarks => {
+      match station_store::install_archive_mark_index(db) {
+        Ok(_) => builders_core::archive_marks_step(db, limit=64)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
     SessionBindings => builders_core::session_bindings_step(db, limit=64)
     WorkspaceUp => {
       match station_store::install_workspace_up_jobs(db) {

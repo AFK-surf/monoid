@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "js_json"
 import "sql_db"
+import "station_cloud"
 import "station_store"
 import "station_sys"
 
@@ -129,6 +130,29 @@ test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE 
   debug_assert(sc_j == 0 && tc_j == 0, "stale joined->home build must commit 0 changes")
   let jrows = match jtasks.since(0L, 10) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(jrows.length() == 1 && !jrows[0].removed && jrows[0].json.contains("home row must survive"), "existing home row must not be tombstoned by stale home=false build")
+
+  // 5. Authoritative station_cloud::home_workspace_gen catches A -> B -> A transitions via CloudStore::reload_state_if_changed with ZERO reader sampling during B.
+  home_test_write_cloud(dir, "ws-A", "st-1", [])
+  let cstore = station_cloud::CloudStore::open(dir, cps_cloud_fs())
+  let ver_a = station_cloud::home_workspace_gen(dir)
+  debug_assert(comma_build_scope_still_valid_ver(dir, "ws-A", ver_a, stopping), "valid at ws-A")
+  // Home transitions ws-A -> ws-B -> ws-A through authoritative CloudStore reload with ZERO reader calls during ws-B:
+  home_test_write_cloud(dir, "ws-B", "st-1", [])
+  debug_assert(cstore.reload_state_if_changed(), "reload ws-B")
+  home_test_write_cloud(dir, "ws-A", "st-1", [])
+  debug_assert(cstore.reload_state_if_changed(), "reload ws-A")
+  let ver_a2 = station_cloud::home_workspace_gen(dir)
+  debug_assert(ver_a2 == ver_a + 2L, "authoritative station_cloud::home_workspace_gen bumped across A -> B -> A")
+  debug_assert(!comma_build_scope_still_valid_ver(dir, "ws-A", ver_a, stopping), "still invalid after ws-A -> ws-B -> ws-A with zero sampling during ws-B")
+  let (sc_aba, tc_aba) = match comma_apply_rows(
+    jdb,
+    [StationRows::{ station: None, usage: None, chats: [] }],
+    [],
+    "2026-11-01",
+    true,
+    valid=fn() -> Bool { comma_build_scope_still_valid_ver(dir, "ws-A", ver_a, stopping) },
+  ) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sc_aba == 0 && tc_aba == 0, "A -> B -> A stale build commits 0 changes")
   jdb.close()
   age_test_rm(dir)
 }

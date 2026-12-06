@@ -15,14 +15,22 @@ struct RoomUses {
   counts : Mutex[Map[String,Int]]
   stopped : Mutex[Map[String,Bool]]
   restoring : Mutex[Map[String,Bool]]
+  closing : Mutex[Map[String,Bool]]
 }
 
 fn RoomUses::new() -> RoomUses {
-  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new()),restoring:Mutex::new(Map::new())}
+  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new()),restoring:Mutex::new(Map::new()),closing:Mutex::new(Map::new())}
 }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
   let counts = self.counts.lock()
+  let closing = self.closing.lock()
+  let is_closing = closing.contains(key)
+  self.closing.unlock()
+  if is_closing {
+    self.counts.unlock()
+    return false
+  }
   let n = counts.get(key).unwrap_or(0)
   let ok = if exclusive { n == 0 } else { n >= 0 }
   if ok { counts.set(key,if exclusive { -1 } else { n+1 }) }
@@ -32,6 +40,13 @@ fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
 
 fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
   let counts = self.counts.lock()
+  let closing = self.closing.lock()
+  let is_closing = closing.contains(key)
+  self.closing.unlock()
+  if is_closing {
+    self.counts.unlock()
+    return false
+  }
   let n = counts.get(key).unwrap_or(0)
   let ok = n == 0
   if ok {
@@ -44,10 +59,39 @@ fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
   ok
 }
 
+/// Atomically marks `key` closing ONLY when no lease is active on `key`.
+/// Returns `false` immediately when busy without setting `closing` so the sessions
+/// actor never blocks or wedges the session.
+fn RoomUses::try_begin_close(self : RoomUses,key : String) -> Bool {
+  let counts = self.counts.lock()
+  let idle = counts.get(key).unwrap_or(0) == 0
+  let closing = self.closing.lock()
+  let stopped = self.stopped.lock()
+  let ok = idle && !stopped.contains(key)
+  if ok { closing.set(key,true) }
+  self.stopped.unlock()
+  self.closing.unlock()
+  self.counts.unlock()
+  ok
+}
+
+fn RoomUses::finish_close(self : RoomUses,key : String) -> Unit {
+  let closing = self.closing.lock()
+  let _ = closing.remove(key)
+  self.closing.unlock()
+}
+
 fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
+  let closing = self.closing.lock()
+  let is_closing = closing.contains(key)
+  if is_closing {
+    self.closing.unlock()
+    return false
+  }
   let stopped = self.stopped.lock()
   stopped.set(key,true)
   self.stopped.unlock()
+  self.closing.unlock()
   true
 }
 

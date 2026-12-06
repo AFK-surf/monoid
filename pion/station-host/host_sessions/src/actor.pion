@@ -364,11 +364,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           )
         }
         let auto_iv = autoarchive_interval_ms(w, data)
-        if auto_iv > 0L && now_tick >= auto_next_at {
+        if serving && auto_iv > 0L && now_tick >= auto_next_at {
           let (auto_days, auto_reviewed) = autoarchive_config(w, data)
           if auto_days > 0.0 && !auto_reviewed {
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
-              enqueue_session_bindings_with_cancel(c)
+              enqueue_autoarchive_prep_with_cancel(db, c)
             })
             drain_archived(w,db,owner,remoting,passwords,connects)
             let next_d = match auto_timer.next_delay_ms {
@@ -399,10 +399,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let expire_due = if expire_next_at > now_tick { expire_next_at - now_tick } else { 0L }
           if wait_ms < 0L || expire_due < wait_ms { wait_ms = expire_due }
         }
-        if auto_iv > 0L {
-          let auto_due = if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
-          if wait_ms < 0L || auto_due < wait_ms { wait_ms = auto_due }
-        }
+        let auto_due = autoarchive_wait_delay_ms(serving, auto_iv, auto_next_at, now_tick)
+        if auto_due >= 0L && (wait_ms < 0L || auto_due < wait_ms) { wait_ms = auto_due }
         let signins_wait = signins.delay(w,db,now_tick,box)
         if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
         let (next_outcomes, card_wait) = actor_card_tick(fn(task : () -> Unit) -> Unit { spawn(s, task) }, db, data + "/stillfail.db", now_tick, serving, card_outcomes_ready, card_worker, stop, box)
