@@ -5,37 +5,34 @@
 // name and mark of its workspace's stations where that workspace may be read; shown as `present`'s `opened_item` says
 // and in `opened_ordered`'s order.
 
-/// The row a chat's `opened` is read of (`#chat`'s `row ?? archivedRow`, `#agentChat`'s `found ?? archived`): its
-/// row listed by its thread, else by its session, else its archived row.
-fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Option[base_codec::Json] {
-  let parsed = fn(r : sql::SqlResult[Option[store::ChatRecord]]) -> Option[base_codec::Json] {
-    match r {
-      sql::SqlResult::Ok(Some(rec)) =>
-      match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(v) => Some(v)
-        base_codec::JsonParseResult::Err(_) => None
-      }
-      _ => None
-    }
-  }
+/// The row a chat's `opened` is read of: its active row, then its archived row.
+fn ClientCore::chat_opened_record(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Option[store::ChatRecord] {
   match thread {
-    Some(th) =>
-    match parsed(store::get_chat_by_thread(self.db, station, th)) {
-      Some(v) => return Some(v)
-      None => ()
+    Some(th) => match store::get_chat_by_thread(self.db, station, th) {
+      sql::SqlResult::Ok(Some(rec)) => return Some(rec)
+      _ => ()
     }
     None => ()
   }
   match session {
-    Some(s) =>
-    match parsed(store::get_chat_by_session_any(self.db, station, s)) {
-      Some(v) => return Some(v)
-      None => ()
+    Some(s) => match store::get_chat_by_session_any(self.db, station, s) {
+      sql::SqlResult::Ok(Some(rec)) => return Some(rec)
+      _ => ()
     }
     None => ()
   }
   match thread {
-    Some(th) => parsed(store::get_chat_by_thread_any(self.db, station, th))
+    Some(th) => match store::get_chat_by_thread_any(self.db, station, th) {
+      sql::SqlResult::Ok(rec) => rec
+      sql::SqlResult::Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Option[base_codec::Json] {
+  match self.chat_opened_record(station, thread, session) {
+    Some(rec) => Some(parse_lineage_json(rec.json))
     None => None
   }
 }
@@ -167,31 +164,19 @@ pub fn ClientCore::with_opened(
   lang : String,
   draw : Option[DrawReads] = None,
 ) -> base_codec::Json {
-  let row = match self.chat_opened_source(station, thread, session) {
-    Some(r) => r
-    None => return value
+  let rec = self.chat_opened_record(station, thread, session)
+  let row = match rec {
+    Some(r) => parse_lineage_json(r.json)
+    None => base_codec::Json::Null
   }
+  let active = match rec {
+    Some(r) => r.archived == 0
+    None => false
+  }
+  let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
+  let related = self.with_chat_lineage(value, station, lineage, lang, draw)
   let opened = self.chat_opened(station, row, lang, draw=draw)
-  if opened.length() == 0 {
-    return value
-  }
-  match value {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
-      for f in fs {
-        if f.0 == "openedText" {
-          continue
-        }
-        if f.0 == "opened" {
-          out.push(("opened", base_codec::json_arr(opened)))
-          out.push(("openedText", base_codec::json_str(text)))
-        } else {
-          out.push(f)
-        }
-      }
-      base_codec::Json::Obj(out)
-    }
-    _ => value
-  }
+  if opened.length() == 0 { return related }
+  let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
+  present::cj_with(present::cj_with(related, "opened", base_codec::json_arr(opened)), "openedText", base_codec::json_str(text))
 }

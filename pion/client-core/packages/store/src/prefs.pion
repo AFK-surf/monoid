@@ -1038,6 +1038,21 @@ pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   }
 }
 
+/// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior.
+pub fn archive_hint_of(prefs : base_codec::Json) -> String {
+  match base_codec::json_get(prefs, "archiveHint") {
+    Some(base_codec::Json::Str(hint)) if hint == "off" || hint == "reviewed" => hint
+    _ => "done"
+  }
+}
+
+pub fn device_archive_hint(db : sql::Sql) -> String {
+  match get_device_prefs(db) {
+    sql::SqlResult::Ok(prefs) => archive_hint_of(prefs)
+    sql::SqlResult::Err(_) => "done"
+  }
+}
+
 /// Apply `patch` (with `fill` and `now`) and persist to `account_doc("prefs")`.
 pub fn set_device_prefs(
   db : sql::Sql,

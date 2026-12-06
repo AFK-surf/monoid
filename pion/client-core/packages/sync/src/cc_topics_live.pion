@@ -89,11 +89,8 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
 fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
   let lang = self.lang
   let reads = views::ChatReads::{
+    ..views::ChatReads::none(),
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
-    overview_parts: fn(_r : base_codec::Json, _c : Option[String]) -> Array[(String, base_codec::Json)] { [] },
-    agy_text: fn(_ : String) -> Option[String] { None },
-    agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
-    elsewhere: views::no_elsewhere,
   }
   match raw {
     base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang)
@@ -162,19 +159,14 @@ pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : S
   if !self.can_read_workspace(present::choose_scope_of(station)) || !self.can_read_station(station) || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
-  let found = match store::get_chat_by_key(self.db, station, 0, id) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ => match store::get_chat_by_key(self.db, station, 1, id) { sql::SqlResult::Ok(Some(r)) => Some(r); _ => None }
+  let found = match store::chat_named_many(self.db, [(station, id)], false, columns_only=true) {
+    sql::SqlResult::Ok(rows) => rows.get(station + "\u{1}" + id)
+    sql::SqlResult::Err(_) => None
   }
   match found {
-    Some(r) =>
-    match base_codec::json_parse(r.json) {
-      base_codec::JsonParseResult::Ok(row) =>
-      match present::hw_str(row, "title") {
-        Some(t) => if t.length() > 0 { Some(t) } else { Some(i18n::tr(self.lang, "core-views.new_chat")) }
-        None => Some(i18n::tr(self.lang, "core-views.new_chat"))
-      }
-      base_codec::JsonParseResult::Err(_) => None
+    Some(row) => match row.title {
+      Some(title) if title.length() > 0 => Some(title)
+      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
     }
     None => None
   }

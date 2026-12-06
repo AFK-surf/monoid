@@ -108,7 +108,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const running = await launch(station.data, station.app, {
     PATH: `${fakeBin}:${process.env.PATH!}`, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `http://${authority}/slack`,
   });
-  const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => f.kind)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
+  const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => `${f.kind}:${f.id}`)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
   const ws = await given("Hub socket", () => conn, detail);
   assert.deepEqual(hello.caps, ["streams-v1", "connectors"]);

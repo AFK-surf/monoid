@@ -24,7 +24,7 @@
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
@@ -33,13 +33,17 @@
       {
         "file": "pion/station-host/host_sessions/src/active_jobs_full_parity_test.pion",
         "test": "parity(active-jobs-upgrade-bounded): per-step vm_steps stay O(1) bounded across 40 vs 400 running jobs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_quota_parity_test.pion",
+        "test": "parity(active-jobs-upgrade-bounded): install_active_watches and install_other_active_jobs report real bounded write-tx vm_steps"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/active-jobs-upgrade-bounded.test.ts:49-57 (sql_db::Db::exec reports 0 vm_steps to query observer, so INSERT ... SELECT write-tx scan count inside install_active_watches/install_other_active_jobs is not yet measured)"
+    "bugs_fixed": [
+      "station_store/src/jobs_store.pion: split the final INSERT ... SELECT out of multi-statement Db::exec into Db::run inside install_active_watches and install_other_active_jobs so sql_db::Db::set_query_observer reports real non-zero SQLITE_STMTSTATUS_VM_STEP counts."
     ],
-    "notes": "Verified O(1) bounded per-step builders_legacy::active_step vm_steps across 40 vs 400 running jobs via db.set_query_observer, but install_active_watches/install_other_active_jobs use Db::exec whose observer callback currently reports 0 vm_steps."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: install_active_watches and install_other_active_jobs now report real non-zero INSERT ... SELECT vm_steps through sql_db::Db::set_query_observer, and builders_legacy::active_step per-step write-tx vm_steps stay O(1) bounded across 40, 200, and 400 running jobs."
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-prepare.test.ts",
@@ -106,7 +110,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full 138-case ACP driver integration suite in agy.test.ts (retune model switching, quota/auth error failover, warm process snapshot handover edge cases)"
+      "station/test/agy.test.ts:100-2858,2938-3482 (full 138-case ACP driver integration suite: retune model switching, quota/auth error failover, warm process snapshot handover edge cases)"
     ],
     "notes": "ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, and model catalog validation are covered; full 138-test driver suite remains partial."
   },
@@ -278,13 +282,19 @@
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
         "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_quota_parity_test.pion",
+        "test": "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 30m unanswered-only TTL, real tickets, and logical login generation"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live Accounts actor recheck loop, profile state transition to login on revoked OAuth, and manager notice trigger"
+    "bugs_fixed": [
+      "host_sessions/src/profile_jobs.pion & profile_logins.pion & profiles_member.pion & profiles_crud.pion & actor.pion: stamped QuotaAny/AskHost/QuotaChecked with monotonic ticket (> 0) and actor-maintained logical per-profile login_generation (bumped on existing/new profile login completion, PUT /profiles/:id access replacement, forget, and delete; preserved across routine OAuth refresh), enforced strict 30m QUOTA_STANDS_MS unanswered-only retention, stripped internal unanswered marker before persisting quota_json, and transitioned check to login + manager push on current signedOut: true."
     ],
-    "notes": "401/403 status detection, quota_blocked classification, and account failover selection are covered; live Accounts recheck loop remains partial."
+    "missing_assertions": [
+      "station/test/fb44-accounts-revoked.test.ts:47-233,295-328 (end-to-end Accounts/Hub live OAuth provider recheck loop and multi-turn session failover)"
+    ],
+    "notes": "401/403 status detection, quota_blocked classification, account failover selection, and ProfileDoor::apply_quota_checked (ticket/logical login_generation guard, 30m unanswered-only TTL, signedOut -> login + manager notice) are covered; full live Accounts/Hub provider recheck loop remains partial."
   },
   {
     "ts_file": "station/test/fb44-auth-failover.test.ts",

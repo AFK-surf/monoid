@@ -582,3 +582,106 @@ test "runtime: a stream that missed what changed has the station's lists and his
   rh_lists(h, st)
   rh_must(st.batches().length() == 3, "its history swept again")
 }
+
+test "runtime: a delayed archive thread resolves its existing notification subscription" {
+  let h = Harness::new()
+  let (sess, st, d, station) = rh_session(h)
+  d.last = 0
+  d.first.clear()
+  d.older.clear()
+  d.sessions_first.clear()
+  d.sessions_older.clear()
+  let archived = "{\"id\":29,\"title\":\"Retired\",\"hiddenAt\":42,\"sessions\":[{\"session\":\"retired\"}],\"surface\":\"chat\",\"last\":0}"
+  let saved : Array[base_codec::Json] = [base_codec::json_null()]
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT summary FROM session WHERE station = ? AND key = ?" && param_text(p, 1) == "retired" {
+      return Some([base_codec::json_arr([base_codec::json_str("{\"key\":\"retired\",\"runtime\":\"claude\",\"archivedAt\":42}")])])
+    }
+    if stmt == sync::sql_thread_upsert() && sql::col_int(p, 1) == 29 {
+      saved[0] = p[10]
+      return Some([])
+    }
+    if stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ?") && saved[0] is base_codec::Json::Str(_) {
+      return Some([base_codec::json_arr([base_codec::json_int(29)])])
+    }
+    if stmt.starts_with("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE") && saved[0] is base_codec::Json::Str(_) {
+      return Some([base_codec::json_arr([
+        base_codec::json_int(29), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0),
+        base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str("chat"), base_codec::json_str("retired"), saved[0],
+      ])])
+    }
+    None
+  })
+  rh_must(sess.live_sync_enabled, "runtime drains station changes")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":290,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"retired\"}}")
+  rh_must(emitted("\"id\":290,\"waiting\":true") == 1, "an existing notification waits for the thread index")
+  rh_must(sess.core.chat_sub_resolved_target(290L) == Some((station, None)), "the notification is registered as unresolved")
+  rh_must(st.count("GET", "/threads") == 1, "the station was asked for its threads")
+  st.answer("GET", "/sessions", 200, "[]")
+  st.answer("GET", "/threads", 200, "[" + archived + "]")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rh_must(saved[0] is base_codec::Json::Str(_), "the station thread committed")
+  rh_must(sess.core.chat_sub_resolved_target(290L) == Some((station, Some(29))), "the archive notification target is resolved after the commit")
+  rh_must(emitted("\"id\":290,\"value\"") == 1 && emitted("\"archived\":true") == 1, "the same subscription opens its archived thread after the list commits: " + emitted_text())
+}
+
+test "runtime: an open chat keeps its messages across its station's archive and restore" {
+  let h = Harness::new()
+  let entry = "{\"n\":1,\"kind\":\"message\",\"thread\":11,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"kept message\",\"at\":1790000000000}"
+  rp_held(h, [(1, entry)], [])
+  let (sess, st, db, station) = rh_session(h)
+  db.first.clear()
+  db.older.clear()
+  db.sessions_first.clear()
+  db.sessions_older.clear()
+  let saved = [base_codec::json_null()]
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?" && sql::col_int(p, 1) == 11 {
+      return Some([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(entry)])])
+    }
+    if stmt == sync::sql_thread_upsert() && sql::col_int(p, 1) == 11 {
+      saved[0] = p[10]
+      return Some([])
+    }
+    if stmt.starts_with("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE") && sql::col_int(p, 1) == 11 && saved[0] is base_codec::Json::Str(_) {
+      return Some([base_codec::json_arr([
+        base_codec::json_int(11), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
+        base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), saved[0],
+      ])])
+    }
+    None
+  })
+  let thread = "{\"id\":11,\"title\":\"Kept\",\"surface\":\"chat\",\"last\":1"
+  let listed = fn(fields : String) -> Unit {
+    st.answer("GET", "/threads", 200, "[" + thread + fields + "}]")
+    st.answer("GET", "/sessions", 200, "[]")
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+  }
+  let again = fn(fields : String) -> Unit {
+    pion_rt_test_emitted_clear()
+    let say = st.says[st.says.length() - 1]
+    say("event: missed\ndata: {}\n\n".to_bytes())
+    let _ = h.rt.run_ready()
+    listed(fields)
+  }
+  listed("")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":291,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":11}}")
+  let live = emitted_view(291L)
+  let messages = present::cj_arr_of(present::cj_at(live, "messages"))
+  rh_must(present::cj_get(live, "archived") is Some(base_codec::Json::Bool(false)) && messages.length() == 1 &&
+    present::cj_string(messages[0], "text") == Some("kept message"), "the open thread starts with its message and unarchived: " + emitted_text())
+  again(",\"hiddenAt\":42")
+  let archived = emitted_view(291L, previous=live)
+  rh_must(present::cj_true(archived, "archived"), "the existing chat archives when the station's listed thread is hidden")
+  rh_must(present::cj_eq(present::cj_at(archived, "messages"), present::cj_at(live, "messages")), "archiving preserves the same message")
+  again(",\"hiddenAt\":null")
+  let restored = emitted_view(291L, previous=archived)
+  rh_must(present::cj_get(restored, "archived") is Some(base_codec::Json::Bool(false)), "the existing chat returns when the station clears hiddenAt")
+  rh_must(present::cj_eq(present::cj_at(restored, "messages"), present::cj_at(live, "messages")), "restoring preserves the same message")
+  again(",\"archivedAt\":42")
+  rh_must(emitted("\"id\":291,") == 0, "a thread's archivedAt leaves the open chat unchanged")
+}

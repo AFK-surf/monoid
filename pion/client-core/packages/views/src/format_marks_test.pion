@@ -491,3 +491,50 @@ test "Hermes SQL unread=1 column wins when chat.json omits unread (chats + works
   }
   assert(memo.json_reads <= 2)
 }
+
+test "a 257-row chat list reads each row's historical time-zone offset once" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1795460000000L
+  let cutoff = now - 4L * 86400000L
+  let by_id : Map[String, Int64] = Map::new()
+  for i in 0..<257 {
+    let id = "chat-" + i.to_string()
+    let at = now - 1000000L - ((i * 113) % 257).to_int64() * 3600000L
+    by_id.set(id, at)
+    add_fake_chat(fake, "ws/st-1", id, i + 1, "Chat " + i.to_string(), at, None, false)
+  }
+  let calls : Map[Int64, Int] = Map::new()
+  let offset = fn(at : Int64) -> Int { if at < cutoff { 60 } else { 120 } }
+  let today = local_day(now, offset(now))
+  let view = match project_chats(
+    db, "ws", [make_station("ws/st-1", "st-1", "Studio")], now, RowsMemo::new(), ViewerMarks::new("lin@example.com"),
+    window_limit=257, tz_offset_ms=120L * 60000L, utc_offset_at=Some(fn(at : Int64) -> Int {
+      calls.set(at, calls.get(at).unwrap_or(0) + 1)
+      offset(at)
+    }),
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_eq(count_listed_items(view), 257)
+  for day in j_arr(view, "days") {
+    let bucket = j_opt_int64(day, "daysAgo").unwrap_or(-9L)
+    let mut previous = now
+    for item in j_arr(day, "items") {
+      let at = by_id.get(j_str(item, "id")).unwrap_or(0L)
+      if today - local_day(at, offset(at)) != bucket {
+        panic("each chat uses the local day at the time of its last activity")
+      }
+      assert(at <= previous)
+      previous = at
+    }
+  }
+  assert_eq(calls.keys().length(), 257)
+  for at in calls.keys() {
+    assert_opt_eq(calls.get(at), Some(1))
+  }
+}

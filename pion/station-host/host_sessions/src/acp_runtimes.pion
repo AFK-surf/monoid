@@ -53,9 +53,11 @@ struct AcpRun {
 
 fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> AcpRun {
   let runtime = station_drivers::runtime_kind_to_str(spec.runtime)
-  let meta = match spec.runtime {
-    Grok => match spec.opening_meta_json { Some(m) => match base_codec::json_parse(m) { Ok(j) => Some(j); Err(_) => None }; None => None }
-    _ => None
+  let caps = station_drivers::driver_capabilities(spec.runtime)
+  let meta = if caps.opening_meta && spec.runtime is Grok {
+    match spec.opening_meta_json { Some(m) => match base_codec::json_parse(m) { Ok(j) => Some(j); Err(_) => None }; None => None }
+  } else {
+    None
   }
   let opening : Array[(String,base_codec::Json)] = match (spec.runtime, spec.rules_dir) {
     (Devin, Some(dir)) => [("additionalDirectories",base_codec::json_arr([base_codec::json_str(dir)]))]

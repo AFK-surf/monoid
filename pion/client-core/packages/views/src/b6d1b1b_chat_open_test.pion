@@ -31,7 +31,7 @@ test "a redraw reuses the twenty edited messages and a later edit remakes only i
   for online in [true, false, true] {
     let current = shown(online)
     for i in 0..<20 {
-      if j_opt_int(current[i], "editedAt") != Some(21+i) || !physical_equal(before[i], current[i]) || j_str(current[i], "text") != "after " + (i+1).to_string() { panic("lost identical edit") }
+      if base_codec::json_get(current[i], "editedAt").is_some() || !physical_equal(before[i], current[i]) || j_str(current[i], "text") != "after " + (i+1).to_string() { panic("lost identical edit") }
     }
   }
   entries.push((41, edit(3, "changed again", 41)))

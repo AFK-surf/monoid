@@ -429,8 +429,13 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.deepEqual(reads.map(r => r.ids), [[]], "an unmarked change reads no marked row");
         reads.length = 0;
         assert.ok("ok" in await prefs({ badgeKinds: { done: false } }));
-        const badge = (await pion.call(sql, "budget.advance", { ms: 0 })).find(f => f.id === 11);
-        const withoutDone = badge.value ?? await pion.call(sql, "collections.applyKeyed", { value, ops: badge.delta });
+        const frames = (await pion.call(observed, "budget.advance", { ms: 0 })).filter(frame => frame.id === 11);
+        assert.ok(frames.length > 0, "the held marks subscription receives the new badge preference");
+        // Workspace switches can already have queued full values for the same subscription.
+        let withoutDone = value;
+        for (const frame of frames) {
+          withoutDone = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: withoutDone, ops: frame.delta });
+        }
         assert.equal(withoutDone.badge, 0);
         assert.equal(withoutDone.badgeKinds.done, false);
         assert.deepEqual(reads, [], "changing badge rules reuses the row parts");
@@ -710,7 +715,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.equal(window(before).minutes, undefined);
         assert.equal(window(before).resetsAt, undefined);
         const stored = sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]);
-        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts`]);
+        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v2`]);
         const raw = JSON.parse(stored[0][1])[0].row.quota.windows[0];
         assert.deepEqual([raw.kind, raw.minutes, raw.resetsAt], ["rolling", 300, 300_000]);
         pion.ran = [];
@@ -782,7 +787,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
             assert.equal("minutes" in window, false);
           }
           const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
-          assert.equal(key, `pion/1/${language}/accounts`);
+          assert.equal(key, `pion/1/${language}/accounts-v2`);
           manufacturing.update(JSON.stringify([key, mode, rows]) + "\n");
           const kept = JSON.parse(rows)[0].row.quota.windows;
           assert.deepEqual(kept.map(w => [w.kind, w.minutes ?? null]), windows.map(w => [w.kind, w.minutes]));
@@ -801,7 +806,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.deepEqual(answers.get(`${language}/kind`), answers.get(`${language}/minutes`), language);
       assert.notDeepEqual(answers.get(`${language}/kind`), answers.get(`${language}/neither`), language);
     }
-    assert.equal(manufacturing.digest("hex"), "2009e05936dc83fe542eba0c6b2eee3a6ce48aaac38c3c94466c2439ba57f82d",
+    assert.equal(manufacturing.digest("hex"), "707262f239268542e38ee8832a543e899bc66211779e201281af8cf000ef6c34",
       "when prepared profile rows change, bump their making version and update this digest");
   });
 
@@ -1086,7 +1091,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
           quota: { state: "ok", windows: [{ label: "Weekly", kind: "weekly", minutes: 10080, usedPercent: 40 }] },
         }],
       })]);
-      sql.run("INSERT INTO profile_row(address,key,rows) VALUES (?,'pion/1/ja/accounts','[]')", [station]);
+      sql.run("INSERT INTO profile_row(address,key,rows) VALUES (?,'pion/1/ja/accounts-v2','[]')", [station]);
       sql.exec("PRAGMA user_version = 1000; PRAGMA query_only = ON");
       pion.ran = [];
       await pion.call(sql, "budget.open", { workspace, station, email: "lin@example.com", sub: "s1", openAccount: true });

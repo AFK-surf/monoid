@@ -207,8 +207,8 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
   })
 }
 
-/// Revisions observed by a station write inside its transaction. No overview text crosses the host boundary.
-pub fn station_part_revisions(b : sql::Burst, station : String) -> Map[String, Int64] {
+/// Revisions and the chat list's inputs observed around a station write in its transaction.
+pub fn station_part_revisions(b : sql::Burst, station : String) -> (Map[String, Int64], Option[String]) {
   let names : Array[String] = []
   let columns : Array[String] = []
   for cold in [false, true] {
@@ -219,9 +219,11 @@ pub fn station_part_revisions(b : sql::Burst, station : String) -> Map[String, I
     }
   }
   let out : Map[String, Int64] = Map::new()
-  let stmt = "SELECT " + columns.join(", ") + " FROM station_part h JOIN station_part_profiles c ON c.address = h.address WHERE h.address = ?"
+  let stmt = "SELECT " + columns.join(", ") + ", json_remove(h.part, '$.connects') FROM station_part h JOIN station_part_profiles c ON c.address = h.address WHERE h.address = ?"
+  let mut chats = None
   match b.all(stmt, params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Ok(rows) if rows.length() == 1 && rows[0].length() == names.length() => {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 && rows[0].length() == names.length() + 1 => {
+      chats = sql::col_opt_text(rows[0], names.length())
       for i in 0..<names.length() {
         match rows[0][i] {
           base_codec::Json::Num(_, _) => out.set(names[i], sql::col_int64(rows[0], i))
@@ -231,7 +233,7 @@ pub fn station_part_revisions(b : sql::Burst, station : String) -> Map[String, I
     }
     _ => ()
   }
-  out
+  (out, chats)
 }
 
 pub fn station_parts_changed(before : Map[String, Int64], after : Map[String, Int64]) -> Array[String] {

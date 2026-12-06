@@ -35,6 +35,24 @@ pub fn slack_read_item(i : Int, e : base_codec::Json) -> store::SlackRead {
   }
 }
 
+/// The wire agent only carries its connect's display name. Recover the Slack identity from the held overview.
+fn chat_connect_bots(agents : Array[base_codec::Json], overview : base_codec::Json) -> Array[(String, String)] {
+  let ids : Map[String, Bool] = Map::new()
+  for agent in agents {
+    let session = present::cj_at(agent, "session")
+    match present::cj_string(session, "connect") { Some(id) => ids.set(id, true); None => () }
+  }
+  let out : Array[(String, String)] = []
+  for connect in present::cj_arr(overview, "connects") {
+    match present::cj_string(connect, "id") {
+      Some(id) if ids.contains(id) =>
+      match present::bot_of(connect) { Some(bot) => out.push(bot); None => () }
+      _ => ()
+    }
+  }
+  out
+}
+
 /// What a chat topic is known by among those shown (`station`, `thread`, `session` / `key`).
 pub fn chat_ident(topic : protocol::Topic) -> String {
   let th = match topic.param("thread") {
@@ -323,13 +341,9 @@ pub fn ClientCore::sent_elsewhere_of(
   let agents : Array[present::ElsewhereAgent] = []
   let reads : Array[(String, String)] = []
   let all : Array[(String, String)] = []
-  let bots : Array[(String, String)] = []
+  let bots = chat_connect_bots(shown, overview)
   for i in 0..<shown.length() {
     let a = shown[i]
-    match base_codec::json_get(a, "connect") {
-      Some(c) => match present::bot_of(c) { Some(b) => bots.push(b); None => () }
-      None => ()
-    }
     let session = present::hw_at(a, "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
@@ -390,5 +404,5 @@ pub fn ClientCore::elsewhere_reads(
 
 /// The `views` reads with what the chat's agents said elsewhere.
 pub fn with_elsewhere(r : views::ChatReads, f : (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
-  views::ChatReads::{ model_short: r.model_short, overview_parts: r.overview_parts, agy_text: r.agy_text, agy_wanted: r.agy_wanted, elsewhere: f }
+  views::ChatReads::{ ..r, elsewhere: f }
 }

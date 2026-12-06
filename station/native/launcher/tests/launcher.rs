@@ -398,6 +398,55 @@ fn a_handover_first_makes_the_launcher_the_one_the_release_has_now() {
     assert!(station.wait().success());
 }
 
+/// The file a process runs from, as the system names it (a deleted one's path as it was, `(deleted)` after it on Linux).
+fn exe_of(pid: i32) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).unwrap().display().to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: proc_pidpath writes at most the buffer's length into a live buffer.
+        let n = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        assert!(n > 0, "proc_pidpath: {}", std::io::Error::last_os_error());
+        String::from_utf8_lossy(&buffer[..n as usize]).into_owned()
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn a_handover_makes_the_launcher_the_release_file_even_with_the_same_bytes() {
+    let mut station = Station::new("samebytes");
+    station.start("");
+    station.up();
+    let pid = station.pid();
+    let release = station.app.join("mesh/target/release/stillfail-station");
+    // An update brought the very launcher running, as another file.
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::fs::copy(BUILT, &release).unwrap();
+    station.conf("version=0.2.0\n");
+    station.signal(libc::SIGUSR2);
+    let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    assert_eq!(after["pid"], pid);
+    let wanted = release.canonicalize().unwrap().display().to_string();
+    assert_eq!(exe_of(pid), wanted, "the same process runs the release's file now");
+    // The next update rotates the release (app to app.old, a fresh app, app.old deleted) with the launcher unchanged:
+    // the process goes on from the new file, not the deleted one.
+    let old = station.dir.join("app.old");
+    std::fs::rename(&station.app, &old).unwrap();
+    assert!(Command::new("cp").arg("-R").arg(&old).arg(&station.app).status().unwrap().success());
+    std::fs::remove_dir_all(&old).unwrap();
+    station.conf("version=0.3.0\n");
+    station.signal(libc::SIGUSR2);
+    let after = until("station.json of the next version", || station.station_json().filter(|s| s["version"] == "0.3.0"));
+    assert_eq!(after["pid"], pid);
+    assert_eq!(exe_of(pid), wanted, "the rotated release's file, not the deleted one");
+    assert!(station.file("handoff-failed").is_none());
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
 #[test]
 fn a_launcher_in_the_release_that_cannot_take_a_running_one_over_is_not_run() {
     let mut station = Station::new("norenew");

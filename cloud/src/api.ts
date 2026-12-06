@@ -962,12 +962,6 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   if (path === "/v1/admin/hub/rotate-key" && method === "POST") {
     return audited(env, by, "hub.rotate_key", "monoid-hub", "", () => directory(() => dir.adminRotateHubKey(by)));
   }
-  if (path === "/v1/admin/hub/rotate-report-token" && method === "POST") {
-    return audited(env, by, "hub.rotate_report_token", "monoid-hub", "", () => directory(() => dir.adminRotateHubReportToken()));
-  }
-  if (path === "/v1/admin/hub/rotate-wake-token" && method === "POST") {
-    return audited(env, by, "hub.rotate_wake_token", "monoid-hub", "", () => directory(() => dir.adminRotateHubWakeToken()));
-  }
   if (path === "/v1/admin/hub/load" && method === "GET") {
     return reply(await env.RELAY_LOAD.getByName("primary").hubView());
   }

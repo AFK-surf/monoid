@@ -80,6 +80,7 @@ pub struct TranscriptState {
   chat_reads : Map[String, Array[(String, String)]]
   chat_agents : Map[String, Array[(String, String)]]
   slack_touched : Map[String, (String, String)]
+  watch_sources : Map[String, (String, Array[String])]
   slack_names_read : Map[String, Array[(String, String)]]
 }
 
@@ -109,6 +110,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     chat_reads: Map::new(),
     chat_agents: Map::new(),
     slack_touched: Map::new(),
+    watch_sources: Map::new(),
     slack_names_read: Map::new(),
   }
 }
@@ -150,6 +152,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.chat_reads.clear()
   self.chat_agents.clear()
   self.slack_touched.clear()
+  self.watch_sources.clear()
   self.slack_names_read.clear()
   self.epoch += 1L
 }
@@ -193,6 +196,12 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
       }
     }
     self.chat_agents.set(k, kept)
+  }
+  for name in self.watch_sources.keys() {
+    match self.watch_sources.get(name) {
+      Some((st, _)) if stations.contains(st) => self.watch_sources.remove(name)
+      _ => ()
+    }
   }
   for st in stations {
     self.slack_names_read.remove(st)
@@ -270,7 +279,7 @@ pub fn ClientCore::transcript_watched(self : ClientCore, st : String, key : Stri
     }
   }
   // (a chat shown that reads what it said in Slack: `#sources`' `live` of it)
-  self.slack_said_read(st, key)
+  self.slack_said_read(st, key) || self.chat_watch_open_keys(st).contains(key)
 }
 
 /// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`). History pages and
@@ -944,6 +953,9 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
   if topic.name == "chat" {
     self.chat_reads_hidden(topic)
   }
+  if topic.name == "chatWatch" && !self.topic_held_now(protocol::topic_key(topic)) {
+    self.set_chat_watch_sources(topic, "", [])
+  }
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
     let st = topic_text(topic, "station")
     let key = topic_text(topic, "key")
@@ -973,6 +985,9 @@ pub fn ClientCore::transcript_open_keys(self : ClientCore, st : String) -> Array
     if p.0 == st && p.1.length() > 0 && !out.contains(p.1) {
       out.push(p.1)
     }
+  }
+  for key in self.chat_watch_open_keys(st) {
+    if !out.contains(key) { out.push(key) }
   }
   // (as JavaScript's sort orders them: by UTF-16 units, the same as by bytes for what keys hold)
   let n = out.length()
@@ -1025,6 +1040,9 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
       seen.push(p.1)
       self.transcript_bring(st, p.1, true)
     }
+  }
+  for key in self.chat_watch_open_keys(st) {
+    if !seen.contains(key) { self.transcript_bring(st, key, false) }
   }
 }
 
@@ -1229,13 +1247,15 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       self.session_detail_read(st, anchor)
     }
     self.transcript_touch(st, key)
+    if changed { self.session_jobs_told(st, key) }
     if changed || threads_changed {
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
         t.name == "chat" && topic_text(t, "station") == st
       })
     }
-  } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
-    self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
+  } else if status == 404 || (status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none()) {
+    let error = self.station_refusal(status, body)
+    self.transcripts.detail_refused.set(tkey, if status == 404 { protocol::CoreError::{ code: "http_404", message: error.message } } else { error })
     self.transcript_touch(st, key)
   }
 }

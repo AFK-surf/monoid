@@ -36,9 +36,18 @@ fn index_db_err(e : sql_db::SqlError) -> String { e.message }
 fn ix[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] { match r { Ok(v) => Ok(v); Err(e) => Err(e.message) } }
 
 fn RevIndex::open(db : sql_db::Db, name : String) -> Result[RevIndex, String] {
-  ix(db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))?
-  ix(db.exec("CREATE TABLE IF NOT EXISTS " + name + " (key TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, json TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0)"))?
-  ix(db.exec("CREATE INDEX IF NOT EXISTS " + name + "_rev ON " + name + " (rev)"))?
+  let has_all = match db.first(
+    "SELECT COUNT(*) AS n FROM sqlite_master WHERE (type='table' AND name IN ('meta', ?1)) OR (type='index' AND name = ?2)",
+    [base_codec::json_str(name), base_codec::json_str(name + "_rev")],
+  ) {
+    Ok(Some(r)) => json_int64_of(sql_db::row_val(r, "n")) == 3L
+    _ => false
+  }
+  if !has_all {
+    ix(db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))?
+    ix(db.exec("CREATE TABLE IF NOT EXISTS " + name + " (key TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, json TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0)"))?
+    ix(db.exec("CREATE INDEX IF NOT EXISTS " + name + "_rev ON " + name + " (rev)"))?
+  }
   Ok(RevIndex::{ db: db, name: name, held: Map::new(), next_token: 1L, guarded: false })
 }
 
@@ -107,6 +116,15 @@ fn RevIndex::following(self : RevIndex) -> Int64 {
   self.next_token = t + 1L
   self.held.set(t, 0L)
   t
+}
+
+// Like `following`, but refuses to issue a reader token when `guard_prunes()` fails (e.g. SQLITE_BUSY under lock).
+fn RevIndex::try_following(self : RevIndex) -> Option[Int64] {
+  if !self.guard_prunes() { return None }
+  let t = self.next_token
+  self.next_token = t + 1L
+  self.held.set(t, 0L)
+  Some(t)
 }
 
 fn RevIndex::observed(self : RevIndex, token : Int64, through : Int64) -> Unit {
@@ -343,6 +361,13 @@ struct IndexSync {
 
 fn IndexSync::new(index : RevIndex) -> IndexSync {
   IndexSync::{ token: index.following(), resetting: false, reset_floor: 0L, page_rows: INDEX_PAGE_ROWS }
+}
+
+fn IndexSync::try_new(index : RevIndex) -> Option[IndexSync] {
+  match index.try_following() {
+    Some(t) => Some(IndexSync::{ token: t, resetting: false, reset_floor: 0L, page_rows: INDEX_PAGE_ROWS })
+    None => None
+  }
 }
 
 // The next page after Comma answered `held`; None once it holds all of the index.

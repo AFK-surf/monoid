@@ -391,5 +391,5 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
   for r in s2s { if r.contains("stale socket private") || r.contains("req-stale") || r.contains("read failed") { stale_leaked = true } }
   s2_rep.unlock()
   if stale_leaked { return Err("comma-surface-scope: old socket reply leaked to replacement socket") }
-  Ok(())
+  test_comma_ws_wave6_parity(w, base)
 }
