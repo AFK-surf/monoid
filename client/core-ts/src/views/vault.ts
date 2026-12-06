@@ -91,7 +91,7 @@ import type { AuthBoundary, Topic } from "../protocol.ts";
 import { StationAddr } from "../station/addr.ts";
 import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
-import { fromUtf8, get, hex, isObject, sha256, utf8 } from "../util.ts";
+import { equal, fromUtf8, get, hex, isObject, sha256, utf8 } from "../util.ts";
 import {
   type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type Plain, type Request, type Save, type Scope, type Vault,
   SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
@@ -273,6 +273,23 @@ function hasUnfinishedReanchor(
 
 const MAX_OWN_STATION_CHAINS = 16;
 
+const PERSON_FOLD_CACHE_MAX = 256;
+const personFoldCache = new Map<string, J>();
+
+function personFoldCached(chain: readonly Entry[], sub: string): J {
+  const key = `${sub}\0${JSON.stringify(chain)}`;
+  const hit = personFoldCache.get(key);
+  if (hit !== undefined) {
+    personFoldCache.delete(key);
+    personFoldCache.set(key, hit);
+    return hit;
+  }
+  const out = timed("vault.personal", () => rules.person_fold_js(chain, sub, personCrypto)) as J;
+  if (personFoldCache.size >= PERSON_FOLD_CACHE_MAX) personFoldCache.delete(personFoldCache.keys().next().value!);
+  personFoldCache.set(key, out);
+  return out;
+}
+
 /// Merges station-supplied historical/alternate personal chains for `ownerSub` into `cur` (keyed by 64-hex genesis
 /// hash), verifying each chain locally via `rules.person_fold_js`, combining same-genesis forks with removal-aware
 /// `personRules` fork choice (never trusting longer forks over `device.remove`), and capping stored roots at
@@ -298,7 +315,7 @@ function mergeOwnStationChains(
     }
     if (!/^[0-9a-f]{64}$/.test(root)) continue;
     try {
-      const folded = timed("vault.personal", () => rules.person_fold_js(chain, ownerSub, personCrypto)) as J;
+      const folded = personFoldCached(chain, ownerSub);
       if (!isObject(folded) || "error" in folded) continue;
     } catch {
       continue;
@@ -307,7 +324,7 @@ function mergeOwnStationChains(
     if (prev === undefined) {
       next[root] = [...chain];
       changed = true;
-    } else {
+    } else if (!equal(prev, chain)) {
       try {
         const merged = keep({ entries: [...prev], aside: [] }, chain, personRules(ownerSub, root)).kept.entries;
         const same = merged.length === prev.length && merged.every((e, idx) => entryHash(e) === entryHash(prev[idx]!));
@@ -912,12 +929,17 @@ function held(inner: Inner, ws: string): Held {
 }
 
 /// The held record changed by `change` (on a copy), and what shows it told.
-function change(inner: Inner, ws: string, f: (h: Held) => void): void {
-  const h = structuredClone(held(inner, ws)) as Held;
+/// Skips persistence and invalidation when the record already exists and nothing changed.
+function change(inner: Inner, ws: string, f: (h: Held) => void): boolean {
+  const had = inner.data.record("vault", ws) !== undefined;
+  const was = held(inner, ws);
+  const h = structuredClone(was) as Held;
   f(h);
+  if (had && equal(was, h)) return false;
   inner.data.put("vault", ws, h);
   keepTook(inner, ws);
   changed(inner, ws);
+  return true;
 }
 
 function items(inner: Inner, ws: string, vault: string): Record<string, Item> {
@@ -925,11 +947,14 @@ function items(inner: Inner, ws: string, vault: string): Record<string, Item> {
   return isObject(v) ? (v as Record<string, Item>) : {};
 }
 
-function changeItems(inner: Inner, ws: string, vault: string, f: (items: Record<string, Item>) => void): void {
-  const all = structuredClone(items(inner, ws, vault)) as Record<string, Item>;
+function changeItems(inner: Inner, ws: string, vault: string, f: (items: Record<string, Item>) => void, notify = true): boolean {
+  const was = items(inner, ws, vault);
+  const all = structuredClone(was) as Record<string, Item>;
   f(all);
+  if (equal(was, all)) return false;
   inner.data.put("vaultItems", `${ws}/${vault}`, all);
-  changed(inner, ws);
+  if (notify) changed(inner, ws);
+  return true;
 }
 
 function changed(inner: Inner, ws: string): void {
@@ -1130,10 +1155,13 @@ function mergeMemberChain(
 ): Entry[] | null {
   if (incoming.length === 0) return null;
   try {
-    const incOut = timed("vault.personal", () => rules.person_fold_js(incoming, sub, personCrypto)) as J;
+    const incOut = personFoldCached(incoming, sub);
     if ("error" in incOut) return null;
     if (!existing || existing.length === 0) return [...incoming];
-    const curOut = timed("vault.personal", () => rules.person_fold_js(existing, sub, personCrypto)) as J;
+    if (equal(existing, incoming) && (extraChains.length === 0 || extraChains.every((ex) => equal(ex, existing)))) {
+      return existing as Entry[];
+    }
+    const curOut = personFoldCached(existing, sub);
     if ("error" in curOut) return [...incoming];
     const curRoot = entryHash(existing[0]!);
     const incRoot = entryHash(incoming[0]!);
@@ -1404,17 +1432,28 @@ function allCheckedEntries(lock: Checked): ExtraDevice[] {
   return out;
 }
 
+const certOwnersCache = new WeakMap<Checked, WeakMap<BoxCert, [readonly string[] | undefined, readonly string[] | undefined]>>();
+
 /// Every member `sub` whose device entry in `lock` authorizes a valid box certificate `cert`.
 function certOwners(lock: Checked, cert: BoxCert, ever = false): string[] {
-  if (rules.cert_ok_js(lock, cert, ever, rulesCrypto) !== null) return [];
+  let byCert = certOwnersCache.get(lock);
+  if (!byCert) certOwnersCache.set(lock, (byCert = new WeakMap()));
+  let pair = byCert.get(cert);
+  const slot = ever ? 1 : 0;
+  const hit = pair?.[slot];
+  if (hit !== undefined) return [...hit];
   const out: string[] = [];
-  for (const e of checkedEntriesFor(lock, cert.device)) {
-    if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
-    if (!ever && !e.device.own) continue;
-    if (e.device.sign_key !== cert.sig.key && !(ever && e.signKeys.includes(cert.sig.key))) continue;
-    if (!out.includes(e.device.sub)) out.push(e.device.sub);
+  if (rules.cert_ok_js(lock, cert, ever, rulesCrypto) === null) {
+    for (const e of checkedEntriesFor(lock, cert.device)) {
+      if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
+      if (!ever && !e.device.own) continue;
+      if (e.device.sign_key !== cert.sig.key && !(ever && e.signKeys.includes(cert.sig.key))) continue;
+      if (!out.includes(e.device.sub)) out.push(e.device.sub);
+    }
   }
-  return out;
+  if (!pair) byCert.set(cert, (pair = [undefined, undefined]));
+  pair[slot] = out;
+  return [...out];
 }
 
 /// Whether a certificate is of an app device in the lock that is its person's own (lock-check.ts Device `own`: one an
@@ -2198,22 +2237,14 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     // The plain library (a station from before keeps none: 404), whether security mode is on or not.
     const plain = yield* Effect.result(ask(inner, address, "GET", "/vault/plain"));
     const plainItems = plain._tag === "Success" ? (arr(get(plain.success, "items")) as PlainRow[]) : null;
-    if (plainItems !== null || (plain._tag === "Failure" && plain.failure.status === 404)) {
-      change(inner, ws, (h) => {
-        for (const [id, row] of Object.entries(h.plain)) if (row.station === station) delete h.plain[id];
-        for (const i of plainItems ?? []) if (typeof i?.id === "string") h.plain[i.id] = { ...i, station };
-        h.plainOn = h.plainOn.filter((s) => s !== station).concat(plainItems !== null ? [station] : []);
-        const lasts = SCOPES.find((s) => s === get(plain._tag === "Success" ? plain.success : null, "lasts"));
-        const at = get(plain._tag === "Success" ? plain.success : null, "lastsAt");
-        if (lasts && typeof at === "number" && (h.plainLasts === undefined || h.plainLasts.at < at)) h.plainLasts = { lasts, at };
-      });
-    }
+    const plainKnown = plainItems !== null || (plain._tag === "Failure" && plain.failure.status === 404);
     // The requests are the keeper's (a station without one answers 404: none).
     const requests = yield* Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", "/vault/requests"), (r) => arr(get(r, "requests")) as Request[]), () => [] as Request[]);
     // (what it was held to hold as it was asked: a listing says nothing of a vault written there after it was asked)
     const then = held(inner, ws);
     const vaults = yield* Effect.result(ask(inner, address, "GET", "/vault/vaults"));
     let list: Vault[] | null = null;
+    let refusedCode: string | null = null;
     let rawDiscoverable: unknown = undefined;
     let all: Item[] = [];
     let boxes: BoxCert[] = [];
@@ -2225,10 +2256,7 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     const incomingRoles: Record<string, string> = {};
     if (vaults._tag === "Failure") {
       const e = vaults.failure;
-      if (e.status !== undefined && e.status >= 400 && e.status < 500) change(inner, ws, (h) => {
-        h.refused[station] = e.code;
-        h.keeps = h.keeps.filter((s) => s !== station);
-      });
+      if (e.status !== undefined && e.status >= 400 && e.status < 500) refusedCode = e.code;
     } else {
       list = arr(get(vaults.success, "vaults")) as Vault[];
       rawDiscoverable = get(vaults.success, "discoverable");
@@ -2269,54 +2297,83 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
         }
       }
     }
-    for (const v of [...(plainItems !== null ? [PLAIN] : []), ...(list ?? []).map((v) => v.id)]) yield* readUses(inner, address, v);
-    yield* readCrossUses(inner, address);
-    // Merge teammates' personal chains and roles before computing `fit`, so their BoxCerts and workspace vaults are
-    // verified on the very first station read. Prune cached entries outside this workspace when cloud members are known.
+    const fetchedUses = new Map<string, Use[]>();
+    for (const v of [...(plainItems !== null ? [PLAIN] : []), ...(list ?? []).map((v) => v.id)]) {
+      const uses = yield* fetchUses(inner, address, v);
+      if (uses !== null) fetchedUses.set(v, uses);
+    }
+    const fetchedCrossUses = yield* fetchCrossUses(inner, address);
+    // Merge plain library, uses, cross-uses, and teammates' personal chains/roles in one batched change before
+    // computing `fit`, so their BoxCerts and workspace vaults are verified on the very first station read while
+    // avoiding per-endpoint clones and redundant view flushes across multi-station reconnects.
     const cloudSubs = cloudMemberSubs(inner, ws);
     const ownerSubNow = inner.workspaces.owner(ws);
-    if (Object.keys(incomingChains).length > 0 || incomingOwnChains.length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
+    const hasChainOrRoleUpdate =
+      Object.keys(incomingChains).length > 0 || incomingOwnChains.length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null;
+    if (plainKnown || refusedCode !== null || fetchedUses.size > 0 || fetchedCrossUses.length > 0 || held(inner, ws).crossUses?.[station] !== undefined || hasChainOrRoleUpdate) {
       change(inner, ws, (h) => {
-        const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
-        const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
-        if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
-          const mergedBoxes = [...allBoxes(h), ...boxes];
-          const nextChains: Record<string, Entry[]> = {};
-          for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
-            if (allowed(mSub)) nextChains[mSub] = mChain;
+        if (plainKnown) {
+          for (const [id, row] of Object.entries(h.plain)) if (row.station === station) delete h.plain[id];
+          for (const i of plainItems ?? []) if (typeof i?.id === "string") h.plain[i.id] = { ...i, station };
+          if (plainItems !== null) {
+            if (!h.plainOn.includes(station)) h.plainOn.push(station);
+          } else if (h.plainOn.includes(station)) {
+            h.plainOn = h.plainOn.filter((s) => s !== station);
           }
-          for (const [mSub, mChain] of Object.entries(incomingChains)) {
-            if (!allowed(mSub)) continue;
-            const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes, incomingChainPaths[mSub]);
-            if (chosen !== null) nextChains[mSub] = chosen;
-          }
-          h.memberChains = nextChains;
+          const lasts = SCOPES.find((s) => s === get(plain._tag === "Success" ? plain.success : null, "lasts"));
+          const at = get(plain._tag === "Success" ? plain.success : null, "lastsAt");
+          if (lasts && typeof at === "number" && (h.plainLasts === undefined || h.plainLasts.at < at)) h.plainLasts = { lasts, at };
         }
-        if (ownerSubNow !== null && incomingOwnChains.length > 0) {
-          const mergedOwn = mergeOwnStationChains(
-            h.ownStationChains,
-            incomingOwnChains,
-            ownerSubNow,
-            ws,
-            currentPersonalRoot(inner, ws, ownerSubNow),
-            [
-              ...Object.values(h.vaults),
-              ...(list ?? []),
-              ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
-              ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
-            ],
-          );
-          if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
+        if (refusedCode !== null) {
+          h.refused[station] = refusedCode;
+          h.keeps = h.keeps.filter((s) => s !== station);
         }
-        if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
-          const nextRoles: Record<string, string> = {};
-          for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
-            if (allowed(mSub)) nextRoles[mSub] = mRole;
+        for (const [v, uses] of fetchedUses) h.uses[`${station}/${v}`] = uses;
+        if (fetchedCrossUses.length > 0 || h.crossUses?.[station] !== undefined) {
+          h.crossUses = { ...(h.crossUses ?? {}), [station]: fetchedCrossUses };
+        }
+        if (hasChainOrRoleUpdate) {
+          const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
+          const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
+          if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
+            const mergedBoxes = [...allBoxes(h), ...boxes];
+            const nextChains: Record<string, Entry[]> = {};
+            for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
+              if (allowed(mSub)) nextChains[mSub] = mChain;
+            }
+            for (const [mSub, mChain] of Object.entries(incomingChains)) {
+              if (!allowed(mSub)) continue;
+              const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, mergedBoxes, incomingChainPaths[mSub]);
+              if (chosen !== null) nextChains[mSub] = chosen;
+            }
+            h.memberChains = nextChains;
           }
-          for (const [mSub, mRole] of Object.entries(incomingRoles)) {
-            if (allowed(mSub)) nextRoles[mSub] = mRole;
+          if (ownerSubNow !== null && incomingOwnChains.length > 0) {
+            const mergedOwn = mergeOwnStationChains(
+              h.ownStationChains,
+              incomingOwnChains,
+              ownerSubNow,
+              ws,
+              currentPersonalRoot(inner, ws, ownerSubNow),
+              [
+                ...Object.values(h.vaults),
+                ...(list ?? []),
+                ...Object.values(h.reanchorBefore ?? {}).flatMap((m) => Object.values(m)),
+                ...Object.values(h.before ?? {}).flatMap((m) => Object.values(m)),
+              ],
+            );
+            if (mergedOwn !== undefined) h.ownStationChains = mergedOwn;
           }
-          h.memberRoles = nextRoles;
+          if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
+            const nextRoles: Record<string, string> = {};
+            for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
+              if (allowed(mSub)) nextRoles[mSub] = mRole;
+            }
+            for (const [mSub, mRole] of Object.entries(incomingRoles)) {
+              if (allowed(mSub)) nextRoles[mSub] = mRole;
+            }
+            h.memberRoles = nextRoles;
+          }
         }
       });
     }
@@ -2366,16 +2423,23 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
       }
     });
     // Each item as the latest version any station holds (a copy behind its host's says nothing newer).
+    let itemsChanged = false;
     for (const v of list ?? []) {
       // (gone where the version held says so: one a station made up deletes nothing)
       if (held(inner, ws).vaults[v.id]?.deleted) {
-        inner.data.forgetRecord("vaultItems", `${ws}/${v.id}`);
+        if (inner.data.record("vaultItems", `${ws}/${v.id}`) !== undefined) {
+          inner.data.forgetRecord("vaultItems", `${ws}/${v.id}`);
+          itemsChanged = true;
+        }
         change(inner, ws, (h) => { if (h.asks) delete h.asks[v.id]; if (h.extraAsks) delete h.extraAsks[v.id]; });
-      } else changeItems(inner, ws, v.id, (held) => {
+      } else if (changeItems(inner, ws, v.id, (held) => {
         for (const i of all) if (i.vault === v.id && newer(i, held[i.id], fit)) held[i.id] = i;
-      });
+      }, false)) {
+        itemsChanged = true;
+      }
       settleBefore(inner, ws, v.id);
     }
+    if (itemsChanged) changed(inner, ws);
     // Those it lists no more: the latest versions it holds of them, as the versions held here show this person was in
     // them; one taking them out (or deleting it), checked, lets it go here.
     if (missing.length > 0) yield* askLatest(inner, address, missing);
@@ -3248,12 +3312,23 @@ function heard(inner: Inner, address: string, name: string, data: unknown): void
   }
 }
 
+function fetchUses(inner: Inner, address: string, vault: string): Effect.Effect<Use[] | null> {
+  return Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", `/vault/uses?vault=${encodeURIComponent(vault)}`), (r) => arr(get(r, "uses")) as Use[]), () => null);
+}
+
+function fetchCrossUses(inner: Inner, address: string): Effect.Effect<CrossUse[]> {
+  return Effect.orElseSucceed(
+    Effect.map(ask(inner, address, "GET", "/vault/cross-uses"), (r) => arr(get(r, "uses")) as CrossUse[]),
+    () => [] as CrossUse[],
+  );
+}
+
 /// The uses of a vault's items (or the plain library's) a station keeps; one from before keeps none to say.
 function readUses(inner: Inner, address: string, vault: string): Effect.Effect<void> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
   return Effect.flatMap(
-    Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", `/vault/uses?vault=${encodeURIComponent(vault)}`), (r) => arr(get(r, "uses")) as Use[]), () => null),
+    fetchUses(inner, address, vault),
     (uses) => Effect.sync(() => { if (uses !== null) change(inner, ws, (h) => void (h.uses[`${station}/${vault}`] = uses)); }),
   );
 }
@@ -3263,10 +3338,7 @@ function readCrossUses(inner: Inner, address: string): Effect.Effect<void> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
   return Effect.flatMap(
-    Effect.orElseSucceed(
-      Effect.map(ask(inner, address, "GET", "/vault/cross-uses"), (r) => arr(get(r, "uses")) as CrossUse[]),
-      () => [] as CrossUse[],
-    ),
+    fetchCrossUses(inner, address),
     (uses) => Effect.sync(() => {
       change(inner, ws, (h) => {
         h.crossUses = { ...(h.crossUses ?? {}), [station]: uses };
@@ -4642,10 +4714,13 @@ export function vaultsView(inner: Inner, ws: string): J {
   }
   const vaults = Object.values(h.vaults)
     // (one waiting to be keyed anew too, where this device holds a key of it: readAs)
-    .filter((v) => sub !== null && v.members.includes(sub) && readAs(inner, ws, lock, v, self) !== null)
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1))
-    .map((v) => {
+    .flatMap((v) => {
+      if (v.deleted || sub === null || !v.members.includes(sub)) return [];
       const readLock = readAs(inner, ws, lock, v, self);
+      return readLock !== null ? [{ v, readLock }] : [];
+    })
+    .sort((a, b) => (a.v.name < b.v.name ? -1 : a.v.name > b.v.name ? 1 : a.v.id < b.v.id ? -1 : 1))
+    .map(({ v, readLock }) => {
       const keyed = new Map(v.keys.map((k) => [k.cert.device, k.cert.box]));
       const all = Object.values(items(inner, ws, v.id)).filter((i) => !i.deleted);
       const isWs = v.scope === "workspace";
@@ -4661,8 +4736,9 @@ export function vaultsView(inner: Inner, ws: string): J {
         }
         return lock.devices.get(cert.device)?.sub ?? readLock?.devices.get(cert.device)?.sub ?? stateOf(inner, ws).devices.get(cert.device)?.sub ?? "";
       };
+      const keySubs = v.keys.map((k) => keySubOf(k.cert));
       const authorizedDevices = v.keys
-        .map((k) => deviceRow(k.cert.device, keySubOf(k.cert), k.cert.at))
+        .map((k, idx) => deviceRow(k.cert.device, keySubs[idx]!, k.cert.at))
         .sort((a, b) => Number(b.current) - Number(a.current) || b.at - a.at || (a.device < b.device ? -1 : a.device > b.device ? 1 : 0));
       const pendingVouched = vouched.filter((c) => v.members.includes(c.sub) && keyed.get(c.device) !== c.box);
       const pendingDevices = pendingVouched
@@ -4670,8 +4746,9 @@ export function vaultsView(inner: Inner, ws: string): J {
         .sort((a, b) => b.at - a.at || (a.device < b.device ? -1 : a.device > b.device ? 1 : a.sub < b.sub ? -1 : a.sub > b.sub ? 1 : a.box < b.box ? -1 : a.box > b.box ? 1 : 0));
       const isKeyedHere = self !== null && mine !== undefined && mine.box === boxShown(inner, mine) && v.keys.some((k) => k.cert.device === self.device && k.cert.box === mine.box);
       const keyedMemberSubs = new Set<string>();
-      for (const k of v.keys) {
-        const devSub = keySubOf(k.cert);
+      for (let idx = 0; idx < v.keys.length; idx++) {
+        const k = v.keys[idx]!;
+        const devSub = keySubs[idx]!;
         if (self !== null && devSub === self.sub && k.cert.device === self.device && !isKeyedHere) continue;
         if (devSub) keyedMemberSubs.add(devSub);
       }

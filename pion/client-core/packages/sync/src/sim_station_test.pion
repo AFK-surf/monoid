@@ -5486,9 +5486,11 @@ fn b64url_char(v : Int) -> Byte {
 
 fn sim_filter_stmt(stmt : String) -> Bool {
   stmt.starts_with("SELECT * FROM (SELECT count(*)") || stmt == store::sql_chat_counts() || stmt == store::sql_chat_counts_project() || stmt == store::sql_chat_counts_tag() ||
+  stmt == store::sql_chat_counts_watched() || stmt == store::sql_chat_counts_hidden() ||
   stmt == store::sql_chat_counts_unread() || stmt == store::sql_chat_counts_tag_unread() ||
   stmt == store::sql_chat_window_project() || stmt == store::sql_chat_window_unclassified() ||
-  stmt == store::sql_chat_window_tag() || stmt == store::sql_chat_window_unread_project() || stmt == store::sql_chat_window_tag_unread() ||
+  stmt == store::sql_chat_window_tag() || stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden() ||
+  stmt == store::sql_chat_window_unread_project() || stmt == store::sql_chat_window_tag_unread() ||
   stmt == store::sql_chat_group_summary(false) || stmt == store::sql_chat_group_summary(true) ||
   stmt == store::sql_chat_group_summary_tag(false) || stmt == store::sql_chat_group_summary_tag(true) ||
   stmt == store::sql_chat_overlaid()
@@ -5579,6 +5581,18 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     let j = match base_codec::json_parse(c.json) {
       base_codec::JsonParseResult::Ok(v) => v
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    if stmt.contains("INDEXED BY chat_watched") {
+      let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      if !store::has_active_watch(agents) {
+        continue
+      }
+    }
+    if stmt.contains("INDEXED BY chat_hidden") {
+      let is_hidden = match base_codec::json_get(j, "hidden") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+      if !is_hidden {
+        continue
+      }
     }
     let proj = match base_codec::json_get(j, "project") {
       Some(base_codec::Json::Str(x)) => Some(x)

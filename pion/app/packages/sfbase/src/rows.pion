@@ -249,6 +249,7 @@ fn list_window_key(p : collections::OrderedMap[String, mbt_compat::MbtJson]) -> 
   on("watching") +
   on("hidden") +
   on("unclassified") +
+  on("unread") +
   "\u{1}" +
   settings::text(j, "groupBy") +
   "\u{1}" +
@@ -270,7 +271,7 @@ pub fn chats_told_before(name : String, topic : mbt_compat::MbtJson) -> Array[(S
   }
   guard name == "chats" && topic is mbt_compat::MbtJson::Object(t) else { return [] }
   let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  for k in ["scope", "mine", "watching", "hidden", "groupBy", "project", "unclassified", "tag"] {
+  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "project", "unclassified", "tag"] {
     match collections::ordered_map_get_mapkey(t, k) {
       Some(v) => params.set(k, v)
       Option::None => ()
