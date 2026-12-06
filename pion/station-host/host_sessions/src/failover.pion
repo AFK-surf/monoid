@@ -62,11 +62,22 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
     match eff_cap { Some(maximum) => caps.set(id,maximum); None => () }
     candidates.push(prof)
   }
-  let signals=station_drivers::PoolSignals::{now_ms:clock_now_ms(w),health_fn:fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db,id) },
+  let accounts : Map[String, String] = Map::new()
+  let read_auth = fn(path : String) -> Option[String] {
+    match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
+  }
+  for p in candidates {
+    match station_drivers::profile_codex_account(p, read_auth) {
+      Some(acc) => accounts.set(p.id, acc)
+      None => ()
+    }
+  }
+  let base_signals=station_drivers::PoolSignals::{now_ms:clock_now_ms(w),health_fn:fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db,id) },
     load_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) + owner.borrow.remote_active(w, owner.data, id) },
     local_active_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },
     remote_active_fn:fn(id : String) -> Int { owner.borrow.remote_active(w, owner.data, id) },
     last_picked_fn:fn(_ : String) -> Int64 { 0L },max_sessions_fn:fn(id : String) -> Option[Int] { caps.get(id) }}
+  let signals = station_drivers::share_account_signals(candidates, fn(id : String) -> Option[String] { accounts.get(id) }, base_signals)
   station_drivers::pick_profile(candidates,model,signals,strict)
 }
 

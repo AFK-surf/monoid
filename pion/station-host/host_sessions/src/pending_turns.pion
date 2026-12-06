@@ -17,6 +17,7 @@ struct PendingInput {
   deliveries : Array[InputMark]
   notices_upto : Int64
   choices : Array[Map[String,base_codec::Json]]
+  widgets : Array[(String,String)]
   newest : String
 }
 
@@ -132,7 +133,7 @@ fn format_incoming_message(text : String, attachments_json : String, quotes_json
   if parts.length() == 0 { text } else { parts.join("\n\n") }
 }
 
-fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json]) -> Unit {
+fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String] = None) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
@@ -157,7 +158,12 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let formatted = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
   let unfetched = if mark.letter { "" } else { format_unfetched_files_for_entry(db, mark.thread, mark.n, address) }
   let body = if unfetched == "" { formatted } else if formatted == "" { unfetched } else { formatted + "\n\n" + unfetched }
-  self.messages.push("<message thread=\""+address+"\">\n"+body+"\n</message>")
+  let ts_attr = if seen != "" { " ts=\"" + seen + "\"" } else { "" }
+  let before_attr = match before_ts {
+    Some(b) if b != "" => " before=\"" + b + "\""
+    _ => ""
+  }
+  self.messages.push("<message thread=\""+address+"\""+ts_attr+before_attr+">\n"+body+"\n</message>")
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {
@@ -185,7 +191,7 @@ fn acknowledge(w : World, db : sql_db::Db, notices : InboxNotices, key : String,
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  if pending.deliveries.length()>0 || pending.choices.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for item in pending.deliveries {
       let table = if item.letter { "letter_deliveries" } else { "deliveries" }
       let _ = t.run("UPDATE "+table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -193,6 +199,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     for choice in pending.choices {
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
+    station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     Ok(())
   })? }
   notices.ack(key,pending.notices_upto)
@@ -249,11 +256,12 @@ fn pending_batches_read(
           None => ()
         }
       }
-      let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
+      let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,COALESCE(l.ts,'') AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
+      let letters_legacy_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
       let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
       let letters = match sp_db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
         Ok(rows) => rows
-        Err(e) if e.message.contains("no such column: l.attachments") => sp_db.all(letters_head + "'' AS incoming_attachments" + letters_tail, [])?
+        Err(e) if e.message.contains("no such column: l.attachments") || e.message.contains("no such column: l.ts") => sp_db.all(letters_legacy_head + "'' AS incoming_attachments" + letters_tail, [])?
         Err(e) => return Err(e)
       }
       let keys : Array[String] = []
@@ -283,17 +291,35 @@ fn pending_batches_read(
       for key in keys {
         let s_rows = said_by_key.get(key).unwrap_or([])
         let l_rows = letters_by_key.get(key).unwrap_or([])
+        let s_positions : Array[station_store::PostPosition] = []
+        for sr in s_rows {
+          let tid = match sql_db::row_val(sr, "thread") { Num(d, _) => d.to_int64(); _ => 0L }
+          let nv = match sql_db::row_val(sr, "n") { Num(d, _) => d.to_int64(); _ => 0L }
+          s_positions.push(station_store::PostPosition::{ thread: tid, n: nv })
+        }
+        let s_befores : Array[Option[String]] = match station_store::posts_after_in_snapshot(sp_db, key, s_positions)? {
+          station_store::PostAfterBatch::Ready(bs) => bs
+          station_store::PostAfterBatch::Unavailable(missing) => {
+            // Fail-open: never block delivery on an unprepared post_blocks index; schedule background suffix prep.
+            request_post_blocks_prep(missing)
+            let fallback : Array[Option[String]] = []
+            for _ in 0..<s_rows.length() { fallback.push(None) }
+            fallback
+          }
+        }
         let mut i = 0
         let mut j = 0
         while i < s_rows.length() || j < l_rows.length() {
-          let row = if j >= l_rows.length() || (i < s_rows.length() && pending_row_at(s_rows[i]) <= pending_row_at(l_rows[j])) {
+          let is_said = j >= l_rows.length() || (i < s_rows.length() && pending_row_at(s_rows[i]) <= pending_row_at(l_rows[j]))
+          let (row, before_ts) = if is_said {
             let r = s_rows[i]
+            let b = s_befores[i]
             i = i + 1
-            r
+            (r, b)
           } else {
             let r = l_rows[j]
             j = j + 1
-            r
+            (r, None)
           }
           let batch = match by_key.get(key) {
             Some(b) => b
@@ -304,7 +330,7 @@ fn pending_batches_read(
               b
             }
           }
-          batch.add_delivery(sp_db, row)
+          batch.add_delivery(sp_db, row, before_ts=before_ts)
         }
       }
       for key in notices.pending.keys() {
@@ -515,8 +541,25 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     let keyarg = base_codec::json_str(key)
     let (prefix,told) = choices(db,keyarg)?
-    let prompt = user_line(prefix+batch.messages.join("\n"))
-    let pending = PendingInput::{deliveries:batch.deliveries,notices_upto:batch.notices_upto,choices:told,newest:newest}
+    let mut widget_suffix = ""
+    let widget_pairs : Array[(String,String)] = []
+    match station_store::untold_widget_models(db, key) {
+      Ok(station_store::UntoldWidgets::Missing(tids)) => {
+        if owner.data != "" {
+          start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box)
+        }
+        continue
+      }
+      Ok(station_store::UntoldWidgets::Ready(models)) => {
+        if models.length() > 0 {
+          widget_suffix = "\n\n" + station_store::format_widget_models(models)
+          for m in models { widget_pairs.push((m.path, m.model)) }
+        }
+      }
+      Err(_) => ()
+    }
+    let prompt = user_line(prefix+batch.messages.join("\n")+widget_suffix)
+    let pending = PendingInput::{deliveries:batch.deliveries,notices_upto:batch.notices_upto,choices:told,widgets:widget_pairs,newest:newest}
     match running {
       Some(r) => {
         cancel_waiting(owner,key)

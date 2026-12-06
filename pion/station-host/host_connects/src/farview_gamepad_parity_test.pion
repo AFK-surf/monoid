@@ -1,0 +1,105 @@
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_sys"
+
+// Parity tests for Wave4-N1 & Wave4-N2:
+// - station/test/farview-release.test.ts
+// - station/test/gamepad-desktop.test.ts
+
+fn fg_is_lower_hex(s : String, want_len : Int) -> Bool {
+  if s.length() != want_len { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+test "parity(farview-release): manifest rev/sha256, gh repo validation, and archive SHA-256 verification" {
+  // 1. Manifest rev & sha256 entries
+  debug_assert(fg_is_lower_hex(FARVIEW_REV, 12), "FARVIEW_REV must be 12 lowercase hex: " + FARVIEW_REV)
+  for target in ["darwin-arm64", "linux-x64", "linux-arm64"] {
+    match farview_release(target) {
+      Some(rel) => debug_assert(rel.target == target && fg_is_lower_hex(rel.sha256, 64), "valid sha256 for " + target)
+      None => panic("missing release entry for " + target)
+    }
+  }
+  debug_assert(farview_release("unknown-arch") is None, "unknown target rejected")
+
+  // 2. GitHub release source identifier validation
+  debug_assert(farview_gh_name("AFK-surf/farview-legacy", true), "valid repo name")
+  debug_assert(farview_gh_name("builds", false), "valid release tag")
+  debug_assert(!farview_gh_name("-bad/repo", true), "leading dash rejected")
+  debug_assert(!farview_gh_name("a/b", false), "slash rejected when disallowed")
+  debug_assert(!farview_gh_name("", true), "empty rejected")
+
+  // 3. Real file SHA-256 verification via verified_farview_archive (O_NOFOLLOW)
+  let base = make_temp_dir("farview-release-parity")
+  let good_bytes = "real-farview-tarball-payload-bytes".to_bytes()
+  debug_assert(write_atomic_bytes(base + "/archive.tar.gz", good_bytes), "write archive.tar.gz")
+  let digest = crypto::Sha256::new()
+  digest.update(good_bytes)
+  let good_sha = digest.finalize_hex()
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(verified_farview_archive(base, "archive.tar.gz", good_sha, stop), "matching sha256 accepted")
+  debug_assert(!verified_farview_archive(base, "archive.tar.gz", "0000000000000000000000000000000000000000000000000000000000000000", stop), "tampered sha256 rejected")
+  debug_assert(!verified_farview_archive(base, "missing.tar.gz", good_sha, stop), "missing archive rejected")
+}
+
+test "parity(gamepad-desktop): dead-zone curve, parse_pad validation, DesktopPads routing, gamepadMode, and release" {
+  // 1. Dead-zone and travel curve (past() in gamepad-desktop.ts)
+  debug_assert(linux_pad_travel(0.1) == 0.0, "inside dead zone -> 0")
+  debug_assert(linux_pad_travel(-0.15) == 0.0, "dead zone edge -> 0")
+  debug_assert(linux_pad_travel(-1.0) == -1.0, "full negative travel -> -1")
+  debug_assert(linux_pad_travel(1.0) == 1.0, "full positive travel -> 1")
+  let quarter = 0.15 + 0.85 / 4.0
+  let q_travel = linux_pad_travel(quarter)
+  debug_assert(q_travel > 0.249 && q_travel < 0.251, "quarter travel == 0.25")
+
+  // 2. parse_pad validates index bounds, buttons mask, and connected: false release
+  let pad0_doc = base_codec::json_obj([
+    ("t", base_codec::json_str("gamepad")),
+    ("index", base_codec::json_int(0)),
+    ("connected", base_codec::json_bool(true)),
+    ("buttons", base_codec::json_int(1 | (1 << 4))),
+    ("lx", base_codec::json_num(1.0)),
+    ("ly", base_codec::json_num(-1.0)),
+    ("rx", base_codec::json_num(0.0)),
+    ("ry", base_codec::json_num(0.5)),
+    ("lt", base_codec::json_num(0.0)),
+    ("rt", base_codec::json_num(0.9)),
+  ])
+  match parse_pad(pad0_doc) {
+    Some(st) => debug_assert(st.index == 0 && st.connected && st.buttons == 17 && st.lx == 1.0 && st.ly == -1.0 && st.rt == 0.9, "parsed pad 0")
+    None => panic("expected valid pad 0")
+  }
+  let bad_idx = base_codec::json_obj([("index", base_codec::json_int(4)), ("connected", base_codec::json_bool(true)), ("buttons", base_codec::json_int(0))])
+  debug_assert(parse_pad(bad_idx) is None, "index >= 4 rejected")
+  let rel_doc = base_codec::json_obj([("index", base_codec::json_int(1)), ("connected", base_codec::json_bool(false))])
+  match parse_pad(rel_doc) {
+    Some(st) => debug_assert(st.index == 1 && !st.connected && st.buttons == 0, "disconnected pad -> released_pad")
+    None => panic("expected released pad")
+  }
+
+  // 3. DesktopPads forwards gamepad, gamepadMode, tracks active slots, and releases all on release()
+  let sent : Array[String] = []
+  let write_fn = fn(pkt : String) -> Result[Unit, String] { sent.push(pkt); Ok(()) }
+  let dpads = DesktopPads::new()
+  debug_assert(dpads.input(pad0_doc, write_fn).is_ok(), "send pad 0")
+  debug_assert(sent.length() == 1 && sent[0].contains("\"op\":\"gamepad\"") && sent[0].contains("\"buttons\":17"), "pad 0 forwarded")
+
+  let mode_doc = base_codec::json_obj([("t", base_codec::json_str("gamepadMode")), ("mouse", base_codec::json_bool(true))])
+  debug_assert(dpads.input(mode_doc, write_fn).is_ok(), "send gamepadMode")
+  debug_assert(sent.length() == 2 && sent[1].contains("\"op\":\"gamepadMode\"") && sent[1].contains("\"mouse\":true"), "gamepadMode forwarded")
+
+  sent.clear()
+  dpads.release(write_fn)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"connected\":false") && sent[0].contains("\"buttons\":0"), "release sends released_pad for active slot")
+
+  // Second release sends nothing (slots cleared)
+  sent.clear()
+  dpads.release(write_fn)
+  debug_assert(sent.length() == 0, "second release is a no-op")
+}

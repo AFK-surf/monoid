@@ -32,6 +32,7 @@ pub struct JobsState {
   pub mut claims : Array[admit::Claim]
   pub last_of : Map[String, Double]
   pub mut pressure : Option[String]
+  pub memory_gate : admit::MemoryGate
   pub mut person : Bool
   pub mut reading_person : Bool
   pub mut why : Option[String]
@@ -50,6 +51,7 @@ pub fn JobsState::new() -> JobsState {
     claims: [],
     last_of: Map::new(),
     pressure: None,
+    memory_gate: admit::MemoryGate::new(),
     person: false,
     reading_person: false,
     why: None,
@@ -67,6 +69,8 @@ pub fn JobsState::reset(self : JobsState) -> Unit {
   self.claims = []
   self.last_of.clear()
   self.pressure = None
+  // Generation/DB retirement starts the gate fresh (rare; next pressure reading re-latches if still pressed).
+  self.memory_gate.reset()
   self.person = false
   self.reading_person = false
   self.why = None
@@ -96,6 +100,10 @@ pub fn JobsCtx::new(
     state: state,
     dispatch: dispatch,
   }
+}
+
+fn JobsCtx::note_pressure(self : JobsCtx, raw : Option[String]) -> Unit {
+  self.state.pressure = self.state.memory_gate.observe(raw, self.gen.counters.now)
 }
 
 // ── Small pure helpers ──
@@ -643,7 +651,7 @@ pub fn JobsCtx::jobs_called_k(
     return
   }
   if method == "memorySeen" {
-    self.state.pressure = sessions_core::str_of(Some(arg_at(args, 0)))
+    self.note_pressure(sessions_core::str_of(Some(arg_at(args, 0))))
     k(effect::Exit::Succeeded(base_codec::json_null()))
     return
   }
@@ -1076,7 +1084,7 @@ fn JobsCtx::run_look_later(self : JobsCtx) -> Unit {
           fn(ex_p : effect::Exit[base_codec::Json]) -> Unit {
             match ex_p {
               effect::Exit::Succeeded(pressure) => {
-                self.state.pressure = sessions_core::str_of(Some(pressure))
+                self.note_pressure(sessions_core::str_of(Some(pressure)))
                 self.look_person_k(fn(ex_lp : effect::Exit[Unit]) -> Unit {
                   match ex_lp {
                     effect::Exit::Succeeded(_) => {

@@ -54,7 +54,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new()}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) })}
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
@@ -247,7 +247,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let mut stall_ms = test_stall_ms(w)
       let signins = SiteSigninReplay::{at:0L,after:""}
       let card_worker = CardOutcomeWorker::new()
-      let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false)
+      let prep_ready : Channel[Bool] = Channel::new(8)
+      spawn(s, fn() -> Unit {
+        while true {
+          match prep_ready.recv() {
+            None => break
+            Some(_) => wake()
+          }
+        }
+      })
+      let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false, on_ready=Some(prep_ready))
+      let post_blocks = PostBlockCoordinator::start(s, data + "/stillfail.db", stop, on_ready=Some(prep_ready))
       let mut card_outcomes_ready = false
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -261,6 +271,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        }
+        if has_pending_platform_edits() {
+          let _ = replay_pending_platform_edits(db)
         }
         if awaiting_workspace_activity.length() > 0 && take_undelivered_workspace_activity_ready(data + "/stillfail.db") {
           let waiting_ws : Array[String] = []
@@ -803,6 +816,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               comma_bridge.nudge_index(false)
               if error.is_some() { let _ = owner.nudging.remove(key) } else if nudge_undeclared(w,s,engine,db,owner,key,run) { continue }
               match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,remote_live=owner.remote_live) { Err(e) => io_eprintln(w,e); _ => () }
+              surface_asked(db,owner,key)
               cmft_turn_ended(w,db,owner,key,turn,usage_gen)
               if error.is_none() { arm_waiting_after_turn(db,owner,key,turn,clock_monotonic_us()/1000L) }
               // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
@@ -837,6 +851,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
       card_worker.close(db=Some(db))
       legacy_edits.stop()
+      post_blocks.stop()
+      prep_ready.close()
       host_runtime::cancel(stop)
       connect_inbound.close()
       comma_bridge.rpc_in.close()

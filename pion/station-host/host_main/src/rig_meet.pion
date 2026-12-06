@@ -228,7 +228,7 @@ fn meet_waiting_rigs_ws(plane : host_mesh::PlaneInbox, ws : String) -> Bool {
       ("method", base_codec::json_str("rig.proof")),
       ("workspace", base_codec::json_str(ws)),
     ])
-    let vouched = match plane.ask(Some(ws), rid, proof_req, None, allow_rig=true) {
+    let vouched = match plane.ask_rig(Some(ws), rid, proof_req) {
       Ok(ans) => {
         match base_codec::json_get(ans.json(), "add") {
           Some(add_v) => match add_v {

@@ -26,7 +26,7 @@ import { contextView } from "./routes/context.ts";
 import { CONTEXT_LEAST, CONTEXT_RUNTIMES } from "../sessions/context-cap.ts";
 import { diagnosticsView } from "./routes/diagnostics.ts";
 import type { ConnectKind } from "../connects/connections.ts";
-import { TIERS } from "../sessions/config.ts";
+import { defaultVisibilityOf, TIERS } from "../sessions/config.ts";
 
 export type OverviewDeps = {
   store: Store;
@@ -209,6 +209,8 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
         requireMention: mode === "multi-session" ? true : (c.requireMention ?? true),
         bind: shownBind(c.bind),
         autoModels: autoModelsOf(typeof c.workspace === "string" && c.workspace !== "" ? c.workspace : null),
+        // Whether its new conversations show in the lists (sessions/visibility.ts).
+        defaultVisibility: defaultVisibilityOf(c.defaultVisibility) ?? "show",
         // A Comma connect's Workers' own run, null while they run as `bind` says: said of every Comma connect, so a
         // station from before (none said) is told apart by the key alone.
         ...(kind === "comma" ? { workerBind: c.workerBind !== null && typeof c.workerBind === "object" ? shownBind(c.workerBind) : null } : {}),

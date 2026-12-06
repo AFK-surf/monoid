@@ -316,6 +316,9 @@ let fx_worker_model : signals::Ref[String] = mbt_compat::ref_new("")
 // the decision model connect k1's automatic run asks ("": off; settings-connect-auto), fixture_reset clears it
 let fx_auto_run : signals::Ref[String] = mbt_compat::ref_new("")
 
+// connect k1's new conversations' visibility as put ("": as the fixture says; settings-connect-visibility)
+let fx_visibility : signals::Ref[String] = mbt_compat::ref_new("")
+
 // origin: fixture.mbt:697:1:32:44
 let fx_runs_none : signals::Ref[Bool] = mbt_compat::ref_new(false)
 

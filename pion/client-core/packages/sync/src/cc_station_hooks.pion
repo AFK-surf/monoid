@@ -30,10 +30,11 @@ fn ClientCore::wire_station_hooks(
   events.shared_lang = self.lang
   let contacts = self.station_contacts
   let clock = self.choose.wall_now
+  let contact_due = self.station_contact_due
   let _ = self.station_contact(station)
   events.on_contact = fn() -> Unit {
     match contacts.get(station) {
-      Some(contact) => contact.heard(contact_clock(clock, rt))
+      Some(contact) => contact.heard(contact_clock(clock, rt), rt, contact_due)
       None => ()
     }
   }
@@ -160,6 +161,7 @@ fn ClientCore::wire_station_hooks(
       }
     }
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
+    if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
   })
   events.set_marks_applied_hook(fn(
     payload : base_codec::Json,
@@ -253,6 +255,14 @@ fn ClientCore::wire_station_hooks(
     let _ = self.local_outbox.activate_restore_guards(st, rows)
     self.rows_memo.begin_rows_told()
     for row in rows { self.rows_memo.row_told(st,row.id,row.before,row.after) }
+    let named : Array[(String, String)] = []
+    for row in rows {
+      let before = j_str(row.before.unwrap_or(base_codec::Json::Null), "session")
+      let after = j_str(row.after.unwrap_or(base_codec::Json::Null), "session")
+      if before != "" && before != row.id { named.push((st, before)) }
+      if after != "" && after != row.id && after != before { named.push((st, after)) }
+    }
+    if named.length() > 0 { self.push_named_chat_row_topics(named) }
     self.notices_rows_changed(st, rows, first)
     for row in rows {
       self.check_restores_for_row(st, row)
@@ -266,6 +276,7 @@ fn ClientCore::wire_station_hooks(
   })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String]) -> Unit {
     self.forget_drawn_chats(st, ids)
+    self.workspace_marks_changed(st, ids)
     self.classify_rows_changed(st)
     self.local_outbox.settle_rows_changed(st)
     let changed : Array[(String, String)] = []
@@ -311,6 +322,14 @@ fn ClientCore::wire_station_hooks(
   })
 }
 
+fn ClientCore::push_named_chat_row_topics(self : ClientCore, changed : Array[(String, String)]) -> Unit {
+  for sent in self.refresh_chat_row_topics_for(false, changed) {
+    let (topic, ev) = sent
+    let (json, bytes) = self.encode_sub_event(topic, ev)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
 fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   self : ClientCore,
   st : String,
@@ -323,6 +342,10 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
     let (j, b) = self.encode_sub_event(t, ev)
     self.emit_wire_out(j, bytes=b)
   }
+  self.search_station_changed(st)
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    (t.name == "search" || t.name == "chatSearch") && self.search_matches_station(t, st)
+  })
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {

@@ -166,6 +166,7 @@ pub fn ClientCore::attach_station_transport(
     self.local_outbox.flush_station_offline(self.rt, station)
   }
   self.retry_failed_chat_peeks_for_station(station)
+  self.search_station_attached(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -594,6 +595,9 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
   self.forget_station_contact(station)
+  self.profiles_overview.forget_workspace(self.resolve_station_workspace(station))
+  self.search_stamps.clear()
+  self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
   self.profile_pace_reads.remove(station)
   match self.software_batches.get(station) {
@@ -605,7 +609,9 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)
+  self.station_searches.drop_station(station)
   self.station_host.drop_stations([station])
+  self.discard_observations(fn(rec : StationObservation) -> Bool { rec.station == station }, true)
   self.chat_page_reads.drop_stations([station])
   self.station_cards.drop_stations([station])
   self.station_cards.net_readers.remove(station)
@@ -689,9 +695,23 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.status_reset()
   let _ = self.drive_folders.clear()
   self.software_batches_stop()
+  self.font_calls_let_go()
+  self.station_searches.clear()
+  self.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  self.station_observation_fences.clear()
+  self.station_observation_due.clear()
+  self.station_contact_due.clear()
+  self.station_resources.clear()
   self.pause_station_contacts()
   self.chat_move_reads.clear()
   self.profile_pace_reads.clear()
+  self.profiles_overview.clear()
+  self.search_stamps.clear()
+  self.search_stamps.profiles.clear()
+  self.search_stamps.cancel_wake()
+  self.station_searches.clear()
+  self.link_cards.clear_shown()
+  self.workspace_marks.clear()
   self.cache_usage_requests.clear()
   self.chat_pages.clear()
   self.transcripts.histories.clear()

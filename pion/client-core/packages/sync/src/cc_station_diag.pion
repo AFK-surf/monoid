@@ -132,6 +132,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   self.resources_tune()
   // (reached again: the files its drafts kept waiting go up now, `link.ts` `setLink`'s `composers.stationBack`)
   if came_back {
+    self.search_station_attached(st)
     self.composer_station_back(st)
     self.cards_station_back(st)
     // (and what was to go to it while it was not, taken for down, goes now: `viewCalls.stationBack`)

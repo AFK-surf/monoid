@@ -339,7 +339,14 @@ fn Updates::look_follow(self : Updates, w : World) -> Unit {
   let _ = fs_remove(w, dir + "/update.step")
   io_eprintln(w, "updates: the station's update ended" + (if failed is Some(_) { " (failed)" } else { "" }))
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.progress = None; i.percent = None; i.failed = failed; i.done = done })
-  // (a timeout alone does not mean the installer exited; it and success cancel a retry; a failure retried once)
+  self.on_follow_finished(now, code, failed, done)
+}
+
+/// Pure follow-completion state transition (used by `look_follow`): timeout or success cancels retry;
+/// a confirmed exit failure arms a single delayed retry after `STATION_RETRY_MS` (60s).
+fn Updates::on_follow_finished(self : Updates, now : Int64, code : Option[String], failed : Option[host_upkeep::Said], done : Option[host_upkeep::Said]) -> Unit {
+  self.following = None
+  self.follow_at = -1L
   if code is None || failed is None {
     self.retry_due = None
     self.retried = self.tried

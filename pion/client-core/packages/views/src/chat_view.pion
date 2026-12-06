@@ -937,7 +937,15 @@ pub fn project_chat(
     ]
     match base_codec::json_get(raw, "editedAt") { Some(at) => mf.push(("editedAt", at)); None => () }
     if author_kind == "agent" && text.length() > 0 {
-      mf.push(("md", md_of(md_store, text, thread, now_ms)))
+      let old = match message_memo { Some(m) => m.items.get(n); None => None }
+      // Rewording a timestamp or applying a reaction makes a new message. Its tree still
+      // belongs to the same prepared Markdown, unless the store replaced or let go of it.
+      let tree = match old {
+        Some(was) if was.text == text && was.markdown.is_some() && md_store.get(was.md_key, now_ms) == was.markdown =>
+        base_codec::json_get(was.value, "md")
+        _ => None
+      }
+      mf.push(("md", match tree { Some(j) => j; None => md_of(md_store, text, thread, now_ms) }))
     }
     if created_at > 0.to_int64() {
       mf.push((

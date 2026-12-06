@@ -838,6 +838,11 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
       tab_moved_dropped(tab)
     }
   }
+  // (in a window of its own already, sent there from the whole window's viewer or a tab: that window to the front, never
+  // a second viewer of it here)
+  if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
+    return
+  }
   close_now()
   tab_players_pause()
   pv_strip.leaving = Option::None
@@ -1926,7 +1931,9 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
     // tab's)
     Some(.KVideo) | Some(.KAudio) => {
       if v.media is Option::None {
-        let m = sf::new_media(if v.beside { "preview-media/" + v.serial.to_string() } else { "preview-media" })
+        // (each viewer's its own, the whole window's too: what its player's view holds goes with it to a window of its
+        // own, Viewer::hand_to, and a viewer going is let go of without the next's)
+        let m = sf::new_media("preview-media/" + v.serial.to_string())
         let start = if v.start_at > 0.0 { v.start_at } else { 0.0 }
         v.start_at = -1.0
         m.open(player::MediaTrack::{

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "host_connects"
 import "sql_db"
@@ -33,6 +34,8 @@ struct LoginProc {
   mut signal : Option[String]
   // When its output went quiet long enough to look at what it waits on (-1: not due).
   mut quiet_at : Int64
+  // Holds automatic station updates while this login process is active (updates/holds.ts).
+  hold : host_runtime::UpdateHold
 }
 
 // An agent's call waiting for its login to settle, end, or its time to run out.
@@ -135,7 +138,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
       Err("the login command did not start: " + e)
     }
     Ok(child) => {
-      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,page:host_connects::LoginPageLife::new(),page_by:None,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS})
+      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,page:host_connects::LoginPageLife::new(),page_by:None,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS,hold:host_runtime::UpdateHold::acquire()})
       self.events.set(event,view.id)
       Ok(view)
     }
@@ -183,6 +186,7 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
     let _ = station_sys::unlink(p.opened)
     // (one cancelled or out of time ended already, as it was told so)
     if run.active() { match self.manager.finish_exit(id,p.code,p.signal,login_now()) { Some(v) => self.ended(v); None => () } }
+    p.hold.release()
     let _ = self.procs.remove(id)
   }
   true
@@ -304,6 +308,7 @@ fn Logins::tell(self : Logins, id : String, view : station_devices::LoginView, t
 // A login ended: kept in the history, the calls waiting on it answered, the agent it is for told.
 fn Logins::ended(self : Logins, view : station_devices::LoginView) -> Unit {
   let id = view.id
+  if let Some(p) = self.procs.get(id) { p.hold.release() }
   let view = self.close_machine_page(view)
   self.record(view)
   let _ = self.wake(id)
@@ -323,6 +328,7 @@ fn Logins::stop(self : Logins) -> Unit {
     let _ = p.child.kill(station_sys::SIG_KILL,true)
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
+    p.hold.release()
   }
   self.procs.clear()
   self.events.clear()

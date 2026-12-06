@@ -89,6 +89,8 @@ pub struct SearchChatHit {
   pub thread : Option[Int]
   pub last_active : Int64
   pub json : String
+  pub pinned_at : Option[Int64]
+  pub unread : Option[Int]
 }
 
 /// Persist a local draft for `(station, chat)`.
@@ -341,11 +343,15 @@ pub fn search_chats(
   if stations.length() == 0 || limit <= 0 {
     return sql::SqlResult::Ok([])
   }
-  match db.all(sql_search_chats(), params=[
+  search_chat_hits(db.all(sql_search_chats(), params=[
     base_codec::json_str(in_order(stations)),
     base_codec::json_str(query),
     base_codec::json_int(limit),
-  ]) {
+  ]))
+}
+
+fn search_chat_hits(rows : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[SearchChatHit]] {
+  match rows {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[SearchChatHit] = []
@@ -355,6 +361,10 @@ pub fn search_chats(
           Some(v) => Some(v.to_int())
           None => None
         }
+        let unread = match sql::col_opt_int64(r, 7) {
+          Some(n) => Some(n.to_int())
+          None => None
+        }
         out.push(SearchChatHit::{
           station: sql::col_text(r, 0),
           archived: sql::col_int(r, 1),
@@ -362,6 +372,7 @@ pub fn search_chats(
           thread: th,
           last_active: sql::col_int64(r, 4),
           json: sql::col_text(r, 5),
+          pinned_at: sql::col_opt_int64(r, 6), unread,
         })
       }
       sql::SqlResult::Ok(out)

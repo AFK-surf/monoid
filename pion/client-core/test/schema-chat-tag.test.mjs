@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { registerCoreTests } from "./b6d1b2a-core-tests.mjs";
 import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
@@ -64,14 +65,14 @@ function seedRows(db, fill) {
 
 // `parity_cli`, its `sql.*` asks answered by the database given to `call`.
 class Pion {
-  constructor(bin) {
-    this.proc = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
+  constructor(bin, args = []) {
+    this.proc = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
     this.buf = "";
     this.waiting = [];
     this.sql = null;
     this.ran = [];
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       for (let nl; (nl = this.buf.indexOf("\n")) >= 0; ) {
         const msg = JSON.parse(this.buf.slice(0, nl));
         this.buf = this.buf.slice(nl + 1);
@@ -129,6 +130,23 @@ class Pion {
   }
 }
 
+test("parity stdout preserves a UTF-8 character split across reads", async (t) => {
+  const child = new Pion(process.execPath, ["-e", `
+    const prefix = Buffer.from('{"ok":"');
+    const word = Buffer.from('中文');
+    process.stdin.once('data', () => {
+      process.stdout.write(Buffer.concat([prefix, word.subarray(0, 1)]));
+      process.stdin.once('data', () => {
+        process.stdout.write(Buffer.concat([word.subarray(1), Buffer.from('"}\\n')]));
+      });
+    });
+  `]);
+  t.after(() => child.close());
+  // The child waits for this acknowledgement before sending the rest of the character.
+  child.proc.stdout.once("data", () => child.proc.stdin.write("continue\n"));
+  assert.equal(await child.call(null, "test", {}), "中文");
+});
+
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
@@ -161,6 +179,8 @@ after(() => {
 
 const putChat = (sql, id, json, extra = "") =>
   sql.run(`INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, mine, json${extra ? ", " + extra : ""}) VALUES ('ws/st', ?, 0, 1, 5, 1, ?${extra ? ", 3" : ""})`, [id, JSON.stringify(json)]);
+
+registerCoreTests((name) => nodeSql(path.join(dir, name)), () => pion, putChat, writes);
 
 test("chat_tag, its indexes and triggers, and chat_project are the same whichever core made them", async () => {
   const ts = nodeSql(path.join(dir, "ts.db"));
@@ -1339,5 +1359,111 @@ test("copies settings bypass the real SQLite changing table while the call waits
     assert.deepEqual(db.all("SELECT count(*) FROM changing"), [[0]]);
   } finally {
     db.close();
+  }
+});
+
+test("local search limits only listed messages in scope and ranks title matches above preview matches on SQLite", async () => {
+  const sql = nodeSql(path.join(dir, "listed-search.db"));
+  try {
+    await pion.call(sql, "l5real.initPionDb", {});
+    const put = (station, id, archived, thread, active, doc) =>
+      sql.run("INSERT INTO chat (station,id,archived,ord,thread,last_active,json) VALUES (?,?,?,0,?,?,?)", [station, id, archived, thread, active, JSON.stringify(doc)]);
+    const message = (station, thread, at, text) =>
+      sql.run("INSERT INTO said (station,thread,seq,n,at,text) VALUES (?,?,1,1,?,?)", [station, thread, at, text]);
+    put("ws/maple", "title", 0, 10, 10, { title: "Admin local CLI" });
+    put("ws/maple", "preview", 0, 11, 1000, { title: "Admin notes", last: { text: "Try the CLI" } });
+    put("ws/maple", "archived", 1, 12, 2000, { title: "Archived chat" });
+    put("ws/maple", "excluded", 0, 13, 3000, { title: "Admin CLI newest", session: "excluded-session" });
+    message("ws/maple", 10, 100, "admin uses the cli");
+    message("ws/maple", 12, 200, "admin archived cli");
+    message("ws/maple", 13, 300, "admin excluded cli");
+    for (let i = 20; i < 32; i++) {
+      put("other/elm", `other-${i}`, 0, i, i, { title: "Admin CLI other workspace" });
+      message("other/elm", i, 400 + i, "admin elsewhere cli");
+    }
+    const found = await pion.call(sql, "l5real.listedSearch", {
+      station: "ws/maple", query: "admin cli", exclude: "excluded-session",
+    });
+    assert.deepEqual(found.items.map((item) => item.id), ["title", "preview"]);
+    assert.deepEqual(found.messages.map((hit) => [hit.thread, hit.chat.title, hit.text]), [[10, "Admin local CLI", "admin uses the cli"]]);
+    assert.equal(found.messagesMore, false);
+    for (let i = 0; i < 130; i++) {
+      put("ws/maple", `0-unrelated-${i}`, 0, 100 + i, 5000, { title: "Unrelated chat" });
+    }
+    put("ws/maple", "accented", 0, 14, 100, { title: "Équipe" });
+    const accented = await pion.call(sql, "l5real.listedSearch", { station: "ws/maple", query: "équipe" });
+    assert.deepEqual(accented.items.map((item) => item.id), ["accented"]);
+  } finally {
+    sql.close();
+  }
+});
+
+test("shareIn matches separate words and Unicode case on SQLite, including a kept chat beyond the limit", async () => {
+  const sql = nodeSql(path.join(dir, "share-in-search.db"));
+  const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const station = `${workspace}/maple`;
+  const source = "https://example.org/shared";
+  const call = (request) => pion.call(sql, "l5real.shareIn", { workspace, station, request });
+  const find = async (query) => {
+    const response = await call({ id: 1, subscribe: { topic: "shareIn", scope: workspace, source, query } });
+    assert.ok(response.value, JSON.stringify(response));
+    assert.equal(response.value.loading, false);
+    return response.value;
+  };
+  try {
+    await pion.call(sql, "l5real.initPionDb", {});
+    sql.run("INSERT INTO workspace (id,json,confirmed) VALUES (?,?,1)", [
+      workspace, JSON.stringify({ id: workspace, role: "member", stations: [{ id: "maple", name: "Maple" }] }),
+    ]);
+    const put = (id, lastActive, title) => sql.run(
+      "INSERT INTO chat (station,id,archived,ord,last_active,json) VALUES (?,?,0,0,?,?)",
+      [station, id, lastActive, JSON.stringify({ title })],
+    );
+    seedRows(sql, () => {
+      put("older", 1, "Équipe Project unique Notes");
+      for (let i = 2; i <= 501; i++) put(`newer-${i}`, i, "Project team Notes");
+    });
+    assert.equal((await find("Project Notes")).items[0]?.id, "newer-501");
+    assert.deepEqual((await find("équipe")).items.map(({ id }) => id), ["older"]);
+    const opened = await call({ id: 2, call: "shareIn.open", params: { scope: workspace, source, station, id: "older" } });
+    assert.equal(opened.ok?.key, `${station}:older`, JSON.stringify(opened));
+    for (const query of ["Project Notes", "équipe"]) {
+      const result = await find(query);
+      assert.equal(result.kept?.id, "older", query);
+      assert.equal(result.items[0]?.id, "older", query);
+      assert.equal(result.items.filter(({ id }) => id === "older").length, 1, query);
+    }
+    const different = await find("nomatch");
+    assert.equal(different.kept?.id, "older");
+    assert.deepEqual(different.items, []);
+  } finally {
+    sql.close();
+  }
+});
+
+test("pruning after a delayed link preview reinsert keeps its latest value and thirty station rows on SQLite", async () => {
+  const sql = nodeSql(path.join(dir, "link-preview-room.db"));
+  try {
+    await pion.call(sql, "l5real.initPionDb", {});
+    const prefix = "memory\nlinkPreview\n";
+    const put = (station, key, confirmed, title) => sql.run(
+      "INSERT INTO station (address,kind,json,confirmed) VALUES (?,?,?,?) ON CONFLICT(address,kind) DO UPDATE SET json=excluded.json,confirmed=excluded.confirmed",
+      [station, key, JSON.stringify({ title }), confirmed],
+    );
+    for (let i = 0; i <= 30; i++) put("ws/maple", prefix + i, i, `preview ${i}`);
+    put("ws/maple", "memory\nhost", 0, "host");
+    put("other/elm", prefix + "0", 0, "unrelated");
+    await pion.call(sql, "l5real.pruneLinkPreviews", { station: "ws/maple" });
+    assert.deepEqual(sql.all("SELECT json FROM station WHERE address=? AND kind=?", ["ws/maple", prefix + "0"]), []);
+    put("ws/maple", prefix + "0", 60000, "updated");
+    await pion.call(sql, "l5real.pruneLinkPreviews", { station: "ws/maple" });
+    assert.deepEqual(sql.all("SELECT count(*) FROM station WHERE address=? AND kind LIKE ?", ["ws/maple", prefix + "%"]).map((row) => row.map(num)), [[30]]);
+    assert.deepEqual(sql.all("SELECT address,kind,json FROM station WHERE kind IN (?,?,?) ORDER BY address,kind", [prefix + "0", prefix + "1", "memory\nhost"]), [
+      ["other/elm", prefix + "0", '{"title":"unrelated"}'],
+      ["ws/maple", "memory\nhost", '{"title":"host"}'],
+      ["ws/maple", prefix + "0", '{"title":"updated"}'],
+    ]);
+  } finally {
+    sql.close();
   }
 });

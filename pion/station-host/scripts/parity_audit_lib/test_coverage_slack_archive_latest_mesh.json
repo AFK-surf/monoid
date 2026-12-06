@@ -3,8 +3,9 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 16,
-    "ported_new": 9
+    "partial": 17,
+    "ported_new": 5,
+    "deferred_gap": 3
   },
   "entries": [
     {
@@ -89,13 +90,24 @@
         {
           "file": "pion/station-host/tests/e2e/connects-routes.test.ts",
           "test": "connects' routes over the member door and the station's own: Slack, Feishu, Comma and group connects, each workspace's own"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-connects-slack.test.ts",
+          "test": "blackbox HTTP: connects CRUD, blank-token preservation, 0600 config, invalid edits, owner transfer, Feishu collision, workspace isolation, viewer 403"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-connects-slack.test.ts",
+          "test": "blackbox HTTP: single-session connect binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, /connects/:id/reconnect"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "All 17 HTTP admin/member route edge cases including blank-token preservation on edit, private 0600 config.json write check, and out-of-workspace disconnect diagnostics"
+      "bugs_fixed": [
+        "host_sessions/src/overview_admin.pion: populate overview.slackUsers from SQLite identities table for viewer instead of returning hardcoded []",
+        "host_sessions/src/connect_put.pion: validate bind.effort against runtime allowed efforts in bind_of"
       ],
-      "notes": "Core connect slug, putConnect, single-session binding, peer connect.list fingerprint, and E2E connects routes covered; remaining route edge cases remain partial."
+      "missing_assertions": [
+        "Slack app OAuth install & manifest edit/icon routes (/slack/apps, /slack/installs, /connects/:id/slack-app), live Socket Mode app_mention -> hub turn delivery, and out-of-workspace stopAll disconnect diagnostics"
+      ],
+      "notes": "Black-box HTTP routes for connects CRUD, blank-token preservation, 0600 config.json, invalid edit/effort refusal, owner transfer, Feishu collision, workspace isolation, viewer 403, single-session binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, and /connects/:id/reconnect verified against stillfail-station-pion; Slack app OAuth/manifest edit and live Socket Mode inbound delivery remain partial."
     },
     {
       "ts_file": "station/test/slack-stop.test.ts",
@@ -271,13 +283,26 @@
     },
     {
       "ts_file": "station/test/latest-read-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
+          "test": "parity(latest-read-bounded): includes every viewer, ignores other chats, and handles deletes and updates"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
+          "test": "parity(latest-read-bounded): small and sparse tables with arbitrary 64-bit rowids return exact latest read"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
+          "test": "parity(latest-read-bounded): rowid end-seek EXPLAIN QUERY PLAN and multi-viewer high-cardinality lookups"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Latest read of a chat across all viewers, sparse/arbitrary rowids, rowid-table end seek bound, and ignoring other chats"
+        "SQLite visit_read visit-count bounds (<=3 / <=2 / <=2048) proving bounded row visits on high-cardinality read tables"
       ],
-      "notes": "Dedicated bounded latest-read rowid-seek SQLite tests are not yet ported to Pion."
+      "notes": "Real-SQLite parity tests driving production station_store::LAST_READ_N_SQL across all viewers, negative values, deletes/updates, arbitrary 64-bit rowids, rowid end-seek EXPLAIN QUERY PLAN, and 40x1000/300x200 matrices (note: Pion LAST_READ_N_SQL selects column n whereas Node TS queries at); visit_read visit-count bounds remain partial."
     },
     {
       "ts_file": "station/test/latest-thread-bounded.test.ts",
@@ -440,11 +465,11 @@
         },
         {
           "file": "pion/station-host/tests/e2e/cross-engine-front.test.ts",
-          "test": "a handover by the launcher with its mesh front: Node \u2192 Pion \u2192 Node, the front's endpoint taken up as it is, the station on the mesh, answering its members and its peer"
+          "test": "a handover by the launcher with its mesh front: Node → Pion → Node, the front's endpoint taken up as it is, the station on the mesh, answering its members and its peer"
         },
         {
           "file": "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
-          "test": "a handover by the launcher: Node \u2192 Pion \u2192 Pion \u2192 Node, the session answers, its job runs on in its group, the event stream resumes"
+          "test": "a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes"
         }
       ],
       "bugs_fixed": [],

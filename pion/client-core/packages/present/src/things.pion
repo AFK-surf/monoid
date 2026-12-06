@@ -807,7 +807,7 @@ fn tg_ts(m : base_codec::Json) -> String {
 /// The words a search looks for: what is typed, lower case, split at white space, each once (`terms`).
 pub fn search_terms(query : String) -> Array[String] {
   let out : Array[String] = []
-  for w in g_tg_ws.split(mn_lower(query)) {
+  for w in g_tg_ws.split(views::search_fold(query)) {
     if w.length() > 0 && !tg_in(out, w) {
       out.push(w)
     }
