@@ -3,7 +3,6 @@ import "base_codec"
 import "effect"
 import "sql"
 import "store"
-import "shell"
 import "present"
 
 fn restore_thread(core : ClientCore) -> Unit {
@@ -75,53 +74,10 @@ test "core-flows: archive restore uses the session route when the station has no
   let _ = rt.run_ready()
 }
 
-fn restore_first_db(rt : effect::Runtime, fail_promote : Array[Bool] = [false]) -> SimAccountDb {
-  let backing = SimAccountDb::new(rt)
-  let stored : Map[String, base_codec::Json] = Map::new()
-  let mock = shell::Shell::stood_in(
-    rt,
-    fn(_id : Int64, _name : String, _body : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
-    fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      let statement = j_str(args, "sql")
-      let params = present::cj_arr(args, "params")
-      if fail_promote[0] && statement == sql_outbox_put() {
-        return shell::AskResult::Err(shell::ShellError::{ message: "injected outbox write failure" })
-      }
-      match statement {
-        "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)" =>
-        stored.set(p_str(params, 0) + "/" + p_str(params, 1), params[2])
-        "DELETE FROM first WHERE station = ? AND session = ?" =>
-        stored.remove(p_str(params, 0) + "/" + p_str(params, 1))
-        "SELECT json FROM first WHERE station = ? AND session = ?" => {
-          let rows = match stored.get(p_str(params, 0) + "/" + p_str(params, 1)) {
-            Some(value) => [base_codec::json_arr([value])]
-            None => []
-          }
-          return shell::AskResult::Ok(base_codec::json_arr(rows))
-        }
-        "SELECT session, json FROM first WHERE station = ? ORDER BY session" => {
-          let rows : Array[base_codec::Json] = []
-          let prefix = p_str(params, 0) + "/"
-          for key in stored.keys() {
-            if key.starts_with(prefix) {
-              rows.push(base_codec::json_arr([base_codec::json_str(key.slice(prefix.length(), key.length())), stored.get(key).unwrap_or(base_codec::json_null())]))
-            }
-          }
-          return shell::AskResult::Ok(base_codec::json_arr(rows))
-        }
-        _ => return backing.answer(op, args)
-      }
-      shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
-    },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
-  )
-  SimAccountDb::{ ..backing, sh: mock }
-}
-
 test "core-flows: sending to an archived session creates its thread before restoring and delivering" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
-  let db = restore_first_db(rt)
+  let db = SimAccountDb::new(rt)
   let core = ch_core(rt, station, backing=Some(db))
   let row = match base_codec::json_parse(#|{"id":"s1","session":"s1","archived":{"at":42,"by":"anon","alone":true}}
   ) {
@@ -249,6 +205,16 @@ test "core-flows: a restore follows a moving chat and waits for the destination 
   let _ = rt.run_ready()
   ch_must(dest.count("DELETE", "/threads/9/archive") == 1 && dest.count("POST", "/threads/9/messages") == 0,
     "the message moves with its unfinished restore")
+  // An older client could leave the same pending overlay with an explicit false.
+  for key in db.changing_rows.keys() {
+    if key.starts_with(ch_st("st2") + ":") {
+      match base_codec::json_parse(db.changing_rows.get(key).unwrap_or("")) {
+        base_codec::JsonParseResult::Ok(j) =>
+        db.changing_rows.set(key, base_codec::json_stringify(j_set_field(j, "done", base_codec::json_bool(false))))
+        _ => panic("invalid saved restore")
+      }
+    }
+  }
   core.stop()
   let after = ChStation::new()
   let restarted = ch_core(rt, ChStation::new(), backing=Some(db))
@@ -264,8 +230,7 @@ test "core-flows: a restore follows a moving chat and waits for the destination 
 test "core-flows: an uncached first-send queue survives a failed atomic promotion and restart" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
-  let fail = [false]
-  let db = restore_first_db(rt, fail_promote=fail)
+  let db = SimAccountDb::new(rt)
   let addr = ch_st("st1")
   let args = "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"text\":"
   let core = ch_core(rt, station, backing=Some(db))
@@ -278,13 +243,13 @@ test "core-flows: an uncached first-send queue survives a failed atomic promotio
   let second = ch_s(ch_ok(core, 3, "chat.send", args + "\"second\"}"), "id")
   ch_must(second != first, "queued first sends use distinct message keys")
   let _ = rt.run_ready()
-  fail[0] = true
+  db.fail_sql_contains = sql_outbox_put()
   station.answer("POST", "/threads", 200, "{\"id\":9,\"sessions\":[{\"session\":\"unlisted\"}]}")
   let _ = rt.run_ready()
   ch_must(station.count("POST", "/threads/9/messages") == 0 && db.outbox_rows.get(addr + ":9").is_none(),
     "the failed transaction publishes none of the two messages")
   core.stop()
-  fail[0] = false
+  db.fail_sql_contains = ""
   let after = ChStation::new()
   let restarted = ch_core(rt, after, backing=Some(db))
   let _ = ch_ok(restarted, 4, "chat.retry", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"id\":\"" + first + "\"}")

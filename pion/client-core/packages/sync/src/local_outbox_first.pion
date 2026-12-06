@@ -52,6 +52,8 @@ fn first_sends_json(first : FirstChatSends) -> String {
 
 let FIRST_PUT : String = "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)"
 let FIRST_DELETE : String = "DELETE FROM first WHERE station = ? AND session = ?"
+let FIRST_ONE : String = "SELECT json FROM first WHERE station = ? AND session = ?"
+let FIRST_AT_STATION : String = "SELECT session, json FROM first WHERE station = ? ORDER BY session"
 
 fn LocalOutbox::keep_first_sends(self : LocalOutbox, first : FirstChatSends) -> sql::SqlResult[Unit] {
   let st = base_codec::json_str(first.station)
@@ -109,7 +111,7 @@ fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : 
   if self.first_stations_read.get(station).is_some() || self.first_sends.get(first_sends_key(station, session)).is_some() {
     return sql::SqlResult::Ok(())
   }
-  match self.db.all("SELECT json FROM first WHERE station = ? AND session = ?", params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+  match self.db.all(FIRST_ONE, params=[base_codec::json_str(station), base_codec::json_str(session)]) {
     sql::SqlResult::Ok(rows) => {
       if rows.length() > 0 { self.read_first_sends(station, session, sql::col_text(rows[0], 0)) }
       sql::SqlResult::Ok(())
@@ -120,7 +122,7 @@ fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : 
 
 fn LocalOutbox::load_first_station(self : LocalOutbox, station : String) -> Unit {
   if self.first_stations_read.get(station).is_some() { return () }
-  match self.db.all("SELECT session, json FROM first WHERE station = ? ORDER BY session", params=[base_codec::json_str(station)]) {
+  match self.db.all(FIRST_AT_STATION, params=[base_codec::json_str(station)]) {
     sql::SqlResult::Ok(rows) => {
       for row in rows {
         let session = sql::col_text(row, 0)
@@ -146,7 +148,11 @@ fn LocalOutbox::flush_first_sends(self : LocalOutbox, rt : effect::Runtime, stat
 
 fn LocalOutbox::first_sends_failed(self : LocalOutbox, first : FirstChatSends, reason : String) -> Unit {
   let queue = queue_marked(first.queue, "failed", Some(reason), false)
-  let _ = self.keep_first_sends(FirstChatSends::{ ..first, queue, making: false, failed: Some(reason) })
+  let failed = FirstChatSends::{ ..first, queue, making: false, failed: Some(reason) }
+  match self.keep_first_sends(failed) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => self.publish_first_sends(failed)
+  }
 }
 
 fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, first : FirstChatSends) -> Unit {
@@ -217,7 +223,7 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
     }
   }) {
     sql::SqlResult::Err(e) => {
-      self.first_sends_failed(first, e.to_string())
+      self.first_sends_failed(bound, e.to_string())
       return
     }
     sql::SqlResult::Ok(_) => self.first_sends.set(first_sends_key(station, first.session), bound)
