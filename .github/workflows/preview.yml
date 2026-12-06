@@ -1261,7 +1261,7 @@ jobs:
   # its --raw made there held to the raw form packed on x64 (its SHA-256).
   windows-arm64-setup:
     needs: windows-arm64
-    if: needs.windows-arm64.result == 'success'
+    if: ${{ !cancelled() && needs.windows-arm64.result == 'success' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
