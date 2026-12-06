@@ -10,6 +10,7 @@ import "form"
 import "js_json"
 import "lock"
 import "nodepath"
+import "station_ops"
 import "station_rules_bridge"
 
 pub let MODE_PENDING_S : Int64 = 3600.to_int64()
@@ -33,9 +34,17 @@ fn record_home_ws_for(data : String, ws : String) -> Unit {
         m.set(data, (ws, prev_gen + 1L))
       }
     }
-    None => m.set(data, (ws, 1L))
+    None => m.set(data, (ws, 0L))
   }
   HOME_WS_STATE.unlock()
+}
+
+fn sync_station_brand(state : Option[CloudState]) -> Unit {
+  let origin : Option[String] = match state {
+    Some(s) => if s.origin.length() > 0 { Some(s.origin) } else { None }
+    None => None
+  }
+  let _ = station_ops::set_station_cloud(origin)
 }
 
 pub fn home_workspace_gen(data : String) -> Int64 {
@@ -1600,6 +1609,7 @@ pub fn CloudStore::open(
     on_person_chains_saved: None,
   }
   record_home_ws_for(data, match state { Some(s) => s.workspace; None => "" })
+  sync_station_brand(state)
   store
 }
 
@@ -1632,6 +1642,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
   }
   self.state = next_state
   record_home_ws_for(self.data, next_ws.unwrap_or(""))
+  sync_station_brand(next_state)
   if prev_ws != next_ws {
     self.home_plane = None
     self.peers_current = false
@@ -1766,6 +1777,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
   }
   self.state = next_state
   record_home_ws_for(self.data, next_ws.unwrap_or(""))
+  sync_station_brand(next_state)
   let lp = lock_path(self.data, sep=self.sep)
   let home_state = read_lock_file_state(lp, self.fs)
   self.cached_lock_raw = home_state
@@ -3398,6 +3410,7 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
         Ok(_) => {
           self.last_cloud_raw = Some(body)
           record_home_ws_for(self.data, s.workspace)
+          sync_station_brand(Some(s))
           Ok(())
         }
         Err(e) => Err(e)

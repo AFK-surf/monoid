@@ -33,11 +33,13 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   let kinds = ["station"]
   for k in station_drivers::runtime_kinds() { kinds.push(station_drivers::runtime_kind_to_str(k)) }
   for k in kinds { items.set(k, empty_item()) }
+  remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
   let u = Updates::{
     data: data, app: app, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
     override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, again: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, follow_at: -1L, done_until: -1L, last_setting: "", running: 0,
+    node_install_lock: Mutex::new(0),
   }
   // The station itself is there from the start: what it runs and whether it is updated from here are its own.
   match u.items.get("station") {

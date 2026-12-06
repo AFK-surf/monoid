@@ -1,0 +1,54 @@
+// Protocol edge parity tests for station/test/reader-contract-packed.test.ts:
+// - LoopState + RawLines pipelined multi-line chunks, mid-UTF-8 split, CRLF framing, lossy UTF-8 raw bytes
+// - parse_ask_line, error_response, ok_response with U+2028/U+2029 escaping, and json_num_to_int64 saturation
+
+import "base_codec"
+
+test "packed protocol parity: LoopState pipelining, mid-UTF-8 CRLF, lossy UTF-8, and error/ok wire responses" {
+  let ls = LoopState::new()
+  let msg1 = "{\"id\":1,\"op\":\"zstd.check\",\"path\":\"/a/中文🚀.zst\"}\r\n"
+  let msg2 = "{\"id\":\"s2\",\"op\":\"tar.pack\",\"src\":\"/x\",\"out\":\"/y\"}\n"
+  let combined = (msg1 + msg2).to_bytes()
+  // Split right inside the 4-byte UTF-8 sequence of 🚀
+  let split_at = 38
+  let part1 = Bytes::new(split_at)
+  let part2 = Bytes::new(combined.length() - split_at)
+  for i in 0..<split_at { part1[i] = combined[i] }
+  for i in 0..<part2.length() { part2[i] = combined[split_at + i] }
+
+  ls.enqueue_chunk(part1)
+  debug_assert(ls.pop_line().is_none(), "incomplete mid-UTF-8 line buffered")
+  ls.enqueue_chunk(part2)
+  let l1 = ls.pop_line().unwrap_or("")
+  let l2 = ls.pop_line().unwrap_or("")
+  debug_assert(l1.contains("中文🚀") && !l1.contains("\n"), "mid-UTF-8 CRLF line reassembled: " + l1)
+  debug_assert(l2.contains("\"s2\""), "second pipelined line popped: " + l2)
+  debug_assert(ls.pop_line().is_none(), "queue drained")
+
+  // Malformed JSON, error_response, ok_response U+2028/U+2029 escaping
+  let bad_ask = parse_ask_line("{not-json")
+  debug_assert(base_codec::json_get(bad_ask, "op").is_none(), "malformed JSON yields empty ask")
+  let err_wire = error_response(base_codec::json_int(7), "unknown op")
+  debug_assert(err_wire == "{\"id\":7,\"error\":\"unknown op\"}", "error_response exact format: " + err_wire)
+  let ok_wire = ok_response(
+    base_codec::json_str("k\u{2028}1\u{2029}2"),
+    base_codec::json_obj([("ok", base_codec::json_bool(true))]),
+  )
+  debug_assert(ok_wire.contains("\\u2028") && ok_wire.contains("\\u2029") && ok_wire.contains("\"ok\":true"), "ok_response escapes U+2028/U+2029: " + ok_wire)
+
+  // Lossy UTF-8 raw bytes (0xFF 0xFE)
+  let rl = RawLines::new()
+  let raw_bad = Bytes::new(5)
+  raw_bad[0] = 97 as Byte
+  raw_bad[1] = 0xFF as Byte
+  raw_bad[2] = 0xFE as Byte
+  raw_bad[3] = 98 as Byte
+  raw_bad[4] = 10 as Byte
+  let decoded = rl.push(raw_bad)
+  debug_assert(decoded.length() == 1 && decoded[0] == "a\u{FFFD}\u{FFFD}b", "RawLines decodes 0xFF 0xFE lossily")
+
+  // Int64 saturation parity
+  debug_assert(json_num_to_int64(9223372036854775808.0) == 9223372036854775807L, "2^63 saturates to INT64_MAX")
+  debug_assert(json_num_to_int64(-9223372036854775808.0) == -9223372036854775807L - 1L, "-2^63 saturates to INT64_MIN")
+  debug_assert(json_num_to_int64(0.0 / 0.0) == 0L, "NaN maps to 0")
+}

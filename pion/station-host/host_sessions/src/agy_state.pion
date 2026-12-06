@@ -1,6 +1,7 @@
 import "host_runtime"
 import "net"
 import "base_codec"
+import "nodepath"
 import "station_drivers"
 import "station_sys"
 
@@ -16,22 +17,26 @@ struct AgyState {
   mut proxy_rearms : Int
 }
 
-fn install_agy_hook(w : World, assets : String, home : String) -> Result[Unit,String] {
-  let dir = station_drivers::agy_gemini_dir(home,"/")+"/config"
+fn install_agy_hook_with(assets : String, home : String, node_exec : String, os_name : String) -> Result[Unit,String] {
+  let fs_sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let cmd_sep = if os_name == "win32" || os_name == "windows" { "\\" } else { "/" }
+  let dir = nodepath::join(fs_sep, [station_drivers::agy_gemini_dir(home, fs_sep), "config"])
+  let path = nodepath::join(fs_sep, [dir, "hooks.json"])
+  let existing_raw : Option[String] = match station_sys::read_file_strict(path) {
+    Ok(bytes) => Some(bytes.to_string())
+    Err(_) => None
+  }
+  let repo_hook = nodepath::join(cmd_sep, [assets, "repo-rules-hook.mjs"])
+  let stop_hook = nodepath::join(cmd_sep, [assets, "agy-stop-hook.mjs"])
+  let node = station_drivers::hook_node(repo_hook, fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }, node_exec, cmd_sep)
+  let merged = station_drivers::merge_agy_hooks_json(existing_raw, node, repo_hook, stop_hook, os_name)
+  let text = base_codec::json_stringify(merged) + "\n"
+  match existing_raw {
+    Some(raw) if raw == text => return Ok(())
+    _ => ()
+  }
   if !station_sys::mkdir_p(dir) { return Err("cannot create Agy config directory") }
-  let path = dir+"/hooks.json"
-  let config : Array[(String,base_codec::Json)] = if fs_exists(w,path) {
-    match disk_json(w,path)? { Obj(fields) => fields; _ => return Err("invalid Agy hooks") }
-  } else { [] }
-  let managed : Array[(String,base_codec::Json)] = match prop(base_codec::json_obj(config),"stillfail") { Obj(fields) => fields; _ => [] }
-  let hook = assets+"/agy-stop-hook.mjs"
-  let node = station_drivers::hook_node(hook,fn(path : String) -> Bool { fs_exists(w,path) },"node","/")
-  let command = station_drivers::agy_hook_command(node,hook,"linux")
-  let stop = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("command")),("command",base_codec::json_str(command)),("timeout",base_codec::json_int(10))])])
-  if base_codec::json_stringify(prop(base_codec::json_obj(managed),"Stop")) == base_codec::json_stringify(stop) { return Ok(()) }
-  base_codec::json_obj_set(managed,"Stop",stop)
-  base_codec::json_obj_set(config,"stillfail",base_codec::json_obj(managed))
-  if !station_sys::write_file_atomic(path,(base_codec::json_stringify(base_codec::json_obj(config))+"\n").to_bytes()) { return Err("cannot store Agy Stop hook") }
+  if !station_sys::write_file_atomic(path, text.to_bytes()) { return Err("cannot store Agy hooks") }
   Ok(())
 }
 

@@ -90,6 +90,10 @@
         {
           "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
           "test": "route_incoming_peer fails closed when peer equals self station_id"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_entry_supplied_test.pion",
+          "test": "parity(cloud-state): supplied CloudEntry governs eligibility isolated from corrupt config.json"
         }
       ],
       "bugs_fixed": [
@@ -97,7 +101,7 @@
       ],
       "missing_assertions": [
         "station/test/cloud-state.test.ts:71-84 Node fs.watch EMFILE error handling (Node-only; Pion uses reload_state_if_changed without fs.watch)",
-        "station/test/cloud-state.test.ts:116-131 supplied station config callback keeps Cloud.transport.eligible isolated from corrupt config.json"
+        "station/test/cloud-state.test.ts:116-131 single Cloud.transport.eligible reading an injected station config callback with dynamic clearing and without opening config.json"
       ],
       "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and supplied CloudEntry config-document isolation verified; Node fs.watch EMFILE (lines 71-84) is Node-only as Pion reloads via reload_state_if_changed without fs.watch."
     },
@@ -154,13 +158,22 @@
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
           "test": "parse_codex: each failure's reason, as the TypeScript station said it"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion",
+          "test": "model_unsupported: retryable classification and bounded non-looping fallback pick"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions/src/codex_failover_parity_test.pion",
+          "test": "parity(codex-model-failover): pick_model_unsupported_fallback avoids loops, respects pinned, and enforces cap"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "In-turn account failover on model_unsupported, accountKey negative cache + TTL expiry, unlisted custom model handling, pinned profile fail-fast, and failureNotice formatting"
+        "station/test/codex-model-failover.test.ts:131-183,206-219: live in-turn Accounts.modelUnsupported switch, accountKey negative cache + 10m TTL expiry, async model refresh trigger, and unlisted custom model fallback",
+        "station/test/codex-model-failover.test.ts:221-230: production failureNotice/failureNoticeCoded producing station.notice.modelWhy without auth expired"
       ],
-      "notes": "Codex error classification tested in parse_codex/src/codex_test.pion; full Accounts failover harness not yet ported."
+      "notes": "Codex error classification, model_unsupported retryable classification, and non-looping fallback pick with pinned fail-fast and MODEL_UNSUPPORTED_TRIED_MOST cap verified; live in-turn Accounts.modelUnsupported switch, accountKey negative cache/TTL, and production failureNotice remain partial."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -422,7 +435,7 @@
     },
     {
       "ts_file": "station/test/copilot-door.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
@@ -443,13 +456,17 @@
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
           "test": "parity(copilot-door): auth gating, revoked share 503, 401 lease renewal + POST body replay, and GET zero-body forwarding"
+        },
+        {
+          "file": "pion/station-host/host_main/src/copilot_door_loopback_test.pion",
+          "test": "parity(copilot-door): live loopback hn_http_stream_to_fd replays 401 POST body with renewed Bearer and forwards GET /models with zero body"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/copilot-door.test.ts:54-56,85-88: live loopback HTTP forwarding via hn_http_stream_to_fd observing both upstream Bearer Authorization headers, final response body, and GET /models content-length: 0"
+      "bugs_fixed": [
+        "Extracted production stream_copilot_once in pion/station-host/host_main/src/copilot_door.pion and emitted explicit content-length matching forwarded body_bytes.length() (sending content-length: 0 on GET)"
       ],
-      "notes": "Verified session/profile/HMAC auth gating (403), revoked share (503), 401 lease renewal + POST body replay, double-slash rejection (404), GET zero-body forwarding on production run_copilot_door_request + socketpair, and non-blocking SSE EAGAIN/cancel handling; live loopback hn_http_stream_to_fd forwarding remains partial."
+      "missing_assertions": [],
+      "notes": "Full copilot-door.test.ts parity verified: session/profile/HMAC auth gating (403), revoked share (503), double-slash rejection (404), non-blocking SSE EAGAIN/cancel handling, and live loopback production stream_copilot_once + hn_http_stream_to_fd forwarding observing both upstream Bearer headers, POST body replay after 401, final response body, and GET /models content-length: 0."
     },
     {
       "ts_file": "station/test/copilot.test.ts",
@@ -489,15 +506,23 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
           "test": "credential_lease: borrowed agy expiry, hot_reloadable eviction, and external non-eviction"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, and notice_failure bits"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion",
+          "test": "parity(credential-lease): DriverCapabilities matches all 11 runtime kinds and launch specs"
         }
       ],
       "bugs_fixed": [
-        "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities into production pion/station-main/packages/station_drivers/src/types.pion"
+        "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired driver_capabilities(spec.runtime).opening_meta into pion/station-host/host_sessions/src/acp_runtimes.pion"
       ],
       "missing_assertions": [
-        "station/test/credential-lease.test.ts:138-209 RuntimeDriver default lease/credential method dispatch and fallback behavior across concrete drivers"
+        "station/test/credential-lease.test.ts:138-209 structural capability verification against all 11 live driver implementations and optional missing-method fallback (false/null/undefined)"
       ],
-      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, all 11 runtime DriverCapabilities, and external/none lease defaults verified in station_drivers_test.pion."
+      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, and production driver_capabilities across all 11 runtimes verified; structural cross-check against all 11 live driver implementations and missing-method fallbacks remain partial."
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",

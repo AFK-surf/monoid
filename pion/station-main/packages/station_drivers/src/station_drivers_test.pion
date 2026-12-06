@@ -2500,85 +2500,6 @@ pub fn agy_lease_outlived(lease : CredentialLease, now_ms : Int64) -> Bool {
   credential_lease_needs_eviction(lease, now_ms, AGY_LENT_RENEW_MS)
 }
 
-/// Build the `stillfail` hooks value (`PostToolUse`, flat `PostInvocation`, flat `Stop`)
-/// 1:1 aligned byte-for-byte with `station/src/agents/agy.ts:539-543`.
-pub fn agy_stillfail_hooks_json(
-  node : String,
-  repo_hook_file : String,
-  stop_hook_file : String,
-  os_name : String,
-) -> base_codec::Json {
-  let repo_cmd = agy_hook_command(node, repo_hook_file, os_name)
-  let stop_cmd = agy_hook_command(node, stop_hook_file, os_name)
-  base_codec::json_obj([
-    (
-      "PostToolUse",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("matcher", base_codec::json_str(AGY_REPO_RULES_TOOLS)),
-          (
-            "hooks",
-            base_codec::json_arr([
-              base_codec::json_obj([
-                ("type", base_codec::json_str("command")),
-                ("command", base_codec::json_str(repo_cmd)),
-                ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
-              ]),
-            ]),
-          ),
-        ]),
-      ]),
-    ),
-    (
-      "PostInvocation",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("type", base_codec::json_str("command")),
-          ("command", base_codec::json_str(repo_cmd)),
-          ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
-        ]),
-      ]),
-    ),
-    (
-      "Stop",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("type", base_codec::json_str("command")),
-          ("command", base_codec::json_str(stop_cmd)),
-          ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
-        ]),
-      ]),
-    ),
-  ])
-}
-
-/// Merge `stillfail` hooks into an existing `<gemini-dir>/config/hooks.json` while preserving
-/// all other top-level keys (`station/src/agents/agy.ts:528-545`).
-pub fn merge_agy_hooks_json(
-  existing_raw : Option[String],
-  node : String,
-  repo_hook_file : String,
-  stop_hook_file : String,
-  os_name : String,
-) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  match existing_raw {
-    Some(raw) => match json_parse_opt(raw) {
-      Some(base_codec::Json::Obj(entries)) => {
-        for i in 0..<entries.length() {
-          if entries[i].0 != "stillfail" {
-            out.push(entries[i])
-          }
-        }
-      }
-      _ => ()
-    }
-    None => ()
-  }
-  out.push(("stillfail", agy_stillfail_hooks_json(node, repo_hook_file, stop_hook_file, os_name)))
-  base_codec::json_obj(out)
-}
-
 /// Extract usable chat model IDs from Copilot SDK's `listModels()` array, GitHub Copilot's `/meta`
 /// catalog (`{ models: { data } }`), or `/models` (`{ data }`). Excludes policies other than `"enabled"`,
 /// `model_picker_enabled: false` (e.g. legacy `gpt-4` rejected as unavailable by the runtime),
@@ -2665,92 +2586,6 @@ pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
     }
   }
   out
-}
-
-/// Explicit capability table across all 10 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
-/// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
-/// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
-/// Wired into Pion runtime sessions in W2-B1 / W3-A.
-pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
-  match runtime {
-    RuntimeKind::Claude => DriverCapabilities::{
-      outlived: true,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Codex => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Dsh => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Grok => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: true,
-      notice_failure: false,
-    }
-    RuntimeKind::Cursor => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Devin => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Hermes => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Agy => DriverCapabilities::{
-      outlived: true,
-      sign_in_expired: true,
-      set_model: true,
-      opening_meta: true,
-      notice_failure: true,
-    }
-    RuntimeKind::Pi => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Copilot => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Kiro => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-  }
 }
 
 fn acp_remove_call(calls : Array[String], id : String) -> Unit {
@@ -3774,12 +3609,6 @@ pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, 
     None => false
     Some(exp) => exp - now_ms < renew_margin_ms
   }
-}
-
-pub fn is_credit_failure(text : String) -> Bool {
-  let lower = station_common::ascii_lower(text)
-  let words = split_word_tokens(lower)
-  station_common::str_array_contains(words, "402") || any_contains(lower, credit_limit_phrases())
 }
 
 test "instructions: session_instructions injects extra_instructions for CMFT Router/Worker" {
