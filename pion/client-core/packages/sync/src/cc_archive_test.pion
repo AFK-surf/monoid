@@ -178,6 +178,46 @@ test "archive review: language and device offset invalidate the retained first r
   archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "offset change discards the active projection before the flush")
 }
 
+test "hidden heavy views mark their first frame dirty without arming repeated flushes" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  dt_put_workspace(core)
+  core.set_choose_host(fn(_st) { false }, fn() { ARCHIVE_TEST_NOW })
+  let addr = OPS_WS + "/st1"
+  core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
+  archive_test_sub(core, 9, "archive")
+  let _ = rt.run_ready()
+  st.answer(200, archive_test_rows())
+  let _ = rt.run_ready()
+  core.detach_station_transport(addr)
+  ss_unsub(core, 9)
+  let _ = archive_test_value(core, 1, ws=OPS_WS)
+  let _ = archive_test_value(core, 2, ws=OPS_WS)
+  rt.advance(50)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  let _ = ch_ok(core, 3, "client.focus", "{\"visible\":false}")
+  for zone in [20,40,60] {
+    core.set_utc_offset(zone)
+    archive_test_assert(core.view_refresh.wake.is_none(), "hidden invalidations arm no heavy view flush")
+    db.ran.clear()
+    rt.advance(50)
+    let _ = rt.run_ready()
+    archive_test_assert(!db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "a hidden invalidation reads no archived rows")
+  }
+  let _ = core.drain_pending_wire_events()
+  ss_unsub(core, 2)
+  db.ran.clear()
+  let _ = ch_ok(core, 4, "client.focus", "{\"visible\":true}")
+  let frames = ops_frames(core)
+  archive_test_assert(frame_of(frames, 2).is_none(), "the dropped subscriber stays idle on release")
+  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "the remaining subscriber reads the latest value")
+  let _ = archive_test_value(core, 5, ws=OPS_WS)
+  archive_test_assert(core.view_refresh.wake.is_none(), "resubscription reads in its own turn")
+}
+
 test "archive review: authorization confirmation survives station detach and avoids a second clear" {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)

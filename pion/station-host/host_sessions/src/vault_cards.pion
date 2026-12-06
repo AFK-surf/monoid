@@ -224,10 +224,24 @@ fn reask_in(db : sql_db::Db, caller : host_vault::Caller, home : String, id : St
     (Some(Num(t, _)), Some(Str(s))) => (t.to_int64(), s)
     _ => return Err("This request has no card in the chat to ask again.")
   }
+  let is_cancelled = fn() -> Bool {
+    match cancel {
+      Some(tok) => host_runtime::cancelled(tok)
+      None => false
+    }
+  }
+  let still_pending = fn() -> Bool {
+    match db.first("SELECT status FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(ws), base_codec::json_str(id)]) {
+      Ok(Some(r)) => text_column(r, "status") == "pending"
+      _ => false
+    }
+  }
   let where_row = match card_place(db, session, Some(thread), Some(ts))? {
     CardPlaceResult::NotCardSurface => return Err("This request has no card in the chat to ask again.")
     CardPlaceResult::NotReady => {
       prepare_card_posts_for_thread(db, thread)?
+      if is_cancelled() { return Err("cancelled") }
+      if !still_pending() { return Err("Request " + id + " is no longer pending.") }
       match card_place(db, session, Some(thread), Some(ts))? {
         CardPlaceResult::Located(_, CardPlaceState::Same) => return Ok("The card for request " + id + " is already pending in the chat.")
         CardPlaceResult::Located(_, CardPlaceState::Other) => return Err(CARD_OCCUPIED)
@@ -244,18 +258,6 @@ fn reask_in(db : sql_db::Db, caller : host_vault::Caller, home : String, id : St
     _ => return Err("This request has no card in the chat to ask again.")
   }
   let now = host_shim::wall_ms()
-  let is_cancelled = fn() -> Bool {
-    match cancel {
-      Some(tok) => host_runtime::cancelled(tok)
-      None => false
-    }
-  }
-  let still_pending = fn() -> Bool {
-    match db.first("SELECT status FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(ws), base_codec::json_str(id)]) {
-      Ok(Some(r)) => text_column(r, "status") == "pending"
-      _ => false
-    }
-  }
   let wait_ch : Channel[Unit] = Channel::new(1)
   match record_posted_card(
     db,

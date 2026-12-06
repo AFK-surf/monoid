@@ -131,7 +131,7 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
   if selection == "" { return Err("empty") }
   match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(self.thread)]) { Ok(Some(_)) => (); _ => return Err("noAgent") }
   let cfg = disk_json(w,self.data + "/config.json").unwrap_or(base_codec::json_null())
-  let candidates = pick_candidates(w,db,self.data,cfg,self.rows(db))
+  let candidates = pick_candidates(w,db,self.data,cfg,self.rows(db),share=self.share)
   if candidates.length() == 0 { return Err(if self.members.length() == 0 { "noAgent" } else { "unsupported" }) }
   let deadline = clock_monotonic_us() + INTENT_TIMEOUT_US
   let said = self.said(w,db,30)

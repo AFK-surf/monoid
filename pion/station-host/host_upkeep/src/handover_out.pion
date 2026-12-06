@@ -557,7 +557,7 @@ fn connects_there(db : sql_db::Db, keys : Array[String], here : String, to : Str
   let out : Array[(String,base_codec::Json)] = []
   for r in rows {
     let id = match sql_db::row_val(r,"connect") { Str(c) => c; _ => continue }
-    if id == "" || id == "stillfail" || id == "ember" { continue }
+    if id == "" || id == "stillfail" || id == "ember" || id == station_store::STILLFAIL_CONNECT { continue }
     let there = local_of(known_of(id,here),to)
     if there != id && there != "" { out.push((id,base_codec::json_str(there))) }
   }

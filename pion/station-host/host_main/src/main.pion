@@ -336,7 +336,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
   let token = host_runtime::CancelToken::new()
-  with_actors(w,data,app,id,token,control.handover,fn(actors : Actors) -> Unit {
+  with_actors(w,data,app,assets,id,token,control.handover,fn(actors : Actors) -> Unit {
     let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,mcp_unix=mcp_unix))
   })?
   result.recv().unwrap_or(Err("station actors stopped"))
@@ -549,8 +549,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let control_fd = control.fd
           let shown = if i == 0 { control.shown_mcp } else if i == 1 { control.shown_admin } else { -1 }
           spawn(s, fn() -> Unit {
+            let waiting_tracker = WaitingTracker::new()
             let report = fn() -> String {
-              station_status(w,db,data,ver,procs=status_procs.snapshot())
+              local_status_report(w, db, data, ver, status_procs, waiting_tracker)
             }
             let routes = host_http::Routes::new()
             if i == 0 {

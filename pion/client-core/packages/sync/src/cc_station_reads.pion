@@ -153,7 +153,7 @@ fn ClientCore::push_subs_where(self : ClientCore, pick : (protocol::Topic) -> Bo
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, topic) = subs[i]
-    if !pick(topic) {
+    if !pick(topic) || !self.router.stage_refresh(sid) {
       continue
     }
     self.router.invalidate_sub_cache_by_id(sid)
@@ -202,7 +202,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
   if topic.name == "stationResources" {
     return resource_key == "chats:" + topic_text(topic, "station")
   }
-  if topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
+  if topic.name == "otherPresets" || topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
     let sc = topic_text(topic, "scope")
     return (if sc.length() > 0 { sc } else { self.workspace }) == ws
   }
@@ -283,6 +283,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   } else if topic.name == "job" {
     // (a job's card none of which is held: read now, `jobUnheld`)
     self.job_topic_shown(topic)
+  } else if topic.name == "otherPresets" {
+    self.read_other_presets(topic_text(topic, "scope"))
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")

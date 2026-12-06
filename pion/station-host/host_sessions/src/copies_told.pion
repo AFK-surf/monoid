@@ -56,4 +56,8 @@ fn tell_removed(copies : Option[host_upkeep::CopiesHandle], db : sql_db::Db, key
 // A chat's row changed in place here (archived, its settings, its login): told as the store tells it (`session`).
 fn told_session(owner : TurnOwner, key : String) -> Unit {
   match owner.copies { Some(c) => c.session(key); None => () }
+  match owner.told {
+    Some(f) => f([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])])
+    None => ()
+  }
 }

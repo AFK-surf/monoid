@@ -41,7 +41,7 @@ fn record_browser_renewal(tx : sql_db::Db, ws : String, at : Int64, request : St
 pub fn VaultDoor::keep_browser_renewal(self : VaultDoor, w : World, use : BrowserUse, until : Int64, state : String) -> Unit {
   if state == "" || state == use.use.secret || state.to_bytes().length() > 65536 { return }
   let now = clock_now_ms(w)/1000L
-  if now < until || !self.active(w,use.caller,use.home,use.use,at=until-1L) { return }
+  if now < until || !self.active(w,use.caller,use.home,use.use,at=until-1L,grant_ws=use.grant_ws) { return }
   if use.use.locked {
     if let Some(lock) = workspace_lock(w,self.data,self.station,use.caller.workspace) {
       let _ = self.actor.keep_sealed_browser_renewal(use,until,state,lock,now*1000L)
@@ -62,7 +62,7 @@ fn VaultDoor::keep_plain_browser_renewal_on(self : VaultDoor, db : sql_db::Db, u
   if state == "" || state == use.use.secret || state.to_bytes().length() > 65536 || now < until { return }
   let changed = db.tx_err(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json],GrantError] {
     let session = authenticate(tx,use.caller,use.home)?
-    let ws = use.caller.workspace
+    let ws = if use.grant_ws != "" { use.grant_ws } else { use.caller.workspace }
     let row = grant_row(tx,ws,use.use.id,session)?
     let grant = base_codec::json_get(row,"grant").unwrap_or(base_codec::json_null())
     if base_codec::json_stringify(grant) != use.use.version ||

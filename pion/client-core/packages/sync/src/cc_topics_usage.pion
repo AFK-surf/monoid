@@ -674,20 +674,7 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
                     self.ensure_confirmed_station_refresh(st, "chats:" + st)
                     return Some(protocol::CoreEvent::Waiting(id))
                   }
-                  match views::project_chat_jobs(
-                    self.db,
-                    st,
-                    -1,
-                    [],
-                    self.rt.now(),
-                    summary=summary_flag,
-                    session=Some(key),
-                    authoritative_jobs=true,
-                    lang=self.lang,
-                  ) {
-                    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
-                    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-                  }
+                  return Some(self.answer_collected_chat_jobs(id, st, -1, [], Some(key), true, summary_flag))
                 }
               }
             }
@@ -742,19 +729,26 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
     None => self.lookup_session_for_thread(final_st, eff_th)
   }
   let (st_jobs, is_auth_jobs) = self.jobs_for_station(final_st)
-  match views::project_chat_jobs(
-    self.db,
-    final_st,
-    eff_th,
-    st_jobs,
-    self.rt.now(),
-    summary=summary_flag,
-    session=resolved_sess,
-    authoritative_jobs=is_auth_jobs,
-    lang=self.lang,
-  ) {
-    sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
-    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  Some(self.answer_collected_chat_jobs(id, final_st, eff_th, st_jobs, resolved_sess, is_auth_jobs, summary_flag))
+}
+
+fn ClientCore::answer_collected_chat_jobs(
+  self : ClientCore,
+  id : Int64,
+  station : String,
+  thread : Int,
+  open_jobs : Array[base_codec::Json],
+  session : Option[String],
+  authoritative : Bool,
+  summary : Bool,
+) -> protocol::CoreEvent {
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative) {
+    sql::SqlResult::Ok(jobs) => {
+      let clock = self.station_clock()
+      let (value, _) = present::chat_jobs_of(jobs, clock, summary=summary)
+      protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
+    }
+    sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
 }
 

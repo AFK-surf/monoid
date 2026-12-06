@@ -98,6 +98,8 @@ fn ClientCore::evaluate_presets_topic(self : ClientCore, id : Int64, topic : pro
 
 /// `presetsShown` / its event: read again where shown or held.
 fn ClientCore::station_presets_again(self : ClientCore, st : String) -> Unit {
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  if self.other_presets_shown(ws) { self.read_other_presets_station(ws, st) }
   if self.station_presets.get(st).is_some() || self.station_presets_shown(st) {
     self.read_station_presets(st)
   }
@@ -106,6 +108,11 @@ fn ClientCore::station_presets_again(self : ClientCore, st : String) -> Unit {
 /// What was held of the stations' presets read under an authorization now moved on (`#forgetProtected`): let go of,
 /// of workspace `ws` (all where none is named).
 fn ClientCore::station_presets_forget(self : ClientCore, ws : Option[String]) -> Unit {
+  for st in self.other_presets_reads.keys() {
+    if let Some(r) = self.other_presets_reads.get(st) {
+      if ws.is_none() || ws == Some(r.ws) { self.other_presets_reads.remove(st) }
+    }
+  }
   let keys = self.station_presets.keys()
   let mut any = false
   for i in 0..<keys.length() {

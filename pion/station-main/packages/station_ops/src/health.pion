@@ -228,13 +228,18 @@ pub fn pick_probe_targets(
   self_id : String,
   start_index : Int,
   limit : Int = 2,
+  came_here : Option[(String, String) -> Bool] = None,
 ) -> (Array[ProbeTarget], Int) {
   let live_list : Array[ProbeTarget] = []
   let rest_list : Array[ProbeTarget] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<candidates.length() {
     let c = candidates[i]
-    if !c.home || c.online is Some(false) || c.id.length() == 0 || c.id == self_id || seen.get(c.id) is Some(_) {
+    let is_alias = match came_here {
+      Some(f) => f(c.id, c.workspace)
+      None => false
+    }
+    if !c.home || c.online is Some(false) || c.id.length() == 0 || c.id == self_id || is_alias || seen.get(c.id) is Some(_) {
       continue
     }
     seen.set(c.id, true)

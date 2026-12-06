@@ -257,7 +257,25 @@ fn compute_profile_fp(w : World, data : String, profile : base_codec::Json) -> S
   crypto::sha256_hex((toml + "\n" + env_s).to_bytes())
 }
 
-fn validate_config_put(cfg : base_codec::Json) -> Result[Unit, String] {
+// Mirrors `station/src/accounts/check.ts` `idOk` (`^[a-z0-9][a-z0-9-]*$`).
+fn service_id_ok(id : String) -> Bool {
+  if id.length() == 0 { return false }
+  for i in 0..<id.length() {
+    let c = id.code_unit_at(i)
+    let is_lower = c >= 97 && c <= 122
+    let is_digit = c >= 48 && c <= 57
+    let is_dash = c == 45
+    if i == 0 {
+      if !is_lower && !is_digit { return false }
+    } else if !is_lower && !is_digit && !is_dash {
+      return false
+    }
+  }
+  true
+}
+
+// Mirrors `station/src/accounts/check.ts` `checkConfig` service-profile and tools validation.
+fn validate_config_put_with_services(cfg : base_codec::Json, services : Array[String]) -> Result[Unit, String] {
   match cfg { Obj(_) => (); _ => return Err("config must be an object") }
   match base_codec::json_get(cfg, "tools") {
     Some(tools) => match base_codec::json_get(tools, "access") {
@@ -267,7 +285,60 @@ fn validate_config_put(cfg : base_codec::Json) -> Result[Unit, String] {
     }
     None => ()
   }
+  match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(ps)) => {
+      for p in ps {
+        let pid = station_common::json_str_field(p, "id").unwrap_or("")
+        let access = base_codec::json_get(p, "access")
+        let kind = match access {
+          Some(a) => station_common::json_str_field(a, "kind").unwrap_or("env")
+          None => "env"
+        }
+        if kind == "service" {
+          match base_codec::json_get(p, "runtime") {
+            Some(Null) | None => ()
+            Some(_) => return Err("profile " + pid + ": service profile cannot specify a runtime")
+          }
+          let svc = match access {
+            Some(a) => station_common::json_str_field(a, "service").unwrap_or("")
+            None => ""
+          }
+          if svc == "" || !service_id_ok(svc) {
+            return Err("profile " + pid + ": service needs a valid service id")
+          }
+          if !services.contains(svc) {
+            return Err("profile " + pid + ": unknown service " + svc)
+          }
+        }
+      }
+    }
+    Some(Null) | None => ()
+    _ => return Err("profiles must be an array")
+  }
   Ok(())
+}
+
+fn handle_config_put_request(
+  raw : String,
+  write_whole : (Array[(String, base_codec::Json)]) -> Result[Unit, String],
+  on_written : () -> Unit,
+) -> host_http::Reply {
+  let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
+  match validate_config_put(parsed) {
+    Err(e) => return parts_err(400, e)
+    Ok(_) => ()
+  }
+  // (written whole in config.json's turn: no other writer of this process loses its change meanwhile)
+  let whole = match parsed { Obj(f) => f; _ => return parts_err(400, "invalid config") }
+  if write_whole(whole).is_err() {
+    return parts_err(500, "cannot write config.json")
+  }
+  on_written()
+  parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+fn validate_config_put(cfg : base_codec::Json) -> Result[Unit, String] {
+  validate_config_put_with_services(cfg, ["colab"])
 }
 
 fn register_admin_parts(
@@ -378,24 +449,20 @@ fn register_admin_parts(
 
   routes.add("POST", "/parts/ask/config.put", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
-      match validate_config_put(parsed) {
-        Err(e) => return parts_err(400, e)
-        Ok(_) => ()
-      }
-      // (written whole in config.json's turn: no other writer of this process loses its change meanwhile)
-      let whole = match parsed { Obj(f) => f; _ => return parts_err(400, "invalid config") }
-      let written = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-        cfg.clear()
-        for kv in whole { cfg.push(kv) }
-        Ok(true)
-      })
-      if written.is_err() {
-        return parts_err(500, "cannot write config.json")
-      }
-      // (what is shared may have changed with it: the share actor brings it in line)
-      match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Changed) }; None => () }
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      handle_config_put_request(
+        raw,
+        fn(whole : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+          host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+            cfg.clear()
+            for kv in whole { cfg.push(kv) }
+            Ok(true)
+          })
+        },
+        fn() -> Unit {
+          // (what is shared may have changed with it: the share actor brings it in line)
+          match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Changed) }; None => () }
+        },
+      )
     })
   }))
 

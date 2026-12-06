@@ -60,6 +60,7 @@ fn ClientCore::refresh_chats_after_station_rows(self : ClientCore, station : Str
 }
 
 fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], changed : Array[(String, String)], header_only : Bool) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  let work = self.start_chat_list_work()
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
   for pair in self.router.active_subs_snapshot() {
     let (id, topic) = pair
@@ -72,10 +73,11 @@ fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], change
       None => ()
     }
     let read = fn() -> protocol::CoreEvent {
-      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only).unwrap_or(protocol::CoreEvent::Waiting(id))
+      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only, work=work).unwrap_or(protocol::CoreEvent::Waiting(id))
     }
     match self.router.refresh_sub(id, read_value=Some(read)) { Some(ev) => out.push((topic, ev)); None => () }
   }
+  self.finish_chat_list_work(work)
   out
 }
 
@@ -138,6 +140,7 @@ pub fn ClientCore::answer_chats_topic(
   host : TopicHost,
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
+  work : Option[ChatListWork] = None,
 ) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -165,6 +168,7 @@ pub fn ClientCore::answer_chats_topic(
       message: i18n::tr(host.lang, "core-misc.account.no_access"),
     }))
   }
+  let began = match work { Some(w) => (w.now)(); None => 0L }
   let filter = chats_filter_of(topic, unread_only)
   let reachable = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
@@ -177,15 +181,23 @@ pub fn ClientCore::answer_chats_topic(
   let parts : Map[String, base_codec::Json] = Map::new()
   let briefs : Array[views::StationBrief] = []
   let row_parts : Array[(String, base_codec::Json)] = []
+  let moves : Array[(String, base_codec::Json)] = []
   for brief in reachable {
     let part = self.overview_part(brief.address, "part").unwrap_or(base_codec::Json::Null)
     parts.set(brief.address, part)
     row_parts.push((brief.address, part))
+    match base_codec::json_get(part, "move") {
+      Some(moving) if !(moving is base_codec::Json::Null) => moves.push((brief.address, moving))
+      _ => ()
+    }
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
   }
   let marks = self.viewer_marks.with_station_slack_users(row_parts)
   let working : Array[String] = []
+  let unknown : Array[String] = []
+  let move_parts = base_codec::json_obj(moves)
+  let rows_began = match work { Some(w) => (w.now)(); None => 0L }
   match views::project_chats(
     self.db,
     ws_scope,
@@ -211,10 +223,22 @@ pub fn ClientCore::answer_chats_topic(
     going_firsts=self.local_outbox.going_firsts(),
     made_here=self.local_outbox.made_here,
     out_working=working,
+    moves=move_parts,
+    prepare_body=Some(fn(body : base_codec::Json) -> (base_codec::Json, Array[String]) {
+      let (list, unknown) = present::chats_known_runtime_agents(body)
+      let decorated = self.with_chats_moves(list, ws_scope, moves)
+      match work { Some(w) => w.rows += (w.now)() - rows_began; None => () }
+      (decorated, unknown)
+    }),
+    out_unknown_runtimes=unknown,
   ) {
     sql::SqlResult::Ok(j) => {
-      let (list, unknown) = present::chats_known_runtime_agents(j)
-      return Some(protocol::CoreEvent::Value(id, self.with_chats_station(list, ws_scope, briefs, parts, host, unknown, working), None))
+      let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working)
+      match work {
+        Some(w) => { w.topics += 1; w.compute += (w.now)() - began }
+        None => ()
+      }
+      return Some(protocol::CoreEvent::Value(id, value, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

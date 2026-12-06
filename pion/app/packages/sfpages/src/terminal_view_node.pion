@@ -1012,6 +1012,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             set_control(!look_only)
           }, loc="src/sfpages/terminal_view_node.mbt:1106:13-1108:15@stillfail")
         }, loc="src/sfpages/terminal_view_node.mbt:1105:11-1109:13@stillfail")
+        // (结束终端 the panel's last where it shows; else 复制当前目录)
+        let ends = fn() { may() && !ended() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }
         sf::panel_row_node(g, fn() { sf::t("web-pages.terminal.copyScreen") }, fn() {
           let txt = match kept.v {
             Some(t) => t.text()
@@ -1025,8 +1027,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         sf::panel_row_node(g, fn() { sf::t("web-pages.terminal.copyCwd") }, fn() {
           ui::clipboard_set(signals::untracked(cwd))
           done()
-        }, icon=fn() { "copy" }, note=cwd, loc="src/sfpages/terminal_view_node.mbt:1125:11-1134:12@stillfail")
-        g.show(fn() { may() && !ended() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }, fn(e) {
+        }, icon=fn() { "copy" }, note=cwd, last=fn() { !ends() }, loc="src/sfpages/terminal_view_node.mbt:1125:11-1134:12@stillfail")
+        g.show(ends, fn(e) {
           sf::panel_rule_node(e, loc="src/sfpages/terminal_view_node.mbt:1136:13-1136:35@stillfail")
           sf::panel_row_node(e, fn() { sf::t("web-pages.terminal.end") }, fn() {
             if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) {
@@ -1039,7 +1041,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             }
             (src.call)("terminal.end", settings::obj([("station", settings::str(at.station)), ("terminal", settings::str(id))]), sfbase::answer_unread)
             done()
-          }, icon=fn() { "close" }, danger=true, loc="src/sfpages/terminal_view_node.mbt:1137:13-1154:14@stillfail")
+          }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/terminal_view_node.mbt:1137:13-1154:14@stillfail")
         }, loc="src/sfpages/terminal_view_node.mbt:1135:11-1155:13@stillfail")
       }, loc="src/sfpages/terminal_view_node.mbt:1016:9-1156:11@stillfail")
     }, from=from, along=.End, focus=false)

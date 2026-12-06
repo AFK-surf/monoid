@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "i18n"
+import "protocol"
 import "sql"
 import "store"
 
@@ -153,6 +154,7 @@ pub struct RowsMemo {
   pub mut rows_made : Int
   pub mut rows_reused : Int
   pub mut json_reads : Int
+  pub mut listed_prefix_builds : Int
 }
 
 let memo_max_entries : Int = 512
@@ -168,6 +170,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     rows_made: 0,
     rows_reused: 0,
     json_reads: 0,
+    listed_prefix_builds: 0,
   }
 }
 
@@ -175,6 +178,7 @@ pub fn RowsMemo::reset_counters(self : RowsMemo) -> Unit {
   self.rows_made = 0
   self.rows_reused = 0
   self.json_reads = 0
+  self.listed_prefix_builds = 0
 }
 
 pub fn RowsMemo::cached_count(self : RowsMemo) -> Int {
@@ -271,12 +275,12 @@ fn marks_fingerprint(
   id : String,
   thread : Option[Int],
   marks : ViewerMarks,
+  slack : String,
 ) -> String {
   let pin_s = match marks.pins.get(station + ":" + id) {
     Some(v) => v.to_string()
     None => "-"
   }
-  let slack = marks.slack_by_station.get(station).unwrap_or([]).join(",")
   match thread {
     None => "P:" + pin_s + "|S:" + slack
     Some(th) => {
@@ -785,6 +789,9 @@ pub fn project_chats(
   going_firsts : Map[String, Map[Int, Bool]] = Map::new(),
   made_here : Map[String, Array[(Int, String, String)]] = Map::new(),
   out_working : Array[String] = [],
+  moves : base_codec::Json = base_codec::Json::Null,
+  prepare_body : Option[(base_codec::Json) -> (base_codec::Json, Array[String])] = None,
+  out_unknown_runtimes : Array[String] = [],
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -810,9 +817,12 @@ pub fn project_chats(
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
   let list = memo.list_for(body_key)
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
-  if header_only && !slack_changed && (list.expires == 0L || now_ms < list.expires) {
+  if header_only && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) {
     match (changed_keys,list.body) {
-      (Some(ks),Some(body)) if ks.length() == 0 => return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working))
+      (Some(ks),Some(body)) if ks.length() == 0 => {
+        for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
+        return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working))
+      }
       _ => ()
     }
   }
@@ -821,6 +831,12 @@ pub fn project_chats(
     None => ""
   }
   let whole_changed = prev_scope_whole != whole_sig
+  let listed_prefixes : Map[String, String] = Map::new()
+  let slack_keys : Map[String, String] = Map::new()
+  for st in stations {
+    listed_prefixes.set(st.address, memo.listed_key_prefix(st, marks, multi_station, lang, archive_hint))
+    slack_keys.set(st.address, marks.slack_by_station.get(st.address).unwrap_or([]).join(","))
+  }
 
   // Collect moved-away sessions so origin stations never list duplicate rows.
   let apart_sessions : Array[String] = []
@@ -990,10 +1006,10 @@ pub fn project_chats(
       if prev.raw_json.length() > 0 {
         payloads.set(dk, (prev.raw_json, prev.db_unread))
       } else {
-        let st = match station_map.get(wr.station) { Some(v) => v; None => continue }
+        let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
         let session = j_opt_str(prev.row, "session").unwrap_or(wr.id)
         if eligible(wr, session) && !moved_set.contains(memo_key(wr.station, session)) &&
-        listed_key(st, wr, j_opt_int(prev.row, "thread"), marks, multi_station, lang, archive_hint) == prev.row_fp {
+        listed_key(prefix, wr, j_opt_int(prev.row, "thread"), marks) == prev.row_fp {
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
         } else { read_rows.push(wr) }
@@ -1023,8 +1039,8 @@ pub fn project_chats(
           let state = parse_json_or_null(sql::col_text(r, 5))
           let session = j_opt_str(saved, "session").unwrap_or(wr.id)
           let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
-          let st = match station_map.get(wr.station) { Some(v) => v; None => continue }
-          let key = listed_key(st, wr, j_opt_int(saved, "thread"), marks, multi_station, lang, archive_hint)
+          let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
+          let key = listed_key(prefix, wr, j_opt_int(saved, "thread"), marks)
           if !eligible(wr, session) || key != sql::col_text(r, 4) || j_str(saved, "id") != wr.id {
             need.push(wr)
             continue
@@ -1113,7 +1129,7 @@ pub fn project_chats(
         let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
         let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
         let rfp = raw_json_str + "\u{02}" + db_unread_s + "\u{02}" + overlay_fingerprint(ov, has_draft) + "\u{02}" +
-        marks_fingerprint(wr.station, wr.id, thread_opt, marks) +
+        marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack_keys.get(wr.station).unwrap_or("")) +
         "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
 
         let entry = match memo.rows.get(mk) {
@@ -1184,7 +1200,10 @@ pub fn project_chats(
           }
         }
         if db.verified_tables.contains("chat_row") && eligible(wr, session) && by_source.contains(memo_key(wr.station, wr.id)) {
-          memo.queue_listed(wr, listed_key(st_brief, wr, thread_opt, marks, multi_station, lang, archive_hint), entry)
+          match listed_prefixes.get(wr.station) {
+            Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks), entry)
+            None => ()
+          }
         }
         entry
       }
@@ -1427,8 +1446,12 @@ pub fn project_chats(
   if more > 0 {
     view_fields.push(("more", base_codec::json_int(more)))
   }
-  let body = base_codec::json_obj(view_fields)
+  let raw = base_codec::json_obj(view_fields)
+  let (body, unknown) = match prepare_body { Some(prepare) => prepare(raw); None => (raw, []) }
   list.body = Some(body)
+  list.moves = moves
+  list.unknown_runtimes = unknown
+  for runtime in unknown { out_unknown_runtimes.push(runtime) }
   list.expires = 0L
   for row in day_rows {
     let expiry = row.last_active + 86400000L

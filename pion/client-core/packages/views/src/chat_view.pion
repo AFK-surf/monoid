@@ -1116,7 +1116,6 @@ pub fn project_chat(
             Some((who, chosen)) => {
               let dec_fields : Array[(String, base_codec::Json)] = [
                 ("resolved", base_codec::json_bool(true)),
-                ("answeredBy", base_codec::json_str(who)),
                 ("chosen", base_codec::json_str(chosen)),
                 (
                   "text",

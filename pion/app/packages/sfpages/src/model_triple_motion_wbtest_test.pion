@@ -1,5 +1,7 @@
 import "mbt_compat"
+import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -132,5 +134,44 @@ test "triple_option_node blends hover/selection ground, dips on press, and ignor
   }
   if !(t.audit() == []) {
     panic("triple_option_node audit faults: " + t.audit().join("; "))
+  }
+}
+
+test "model_triple_node releases hover pick lease on unmount" {
+  triple_reset()
+  ui::set_pointing(Some(.Mouse))
+  let shown = signals::signal(true)
+  let src = sfbase::made_source()
+  let face_val = settings::field(Some(new_sample_view()), "pick")
+  let t = triple_motion_tester(fn(root) {
+    root.show(fn() { shown.get() }, fn(host) {
+      model_triple_node(host, src, "ws/s1", "new", face=fn() { face_val }, small=true)
+    }, at_once=true)
+  })
+  let btn = t.get(.Button)
+  let cx = btn.rect.0 + btn.rect.2 / 2.0
+  let cy = btn.rect.1 + btn.rect.3 / 2.0
+  t.move_to(cx, cy)
+  t.draw()
+  let leased_on_hover = match triple_ahead.lease {
+    Some(l) => l.alive() && triple_ahead.of == "ws/s1\u{1}new"
+    Option::None => false
+  }
+  if !leased_on_hover {
+    triple_reset()
+    ui::set_pointing(Option::None)
+    panic("hovering model_triple_node should acquire triple_ahead.lease")
+  }
+  // Unmount while still hovered (simulating switching chats or leaving New Chat without pointer exit).
+  shown.set(false)
+  t.draw()
+  let leaked = match triple_ahead.lease {
+    Some(l) => l.alive()
+    Option::None => false
+  }
+  triple_reset()
+  ui::set_pointing(Option::None)
+  if leaked {
+    panic("unmounting hovered model_triple_node must release triple_ahead.lease")
   }
 }

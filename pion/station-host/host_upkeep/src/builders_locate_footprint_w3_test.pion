@@ -6,6 +6,7 @@ import "base_codec"
 import "builders_core"
 import "footprint"
 import "host_native"
+import "host_runtime"
 import "locate"
 import "sql_db"
 import "station_store"
@@ -182,4 +183,58 @@ test "w3 reader-contract-footprint: real-FS circular & dangling symlink loops an
   debug_assert(!jtrue(ans_stop, "complete"), "stopAfter:1 sets complete=false")
 
   let _ = remove_tree_under_root(parent, root)
+}
+
+test "w7 mb-footprint: measure_rebuildable propagates CancelToken into footprint::answer_cancel and recovers on subsequent run" {
+  let (parent, data) = rw3_tmp("fpw7")
+  let ws = data + "/sessions/chat/c-fp/workspace"
+  let nm = ws + "/node_modules/pkg"
+  debug_assert(station_sys::mkdir_p(nm), "mkdir node_modules")
+  debug_assert(station_sys::write_file_atomic(nm + "/index.js", "module.exports = 1;\n".to_bytes()), "write index.js")
+
+  // 1. Cancelled CancelToken aborts footprint::answer_cancel inside measure_rebuildable with "workspace reclaim cancelled".
+  let cancelled_tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_tok)
+  match measure_rebuildable(cancelled_tok, ws) {
+    Err(msg) => debug_assert(msg == "workspace reclaim cancelled", "expected cancel error, got: " + msg)
+    Ok(xs) => panic("expected cancelled measure_rebuildable to fail, found=" + xs.length().to_string())
+  }
+
+  // 2. Subsequent uncancelled measure_rebuildable walks cleanly and finds node_modules.
+  let fresh_tok = host_runtime::CancelToken::new()
+  match measure_rebuildable(fresh_tok, ws) {
+    Ok(found) => debug_assert(found.length() == 1, "expected 1 rebuildable dir found, got: " + found.length().to_string())
+    Err(e) => panic("expected uncancelled measure_rebuildable to succeed: " + e)
+  }
+
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "w7 mb-footprint: measure_archive_workspace aborts mid-walk when ready flips false after entry pre-check" {
+  let (parent, data) = rw3_tmp("fpw7-arch")
+  let ws = data + "/sessions/chat/c-arch/workspace"
+  debug_assert(station_sys::mkdir_p(ws + "/sub"), "mkdir workspace")
+  debug_assert(station_sys::write_file_atomic(ws + "/sub/keep.txt", "workspace data\n".to_bytes()), "write keep.txt")
+
+  // Entry pre-check passes (ready() call 1 == true), then ready() flips false during footprint::answer_cancel walk.
+  let tok = host_runtime::CancelToken::new()
+  let calls : Array[Int] = [0]
+  let flip_ready = fn() -> Bool {
+    calls[0] = calls[0] + 1
+    calls[0] == 1
+  }
+  match measure_archive_workspace(tok, ws, flip_ready) {
+    Err(msg) => debug_assert(msg == "archive cancelled", "expected archive cancelled, got: " + msg)
+    Ok(_) => panic("expected mid-walk ready=false to abort measure_archive_workspace")
+  }
+  debug_assert(calls[0] >= 2, "ready must be re-checked during footprint walk, calls=" + calls[0].to_string())
+  debug_assert(stat(ws + "/sub/keep.txt").kind == 2, "workspace file preserved after cancelled measure")
+
+  // Subsequent call with ready staying true succeeds cleanly.
+  match measure_archive_workspace(tok, ws, fn() -> Bool { true }) {
+    Ok(_) => ()
+    Err(e) => panic("expected uncancelled measure_archive_workspace to succeed: " + e)
+  }
+
+  let _ = remove_tree_under_root(parent, data)
 }
