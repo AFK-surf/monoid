@@ -23,7 +23,7 @@ fn Workbench::update_lock(self : Workbench, value : mbt_compat::MbtJson) -> Unit
 
 fn Workbench::draw_auth_link(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
   let theme = self.theme
-  let compact = root.h <= 16
+  let compact = root.h <= 16 || root.w < 64
   let margin = if compact { 1 } else { 2 }
   let content = cellbuf::Rect::new(root.x + margin, root.y, widgets::clamp(root.w - margin * 2, 0, root.w), root.h)
   let top = if compact { 0 } else { 1 }
@@ -78,12 +78,15 @@ fn Workbench::draw_auth_link(self : Workbench, screen : cellbuf::ScreenBuf, root
   }
   let hint_y = input_y + (if compact { 1 } else { 2 })
   widgets::label(screen, content, hint_y, "Enter 提交  Ctrl+Y 复制  Ctrl+T 纯文本链接  Ctrl+O 浏览器  Esc 取消", widgets::style(theme.muted, theme.background, 0))
-  let notice_text = if self.result != "" { self.result }
-  else if truncated { "窗口过窄未完整显示链接，请按 Ctrl+T 在纯文本终端复制或点击完整链接。" }
-  else { "" }
+  let notice_text = if self.result != "" && self.result_error { self.result }
+  else if truncated {
+    if self.result != "" { "按 Ctrl+T 查看完整链接 · " + self.result }
+    else { "窗口过窄未完整显示链接，请按 Ctrl+T 在纯文本终端复制或点击完整链接。" }
+  }
+  else { self.result }
   if notice_text != "" {
     let notice_y = widgets::clamp(hint_y + (if compact { 1 } else { 2 }), 0, root.h - 1)
-    let is_error = if self.result != "" { self.result_error } else { true }
+    let is_error = (self.result != "" && self.result_error) || truncated
     let color = if is_error { theme.error_red } else { theme.accent }
     widgets::label(screen, content, notice_y, notice_text, widgets::style(color, theme.background, 0))
   }

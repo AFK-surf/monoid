@@ -123,6 +123,17 @@ test "login and safe mode operate through the rendered keyboard path" {
   let compact_joined = StringBuilder::new()
   for line in compact.split("\n") { compact_joined.write_string(line) }
   need(compact.contains("打开授权页面") && compact.contains("Ctrl+T") && compact_joined.to_string().contains(authorize), "48x13 narrow split fits full 250+ char url and hints")
+  let tall_narrow_screen = cellbuf::ScreenBuf::new(48, 17)
+  let tall_narrow_terminal = tuitest::Terminal::new(48, 17)
+  let tall_narrow = roundtrip(ui, tall_narrow_screen, tall_narrow_terminal)
+  let tall_narrow_joined = StringBuilder::new()
+  for line in tall_narrow.split("\n") { tall_narrow_joined.write_string(line) }
+  need(tall_narrow_joined.to_string().contains(authorize), "48x17 narrow split fits full 250+ char url")
+  ui.notice("已尝试复制授权链接（OSC 52）")
+  let tiny_screen = cellbuf::ScreenBuf::new(30, 8)
+  let tiny_terminal = tuitest::Terminal::new(30, 8)
+  let tiny = roundtrip(ui, tiny_screen, tiny_terminal)
+  need(tiny.contains("Ctrl+T"), "truncation hint stays visible ahead of non-error copy notice")
   let callback = "http://127.0.0.1:9000/oauth/callback?code=fixture"
   let _ = ui.handle(input::Event::Paste(callback.to_bytes()))
   match key(ui, 13)[0] {
