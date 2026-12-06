@@ -53,7 +53,7 @@ fn b6b1b2_mesh_genesis(keys : LwKeys) -> form::Json {
   ]))
 }
 
-fn b6b1b2_attach_mesh(h : R4MeshHarness, core : ClientCore) -> MeshStationTransport {
+fn b6b1b2_attach_mesh(h : R4MeshHarness, core : ClientCore, address : String = DA_ST1) -> MeshStationTransport {
   let cfg = MeshStationConfig::new(
     DA_WS1, "22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111", ["https://relay.example.com/"],
     fn(_ : String, _ : Bool, _ : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
@@ -62,7 +62,7 @@ fn b6b1b2_attach_mesh(h : R4MeshHarness, core : ClientCore) -> MeshStationTransp
     get_lock_carry=Some(fn() -> MeshLockCarry { mesh_lock_carry_for_core(core, workspace=DA_WS1) }),
     get_cred_epoch=Some(fn() -> Int64 { core.membership.cred_epoch_of(DA_WS1) }),
     on_admission=Some(fn(adm : MeshAdmission) -> Unit {
-      let _ = core.absorb_mesh_admission_lock(DA_WS1, adm, station="st-da-1")
+      let _ = core.absorb_mesh_admission_lock(DA_WS1, adm, station=mv_station_id(address))
     }),
   )
   let (transport, _) = shell_mesh_transport(h.sh, cfg)
@@ -70,7 +70,7 @@ fn b6b1b2_attach_mesh(h : R4MeshHarness, core : ClientCore) -> MeshStationTransp
   core.set_on_station_admission_needed(fn(_ : String) -> Unit {
     transport.ensure_admitted_for_epoch(h.rt, core.membership.cred_epoch_of(DA_WS1), fn() -> Bool { core.can_read_workspace(DA_WS1) })
   })
-  core.attach_mesh_station_transport(DA_ST1, transport, workspace=DA_WS1)
+  core.attach_mesh_station_transport(address, transport, workspace=DA_WS1)
   transport
 }
 
@@ -167,27 +167,40 @@ test "b6b1b2 lock-prompts: the station link tells unapproved and expired devices
 
 test "b6b1b2 lock-prompts: a station refusing with another root stays parked and is shown unprotected" {
   let (h, core) = b6b1b2_fixture_mesh("b6b1b2-different-lock")
+  let id = "22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111"
+  let address = DA_WS1 + "/" + id
   let keys = lw_keys()
   let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
   let genesis = b6b1b2_mesh_genesis(keys)
   let enrolled = lw_entry(keys.a1_sign, DA_WS1, 1, Some(lw_hash(genesis)), 1.0, "station",
-    form::Json::Obj([("key", lw_s("st-da-1")), ("name", lw_s("Fixture studio"))]))
+    form::Json::Obj([("key", lw_s(id)), ("name", lw_s("Fixture studio"))]))
   match core.apply_lock_chain([genesis, enrolled], lw_hash(genesis)) {
     Ok(_) => ()
     Err(e) => panic(e)
   }
+  let before = core.safe_mode_view_for(DA_WS1)
+  b6b1b2_cloud_must(before.protected_stations == 1, "the station must be protected before reporting the different root")
   let other = lw_hash(b6b1b2_mesh_genesis(LwKeys::{ a1_base: keys.a1_base, a1_sign: lw_seed(298), a2_sign: keys.a2_sign, b_sign: keys.b_sign, web_id: keys.web_id }))
   h.reject_extra_json[0] = "\"lock\":" + base_codec::json_stringify(lock_head_json(0, other, other)) + ",\"station\":{\"name\":\"Fixture studio\"}"
-  let transport = b6b1b2_attach_mesh(h, core)
+  let transport = b6b1b2_attach_mesh(h, core, address=address)
   core.start()
   let _ = h.rt.run_ready()
   h.rt.advance(50000)
   b6b1b2_cloud_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "another root must not be retried as a behind station")
-  let events = match core.station_events(DA_ST1) { Some(e) => e; None => panic("missing station stream") }
+  let events = match core.station_events(address) { Some(e) => e; None => panic("missing station stream") }
   let link = match events.link_said() { Some(l) => l; None => panic("missing station link state") }
   let words = link.message("en").unwrap_or("")
   b6b1b2_cloud_must(words.contains("Fixture studio") && words.contains("stillfail lock reset"), "a different root must explain the station reset: " + words)
-  b6b1b2_cloud_must(core.safe_mode_view_for(DA_WS1).protected_stations == 0 && core.pinned_lock_root() == Some(lw_hash(genesis)),
-    "the other root must not count as a protected station or replace the workspace root")
+  let after = core.safe_mode_view_for(DA_WS1)
+  let mut listed = false
+  for row in after.stations_json {
+    if cj_string(row, "id") == Some(id) {
+      listed = true
+      b6b1b2_cloud_must(base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(false)),
+        "the other root must not count as a protected station")
+    }
+  }
+  b6b1b2_cloud_must(listed && after.protected_stations == 0, "the station must remain listed without counting as protected")
+  b6b1b2_cloud_must(core.pinned_lock_root() == Some(lw_hash(genesis)), "the station never replaces the workspace root")
   core.stop()
 }
