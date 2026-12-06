@@ -19,11 +19,5 @@ pub fn install_usage_cache(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_
 /// `usage-cache.ts` `usageCacheStep`: the fill's next rows looked at, a few noted sessions made again, the quarters
 /// past 9 days let go of; `true` once all is looked at and none is left noted.
 pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> Result[Bool, sql_db::SqlError] {
-  // (nothing to do: no write begun)
-  if !builders_usage::has_usage_cache(db)? || !builders_usage::usage_cache_step_owed(db, now_ms)? {
-    return Ok(true)
-  }
-  with_write_tx(db, "st_usage_cache_step", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    builders_usage::usage_cache_step_in(t, now_ms, limit)
-  })
+  builders_usage::usage_cache_step(db, now_ms, limit=limit)
 }

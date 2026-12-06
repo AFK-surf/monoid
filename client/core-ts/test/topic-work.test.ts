@@ -242,12 +242,13 @@ function measure(realSize: Partial<Size>): Promise<Found> {
 
 /// Concurrent worker cap for `everySize()`: each real-size worker peaks at ~2.3-2.6 GiB RSS, so launching all 6 at once
 /// spikes to ~14-15 GiB and OOM-kills 16 GiB CI runners running sibling test files in `run-files.mjs`. Cap by both RAM
-/// (~5 GiB per worker slot, leaving headroom for the OS and sibling test processes) and half the machine's CPUs.
+/// (~4.5 GiB per worker slot -> 3 workers on 16 GiB runners, ~7.5 GiB peak RSS in 2 waves instead of 3) and CPUs
+/// (`availableParallelism - 1`, leaving 1 core for the OS and sibling files).
 function workerLimit(count: number): number {
   const env = Number(process.env.TOPIC_WORK_WORKERS);
   if (Number.isInteger(env) && env >= 1) return Math.min(count, env);
-  const byMem = Math.max(1, Math.floor(totalmem() / (5 * 1024 ** 3)));
-  const byCpu = Math.max(1, Math.floor(availableParallelism() / 2));
+  const byMem = Math.max(1, Math.floor(totalmem() / (4.5 * 1024 ** 3)));
+  const byCpu = Math.max(1, availableParallelism() - 1);
   return Math.min(count, byMem, byCpu);
 }
 

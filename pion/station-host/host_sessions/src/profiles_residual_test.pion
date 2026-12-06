@@ -184,7 +184,7 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   let dir = "/tmp/sf-cache-scope-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
   match station_store::install_usage_15m(db, 1L) { Ok(_) => (); Err(e) => panic("15m: " + e.message) }
   match builders_usage::install_usage_cache_in(db, 1L) { Ok(_) => (); Err(e) => panic("cache: " + e.message) }
   match db.run("INSERT INTO usage_cache_15m (scope, quarter, session, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in) VALUES ('wsA', 8, 'sA', 'shared', 'claude', 'claude-opus-5-5', 0, 2, 2, 81000, 0, 1, 1, 1, 0, 0, 40000, 40000, 0, 40000, 0)", []) {
@@ -221,6 +221,18 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   match station_store::usage_cache_step(db, 2000000L) { Ok(done) => debug_assert(done, "made again"); Err(e) => panic(e.message) }
   debug_assert(read() == noted_read, "the same once made again")
   match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty", []) { Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "none left noted"); _ => panic("dirty") }
+  // Also works when called inside an already-open outer transaction (savepoint fallback path).
+  match db.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c3', 1120000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+    Ok(_) => ()
+    Err(e) => panic("usage c3: " + e.message)
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::usage_cache_step(t, 2000000L)
+  }) {
+    Ok(done) => debug_assert(done, "made again inside outer tx")
+    Err(e) => panic("nested usage_cache_step: " + e.message)
+  }
+  match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty", []) { Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "none left noted after nested step"); _ => panic("dirty after nested") }
   // The pace's reads are one snapshot (`profile_pace_v1_snapshot`): what another connection commits in the middle of
   // them is not seen by those after it.
   match db.exec("PRAGMA journal_mode = WAL") { Ok(_) => (); Err(e) => panic(e.message) }
@@ -234,8 +246,8 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
     Ok(v) => v
     Err(e) => panic(e)
   }
-  debug_assert(seen.0 == 2L && seen.1 == 2L, "the snapshot's: " + seen.0.to_string() + ", " + seen.1.to_string())
-  debug_assert(calls_now() == 4L, "and the next read sees it")
+  debug_assert(seen.0 == 3L && seen.1 == 3L, "the snapshot's: " + seen.0.to_string() + ", " + seen.1.to_string())
+  debug_assert(calls_now() == 6L, "and the next read sees it")
   other.close()
   db.close()
   // A snapshot that cannot be begun (here, of a connection closed) is a failure, never reads outside one.

@@ -136,7 +136,10 @@ fn has_search_param(t : Topic) -> Bool {
 /// `topic-policy.ts` `evaluateTopicPolicy(t.topic, t)`: an unknown topic `live`, `byParam` read, `sensitive`
 /// the ceiling, what is typed for (`q`, a `query`) never kept nor shown kept and a `swr` one `live`.
 pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPolicy {
-  let lazy_when_idle = t.name == "profilesOverview" || t.name == "modelCache"
+  let lazy_when_idle = match t.name {
+    "agentRates" | "archive" | "fleet" | "modelCache" | "newChat" | "pick" | "profilesOverview" | "usage" | "usageWorkload" => true
+    _ => false
+  }
   let gated = match t.name {
     "chatFeedback" | "fonts" | "jobLog" | "modelCache" | "otherPresets" | "presets" | "profilesOverview" | "releases" | "usageWorkload" => true
     "stationMove" => match t.param("to") {

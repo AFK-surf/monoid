@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "paint"
+import "signals"
 import "ui"
 
 // The window's own buttons where they are the app's to draw (@ui.window_keys_own: Windows' and Linux's, a window with
@@ -81,6 +82,28 @@ fn window_keys_glass_tint() -> Int64 {
     mix(t.p.accent, 0.50, 0xFDFCFDFFL)
   }
   (base & 0xFFFFFF00L) | 0x67L
+}
+
+///|
+/// Reactive context capture for `window_keys_docked`: records the owning window's docked signal when a reactive
+/// computation is created and restores it around cross-window re-evaluations (and any subtree rebuilt during them).
+/// Single-window hot path hits the 1-entry cache with zero allocation and returns `reactive_context_noop_leave`.
+fn window_keys_docked_capture() -> () -> (() -> Unit) {
+  let sig = window_keys_docked.v
+  match window_keys_docked_enter_cache.v {
+    Some((cached_sig, cached_enter)) if physical_equal(cached_sig, sig) => return cached_enter
+    _ => ()
+  }
+  let enter = fn() {
+    let prev = window_keys_docked.v
+    if physical_equal(prev, sig) {
+      return signals::reactive_context_noop_leave
+    }
+    window_keys_docked.v = sig
+    fn() { window_keys_docked.v = prev }
+  }
+  window_keys_docked_enter_cache.v = Some((sig, enter))
+  enter
 }
 
 ///|

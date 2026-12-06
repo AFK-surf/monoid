@@ -142,6 +142,10 @@ pub struct ClientCore {
   jobs_kept : JobsKeptState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
+  // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
+  read_recovery : ReadRecoveryState
+  // chat opening sync, visited-open jump/backfill, F2a boost, and live `said` motion (cc_chat_open_sync.pion)
+  chat_open_sync : ChatOpenSyncState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
   /// What the UI asks the core to find out (`cc_asks.pion`) and what changed in still.fail (`cc_changelog.pion`).
@@ -374,9 +378,12 @@ pub fn ClientCore::new(
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   // (the first station's transport says this core's build as every one attached after it does: `station_build.pion`)
   let build_said = BuildSaid::new()
-  let transport = transport.with_build(build_said).with_decoded_replies(db.shell)
+  let reports = ClientReports::new(rt)
+  let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
+  events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
+  local_outbox.send_reports = Some(reports)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
   let composers = ComposerManager::new(db)
   local_outbox.on_moved_reply = fn(st : String, session : String) -> Unit { note_chat_move_read(chat_move_reads, st, session) }
@@ -447,7 +454,7 @@ pub fn ClientCore::new(
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
-    client_reports: ClientReports::new(rt.now()),
+    client_reports: reports,
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
     mermaid_kept: MermaidKept::new(),
@@ -459,6 +466,8 @@ pub fn ClientCore::new(
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
+    read_recovery: ReadRecoveryState::new(),
+    chat_open_sync: ChatOpenSyncState::new(),
     releases_told: 0L,
     asks: AsksState::new(),
     changelog: ChangelogState::new(),
