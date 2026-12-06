@@ -125,17 +125,27 @@ fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : 
 fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Array[FirstChatSends] {
   let local = self.local_outbox
   let keys : Array[String] = []
+  let mut starter : Option[String] = None
+  let mut own_surface = true
   match (session, thread) {
     (Some(sk), _) => keys.push(sk)
     (None, Some(th)) => {
       match store::get_thread(self.db, station, th) {
         sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
           base_codec::JsonParseResult::Ok(j) => {
-            if let Some(sk) = proto_str(j, "session") { keys.push(sk) }
+            let surface = proto_str(j, "surface").unwrap_or(row.surface.unwrap_or("chat"))
+            own_surface = is_own_surface(Some(surface))
+            let named = proto_str(j, "session")
+            if let Some(sk) = named { keys.push(sk) }
+            starter = row.first_member
             for agent in present::cj_arr(j, "sessions") {
               let sk = j_str(agent, "session", fallback=j_str(agent, "key"))
-              if sk != "" && !keys.contains(sk) { keys.push(sk) }
+              if sk != "" {
+                if starter.is_none() { starter = Some(sk) }
+                if !keys.contains(sk) { keys.push(sk) }
+              }
             }
+            if starter.is_none() { starter = named }
           }
           _ => ()
         }
@@ -152,7 +162,10 @@ fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread 
   for sk in keys {
     let _ = local.load_first_send(station, sk)
     match local.first_sends.get(first_sends_key(station, sk)) {
-      Some(first) if session.is_some() || first.thread.is_none() || first.thread == thread => found.push(first)
+      Some(first) if session.is_some() || first.thread == thread => found.push(first)
+      // A joined session may also have a first queue of its own. Only resolve ownership for queues that exist.
+      Some(first) if first.thread.is_none() && own_surface && (starter.is_none() || starter == Some(sk)) &&
+      self.lookup_thread_for_session(station, sk) == thread => found.push(first)
       _ => ()
     }
   }

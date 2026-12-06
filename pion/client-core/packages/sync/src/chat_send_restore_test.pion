@@ -401,6 +401,7 @@ test "core-flows: a thread reads only its own first queue even with unrelated qu
       db.first_rows.set(first_sends_key(addr, sk), (addr, sk, first))
     }
     let core = ch_core(rt, station, backing=Some(db))
+    r5_first_chat_row(core, addr, "{\"id\":\"visible\",\"session\":\"visible\",\"thread\":9}")
     let before = db.ran.length()
     let view = ch_topic(core, 55, b6b_params(addr, fields=",\"topic\":\"chat\",\"thread\":9"))
     let shown = present::cj_arr(view, "outbox")
@@ -417,4 +418,48 @@ test "core-flows: a thread reads only its own first queue even with unrelated qu
     core.stop()
   }
   ch_must(counts[0] == counts[1], "50 unrelated first queues add zero SQLite reads")
+}
+
+fn r5_first_chat_row(core : ClientCore, station : String, raw : String) -> Unit {
+  let row = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(doc) => doc
+    _ => panic("invalid fixture row")
+  }
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] {
+    upsert_chat_in_burst(b, station, row)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+test "core-flows: a secondary thread cannot see or edit another chat's first queue" {
+  for has_own_chat in [true, false] {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let db = SimAccountDb::new(rt)
+    let addr = ch_st("st1")
+    let core = ch_core(rt, station, backing=Some(db))
+    core.set_online(false)
+    let params = b6b_params(addr, fields=",\"session\":\"guest\",\"text\":\"queued for the guest\"")
+    let id = ch_s(ch_ok(core, 61, "chat.send", params), "id")
+    if has_own_chat {
+      db.threads.set(addr + ":7", "{\"id\":7,\"surface\":\"chat\",\"sessions\":[{\"session\":\"guest\"}]}")
+      r5_first_chat_row(core, addr, "{\"id\":\"guest\",\"session\":\"guest\",\"thread\":7}")
+    }
+    db.threads.set(addr + ":9", "{\"id\":9,\"surface\":\"chat\",\"sessions\":[{\"session\":\"starter\"},{\"session\":\"guest\"}]}")
+    r5_first_chat_row(core, addr, "{\"id\":\"starter\",\"session\":\"starter\",\"thread\":9,\"agents\":[{\"key\":\"starter\"},{\"key\":\"guest\"}]}")
+
+    let view = ch_topic(core, 62, b6b_params(addr, fields=",\"topic\":\"chat\",\"thread\":9"))
+    let other = present::cj_arr(view, "outbox")
+    let target = b6b_params(addr, fields=",\"thread\":9,\"id\":\"" + id + "\"")
+    let retry = ch_wire(core, "{\"id\":63,\"call\":\"chat.retry\",\"params\":" + target + "}")
+    let _ = ch_ok(core, 64, "chat.discard", target)
+    let own_selector = if has_own_chat { ",\"thread\":7" } else { ",\"session\":\"guest\"" }
+    let own = present::cj_arr(ch_topic(core, 65, b6b_params(addr, fields=",\"topic\":\"chat\"" + own_selector)), "outbox")
+    ch_must(other.length() == 0 && ch_s(b6b_wire_value(retry, "error"), "code") == "invalid_params" &&
+      own.length() == 1 && ch_s(own[0], "id") == id,
+      "a secondary thread cannot display, retry or discard the guest's first message")
+    core.stop()
+  }
 }
