@@ -13,13 +13,23 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     "accounts": {
         "counterparts": [
             "pion/station-host/host_sessions/src/profiles_member.pion",
+            "pion/station-host/host_sessions/src/profiles_crud.pion",
+            "pion/station-host/host_sessions/src/profiles_pace.pion",
             "pion/station-host/host_sessions/src/profile_jobs.pion",
+            "pion/station-host/host_sessions/src/profile_check.pion",
+            "pion/station-host/host_sessions/src/profile_quota.pion",
+            "pion/station-host/host_sessions/src/profile_quota_agy_kiro.pion",
+            "pion/station-host/host_sessions/src/profile_reset.pion",
+            "pion/station-host/host_sessions/src/profile_logins.pion",
             "pion/station-host/host_sessions/src/claude_token.pion",
+            "pion/station-host/host_sessions/src/claude_oauth.pion",
+            "pion/station-host/host_sessions/src/accounts_console.pion",
+            "pion/station-host/host_sessions/src/colab_service.pion",
             "pion/station-host/host_upkeep/src/accounts_of.pion",
             "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Core profile/token/machine-login flows exist in host_sessions & host_upkeep, but fusion/pace/auto-decisions/skill-share/reset-quota routes are missing or 501.",
+        "reason": "Profile CRUD, quota/check/reset-quota/pace/fusion/token/machine-login/Colab/OpenCode-Console renewal routes are implemented, but profile_logins.pion only runs interactive logins for claude/codex/grok (device-code/OAuth sign-in flows in accounts/kimi.ts, cursor.ts, copilot.ts, console.ts, login.ts remain partial).",
     },
     "adb": {
         "counterparts": [
@@ -46,12 +56,27 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station/packages/parse_pi/src/",
             "pion/station/packages/parse_acp/src/",
             "pion/station/packages/parse_dsh/src/",
+            "pion/station-main/packages/station_drivers/src/",
             "pion/station-host/host_sessions/src/acp.pion",
+            "pion/station-host/host_sessions/src/acp_runtimes.pion",
+            "pion/station-host/host_sessions/src/acp_warm.pion",
+            "pion/station-host/host_sessions/src/codex.pion",
+            "pion/station-host/host_sessions/src/dsh.pion",
+            "pion/station-host/host_sessions/src/pi.pion",
+            "pion/station-host/host_sessions/src/cursor.pion",
+            "pion/station-host/host_sessions/src/copilot.pion",
+            "pion/station-host/host_sessions/src/warm.pion",
             "pion/station-host/host_sessions/src/warm_agents.pion",
+            "pion/station-host/host_sessions/src/runner.pion",
+            "pion/station-host/host_sessions/src/agent_io.pion",
+            "pion/station-host/host_sessions/src/model_servers.pion",
+            "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/sandbox.pion",
+            "pion/station-host/host_sessions/src/sandbox_bridge.pion",
+            "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "All 6 runtime parsers & warm/ACP/sandbox drivers ported; some helper/bug-report/model-probe edges remain partial.",
+        "reason": "All 11 runtime drivers, 6 parsers, warm handover, instructions/migrations/repo-rules/rules-folder, no-keychain, model servers, and sandboxes are ported, but station/src/agents/agy.ts installs PostToolUse and PostInvocation hooks (delivering subdirectory repo rules to sessions) while host_sessions/src/agy_state.pion only writes the Stop hook for fresh AGY profiles.",
     },
     "api": {
         "counterparts": [
@@ -62,7 +87,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station/packages/reader_serve/src/",
         ],
         "cap": "partial_or_stub",
-        "reason": "Core member reads/events/batch/marks/uploads/drive/vault covered; many admin-api & route modules (board, presets, stars, projects, network, context, diagnostics, progress, mcp-servers, feedback, updates) missing or stubbed.",
+        "reason": "All 368 HTTP routes are dispatched, but live GET /host (api/host.ts) hardcodes cpuBusy=null outside STILLFAIL_TEST_HOST=1 (profiles_pace.pion), relay opening-message fold (hub.openings) and Slack channels:join / 429 Retry-After handling remain unported (api/routes/hub.ts, slack.ts), and connect PUT effort validation against modelEfforts is not wired (api/routes/connects.ts).",
     },
     "browser": {
         "counterparts": [
@@ -103,16 +128,20 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_connects/src/channels.pion",
             "pion/station-host/host_connects/src/live_connects.pion",
             "pion/station-host/host_connects/src/connect_config.pion",
+            "pion/station-host/host_sessions/src/connects_door.pion",
+            "pion/station-host/host_sessions/src/remote_connects.pion",
+            "pion/station-host/host_upkeep/src/connect_directory.pion",
+            "pion/station-host/host_upkeep/src/connects_move.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Connects actor & channels live in host_connects; remote connects & connect move/reconnect admin routes are partial.",
+        "reason": "Connects actor, directory, move/takeover/drain, Hub transfer, and inbound remote-connect handling exist, but outbound forwarding of a local connect's messages to another station's routed chat (connects/workspace.ts) is not ported, and connect_put.pion lacks modelEfforts validation and Slack 429 Retry-After handling.",
     },
     "device": {
         "counterparts": [
             "pion/station-host/host_mesh/src/presence_tools.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Presence-socket device process tools live in host_mesh/src/presence_tools.pion; fs.*/runtime.probe/session.start local bridge tools remain partial.",
+        "reason": "Presence-socket process.* tools (process.list/start/write/tail/stop) live in host_mesh/src/presence_tools.pion; exec, fs.{read,write,list,stat}, runtime.probe, and session.{start,say} from station/src/device/tools.ts remain unported.",
     },
     "devices": {
         "counterparts": [
@@ -176,11 +205,13 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "helper": {
         "counterparts": [
-            "pion/station-host/host_devices/src/",
-            "pion/station-host/host_main/src/",
+            "pion/station-host/host_connects/src/helper.pion",
+            "pion/station-host/host_connects/src/helper_grants.pion",
+            "pion/station-host/host_connects/src/helper_permission_watch.pion",
+            "pion/station-host/host_connects/src/drive_helper.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Helper grants/files partly represented via host_devices/host_sessions permissions, no full HelperApp parity.",
+        "reason": "DesktopHelper socket RPC, grant requests, and permission watch live in host_connects, but helper/files.ts (HelperFiles protected-folder files.{list,read,write}/drive.{stage,zip} routing), helper/app.ts (bundle install), and helper/grants.ts (folders() freshness cache & 30s launch backoff) remain partial.",
     },
     "jobs": {
         "counterparts": [
@@ -236,9 +267,10 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-main/packages/station_ops/src/",
             "pion/station-host/host_main/src/",
             "pion/station-host/host_runtime/src/",
+            "pion/station-host/host_upkeep/src/",
         ],
         "cap": "partial_or_stub",
-        "reason": "Config, i18n, paths, restart, health covered; heap.ts/cpu-profile.ts are V8-only (node_only_bootstrap).",
+        "reason": "Config, i18n, paths, restart, health, telemetry, upkeep-state, launcher-events, repo-branches, and self-memory are covered (heap.ts/cpu-profile.ts are node_only_bootstrap), but ops/log-export.ts (OTLP structured log batching, scrubText redaction, and export transport) is not ported.",
     },
     "passwords": {
         "counterparts": [
@@ -296,10 +328,16 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "rescue": {
         "counterparts": [
+            "pion/station-main/packages/station_cloud/src/rescue_trust.pion",
+            "pion/station-main/packages/station_cloud/src/rescue_wire.pion",
             "pion/station-main/packages/station_tools/src/schemas.pion",
+            "pion/station-host/host_mesh/src/rescue_plane.pion",
+            "pion/station-host/host_mesh/src/rescue_dial.pion",
+            "pion/station-host/host_mesh/src/relay_token.pion",
+            "pion/station-host/host_sessions/src/rescue_tool.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "station_rescue schema exists in station_tools, but rescue client/trust/MCP dispatch missing in host_sessions.",
+        "reason": "Rescue wire framing, v1/v2 binding sign/verify, direct-dial validation, trust snapshot, peers cache, relay-token handoff, stillfail/rescue/1 dials, and station_rescue MCP tool are ported, but station/src/rescue/trust.ts flushes pending debounced trust snapshots on clean close while host_mesh/src/presence.pion exits on Stop and calls rescue_stop_all without flushing a pending dirty trust snapshot.",
     },
     "resources": {
         "counterparts": [
@@ -405,17 +443,27 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-main/packages/station_tools/src/",
             "pion/station-host/host_sessions/src/mcp.pion",
             "pion/station-host/host_sessions/src/mcp_devices_connects.pion",
+            "pion/station-host/host_upkeep/src/managed_mcp.pion",
+            "pion/station-host/host_upkeep/src/mcp_client.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Core chat/job/remote/vault/search/connects MCP tools implemented, but several tools (feedback, project_manage, mcp_servers, relays dispatch, station_retire, station_rescue, session_usage) are missing or unexposed.",
+        "reason": "All 60 MCP tools (including feedback, project_manage, mcp_servers, relays, station_retire, station_rescue, session_usage) are implemented and dispatched, but tools/managed-mcp-client.ts legacy HTTP+SSE transport (type: \"sse\") is refused in host_upkeep/src/mcp_client.pion.",
     },
     "updates": {
         "counterparts": [
-            "pion/station-host/host_upkeep/src/",
+            "pion/station-host/host_upkeep/src/updates_door.pion",
             "pion/station-host/host_main/src/update_cli.pion",
+            "pion/station-host/host_main/src/updates.pion",
+            "pion/station-host/host_main/src/updates_asks.pion",
+            "pion/station-host/host_main/src/updates_run.pion",
+            "pion/station-host/host_main/src/updates_runtimes.pion",
+            "pion/station-host/host_main/src/updates_station.pion",
+            "pion/station-host/host_sessions/src/member_updates.pion",
+            "pion/station-main/packages/station_cli/src/update.pion",
+            "pion/station-main/packages/station_drivers/src/runtime_updates.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Update CLI & check/feed exist in host_upkeep & host_main, but /updates/* member/admin routes are partial.",
+        "reason": "Update CLI, /updates/* member/admin routes, feed/delta/rollback, holds, replace, agy download progress, and codex repair are implemented, but updates/runtimes.ts OwnNode (station-owned Node for npm fallback) is not ported in host_main/src/updates_runtimes.pion.",
     },
     "usage": {
         "counterparts": [
