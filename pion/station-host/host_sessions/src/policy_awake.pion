@@ -620,7 +620,7 @@ fn autoarchive_pass_core(
         if members.length() == 0 { continue }
         let mut all_ok = true
         for m in members {
-          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff) { all_ok = false; break }
+          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff, on_need_up_jobs=fn(sk : String) -> Unit { enqueue_autoarchive_key(KEY_SESSION_PREFIX + sk, on_need_prep) }) { all_ok = false; break }
         }
         if !all_ok { continue }
         if archived_count >= AUTO_ARCHIVE_PER_PASS { more = true; break }
@@ -642,7 +642,7 @@ fn autoarchive_pass_core(
     }
   }
   if !more {
-    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count)
+    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count, on_need_archive_last=fn(tid : Int64) -> Unit { enqueue_autoarchive_key(KEY_ARCHIVE_LAST_PREFIX + tid.to_string(), on_need_prep) })
     if own_more { more = true }
   }
   more

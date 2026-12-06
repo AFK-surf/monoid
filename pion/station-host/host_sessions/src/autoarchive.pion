@@ -105,7 +105,12 @@ fn thread_unread_blocks_archive(
   }
 }
 
-fn session_has_up_job_for_archive(db : sql_db::Db, jobs : station_jobs::JobManager, key : String) -> Bool {
+fn session_has_up_job_for_archive(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  key : String,
+  on_need_up_jobs : (String) -> Unit = fn(_k : String) -> Unit {},
+) -> Bool {
   for j in jobs.list(Some(key)) {
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { return true }
   }
@@ -116,7 +121,11 @@ fn session_has_up_job_for_archive(db : sql_db::Db, jobs : station_jobs::JobManag
         Ok(None) => return false
         Err(_) => return true
       }
-      Ok(false) | Err(_) => return true
+      Ok(false) => {
+        on_need_up_jobs(key)
+        return true
+      }
+      Err(_) => return true
     }
   }
   match station_store::up_job_ids(db, key) {
@@ -168,7 +177,22 @@ fn autoarchive_has_pending_delivery(db : sql_db::Db, k : base_codec::Json) -> Re
   Ok(false)
 }
 
-fn autoarchive_member_eligible(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String, cutoff : Int64) -> Bool {
+fn enqueue_autoarchive_key(key : String, on_need_prep : () -> Unit) -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([key])
+    None => ()
+  }
+  on_need_prep()
+}
+
+fn autoarchive_member_eligible(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  key : String,
+  cutoff : Int64,
+  on_need_up_jobs : (String) -> Unit = fn(_k : String) -> Unit {},
+) -> Bool {
   if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { return false }
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key = ?1 AND archived_at IS NULL AND COALESCE(running,0) = 0 AND last_active_at <= ?2 AND COALESCE(shown_at,0) <= ?2", [k, base_codec::json_int64(cutoff)]) {
@@ -180,7 +204,7 @@ fn autoarchive_member_eligible(db : sql_db::Db, jobs : station_jobs::JobManager,
     Ok(false) => ()
     _ => return false
   }
-  if session_has_up_job_for_archive(db, jobs, key) { return false }
+  if session_has_up_job_for_archive(db, jobs, key, on_need_up_jobs=on_need_up_jobs) { return false }
   match autoarchive_turn_blocks(db, k) {
     Ok(false) => ()
     _ => return false
@@ -250,6 +274,7 @@ fn autoarchive_hide_own_threads(
   cutoff : Int64,
   now : Int64,
   start_count : Int,
+  on_need_archive_last : (Int64) -> Unit = fn(_tid : Int64) -> Unit {},
 ) -> (Int, Bool) {
   let surf_param = base_codec::json_str(station_store::STILLFAIL_SURFACE)
   let first_page_sql = "SELECT id, surface, created_by, created_at, shown_at FROM threads WHERE surface = ?1 AND home IS NULL AND hidden_at IS NULL AND NOT EXISTS (SELECT 1 FROM archive_keep_rows k WHERE k.thread = threads.id) ORDER BY created_at ASC, id ASC LIMIT 32"
@@ -282,7 +307,10 @@ fn autoarchive_hide_own_threads(
       let created_by = text_column(r, "created_by")
       let shown_at = match sql_db::row_val(r, "shown_at") { Num(v, _) => v.to_int64(); _ => 0L }
       let (known, last_at_opt) = archive_last_at_for_autoarchive(db, tid)
-      if !known { continue }
+      if !known {
+        on_need_archive_last(tid)
+        continue
+      }
       let mut quiet = created_at
       if shown_at > quiet { quiet = shown_at }
       match last_at_opt {
