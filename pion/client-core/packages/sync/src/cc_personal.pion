@@ -274,11 +274,11 @@ fn ClientCore::personal_pinned(self : ClientCore) -> Array[form::Json] {
 
 /// What a chain says (`checkChain`): the person's devices by key, None where it does not hold. An empty chain is
 /// none's (no device).
-fn personal_check(entries : Array[form::Json], sub : String) -> Option[form::OrderedMap[lock::PersonDevice]] {
+fn personal_check(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Option[form::OrderedMap[lock::PersonDevice]] {
   if entries.length() == 0 {
     return Some(form::OrderedMap::new())
   }
-  match lock::fold_person(entries, sub, native_person_crypto()) {
+  match lock::fold_person(entries, sub, c) {
     Ok(p) => Some(p.devices)
     Err(_) => None
   }

@@ -577,7 +577,7 @@ fn ClientCore::adb_devices_of(self : ClientCore, sub : String) -> Option[form::O
   if pinned.length() == 0 {
     return None
   }
-  personal_check(pinned, sub)
+  personal_check(pinned, sub, c=self.verified_person_crypto())
 }
 
 /// Whether any of `items` took a grant off this phone; those the lock here cannot check yet held (`#applyRevokes`).
@@ -698,7 +698,7 @@ fn ClientCore::adb_holds(self : ClientCore, g : base_codec::Json) -> Option[Int6
     None => return None
   }
   match self.adb_devices_of(sub) {
-    Some(ds) => adb_grant_holds(g, st, sub, ds, self.rt.now() / 1000L)
+    Some(ds) => adb_grant_holds(g, st, sub, ds, self.rt.now() / 1000L, cache=Some(self.lock_writes.verified))
     None => None
   }
 }

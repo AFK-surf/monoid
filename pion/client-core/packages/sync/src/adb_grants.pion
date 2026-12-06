@@ -8,6 +8,7 @@ import "crypto"
 import "form"
 import "i18n"
 import "lock"
+import "vault_core"
 
 /// The grants taken back here (id → when they would have ended), kept on the device (`REVOKED_KEY`).
 let ADB_REVOKED_KEY : String = "adb-revoked"
@@ -299,6 +300,7 @@ fn adb_grant_holds(
   sub : String,
   devices : form::OrderedMap[lock::PersonDevice],
   now : Int64,
+  cache : Option[vault_core::VerifiedCache] = None,
 ) -> Option[Int64] {
   let s = match base_codec::json_get(g, "signed") {
     Some(x) => x
@@ -329,7 +331,7 @@ fn adb_grant_holds(
     return None
   }
   match adb_signed_bytes(ADB_GRANT_TAG, b) {
-    Some(bytes) => if verify_ed25519_key_id(key, bytes, signature) { Some(exp) } else { None }
+    Some(bytes) => if vault_core::ed25519_key_ok(key, bytes, signature, cache=cache) { Some(exp) } else { None }
     None => None
   }
 }
