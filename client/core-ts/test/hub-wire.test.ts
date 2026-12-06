@@ -625,6 +625,7 @@ test("HubStationWire.net attaches inner P2P LinkNet and warmP2p deduplicates", (
     assert.equal(status?.online, true);
     assert.equal(status?.reconnecting, false);
     assert.equal(status?.routedStations, 1);
+    assert.deepEqual(status?.routedStationIds, [ST.toString()]);
     assert.equal(status?.net?.path, "hub");
     assert.equal(status?.net?.relay, "127.0.0.1");
     // Before P2P connects, net() reports Hub alone without p2p.

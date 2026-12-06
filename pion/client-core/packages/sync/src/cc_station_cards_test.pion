@@ -361,9 +361,9 @@ test "hub: the workspace's Hub on its own row, null with no Hub, its figures as 
   let none = scd_hub_sub(core, 1)
   scd_must(none.contains("\"value\":null"), "no Hub pool: no Hub row: " + none)
   scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampled while shown")
-  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":3,\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
+  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":3,\"routedStationIds\":[\"ws/st1\"],\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
   let v = scd_hub_sub(core, 2)
-  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":3") &&
+  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":3") && v.contains("\"routedStationIds\":[\"ws/st1\"]") &&
     v.contains("\"connectorsAvailable\":false") && v.contains("\"connectsCount\":0"), "the row: " + v)
   scd_must(v.contains("\"rtt\":{\"text\":\"120 ms\",\"level\":\"ok\"}") && v.contains("\"path\":\"Hub hub.example.com\"") && v.contains("\"down\":\"2.0 KB/s\""), "its figures: " + v)
   core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":false,\"reconnecting\":true,\"routedStations\":0,\"net\":null}"))

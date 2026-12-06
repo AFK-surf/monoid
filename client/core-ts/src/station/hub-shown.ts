@@ -22,6 +22,7 @@ export type HubShownValue = {
   online: boolean;
   reconnecting: boolean;
   routedStations: number;
+  routedStationIds: string[];
   /// The Hub link's figures, as `present.net` reads a station's `net`; null while it is not up.
   net: { path: "hub"; relay: string; rttMs: number | null; rxBytes: number; txBytes: number; samples: Sample[] } | null;
 } | null;
@@ -59,7 +60,10 @@ export class HubShown implements Owner {
           samples = [];
         } else {
           const since = last !== null && reading.rxBytes >= last[1].rxBytes && reading.txBytes >= last[1].txBytes ? last : null;
-          if (since !== null) {
+          // (read again at once as the roster moves, in the same moment: no rate of no time, the samples as they were)
+          if (since !== null && now <= since[0]) {
+            net = { path: "hub", relay: status.host, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples };
+          } else if (since !== null) {
             const secs = Math.max((now - since[0]) / 1000, 0.001);
             samples = [...samples, {
               at: Math.round(now),
@@ -69,10 +73,12 @@ export class HubShown implements Owner {
             }];
             if (samples.length > HUB_KEPT) samples = samples.slice(samples.length - HUB_KEPT);
           } else samples = [];
-          last = [now, reading];
-          net = { path: "hub", relay: status.host, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples };
+          if (net === null) {
+            last = [now, reading];
+            net = { path: "hub", relay: status.host, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples };
+          }
         }
-        value = { host: status.host, online: status.online, reconnecting: status.reconnecting, routedStations: status.routedStations, net };
+        value = { host: status.host, online: status.online, reconnecting: status.reconnecting, routedStations: status.routedStations, routedStationIds: status.routedStationIds, net };
       } else {
         last = null;
         samples = [];

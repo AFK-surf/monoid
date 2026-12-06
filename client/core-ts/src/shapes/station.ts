@@ -648,6 +648,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["reconnecting", "bool", { default: true, doc: "Not up now but on its way back (a handshake under way or a retry waiting)." }],
     ["net", opt("StationNet"), { doc: "The Hub link's own figures (its round trip, what goes over it); none while it is not up." }],
     ["routedStations", "u32", { doc: "How many of the workspace's stations the Hub reaches now." }],
+    ["routedStationIds", vec("String"), { default: true, doc: "Their addresses (`<workspace>/<station>`, as the stations list names them), in order." }],
     ["connectorsAvailable", "bool", { default: true, doc: "The Hub runs connects for this workspace." }],
     ["connectsCount", "u32", { default: true, doc: "How many connects the Hub runs for this workspace." }],
   ], { doc: "The workspace's Monoid Hub as a row of its own on the stations list and its own page (the `hub` view): one\nlink carries every station of the workspace, so its round trip is told here once, not on each station's row." }),

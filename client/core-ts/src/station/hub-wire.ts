@@ -287,12 +287,13 @@ class SharedHubLink {
     return !this.connected() && (this.#ready !== null || this.#retry !== null || this.#fiber !== null);
   }
 
-  /// How many of `workspace`'s stations the Hub says are online now (none while the Hub itself is not).
-  onlineStationCount(workspace: string): number {
-    if (!this.connected()) return 0;
-    let count = 0;
-    for (const life of this.#life.get(workspace)?.values() ?? []) if (life.status === "online") count++;
-    return count;
+  /// The addresses (`<workspace>/<station>`) of `workspace`'s stations the Hub says are online now, in order (none
+  /// while the Hub itself is not).
+  onlineStationIds(workspace: string): string[] {
+    if (!this.connected()) return [];
+    const ids: string[] = [];
+    for (const [station, life] of this.#life.get(workspace) ?? []) if (life.status === "online") ids.push(`${workspace}/${station}`);
+    return ids.sort();
   }
 
   probe(): Effect.Effect<void, CoreError> {
@@ -822,12 +823,14 @@ export class HubStationWire implements StationWire {
     if (url === null || !this.hubConfigured(workspace)) return null;
     const link = this.#links.get(url);
     const online = link?.connected() === true;
+    const routed = link === undefined ? [] : link.onlineStationIds(workspace);
     return {
       host: link?.host ?? new URL(url).host,
       online,
       // No link yet: the connectors' discovery (hub-connectors.ts) is dialing it.
       reconnecting: !online && (link === undefined || link.reconnecting()),
-      routedStations: link === undefined ? 0 : link.onlineStationCount(workspace),
+      routedStations: routed.length,
+      routedStationIds: routed,
       net: online && link !== undefined ? link.net() : null,
     };
   }

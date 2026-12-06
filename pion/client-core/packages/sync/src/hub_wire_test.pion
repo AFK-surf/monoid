@@ -1210,6 +1210,7 @@ test "hub wire says the workspace's Hub for its own row: reconnecting, then up w
   let text = base_codec::json_stringify(up)
   hub_must(text.contains("\"online\":true") && text.contains("\"reconnecting\":false") && text.contains("\"routedStations\":1"),
     "up, reaching the one station online: " + text)
+  hub_must(text.contains("\"routedStationIds\":[\"a/station\"]"), "by its address: " + text)
   let net = match base_codec::json_get(up, "net") {
     Some(n) => base_codec::json_stringify(n)
     None => panic("its figures")

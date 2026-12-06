@@ -110,8 +110,8 @@ export interface StationWire {
 }
 
 /// A workspace's Hub link: where it is, whether it is up (or on its way back), how many of the workspace's stations it
-/// reaches, and its own figures while up.
-export type HubStatus = { host: string; online: boolean; reconnecting: boolean; routedStations: number; net: LinkNet | null };
+/// reaches (their addresses, `<workspace>/<station>`, in order), and its own figures while up.
+export type HubStatus = { host: string; online: boolean; reconnecting: boolean; routedStations: number; routedStationIds: string[]; net: LinkNet | null };
 
 /// What a terminal view asks, as its head line's `terminal` has it (station/src/terminals/terminals.ts `asked`): its
 /// size in cells, whether it types (`control`) and takes it from whoever does (`taken`, 接管), where a new one opens.

@@ -114,6 +114,12 @@ pub fn HubClientPool::watch(self : HubClientPool, key : String, told : () -> Uni
   self.watchers.set(key, told)
 }
 
+/// The watcher of `key` let go of (a Hub row no longer shown, `cc_topics_hub.pion`).
+pub fn HubClientPool::unwatch(self : HubClientPool, key : String) -> Unit {
+  self.watchers.remove(key)
+}
+
+///|
 /// Every watcher told (`watch`), each in turn.
 fn HubClientPool::presence_moved(self : HubClientPool) -> Unit {
   for key in self.watchers.keys() {
@@ -922,13 +928,13 @@ pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Op
       Some(l) => !l.closed || self.probes.get(url).is_some()
     }
   }
-  let mut routed = 0
+  let routed : Array[String] = []
   let host = match known {
     Some(l) => {
       if online {
         for key in l.life.keys() {
           if key.starts_with(workspace + "/") && l.life[key].status is Online {
-            routed += 1
+            routed.push(key)
           }
         }
       }
@@ -944,7 +950,28 @@ pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Op
     ("host", base_codec::json_str(host)),
     ("online", base_codec::json_bool(online)),
     ("reconnecting", base_codec::json_bool(reconnecting)),
-    ("routedStations", base_codec::json_num(routed.to_double())),
+    ("routedStations", base_codec::json_num(routed.length().to_double())),
+    ("routedStationIds", base_codec::json_arr(hub_sorted_json(routed))),
     ("net", net),
   ]))
+}
+
+/// `keys` in order, each a JSON string (`hubStatus`'s sorted addresses).
+fn hub_sorted_json(keys : Array[String]) -> Array[base_codec::Json] {
+  let taken : Array[Bool] = []
+  for _ in keys {
+    taken.push(false)
+  }
+  let out : Array[base_codec::Json] = []
+  for _ in keys {
+    let mut at = -1
+    for i in 0..<keys.length() {
+      if !taken[i] && (at < 0 || keys[i] < keys[at]) {
+        at = i
+      }
+    }
+    taken[at] = true
+    out.push(base_codec::json_str(keys[at]))
+  }
+  out
 }

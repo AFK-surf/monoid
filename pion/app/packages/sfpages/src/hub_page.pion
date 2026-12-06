@@ -28,10 +28,12 @@ pub fn hub_state_node(parent : view::View, hub : () -> Option[mbt_compat::MbtJso
         sf::style_node(b, fn() { station_state_box })
         // (read out whole: 3 台在线)
         b.says(.By(fn() {
-          Some(view::said(.Image, label=sf::t("web-pages.stations.hub.routedSaid", args=[("n", hub_routed(hub()).to_string())])))
+          Some(view::said(.Image, label=if hub_routed(hub()) > 0 { sf::t("web-pages.stations.hub.routedSaid", args=[("n", hub_routed(hub()).to_string())]) } else { sf::t("web-pages.stations.hub.online") }))
         }))
         |> ignore
-        sf::words_node(b, fn() { sf::t("web-pages.stations.hub.routed", args=[("n", hub_routed(hub()).to_string())]) }, station_words).shrink(.Is(0.0)) |> ignore
+        b.show(fn() { hub_routed(hub()) > 0 }, at_once=true, fn(w) {
+          sf::words_node(w, fn() { sf::t("web-pages.stations.hub.routed", args=[("n", hub_routed(hub()).to_string())]) }, station_words).shrink(.Is(0.0)) |> ignore
+        })
         sf::state_dot_node(b, fn() { "up" }, size=station_dot_side)
       })
       |> ignore
@@ -123,7 +125,7 @@ pub fn hub_row_node(b : view::View, hub : () -> Option[mbt_compat::MbtJson], pre
         sf::style_node(head, fn() { sl_head })
         head.box(fn(m) {
           sf::style_node(m, fn() { sl_mark_box }, in_row=true)
-          sf::icon_node(m, "web", st_row_glyph, .By(fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } })) |> ignore
+          sf::icon_node(m, "link", st_row_glyph, .By(fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } })) |> ignore
         })
         |> ignore
         head.box(fn(n) {
@@ -162,7 +164,16 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
   }
   let stations = signals::computed(fn(_) {
     match settings::stations_of(core, here()).value {
-      Some(mbt_compat::MbtJson::Array(a)) => mbt_compat::arr_filter(a, fn(st) { settings::flag(Some(st), "online") })
+      // (those the Hub reaches now alone, by their addresses: a station up on its own way is no Hub's)
+      Some(mbt_compat::MbtJson::Array(a)) => {
+        let routed = mbt_compat::arr_map(settings::items(hub(), "routedStationIds"), fn(x) {
+          match x {
+            mbt_compat::MbtJson::String(s) => s
+            _ => ""
+          }
+        })
+        mbt_compat::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && routed.contains(settings::text(Some(st), "station")) })
+      }
       _ => []
     }
   })
@@ -174,7 +185,7 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     match read().value {
       Option::None => ["waiting"]
       Some(mbt_compat::MbtJson::Object(_)) => {
-        let out = ["head", "net"]
+        let out = ["net"]
         if !stations.get().is_empty() {
           out.push("stations")
         }
@@ -193,13 +204,6 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
         sf::words_node(e, fn() { sf::t("web-pages.stations.hub.gone") }, fn() { sl_meta_muted }) |> ignore
         sf::button_node(e, fn() { sf::t("android-misc.bar.place.stations") }, on_back)
       })
-      "head" =>
-      b.box(fn(h) {
-        sf::own_head_node(h, fn(m, side) { sf::icon_node(m, "web", side * 0.5, .By(fn() { sf::theme().p.text })) |> ignore }, hub_title, lines=fn() {
-          [settings::text(hub(), "host")]
-        }, state=fn(st) { hub_state_node(st, hub) })
-      })
-      |> ignore
       "net" =>
       sf::group_node(b, fn(g) {
         sf::block_node(g, fn(k) {
@@ -233,5 +237,45 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
       }) })
       _ => ()
     }
-  }, on_back=on_back, frame=frame, said?=said, width?=width)
+  }, on_back=on_back, frame=frame, said?=said, width?=width, head=fn(h) {
+    h.show(fn() { hub() is Some(_) }, at_once=true, fn(x) { hub_head_node(x, hub) })
+  })
+}
+
+///|
+/// The Hub page's head, as a station's page's (`station_head_node`): its mark, its name, where it is, and its state
+/// with its dot or spinner before its words: 在线 · 经 Hub 连接 3 台 station, 在线, 正在重新连接, 未连接.
+fn hub_head_node(h : view::View, hub : () -> Option[mbt_compat::MbtJson]) -> Unit {
+  let kind = fn() {
+    if settings::flag(hub(), "online") {
+      0
+    } else if settings::flag(hub(), "reconnecting") {
+      1
+    } else {
+      2
+    }
+  }
+  let words = fn() {
+    match kind() {
+      0 => if hub_routed(hub()) > 0 { sf::t("web-pages.stations.hub.onlineRouted", args=[("n", hub_routed(hub()).to_string())]) } else { sf::t("web-pages.stations.hub.online") }
+      1 => sf::t("common.reconnecting")
+      _ => sf::t("web-pages.stations.hub.down")
+    }
+  }
+  sf::own_head_node(h, fn(m, side) { sf::icon_node(m, "link", side * 0.5, .By(fn() { sf::theme().p.text })) |> ignore }, hub_title, lines=fn() {
+    match settings::text(hub(), "host") {
+      "" => []
+      host => [host]
+    }
+  }, state=fn(k) {
+    k.pick(kind, at_once=true, fn(x, at) {
+      x.row(.Is(true)).gap(.Is(ui::Space::S1.px())).lines_up(.Is(Some(.Middle))) |> ignore
+      match at {
+        1 => sf::spinner_node(x, size=12.0) |> ignore
+        0 => sf::state_dot_node(x, fn() { "up" })
+        _ => sf::state_dot_node(x, fn() { "offline" })
+      }
+      sf::words_node(x, words, fn() { st_fact }) |> ignore
+    })
+  }, state_shown=fn() { true })
 }

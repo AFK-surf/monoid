@@ -1179,6 +1179,8 @@ const SETTINGS_PARTS = new Set(["automaticDecisions", "archiving"]);
 export type ViewsEnv = {
   hubConnectorsOf?: HubConnectors["shown"];
   hubCanResume?: HubConnectors["canResume"];
+  /// Whether a workspace is routed to a Hub now (none, or safe mode keeping it on its mesh: no Hub row).
+  hubConfigured?: (workspace: string) => boolean | undefined;
   host: Host;
   runner: Runner;
   store: Store;
@@ -1276,6 +1278,7 @@ export function envOf(core: Inner): ViewsEnv {
   return {
     hubConnectorsOf: (workspace) => core.hubConnectors.shown(workspace),
     hubCanResume: (workspace) => core.hubConnectors.canResume(workspace),
+    hubConfigured: (workspace) => core.stations.wire.hubConfigured?.(workspace),
     host: core.host,
     runner: core.runner,
     store: core.store,
@@ -2821,7 +2824,8 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const raw = this.ok({ topic: "hubNet", workspace: scope });
         if (raw === undefined) return undefined;
-        if (!isObject(raw)) return { ok: null };
+        // (safe mode turned on, or the Hub taken off, says none at once: not at the next sample)
+        if (!isObject(raw) || this.#core.hubConfigured?.(scope) === false) return { ok: null };
         const connectors = this.#core.hubConnectorsOf?.(scope);
         return {
           ok: {
@@ -2830,6 +2834,7 @@ export class Views implements Owner {
             reconnecting: raw.reconnecting === true,
             net: isObject(raw.net) ? present.net(raw.net, (h) => this.relayName(h)) : null,
             routedStations: typeof raw.routedStations === "number" ? raw.routedStations : 0,
+            routedStationIds: Array.isArray(raw.routedStationIds) ? raw.routedStationIds : [],
             connectorsAvailable: connectors?.hubConnectorsAvailable === true,
             connectsCount: connectors?.rows.length ?? 0,
           },

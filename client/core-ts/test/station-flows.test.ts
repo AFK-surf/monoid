@@ -2599,7 +2599,7 @@ test("the_stations_list_goes_out_again_as_the_way_to_a_station_changes_not_with_
 
 test("hub_view_samples_the_hub_link_only_while_shown_and_is_null_without_one", async () => {
   const hubNet = (rxBytes: number): LinkNet => ({ path: "hub", relay: "hub.example.com", rttMs: 120, measured: null, today: null, rxBytes, txBytes: 100, packets: null });
-  let status: HubStatus | null = { host: "hub.example.com", online: true, reconnecting: false, routedStations: 2, net: hubNet(1000) };
+  let status: HubStatus | null = { host: "hub.example.com", online: true, reconnecting: false, routedStations: 2, routedStationIds: ["ws/a", "ws/b"], net: hubNet(1000) };
   let calls = 0;
   const { host, core } = await started(base(), 0, (h) =>
     Object.assign(new HostWire(h), { hubStatus: () => ((calls += 1), status) }),
@@ -2623,6 +2623,7 @@ test("hub_view_samples_the_hub_link_only_while_shown_and_is_null_without_one", a
     assert.equal(first.online, true);
     assert.equal(first.reconnecting, false);
     assert.equal(first.routedStations, 2);
+    assert.deepEqual(first.routedStationIds, ["ws/a", "ws/b"]);
     assert.equal(first.connectorsAvailable, false);
     assert.equal(first.connectsCount, 0);
     assert.equal(first.net.rtt.text, "120 ms");
@@ -2635,7 +2636,7 @@ test("hub_view_samples_the_hub_link_only_while_shown_and_is_null_without_one", a
     assert.ok(values.get(1).net.rttHistory.length >= 1);
 
     // Down and coming back: no figures, the row says it is reconnecting.
-    status = { ...status!, online: false, reconnecting: true, routedStations: 0, net: null };
+    status = { ...status!, online: false, reconnecting: true, routedStations: 0, routedStationIds: [], net: null };
     await read();
     assert.equal(values.get(1).online, false);
     assert.equal(values.get(1).reconnecting, true);

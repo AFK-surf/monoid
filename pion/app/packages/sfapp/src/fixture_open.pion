@@ -815,6 +815,10 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "place-stations-overview" {
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
+  } else if mode == "place-stations-hub" {
+    // the stations' place with the workspace's Monoid Hub picked: its page beside the list
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Hub)
   } else if mode == "place-stations-tasks" {
     // the stations' place with those that only run tasks in its list (the settings' rigs_fixture.mbt), the first of
     // them picked: its page beside the list

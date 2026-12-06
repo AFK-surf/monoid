@@ -42,6 +42,10 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
   }
   for ws in held.hub_samplers.keys() {
     if !shown.contains(ws) {
+      match held.pool {
+        Some(pool) => pool.unwatch("hub-row:" + ws)
+        None => ()
+      }
       held.hub_samplers.remove(ws)
       held.hub_values.remove(ws)
       held.hub_last.remove(ws)
@@ -119,6 +123,13 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
         let samples = match held.hub_samples.get(ws) { Some(s) => s; None => [] }
         let next : Array[base_codec::Json] = []
         match held.hub_last.get(ws) {
+          // (read again at once as the pool's presence moves, in the same moment: no rate of no time, the samples as
+          // they were)
+          Some((at, _)) if now <= at => {
+            for s in samples {
+              next.push(s)
+            }
+          }
           Some((at, last)) => if hub_num(reading, "rxBytes") >= hub_num(last, "rxBytes") && hub_num(reading, "txBytes") >= hub_num(last, "txBytes") {
             for s in samples {
               next.push(s)
@@ -155,6 +166,7 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
         ("online", present::cj_at(st, "online")),
         ("reconnecting", present::cj_at(st, "reconnecting")),
         ("routedStations", present::cj_at(st, "routedStations")),
+        ("routedStationIds", present::cj_at(st, "routedStationIds")),
         ("net", net),
       ])
     }
@@ -183,7 +195,8 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     Some(v) => v
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
-  if !present::cj_is_obj(raw) {
+  // (safe mode turned on says none at once, not at the next sample)
+  if !present::cj_is_obj(raw) || !self.hub_workspace_allowed(ws) {
     return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
   }
   let net_raw = present::cj_at(raw, "net")
@@ -202,6 +215,10 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     ("reconnecting", base_codec::json_bool(hub_flag(raw, "reconnecting"))),
     ("net", net),
     ("routedStations", base_codec::json_num(hub_num(raw, "routedStations"))),
+    ("routedStationIds", match present::cj_at(raw, "routedStationIds") {
+      base_codec::Json::Arr(a) => base_codec::json_arr(a)
+      _ => base_codec::json_arr([])
+    }),
     ("connectorsAvailable", base_codec::json_bool(available)),
     ("connectsCount", base_codec::json_num(count.to_double())),
   ])
