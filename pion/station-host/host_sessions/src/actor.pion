@@ -451,7 +451,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             owner.borrow.homes_made(w,data)
             // (a copy placed anew: shown as it is now, and what its host knows of its account asked again)
             let placed = owner.borrow.placed()
-            for id in placed { let _ = profiles.submit(AskHost(id,false),None) }
+            for id in placed { let _ = profiles.submit_ask_host(id,false,None) }
             if placed.length() > 0 { publish() }
             if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             while true {
@@ -520,7 +520,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
           Some(Sys(id, bytes)) if id != 1L => {
-            let (handled, changed) = profile_logins.on_sys(w, id, bytes)
+            let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes)
             if handled {
               if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
             } else {
@@ -643,7 +643,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               for item in catalog_new_model_profiles(db, data, keys) {
                 let (pid, p) = item
                 if is_borrowed(p) && field(prop(p, "access"), "kind") == "subscription" {
-                  let _ = profiles.submit(AskHost(pid, false), None)
+                  let _ = profiles.submit_ask_host(pid, false, None)
                 } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
                   let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
                 } else {

@@ -122,7 +122,24 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
 }
 
 fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
-  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
+  self.edit_profile_with(
+    config_profile(w, self.data, id),
+    fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, self.data, f) },
+    id,
+    ask,
+    overview,
+  )
+}
+
+fn ProfileDoor::edit_profile_with(
+  self : ProfileDoor,
+  existing_opt : Option[base_codec::Json],
+  updater : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
+  id : String,
+  ask : host_mesh::MemberAsk,
+  overview : () -> OverviewBuild,
+) -> Option[host_http::Reply] {
+  let existing = match existing_opt { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
   let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return Some(said_json(400, "invalid JSON")) }
   let body_j = base_codec::json_obj(body)
   match validate_profile_manager_fields(body_j, ask.viewer) { Some(r) => return Some(r); None => () }
@@ -137,7 +154,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
       return Some(said_json(409, "a shared copy can only be edited on its host station"))
     }
     let en = match base_codec::json_get(body_j, "enabled") { Some(Bool(b)) => b; _ => true }
-    return match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    return match updater(fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
       let next_ps : Array[base_codec::Json] = []
       let mut found = false
       match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
@@ -168,7 +185,11 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
     Some(Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && n.to_int64() >= CONTEXT_LEAST && n.to_int64() <= CONTEXT_MOST => ()
     Some(_) => return Some(said_json(400, "contextDefault is a whole number of tokens, " + CONTEXT_LEAST.to_string() + " or more, or null"))
   }
-  match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+  let access_changed = match patch.get("access") {
+    Some(next_acc) => base_codec::json_stringify(prop(existing, "access")) != base_codec::json_stringify(next_acc)
+    None => false
+  }
+  match updater(fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let mut found = false
     let next_ps : Array[base_codec::Json] = []
     match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
@@ -203,6 +224,9 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
     Ok(true)
   }) {
     Ok(_) => {
+      if access_changed {
+        let _ = self.tokens.bump_login_generation(id)
+      }
       self.logins.dirty = true
       self.answer_overview(ask, Direct, overview())
       None
@@ -235,6 +259,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
     Ok(_) => {
       let _ = db.run("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
       let _ = db.run("DELETE FROM profile_quota_hours WHERE profile=?1", [base_codec::json_str(id)])
+      let _ = self.tokens.bump_login_generation(id)
       // Detach warm runners and notify sessions pinned to the deleted profile.
       match db.all("SELECT key FROM sessions WHERE profile=?1 AND archived_at IS NULL", [base_codec::json_str(id)]) {
         Ok(rows) => {

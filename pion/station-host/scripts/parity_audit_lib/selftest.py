@@ -626,7 +626,51 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
                and v_auto_ok["entries_by_test"]["station/test/auto_cov.test.ts"]["status"] == "covered_existing"
                and suite_rel in v_auto_ok["entries_by_test"]["station/test/auto_cov.test.ts"]["blackbox_suites"],
                f"manifest preserves auto-classified covered_existing with extra evidence: {v_auto_ok}", failures)
-        n += 24
+
+        # 8. Partial blackbox overlay must never silently erase base ledger missing_assertions,
+        #    and ported_new entries must not project stale residual missing_assertions.
+        base_ma_led = tmp / "pion" / "station-host" / "scripts" / "parity_audit_lib" / "test_coverage_base_ma.json"
+        base_ma_led.write_text(json.dumps([
+            {"ts_file": "station/test/keep_partial.test.ts", "status": "partial", "pion_tests": [],
+             "missing_assertions": ["base gap A", "shared gap"]},
+            {"ts_file": "station/test/pn.test.ts", "status": "ported_new",
+             "pion_tests": [{"file": "pion/t/real_test.pion", "test": "real case"}],
+             "missing_assertions": ["stale residual gap"]},
+        ]), encoding="utf-8")
+        mf_merge = mf_dir / "blackbox-suites-merge.json"
+        mf_merge.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel,
+             "test_names": ["bb: still partial"], "status": "partial",
+             "missing_assertions": ["shared gap", "blackbox gap B"]},
+        ]}), encoding="utf-8")
+        v_merge = part_b.validate_ledgers(tmp, valid_set, [base_ma_led], blackbox_manifest=mf_merge)
+        _check(v_merge["errors"] == []
+               and v_merge["entries_by_test"]["station/test/keep_partial.test.ts"]["missing_assertions"] == ["base gap A", "shared gap", "blackbox gap B"]
+               and "missing_assertions" not in v_merge["entries_by_test"]["station/test/pn.test.ts"],
+               f"partial blackbox overlay preserves base missing_assertions union and omits stale ported_new missing_assertions: {v_merge}", failures)
+        mf_resolve = mf_dir / "blackbox-suites-resolve.json"
+        mf_resolve.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel,
+             "test_names": ["bb: still partial"], "status": "partial",
+             "resolved_missing_assertions": ["base gap A"],
+             "missing_assertions": ["blackbox gap B"]},
+        ]}), encoding="utf-8")
+        v_resolve = part_b.validate_ledgers(tmp, valid_set, [base_ma_led], blackbox_manifest=mf_resolve)
+        _check(v_resolve["errors"] == []
+               and v_resolve["entries_by_test"]["station/test/keep_partial.test.ts"]["missing_assertions"] == ["shared gap", "blackbox gap B"],
+               f"partial blackbox overlay removes only explicitly resolved base missing_assertions: {v_resolve}", failures)
+        mf_resolve_bad = mf_dir / "blackbox-suites-resolve-bad.json"
+        mf_resolve_bad.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel,
+             "test_names": ["bb: still partial"], "status": "partial",
+             "resolved_missing_assertions": ["nonexistent base gap"],
+             "missing_assertions": ["blackbox gap B"]},
+        ]}), encoding="utf-8")
+        v_resolve_bad = part_b.validate_ledgers(tmp, valid_set, [base_ma_led], blackbox_manifest=mf_resolve_bad)
+        _check(any("absent from base ledger" in e for e in v_resolve_bad["errors"])
+               and v_resolve_bad["entries_by_test"]["station/test/keep_partial.test.ts"]["missing_assertions"] == ["base gap A", "shared gap"],
+               f"unknown resolved_missing_assertions rejected without erasing base missing_assertions: {v_resolve_bad}", failures)
+        n += 27
 
     file = "pion/station-host/host_sessions/src/mounted_fixture.pion"
     mounted = '''fn decide(action : String) -> host_http::Reply {
