@@ -284,6 +284,14 @@ fn apply_station_version_wait(
   }
 }
 
+fn validate_station_version_back(args : base_codec::Json) -> Result[String, String] {
+  let to = field(args, "to").trim()
+  if to == "" {
+    return Err("to: a version list names in earlier")
+  }
+  Ok(to)
+}
+
 fn handle_station_version_mcp(w : World, data : String, app_dir : String, args : base_codec::Json) -> base_codec::Json {
   let act = field(args, "action").trim()
   let effective = if act == "" { "list" } else { act }
@@ -323,6 +331,11 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
         Ok(_) => ()
         Err(e) => return text_result("failed to save wait conditions: " + e, true)
       }
+    }
+  } else if effective == "back" {
+    match validate_station_version_back(args) {
+      Err(e) => return text_result(e, true)
+      Ok(_) => return text_result("release updates require the release launcher", true)
     }
   } else if effective != "list" {
     return text_result("release updates require the release launcher", true)

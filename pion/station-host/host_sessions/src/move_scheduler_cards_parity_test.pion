@@ -56,7 +56,7 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled1 = move_card_chosen(
     dir, zh, card1, "alice@example.com", "全部迁走", 42L, "ts-1", Some("decline"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _nm, _sess, _by) { confirmed_count = confirmed_count + 1; Ok(()) },
+    fn(_ws, _to, _nm, _sess, _by, _wait) { confirmed_count = confirmed_count + 1; Ok(()) },
   )
   debug_assert(handled1, "card1 handled")
   debug_assert(confirmed_count == 0, "option_id=decline overrides confirm label")
@@ -74,8 +74,8 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled2 = move_card_chosen(
     dir, en, posted2[0], "bob@example.com", "全部迁走", 43L, "ts-2", None,
     fn(_s, msg) { notes.push(msg) },
-    fn(ws_id, to_id, to_nm, sess, by) {
-      debug_assert(ws_id == "ws1" && to_id == "st-b" && to_nm == "B" && sess == "chat:c-2" && by == "bob@example.com", "confirm callback receives exact move args")
+    fn(ws_id, to_id, to_nm, sess, by, wait_busy) {
+      debug_assert(ws_id == "ws1" && to_id == "st-b" && to_nm == "B" && sess == "chat:c-2" && by == "bob@example.com" && wait_busy, "confirm callback receives exact move args")
       confirmed_count = confirmed_count + 1
       Ok(())
     },
@@ -92,7 +92,7 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled3 = move_card_chosen(
     dir, en, posted3[0], "carol@example.com", "anything", 44L, "ts-3", Some("confirm"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _nm, _sess, _by) { confirmed_count = confirmed_count + 1; Err("station is stopping") },
+    fn(_ws, _to, _nm, _sess, _by, _wait) { confirmed_count = confirmed_count + 1; Err("station is stopping") },
   )
   debug_assert(handled3 && confirmed_count == 2, "option_id=confirm confirms regardless of label")
   debug_assert(notes[notes.length() - 1].contains("station is stopping"), "on_confirm error surfaced to session")
