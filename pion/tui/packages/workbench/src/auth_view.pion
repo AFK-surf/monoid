@@ -1,0 +1,103 @@
+import "mbt_compat"
+import "cellbuf"
+import "input"
+import "widgets"
+
+fn Workbench::update_lock(self : Workbench, value : mbt_compat::MbtJson) -> Unit {
+  self.lock_view = value
+  let me = field(value, "me")
+  let pair = field(me, "pair")
+  if flag(me, "waiting") {
+    if !(self.mode is Mode::Safe) { self.reset_input("6 位配对码", false) }
+    self.mode = Mode::Safe
+    if words(pair, "state") == "wrong" { self.result = first(words(pair, "error"), "配对码有误。请在受信任设备上核对后重试。") }
+  } else if self.mode is Mode::Safe {
+    self.mode = Mode::Ready
+    self.field.text = ""
+    self.pair_started = false
+  }
+}
+
+fn Workbench::draw_auth(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
+  let theme = self.theme
+  let safe = self.mode is Mode::Safe
+  let pane = widgets::modal(screen, root, theme, if safe { "安全模式" } else { "Monoid" }, 72, 13)
+  if safe {
+    let pair = field(field(self.lock_view, "me"), "pair")
+    let state = words(pair, "state")
+    widgets::label(screen, pane, 1, "这台设备需要获得批准", widgets::style(theme.text, theme.panel, 1))
+    let next = match state {
+      "finding" => "正在寻找受信任设备。在该设备上打开 Monoid。"
+      "checking" => first(words(pair, "checkingText"), "正在检查配对码。请保持两台设备在线。")
+      "code" | "wrong" => "在受信任设备上查看配对码，再将 6 位数字填到这里。"
+      "failed" => "这次配对已结束。按 Enter 重新发起。"
+      _ => "按 Enter 发起配对，然后在受信任设备上打开 Monoid。"
+    }
+    widgets::label(screen, pane, 3, next, widgets::style(theme.muted, theme.panel, 0))
+    if state == "code" || state == "wrong" {
+      self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 5, widgets::clamp(20, 0, pane.w), 1), theme)
+      widgets::label(screen, pane, 7, "Enter  提交配对码", widgets::style(theme.accent, theme.panel, 1))
+    } else if state != "finding" && state != "checking" {
+      widgets::label(screen, pane, 5, "Enter  发起配对", widgets::style(theme.accent, theme.panel, 1))
+      self.remember_hit(cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), HitTarget::PairBegin)
+    }
+  } else {
+    widgets::label(screen, pane, 1, "登录 Monoid", widgets::style(theme.text, theme.panel, 1))
+    if self.auth_url == "" {
+      widgets::label(screen, pane, 3, "按 Enter 开始，在浏览器中完成授权。", widgets::style(theme.muted, theme.panel, 0))
+      widgets::label(screen, pane, 5, "Enter  登录", widgets::style(theme.accent, theme.panel, 1))
+      self.remember_hit(cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), HitTarget::AuthBegin)
+    } else {
+      let status = if self.auth_listening { "本机回调监听中。使用 SSH 时可粘贴浏览器回调地址。" }
+      else { "粘贴浏览器回调地址以完成授权。" }
+      widgets::label(screen, pane, 3, status, widgets::style(theme.muted, theme.panel, 0))
+      let uri = cellbuf::Style::{fg: theme.accent, bg: theme.panel, attrs: 8, link_id: screen.link(self.auth_url)}
+      widgets::label(screen, pane, 5, "打开授权页面 ↗", uri)
+      self.remember_hit(cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), HitTarget::Link(self.auth_url))
+      self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 7, pane.w, if pane.h > 7 { 1 } else { 0 }), theme)
+      widgets::label(screen, pane, 9, "Enter  提交回调   Esc  取消", widgets::style(theme.muted, theme.panel, 0))
+    }
+  }
+  if self.result != "" { widgets::label(screen, pane, pane.h - 1, self.result, widgets::style(theme.error_red, theme.panel, 0)) }
+}
+
+fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Array[Action] {
+  if self.mode is Mode::Safe {
+    let state = words(field(field(self.lock_view, "me"), "pair"), "state")
+    if key == 27 && self.pair_started {
+      self.pair_started = false
+      self.field.text = ""
+      return [call("lock.pairCancel", [("workspace", str(self.workspace))])]
+    }
+    let may_type = state == "code" || state == "wrong"
+    if key == 13 {
+      if state == "finding" || state == "checking" || (self.pair_started && state == "") { return [] }
+      if !may_type { self.pair_started = true; self.result = ""; return [Action::StartSafeModePair] }
+      let code = self.field.text.trim()
+      if code.length() == 6 {
+        let mut valid = true
+        for i in 0..<code.length() {
+          let digit = code.code_unit_at(i)
+          if digit < 48 || digit > 57 { valid = false }
+        }
+        if valid { self.field.text = ""; self.result = ""; return [Action::SubmitPairCode(code)] }
+      }
+      self.result = "请输入受信任设备显示的 6 位数字。"
+    } else if may_type { self.field.handle(event) }
+    return []
+  }
+  if key == 27 {
+    self.auth_url = ""
+    self.auth_listening = false
+    self.field.text = ""
+    self.result = ""
+    return [Action::CancelAuth]
+  }
+  if key == 13 {
+    if self.auth_url == "" { return [Action::BeginAuth] }
+    let url = self.field.text.trim()
+    if http_url(url) { self.field.text = ""; return [Action::SubmitAuthCallback(url)] }
+    self.result = "粘贴浏览器的完整回调地址，再按 Enter。"
+  } else if self.auth_url != "" { self.field.handle(event) }
+  []
+}

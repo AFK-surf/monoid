@@ -10,7 +10,7 @@
 - Every job says `timeout-minutes`, 5 at most, except the limits listed in `scripts/ci-timeouts.py`'s `LONGER`.
   Those allow 10 minutes, except `prebuild.yml`'s `build` job, which allows 15. Cold Windows shell builds take around
   540 seconds and can exceed 10 minutes with setup and packaging. Pion workflows (`pion-station.yml`,
-  `pion-station-main.yml`, `pion-ui.yml`, `pion-updater.yml`) are capped at 3 minutes (`PION_LIMIT` in
+  `pion-station-main.yml`, `pion-ui.yml`, `pion-updater.yml`, `pion-tui.yml`) are capped at 3 minutes (`PION_LIMIT` in
   `scripts/ci-timeouts.py`) and emit a `::warning title=CI duration > 60s::` summary step (`if: always()`). Other jobs that need longer are made faster,
   never finished over several pushes or reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build may still save partial CAS under `<prefix>-<run_id>-<attempt>` — sharing `cache_prune.mbt`'s `kind_of` with the full key — to break cold-cache starvation while leaving `main` red; branches never save). Minutes are whole (the runner cut a
   step's 3.8 at 3): a step that
