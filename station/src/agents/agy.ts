@@ -23,7 +23,7 @@ import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
-import { AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
+import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import type { Events, Replayed } from "./own-process.ts";
 import { runnerId } from "./process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel, profileVia, vertexKeyFile } from "./profiles.ts";
@@ -1516,11 +1516,17 @@ export class AgyDriver extends AcpDriver<AgySession> {
 }
 
 export class AgySession extends AcpSession {
+  /// Whether this session's profile opted into `agyFastReset` (4-minute silent-turn watchdog, auto-reopen on stall,
+  /// and backgrounded-call stall re-arming alongside the transparent proxy; persisted in snapshot across handover).
+  #fastReset = false;
   protected override stallMs(): number {
-    return AGY_STALL_MS;
+    return this.#fastReset ? AGY_STALL_MS : ACP_STALL_MS;
   }
   protected override autoReopenOnStall(): boolean {
-    return true;
+    return this.#fastReset;
+  }
+  protected override backgroundCallsRearmStall(): boolean {
+    return this.#fastReset;
   }
   /// What session/new or session/load said it offers.
   availableModels: string[] = [];
@@ -1583,6 +1589,7 @@ export class AgySession extends AcpSession {
     this.agyDriver = driver;
     this.#stateDir = stateDir;
     this.#proxied = proxied;
+    this.#fastReset = options.profile.agyFastReset === true;
     this.#cwd = options.cwd;
     this.#skillsDir = options.skills;
     this.#textOnlyHome = textOnly ? options.profile.home : null;
@@ -1875,6 +1882,7 @@ export class AgySession extends AcpSession {
       signInOpenedAt: this.signInOpenedAt,
       ...(this.#stateDir === null ? {} : { stateDir: this.#stateDir }),
       ...(this.#proxied ? { proxied: true } : {}),
+      fastReset: this.#fastReset,
       ...(this.#holding ? { holding: true, ...(this.#holdingSince === null ? {} : { holdingSince: this.#holdingSince }) } : {}),
     };
   }
@@ -1889,6 +1897,7 @@ export class AgySession extends AcpSession {
     this.signInOpenedAt = typeof snapshot.signInOpenedAt === "number" ? snapshot.signInOpenedAt : null;
     this.#stateDir = typeof snapshot.stateDir === "string" && snapshot.stateDir !== "" ? snapshot.stateDir : null;
     this.#proxied = snapshot.proxied === true;
+    if (typeof snapshot.fastReset === "boolean") this.#fastReset = snapshot.fastReset;
     this.#holding = snapshot.holding === true;
     this.#holdingSince = this.#holding && typeof snapshot.holdingSince === "number" && Number.isFinite(snapshot.holdingSince) ? snapshot.holdingSince : null;
   }

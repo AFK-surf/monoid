@@ -523,13 +523,13 @@ test "a Google subscription's page has the switch for filling in its quota from 
 test "a Google subscription's page has the switch for early reconnect when stalled; a Claude one's does not" {
   let said = fn(t : ui::Tester) { mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("") }
   let off = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google", h=1600.0)
-  if !(off.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (off)") }
-  if !said(off).contains("开启后在 station 上为 Antigravity 运行透明代理") { panic("expected agyFastResetOff note: " + said(off)) }
+  if !(off.find("透明代理与 4 分钟卡住自动重启") is Some(_)) { panic("expected agyFastReset row on Google subscription (off)") }
+  if !said(off).contains("分钟静音超时与自动重启续跑") || !said(off).contains("分钟上限超时且不自动重启") { panic("expected agyFastResetOff note: " + said(off)) }
   let on = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google-fast-reset", h=1600.0)
-  if !(on.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (on)") }
-  if !said(on).contains("正在 station 上为 Antigravity 运行透明代理") { panic("expected agyFastResetOn note: " + said(on)) }
+  if !(on.find("透明代理与 4 分钟卡住自动重启") is Some(_)) { panic("expected agyFastReset row on Google subscription (on)") }
+  if !said(on).contains("已开启透明代理") || !said(on).contains("分钟静音超时自动重启续跑") { panic("expected agyFastResetOn note: " + said(on)) }
   let claude = settings_tester("profile:ws1/st1#cc", shows="settings-profile", h=1600.0)
-  if !(claude.find("透明代理 · 卡住时提前重连") is Option::None) { panic("Claude subscription must not show agyFastReset row") }
+  if !(claude.find("透明代理与 4 分钟卡住自动重启") is Option::None) { panic("Claude subscription must not show agyFastReset row") }
 }
 
 ///|

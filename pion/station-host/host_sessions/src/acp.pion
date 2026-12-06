@@ -158,15 +158,37 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.waiting = acp_ask(p.owner,"session/prompt",base_codec::json_null())
     kept.session.turn.busy = true
   }
-  // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does.
-  let stall = station_drivers::AcpTurnGuard::with_stall_ms(spec.runtime, station_drivers::ACP_STALL_MS)
+  // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does, and gate
+  // backgrounded-call stall re-arming behind the profile's opt-in `agyFastReset` toggle (off by default).
+  let agy_fast_reset = if spec.runtime is Agy {
+    match w {
+      Some(world) => {
+        let cfg = disk_json(world, input.data + "/config.json").unwrap_or(base_codec::json_null())
+        agy_fast_reset_for_home(cfg, input.data, input.profile_home).unwrap_or(p.proxied)
+      }
+      None => p.proxied
+    }
+  } else {
+    false
+  }
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(
+    spec.runtime,
+    station_drivers::ACP_STALL_MS,
+    background_calls_rearm_stall=agy_fast_reset,
+  )
   stall.stop.busy = true
   if p.proxied { state.seed_proxy_reset() }
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
   while true {
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
-      if p.proxied && state.check_proxy_reset() { let _ = stall.arm_stall(clock_monotonic_us()/1000L) }
+      if p.proxied {
+        if stall.is_passive_bg_wait() {
+          state.seed_proxy_reset()
+        } else if state.check_proxy_reset() {
+          let _ = stall.arm_stall(clock_monotonic_us()/1000L)
+        }
+      }
     }
     if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
     match (p.io.read)()? {
@@ -255,6 +277,27 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   Err("agent stopped")
 }
 
+// Resolve a profile's opt-in `agyFastReset` setting from `config.json` by its resolved `profile_home`.
+fn agy_fast_reset_for_home(cfg : base_codec::Json, data : String, profile_home : String) -> Option[Bool] {
+  if profile_home == "" { return None }
+  match prop(cfg, "profiles") {
+    Arr(xs) => {
+      for j in xs {
+        let rt = field(j, "runtime")
+        if rt != "" && rt != "agy" { continue }
+        let raw_home = field(j, "home")
+        if raw_home == "" { continue }
+        let resolved = if raw_home.starts_with("/") || data == "" { raw_home } else { data + "/" + raw_home }
+        if resolved == profile_home {
+          return Some(prop(j, "agyFastReset") is Bool(true))
+        }
+      }
+    }
+    _ => ()
+  }
+  None
+}
+
 // Whether an ACP content block carries non-empty text (parse_acp `acp_text`).
 fn acp_content_has_text(content : base_codec::Json) -> Bool {
   if field(content,"text") != "" { return true }
@@ -289,11 +332,11 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
         let status = field(update,"status")
         if call != "" && (status == "completed" || status == "failed") { stall.on_tool_call_end(prefix + call) }
       } else if (event == "agent_message_chunk" || event == "agent_thought_chunk") && acp_content_has_text(prop(update,"content")) {
-        stall.background_open_calls(prefix)
+        stall.on_model_output(prefix, event == "agent_message_chunk")
       }
     } else if method == "" {
       match prop(frame,"id") {
-        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.background_open_calls("call:")
+        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.on_steer()
         _ => ()
       }
     }

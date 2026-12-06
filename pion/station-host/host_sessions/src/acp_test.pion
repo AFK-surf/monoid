@@ -36,8 +36,8 @@ fn acp_test_json(raw : String) -> base_codec::Json {
   }
 }
 
-test "acp_stall_on_frame re-arms after tool completion, clears backgrounded calls, and ignores opening replay" {
-  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Agy, station_drivers::ACP_STALL_MS)
+test "acp_stall_on_frame re-arms after tool completion, clears backgrounded calls when opted in, and ignores opening replay" {
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Agy, station_drivers::ACP_STALL_MS, background_calls_rearm_stall=true)
   stall.stop.busy = true
   let _ = stall.arm_stall(1000L)
 
@@ -91,4 +91,69 @@ test "acp_stall_on_frame re-arms after tool completion, clears backgrounded call
   acp_stall_on_frame(stall, old_prompt_answer, "s1", 4, "steer:2", 7500L)
   debug_assert(stall.open_calls.length() == 0, "superseded steering prompt answer clears backgrounded main calls")
   debug_assert(stall.stall_deadline_at == Some(7500L + station_drivers::ACP_STALL_MS), "superseded steering answer re-arms stall")
+}
+
+test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset and bounds passive text wait at ACP_STALL_MS" {
+  let bg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"bg1\",\"status\":\"in_progress\"}}}")
+  let main_text = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Waiting for workflow...\"}}}}")
+  let main_thought = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"thinking again\"}}}}")
+  let bg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"bg1\",\"status\":\"completed\"}}}")
+  let fg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"fg2\",\"status\":\"in_progress\"}}}")
+  let fg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"fg2\",\"status\":\"completed\"}}}")
+  let old_prompt_answer = acp_test_json("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"end_turn\"}}")
+
+  // 1. Default OFF: open call stays in open_calls across thinking, text, and superseded prompt answer.
+  let off = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
+  off.stop.busy = true
+  acp_stall_on_frame(off, bg_start, "s1", 4, "prompt:1", 1000L)
+  acp_stall_on_frame(off, main_thought, "s1", 4, "prompt:1", 1100L)
+  acp_stall_on_frame(off, main_text, "s1", 4, "prompt:1", 1200L)
+  acp_stall_on_frame(off, old_prompt_answer, "s1", 4, "steer:2", 1300L)
+  debug_assert(off.open_calls.length() == 1 && off.bg_calls.length() == 0, "default OFF never moves calls out of open_calls")
+  debug_assert(off.stall_deadline_at is None, "default OFF keeps stall disarmed while call is open")
+
+  // 2. Opted in (for_fast_reset true): text after bg call steps up from 4m to 15m ceiling; hung bg call fires at 15m without auto-reopen.
+  let on_hung = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
+  on_hung.stop.busy = true
+  acp_stall_on_frame(on_hung, bg_start, "s1", 4, "prompt:1", 2000L)
+  acp_stall_on_frame(on_hung, main_text, "s1", 4, "prompt:1", 2100L)
+  debug_assert(on_hung.is_passive_bg_wait(), "main text after bg1 enters passive wait")
+  debug_assert(on_hung.stall_deadline_at == Some(2100L + station_drivers::ACP_STALL_MS), "passive wait arms 15m ceiling instead of 4m")
+  debug_assert(on_hung.tick(2100L + station_drivers::AGY_STALL_MS).is_none(), "passive wait does not stall at 4m")
+  debug_assert(on_hung.tick(2100L + station_drivers::ACP_STALL_MS).is_some(), "hung passive wait fires at 15m ceiling")
+  match on_hung.on_exited("SIGTERM", "") {
+    Some(station_drivers::TurnOutcome::Failed(station_drivers::FailureReason::Network, _, stalled)) => {
+      debug_assert(!stalled, "15m passive-wait ceiling omits stalled=true auto-reopen")
+    }
+    _ => panic("expected Network failure at 15m ceiling")
+  }
+
+  // 3. bg1 end, new thinking, new foreground tool start+end, and superseded steer each clear passive wait and re-arm 4m.
+  let on_rearm = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
+  on_rearm.stop.busy = true
+  acp_stall_on_frame(on_rearm, bg_start, "s1", 4, "prompt:1", 3000L)
+  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "prompt:1", 3100L)
+  debug_assert(on_rearm.stall_deadline_at == Some(3100L + station_drivers::ACP_STALL_MS), "passive wait armed at 15m")
+  acp_stall_on_frame(on_rearm, main_thought, "s1", 4, "prompt:1", 3200L)
+  debug_assert(!on_rearm.is_passive_bg_wait() && on_rearm.stall_deadline_at == Some(3200L + station_drivers::AGY_STALL_MS), "thinking re-arms 4m")
+  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "prompt:1", 3300L)
+  debug_assert(on_rearm.stall_deadline_at == Some(3300L + station_drivers::ACP_STALL_MS), "text re-enters 15m passive wait while bg1 still open")
+  acp_stall_on_frame(on_rearm, fg_start, "s1", 4, "prompt:1", 3400L)
+  debug_assert(on_rearm.stall_deadline_at is None, "fg2 disarms while open")
+  acp_stall_on_frame(on_rearm, fg_done, "s1", 4, "prompt:1", 3500L)
+  debug_assert(on_rearm.stall_deadline_at == Some(3500L + station_drivers::AGY_STALL_MS), "fg2 end re-arms 4m while bg1 stays open")
+  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "prompt:1", 3600L)
+  debug_assert(on_rearm.stall_deadline_at == Some(3600L + station_drivers::ACP_STALL_MS), "text re-enters passive wait before steer")
+  acp_stall_on_frame(on_rearm, old_prompt_answer, "s1", 4, "steer:2", 3700L)
+  debug_assert(on_rearm.stall_deadline_at == Some(3700L + station_drivers::AGY_STALL_MS), "superseded steer clears passive wait and re-arms 4m")
+  acp_stall_on_frame(on_rearm, main_text, "s1", 4, "steer:2", 3800L)
+  debug_assert(on_rearm.stall_deadline_at == Some(3800L + station_drivers::ACP_STALL_MS), "text re-enters passive wait before bg1 end")
+  acp_stall_on_frame(on_rearm, bg_done, "s1", 4, "steer:2", 3900L)
+  debug_assert(!on_rearm.is_passive_bg_wait() && on_rearm.stall_deadline_at == Some(3900L + station_drivers::AGY_STALL_MS), "bg1 end clears passive wait and re-arms 4m")
+
+  // 4. agy_fast_reset_for_home resolves profile.agyFastReset from config.json (default false, true when opted in).
+  let cfg = acp_test_json("{\"profiles\":[{\"id\":\"ag-off\",\"runtime\":\"agy\",\"home\":\"homes/ag-off\"},{\"id\":\"ag-on\",\"runtime\":\"agy\",\"home\":\"homes/ag-on\",\"agyFastReset\":true}]}")
+  debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/ag-off") == Some(false), "unset agyFastReset resolves false")
+  debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/ag-on") == Some(true), "agyFastReset: true resolves true")
+  debug_assert(agy_fast_reset_for_home(cfg, "/d", "/d/homes/other") is None, "unknown home returns None")
 }

@@ -1480,8 +1480,34 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
     None => panic("expected stop grace on adopted aborting session")
   }
 
-  // 4. AcpTurnGuard: Agy uses AGY_STALL_MS (4m) while other ACP runtimes keep ACP_STALL_MS (15m)
-  let acp = AcpTurnGuard::new(RuntimeKind::Agy)
+  // 4. AcpTurnGuard: Agy defaults OFF (15m ACP_STALL_MS, no auto-reopen, no bg re-arm);
+  //    opting in via agy_fast_reset=true enables AGY_STALL_MS (4m), auto-reopen, and bg re-arming with 15m passive-wait ceiling.
+  let agy_default = AcpTurnGuard::new(RuntimeKind::Agy)
+  expect(acp_stall_ms(RuntimeKind::Agy) == ACP_STALL_MS, "default acp_stall_ms(Agy) is 15m")
+  expect(!acp_auto_reopen_on_stall(RuntimeKind::Agy), "default acp_auto_reopen_on_stall(Agy) is false")
+  expect(acp_stall_ms_for(RuntimeKind::Agy, true) == AGY_STALL_MS, "fast_reset acp_stall_ms_for(Agy, true) is 4m")
+  expect(acp_auto_reopen_on_stall_for(RuntimeKind::Agy, true), "fast_reset acp_auto_reopen_on_stall_for(Agy, true) is true")
+  let _ = agy_default.on_prompt(10000L)
+  expect(agy_default.tick(10000L + AGY_STALL_MS).is_none(), "default agy does not stall at 4m")
+  expect(agy_default.tick(10000L + ACP_STALL_MS - 1L).is_none(), "default agy no stall before 15m")
+  expect(agy_default.tick(10000L + ACP_STALL_MS).is_some(), "default agy stalls at 15m")
+  match agy_default.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+      expect(station_common::str_contains(msg, "15 minutes"), "default agy stalled turn fails with 15 minutes")
+      expect(!stalled, "default agy does not set stalled=true")
+    }
+    _ => panic("expected Failed(Network) for default agy stall")
+  }
+  // Default OFF keeps backgrounded calls in open_calls (does not re-arm stall)
+  let def_bg = AcpTurnGuard::new(RuntimeKind::Agy)
+  let _ = def_bg.on_prompt(10000L)
+  def_bg.on_tool_call_start("call:bg1")
+  def_bg.on_model_output("call:", false)
+  expect(def_bg.open_calls.length() == 1 && def_bg.bg_calls.length() == 0, "default agy keeps call in open_calls")
+  expect(def_bg.arm_stall(20000L).is_none(), "default agy keeps stall disarmed while call is open")
+
+  // Opted in via agy_fast_reset=true: 4m AGY_STALL_MS + auto-reopen
+  let acp = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
   let _ = acp.on_prompt(10000L)
   expect(acp.tick(10000L + AGY_STALL_MS - 1L).is_none(), "no agy stall before 4m")
   // Output resets deadline
@@ -1504,17 +1530,17 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   expect(acp.stall_deadline_at.is_none(), "background tasks hold off stall")
   acp.on_live_tasks(0)
   let _ = acp.on_output_heard(40000L)
-  expect(acp.tick(40000L + AGY_STALL_MS).is_some(), "silent 4m with no tool/bg kills agy process")
+  expect(acp.tick(40000L + AGY_STALL_MS).is_some(), "silent 4m with no tool/bg kills agy process when fast_reset=true")
   match acp.on_exited("SIGTERM", "") {
     Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
       expect(station_common::str_contains(msg, "4 minutes"), "stalled agy turn fails with Network reason (4 minutes)")
-      expect(stalled, "stalled agy turn marks stalled=true for auto-reopen")
+      expect(stalled, "stalled agy turn marks stalled=true for auto-reopen when fast_reset=true")
     }
     _ => panic("expected Failed(Network) for stalled agy turn")
   }
 
-  // Non-Agy ACP runtimes retain ACP_STALL_MS (15m) and do not opt in to auto-reopen
-  let devin = AcpTurnGuard::new(RuntimeKind::Devin)
+  // Non-Agy ACP runtimes retain ACP_STALL_MS (15m) and do not opt in to auto-reopen even if agy_fast_reset=true
+  let devin = AcpTurnGuard::for_fast_reset(RuntimeKind::Devin, true)
   let _ = devin.on_prompt(10000L)
   expect(devin.tick(10000L + AGY_STALL_MS).is_none(), "devin does not stall at AGY_STALL_MS")
   expect(devin.tick(10000L + ACP_STALL_MS - 1L).is_none(), "devin no stall before 15m")
@@ -1533,8 +1559,9 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   expect(host_agy.tick(10000L + AGY_STALL_MS).is_none(), "with_stall_ms respects explicit 15m ceiling")
   expect(host_agy.tick(10000L + ACP_STALL_MS).is_some(), "with_stall_ms fires at explicit 15m ceiling")
 
-  // Backgrounded calls: background_open_calls clears only matching prefix, and seed_from_state excludes live.background.
-  let bg = AcpTurnGuard::new(RuntimeKind::Agy)
+  // Backgrounded calls (fast_reset=true): background_open_calls moves matching prefix into bg_calls,
+  // assistant text enters passive wait bounded at 15m ACP_STALL_MS, and end/thinking/fg-tool/steer/handover re-arm properly.
+  let bg = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
   let _ = bg.on_prompt(10000L)
   bg.on_tool_call_start("call:bg1")
   bg.on_tool_call_start("call:bg1")
@@ -1542,18 +1569,108 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   expect(bg.open_calls.length() == 2, "on_tool_call_start deduplicates entries")
   bg.background_open_calls("call:")
   expect(bg.open_calls.length() == 1 && bg.open_calls[0] == "sub:c1:call:s1", "main background_open_calls preserves subagent foreground call")
+  expect(bg.bg_calls.length() == 1 && bg.bg_calls[0] == "call:bg1", "main background_open_calls records call in bg_calls")
   bg.background_open_calls("sub:c1:call:")
   expect(bg.open_calls.length() == 0, "subagent background_open_calls clears matching subagent call")
-  let bg_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\",\"call:fg1\"],\"background\":[\"call:bg1\"]},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub_bg\",\"call:sub_fg\"],\"background\":[\"call:sub_bg\"]}}]]}") {
+  let bg_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\",\"call:fg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub_bg\",\"call:sub_fg\"],\"background\":[\"call:sub_bg\"]}}]]}") {
     Some(v) => v
     None => panic("bad bg seed json")
   }
   bg.seed_from_state(bg_seed)
   expect(bg.open_calls.length() == 2, "seed_from_state keeps only non-backgrounded main + subagent calls")
   expect(station_common::str_array_contains(bg.open_calls, "call:fg1"), "seed_from_state keeps main foreground call")
-  expect(!station_common::str_array_contains(bg.open_calls, "call:bg1"), "seed_from_state excludes main backgrounded call")
+  expect(station_common::str_array_contains(bg.bg_calls, "call:bg1"), "seed_from_state puts main backgrounded call in bg_calls")
   expect(station_common::str_array_contains(bg.open_calls, "sub:c1:call:sub_fg"), "seed_from_state keeps subagent foreground call")
-  expect(!station_common::str_array_contains(bg.open_calls, "sub:c1:call:sub_bg"), "seed_from_state excludes subagent backgrounded call")
+  expect(station_common::str_array_contains(bg.bg_calls, "sub:c1:call:sub_bg"), "seed_from_state puts subagent backgrounded call in bg_calls")
+  expect(!bg.awaiting_bg_after_text, "open foreground calls prevent passive-wait seed")
+
+  // Passive wait Part 2 deterministic checks (text -> 15m ceiling, end -> 4m, thinking -> 4m, fg tool -> 4m, steer -> 4m, handover seed)
+  // (a) Text after backgrounded call steps up to 15m ceiling; hung bg call hits 15m with stalled=false.
+  let pw_hung = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let _ = pw_hung.on_prompt(1000L)
+  pw_hung.on_tool_call_start("call:bg1")
+  pw_hung.on_model_output("call:", true)
+  expect(pw_hung.is_passive_bg_wait(), "assistant text with main bg call enters passive wait")
+  expect(pw_hung.arm_stall(2000L) == Some(2000L + ACP_STALL_MS), "passive wait arms 15m ACP_STALL_MS ceiling instead of 4m")
+  expect(pw_hung.tick(2000L + AGY_STALL_MS * 2L).is_none(), "passive wait survives 8m")
+  expect(pw_hung.tick(2000L + ACP_STALL_MS - 1L).is_none(), "passive wait survives 1ms before 15m")
+  expect(pw_hung.tick(2000L + ACP_STALL_MS).is_some(), "hung backgrounded call hits 15m ceiling")
+  match pw_hung.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+      expect(station_common::str_contains(msg, "15 minutes while waiting on a backgrounded call"), "15m ceiling failure message")
+      expect(!stalled, "15m passive-wait ceiling does not set stalled=true auto-reopen")
+    }
+    _ => panic("expected Failed(Network) for hung passive wait")
+  }
+
+  // (b) Backgrounded call end re-arms 4m watchdog with stalled=true.
+  let pw_end = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let _ = pw_end.on_prompt(1000L)
+  pw_end.on_tool_call_start("call:bg1")
+  pw_end.on_model_output("call:", true)
+  let _ = pw_end.arm_stall(2000L)
+  pw_end.on_tool_call_end("call:bg1")
+  expect(!pw_end.is_passive_bg_wait(), "bg1 end clears passive wait")
+  expect(pw_end.arm_stall(5000L) == Some(5000L + AGY_STALL_MS), "bg1 end re-arms 4m watchdog")
+  expect(pw_end.tick(5000L + AGY_STALL_MS).is_some(), "stalls at 4m after bg1 end")
+  match pw_end.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+      expect(station_common::str_contains(msg, "4 minutes"), "4m failure message after bg1 end")
+      expect(stalled, "4m stall after bg1 end keeps stalled=true")
+    }
+    _ => panic("expected Failed(Network) after bg1 end")
+  }
+
+  // (c) New thinking clears passive wait and re-arms 4m while bg1 remains open.
+  let pw_think = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let _ = pw_think.on_prompt(1000L)
+  pw_think.on_tool_call_start("call:bg1")
+  pw_think.on_model_output("call:", true)
+  let _ = pw_think.arm_stall(2000L)
+  pw_think.on_model_output("call:", false)
+  expect(!pw_think.is_passive_bg_wait(), "thinking clears passive wait")
+  expect(pw_think.arm_stall(6000L) == Some(6000L + AGY_STALL_MS), "thinking re-arms 4m watchdog")
+
+  // (d) New foreground tool clears passive wait, holds while open, then re-arms 4m on completion.
+  let pw_fg = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let _ = pw_fg.on_prompt(1000L)
+  pw_fg.on_tool_call_start("call:bg1")
+  pw_fg.on_model_output("call:", true)
+  pw_fg.on_tool_call_start("call:fg2")
+  expect(!pw_fg.awaiting_bg_after_text && pw_fg.arm_stall(7000L).is_none(), "fg2 clears passive wait and disarms while open")
+  pw_fg.on_tool_call_end("call:fg2")
+  expect(pw_fg.arm_stall(8000L) == Some(8000L + AGY_STALL_MS), "fg2 end re-arms 4m while bg1 remains open")
+
+  // (e) Steer clears passive wait and re-arms 4m.
+  let pw_steer = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let _ = pw_steer.on_prompt(1000L)
+  pw_steer.on_tool_call_start("call:bg1")
+  pw_steer.on_model_output("call:", true)
+  pw_steer.on_steer()
+  expect(!pw_steer.is_passive_bg_wait(), "steer clears passive wait")
+  expect(pw_steer.arm_stall(9000L) == Some(9000L + AGY_STALL_MS), "steer re-arms 4m watchdog")
+
+  // (f) Handover seeding preserves passive wait (15m ceiling) when live.said ends with /text, and arms 4m when /thinking.
+  let ho_text_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"}}") {
+    Some(v) => v
+    None => panic("bad ho text seed")
+  }
+  let pw_ho = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  pw_ho.stop.busy = true
+  pw_ho.seed_from_state(ho_text_seed)
+  expect(pw_ho.is_passive_bg_wait(), "handover seed restores passive wait for /text")
+  expect(pw_ho.arm_stall(10000L) == Some(10000L + ACP_STALL_MS), "handed-over passive wait arms 15m ceiling")
+  pw_ho.on_tool_call_end("call:bg1")
+  expect(pw_ho.arm_stall(12000L) == Some(12000L + AGY_STALL_MS), "bg1 end after handover re-arms 4m")
+  let ho_think_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/thinking\"}}") {
+    Some(v) => v
+    None => panic("bad ho think seed")
+  }
+  let pw_ho_think = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  pw_ho_think.stop.busy = true
+  pw_ho_think.seed_from_state(ho_think_seed)
+  expect(!pw_ho_think.is_passive_bg_wait(), "handover seed does not enter passive wait for /thinking")
+  expect(pw_ho_think.arm_stall(10000L) == Some(10000L + AGY_STALL_MS), "handed-over /thinking arms 4m immediately")
 }
 
 test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)" {
@@ -2606,13 +2723,17 @@ fn acp_remove_call(calls : Array[String], id : String) -> Unit {
 pub fn AcpTurnGuard::on_prompt(self : AcpTurnGuard, now_ms : Int64) -> Option[Int64] {
   self.stop.busy = true
   self.stalled = false
+  self.stalled_ms = self.stall_ms
+  self.stalled_passive_wait = false
   acp_clear_calls(self.open_calls)
+  acp_clear_calls(self.bg_calls)
+  self.awaiting_bg_after_text = false
   self.background_count = 0
   self.arm_stall(now_ms)
 }
 
 pub fn AcpTurnGuard::on_live_tool_end(self : AcpTurnGuard, id : String) -> Unit {
-  acp_remove_call(self.open_calls, id)
+  self.on_tool_call_end(id)
 }
 
 pub fn AcpTurnGuard::on_live_tasks(self : AcpTurnGuard, count : Int) -> Unit {
@@ -2624,33 +2745,45 @@ pub fn AcpTurnGuard::on_output_heard(self : AcpTurnGuard, now_ms : Int64) -> Opt
   self.arm_stall(now_ms)
 }
 
-/// Seed open foreground tool calls from a handover snapshot or crash-replay `liveState` JSON (`acp.ts` `#seed`).
-/// Seeds `call:*` from `state.live.open` excluding `state.live.background`, and `sub:<child>:<id>` from
-/// `state.children[*][1].live.open` excluding `state.children[*][1].live.background`.
+/// Seed open and backgrounded tool calls from a handover snapshot or crash-replay `liveState` JSON (`acp.ts` `#seed`).
+/// When `background_calls_rearm_stall` is enabled, partitions `live.background` into `bg_calls` and restores
+/// `awaiting_bg_after_text` when `live.said` ends with `"/text"` with no open foreground calls.
 pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Json) -> Unit {
   acp_clear_calls(self.open_calls)
+  acp_clear_calls(self.bg_calls)
+  self.awaiting_bg_after_text = false
   self.background_count = 0
+  let rearm = self.background_calls_rearm_stall
+  let mut said_text = false
   match base_codec::json_get(state, "live") {
     Some(live) => {
       let bg : Array[String] = []
-      match json_get_arr(live, "background") {
-        Some(barr) => {
-          for i in 0..<barr.length() {
-            match barr[i] {
-              base_codec::Json::Str(id) => bg.push(id)
-              _ => ()
+      if rearm {
+        match json_get_arr(live, "background") {
+          Some(barr) => {
+            for i in 0..<barr.length() {
+              match barr[i] {
+                base_codec::Json::Str(id) => bg.push(id)
+                _ => ()
+              }
             }
           }
+          None => ()
         }
-        None => ()
       }
       match json_get_arr(live, "open") {
         Some(arr) => {
           for i in 0..<arr.length() {
             match arr[i] {
               base_codec::Json::Str(id) => {
-                if station_common::str_has_prefix(id, "call:") && !station_common::str_array_contains(bg, id) {
-                  self.on_tool_call_start(id)
+                if station_common::str_has_prefix(id, "call:") {
+                  if station_common::str_array_contains(bg, id) {
+                    if !station_common::str_array_contains(self.bg_calls, id) {
+                      self.bg_calls.push(id)
+                    }
+                  } else {
+                    self.on_tool_call_start(id)
+                  }
                 }
               }
               _ => ()
@@ -2658,6 +2791,14 @@ pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Js
           }
         }
         None => ()
+      }
+      match base_codec::json_get(live, "said") {
+        Some(base_codec::Json::Str(s)) => {
+          if station_common::str_has_suffix(s, "/text") {
+            said_text = true
+          }
+        }
+        _ => ()
       }
     }
     None => ()
@@ -2673,24 +2814,33 @@ pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Js
                   match base_codec::json_get(pair[1], "live") {
                     Some(clive) => {
                       let cbg : Array[String] = []
-                      match json_get_arr(clive, "background") {
-                        Some(cbarr) => {
-                          for j in 0..<cbarr.length() {
-                            match cbarr[j] {
-                              base_codec::Json::Str(cid) => cbg.push(cid)
-                              _ => ()
+                      if rearm {
+                        match json_get_arr(clive, "background") {
+                          Some(cbarr) => {
+                            for j in 0..<cbarr.length() {
+                              match cbarr[j] {
+                                base_codec::Json::Str(cid) => cbg.push(cid)
+                                _ => ()
+                              }
                             }
                           }
+                          None => ()
                         }
-                        None => ()
                       }
                       match json_get_arr(clive, "open") {
                         Some(carr) => {
                           for j in 0..<carr.length() {
                             match carr[j] {
                               base_codec::Json::Str(cid) => {
-                                if station_common::str_has_prefix(cid, "call:") && !station_common::str_array_contains(cbg, cid) {
-                                  self.on_tool_call_start("sub:" + child_id + ":" + cid)
+                                if station_common::str_has_prefix(cid, "call:") {
+                                  let scoped = "sub:" + child_id + ":" + cid
+                                  if station_common::str_array_contains(cbg, cid) {
+                                    if !station_common::str_array_contains(self.bg_calls, scoped) {
+                                      self.bg_calls.push(scoped)
+                                    }
+                                  } else {
+                                    self.on_tool_call_start(scoped)
+                                  }
                                 }
                               }
                               _ => ()
@@ -2712,6 +2862,9 @@ pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Js
       }
     }
     None => ()
+  }
+  if rearm && self.open_calls.length() == 0 && self.has_main_bg_call() && said_text {
+    self.awaiting_bg_after_text = true
   }
 }
 
