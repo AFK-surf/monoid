@@ -179,16 +179,18 @@ pub fn card_switch_node(parent : view::View, title : () -> String, on : () -> Bo
 ///|
 /// A setting that opens a page of its own as a row of a group's card: its title, what it is now at its end (cut short
 /// where the row has not the room), a chevron, what it is for under its title; wide, a setting's title (setting_link_node's).
+/// Read out as a link named by its title, saying what it is now.
 pub fn card_link_node(parent : view::View, title : () -> String, value : () -> String, press : () -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
-  link_row_node(loc=loc, parent, title, press, value=value, note?=note, wide_title=fn() { setting_title() }, value_cut=true)
+  link_row_made(loc=loc, parent, title, fn(_) { press }, value=value, note?=note, wide_title=fn() { setting_title() }, value_cut=true, said_value=true)
 }
 
 ///|
 /// A setting picked from a menu as a row of a group's card: its title, the one chosen (`value`) and a chevron at its
 /// end; `opener` given the row as it is made (to hold a menu's drag: menu_drag_button), giving what pressing it does
-/// (row_box_node's opener); wide, a setting's title.
+/// (row_box_node's opener); wide, a setting's title. Read out as a button (it opens a menu, it goes nowhere) named by
+/// its title, saying the one chosen.
 pub fn card_pick_node(parent : view::View, title : () -> String, value : () -> String, opener : (view::View) -> () -> Unit, loc~ : String = "") -> Unit {
-  link_row_made(loc=loc, parent, title, opener, value=value, wide_title=fn() { setting_title() }, value_cut=true)
+  link_row_made(loc=loc, parent, title, opener, value=value, wide_title=fn() { setting_title() }, value_cut=true, said_role=view::Role::Button, said_value=true)
 }
 
 ///|
