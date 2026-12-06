@@ -22,6 +22,7 @@
 // on a Mac by the test.
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
+#include <string.h>
 
 // `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
 // ready for invar's macOS updater (`mb_host_update_mark_ready` in `invar/packages/host/native/mac_app.m`, what
@@ -588,6 +589,117 @@ __attribute__((unused)) static NSDictionary *sf_memory_runaway_event(
     NSString *account, NSDictionary *here, double atMs, NSString *uuid) {
   return sf_memory_runaway_event_native(footprintBeforeBytes, footprintAfterBytes, windowMs, statsBefore, statsAfter,
                                         jsHot, account, here, atMs, uuid, nil, nil);
+}
+
+/// Compact, PII-free single-line breakdown of a macOS `memory_runaway` trigger for GCP Cloud Trace (`client.error`
+/// `message`, capped at 900 chars). Only carries numeric sizes/rates, known Mach VM tag names, shell op names, and
+/// Hermes `name@line:col` short names.
+__attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
+    uint64_t footprintBeforeBytes, uint64_t footprintAfterBytes, int64_t windowMs,
+    NSDictionary *statsBefore, NSDictionary *statsAfter, NSDictionary *jsHot,
+    NSDictionary *nativeBefore, NSDictionary *nativeAfter) {
+  static const NSUInteger kMaxChars = 900;
+  NSMutableArray<NSString *> *parts = [NSMutableArray array];
+  int64_t fpBeforeMb = (int64_t)(footprintBeforeBytes / (1024ULL * 1024ULL));
+  int64_t fpAfterMb = (int64_t)(footprintAfterBytes / (1024ULL * 1024ULL));
+  if (windowMs <= 0) {
+    [parts addObject:[NSString stringWithFormat:@"fp=%lldMB (trigger)", fpBeforeMb]];
+  } else {
+    int64_t diffBytes = (int64_t)footprintAfterBytes - (int64_t)footprintBeforeBytes;
+    int64_t grewMbPerMin = (int64_t)(((__int128)diffBytes * 60000) / windowMs) / (1024LL * 1024LL);
+    int64_t windowS = (windowMs + 500) / 1000;
+    [parts addObject:[NSString stringWithFormat:@"fp=%lld->%lldMB (%+lldMB/m, %llds)",
+                                                fpBeforeMb, fpAfterMb, grewMbPerMin, windowS]];
+  }
+  if (nativeAfter) {
+    NSString *headline = nil;
+    NSDictionary *nm = sf_native_mem_props(nativeBefore, nativeAfter, &headline);
+    NSMutableArray<NSString *> *mem = [NSMutableArray array];
+    if (nm[@"internal_mb"]) [mem addObject:[NSString stringWithFormat:@"int=%@MB", nm[@"internal_mb"]]];
+    if (nm[@"compressed_mb"]) [mem addObject:[NSString stringWithFormat:@"comp=%@MB", nm[@"compressed_mb"]]];
+    if (nm[@"external_mb"]) [mem addObject:[NSString stringWithFormat:@"ext=%@MB", nm[@"external_mb"]]];
+    if (nm[@"metal_mb"]) {
+      int64_t md = [nm[@"metal_delta_mb"] longLongValue];
+      if (nm[@"metal_delta_mb"] && md != 0)
+        [mem addObject:[NSString stringWithFormat:@"metal=%@MB(%+lld)", nm[@"metal_mb"], md]];
+      else
+        [mem addObject:[NSString stringWithFormat:@"metal=%@MB", nm[@"metal_mb"]]];
+    }
+    if (nm[@"malloc_in_use_mb"]) {
+      int64_t md = [nm[@"malloc_delta_mb"] longLongValue];
+      if (nm[@"malloc_delta_mb"] && md != 0)
+        [mem addObject:[NSString stringWithFormat:@"malloc=%@MB(%+lld)", nm[@"malloc_in_use_mb"], md]];
+      else
+        [mem addObject:[NSString stringWithFormat:@"malloc=%@MB", nm[@"malloc_in_use_mb"]]];
+    }
+    if (mem.count) [parts addObject:[mem componentsJoinedByString:@" "]];
+
+    NSDictionary<NSString *, NSNumber *> *tagsMb = sf_dict(nm[@"vm_tags_mb"]);
+    NSDictionary<NSString *, NSNumber *> *tagsDelta = sf_dict(nm[@"vm_tags_delta_mb"]);
+    if (tagsMb.count) {
+      NSArray<NSString *> *keys = [tagsMb.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSComparisonResult c = [tagsMb[b] compare:tagsMb[a]];
+        return c != NSOrderedSame ? c : [a compare:b];
+      }];
+      NSMutableArray<NSString *> *tagItems = [NSMutableArray array];
+      for (NSUInteger i = 0; i < keys.count && i < 6; i++) {
+        NSString *k = keys[i];
+        int64_t d = [tagsDelta[k] longLongValue];
+        if (d > 0)
+          [tagItems addObject:[NSString stringWithFormat:@"%@:%@MB(+%lld)", k, tagsMb[k], d]];
+        else
+          [tagItems addObject:[NSString stringWithFormat:@"%@:%@MB", k, tagsMb[k]]];
+      }
+      if (tagItems.count) [parts addObject:[@"tags=" stringByAppendingString:[tagItems componentsJoinedByString:@","]]];
+    }
+  }
+  if (windowMs > 0 && statsAfter) {
+    NSDictionary *csBefore = sf_dict(statsBefore[@"calls"]);
+    NSDictionary *csAfter = sf_dict(statsAfter[@"calls"]);
+    NSMutableDictionary<NSString *, NSNumber *> *deltaMap = [NSMutableDictionary dictionary];
+    for (id rawOp in csAfter) {
+      NSString *op = sf_string(rawOp);
+      if (!op) continue;
+      NSArray *vAfter = sf_array(csAfter[rawOp]);
+      int64_t totalAfter = (vAfter.count > 0 && [vAfter[0] isKindOfClass:NSNumber.class]) ? [vAfter[0] longLongValue] : 0;
+      NSArray *vBefore = sf_array(csBefore[rawOp]);
+      int64_t totalBefore = (vBefore.count > 0 && [vBefore[0] isKindOfClass:NSNumber.class]) ? [vBefore[0] longLongValue] : 0;
+      int64_t d = totalAfter - totalBefore;
+      if (d > 0) deltaMap[op] = @(d);
+    }
+    NSArray<NSString *> *busiest = [deltaMap.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+      NSComparisonResult c = [deltaMap[b] compare:deltaMap[a]];
+      return c != NSOrderedSame ? c : [a compare:b];
+    }];
+    NSMutableArray<NSString *> *ops = [NSMutableArray array];
+    for (NSUInteger i = 0; i < busiest.count && i < 5; i++) {
+      [ops addObject:[NSString stringWithFormat:@"%@:%@", busiest[i], deltaMap[busiest[i]]]];
+    }
+    if (ops.count) [parts addObject:[@"shell=" stringByAppendingString:[ops componentsJoinedByString:@","]]];
+  }
+  if (jsHot) {
+    NSNumber *busy = [jsHot[@"busy_percent"] isKindOfClass:NSNumber.class] ? jsHot[@"busy_percent"] : nil;
+    NSDictionary<NSString *, NSNumber *> *fns = sf_dict(jsHot[@"functions"]);
+    NSArray<NSString *> *fnKeys = [fns.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+      NSComparisonResult c = [fns[b] compare:fns[a]];
+      return c != NSOrderedSame ? c : [a compare:b];
+    }];
+    NSMutableArray<NSString *> *fnItems = [NSMutableArray array];
+    for (NSUInteger i = 0; i < fnKeys.count && i < 2; i++) {
+      [fnItems addObject:[NSString stringWithFormat:@"%@(%@%%)", fnKeys[i], fns[fnKeys[i]]]];
+    }
+    if (busy || fnItems.count) {
+      NSString *jsStr = busy ? [NSString stringWithFormat:@"js=%@%%", busy] : @"js=";
+      if (fnItems.count) jsStr = [jsStr stringByAppendingFormat:@" %@", [fnItems componentsJoinedByString:@","]];
+      [parts addObject:jsStr];
+    }
+  }
+  NSString *out = [parts componentsJoinedByString:@"; "];
+  if (out.length > kMaxChars) {
+    NSUInteger cut = [out rangeOfComposedCharacterSequenceAtIndex:kMaxChars - 3].location;
+    out = [[out substringToIndex:cut] stringByAppendingString:@"..."];
+  }
+  return out;
 }
 
 static const int64_t SF_MIB = 1024LL * 1024LL;
@@ -1222,6 +1334,8 @@ static NSString *sf_kept_dir(void) { return [sf_files_dir() stringByAppendingPat
 /// own, not NSUserDefaults (one of Apple's required-reason APIs); read and changed under state_lock, from the UI's
 /// thread too (the settings' switch), never behind reports_queue (a send waits there).
 static NSObject *state_lock;
+static NSString *sf_launch_mem_detail;
+static NSString *sf_live_mem_detail;
 
 static NSMutableDictionary *state_read(void) {
   @synchronized(state_lock) {
@@ -1584,10 +1698,13 @@ static void sf_mem_watch_start(void) {
     dispatch_source_cancel(mem_watch_timer);
     mem_watch_timer = nil;
     if (!sf_reporting()) return;
+    NSDictionary *nativeBefore = sf_native_mem_snapshot();
+    NSString *triggerDetail = sf_memory_runaway_trace_summary(
+        fpBefore, fpBefore, 0, nil, nil, nil, nil, nativeBefore);
     state_change(^(NSMutableDictionary *state) {
       state[@"memory_runaway_pending"] = @YES;
+      if (triggerDetail.length) state[@"memory_runaway_detail"] = triggerDetail;
     });
-    NSDictionary *nativeBefore = sf_native_mem_snapshot();
     NSDictionary *statsBefore = sf_shell_stats_dict();
     int64_t t0 = sf_monotonic_ms();
     NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1606,6 +1723,15 @@ static void sf_mem_watch_start(void) {
       if (traceData) jsHot = sf_hottest_js(traceData);
     }
     [NSFileManager.defaultManager removeItemAtPath:tmpPath error:nil];
+    NSString *fullDetail = sf_memory_runaway_trace_summary(
+        fpBefore, fpAfter, ms, statsBefore, statsAfter, jsHot, nativeBefore, nativeAfter);
+    if (fullDetail.length) {
+      state_change(^(NSMutableDictionary *state) {
+        state[@"memory_runaway_pending"] = @YES;
+        state[@"memory_runaway_detail"] = fullDetail;
+        sf_live_mem_detail = fullDetail;
+      });
+    }
     double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
     dispatch_async(reports_queue, ^{
       NSString *account = signed_in ?: sf_string(state_read()[@"account"]) ?: sf_anonymous;
@@ -1735,10 +1861,22 @@ static int32_t sf_scan_crash_pending_mask(void) {
     else if ([kind isEqual:@"hang"]) mask |= 8;
   }
   if ([state_read()[@"memory_runaway_pending"] boolValue]) {
-    mask |= 4;
+    __block BOOL pendingMem = NO;
+    __block NSString *pendingDetail = nil;
     state_change(^(NSMutableDictionary *state) {
-      [state removeObjectForKey:@"memory_runaway_pending"];
+      if ([state[@"memory_runaway_pending"] boolValue]) {
+        pendingMem = YES;
+        pendingDetail = sf_string(state[@"memory_runaway_detail"]);
+        [state removeObjectForKey:@"memory_runaway_pending"];
+        [state removeObjectForKey:@"memory_runaway_detail"];
+      }
     });
+    if (pendingMem) {
+      mask |= 4;
+      @synchronized(state_lock) {
+        sf_launch_mem_detail = pendingDetail;
+      }
+    }
   }
   return mask;
 }
@@ -1826,6 +1964,32 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   return 0;
 }
 
+static NSString *sf_take_detail(NSString *what) {
+  if ([what isEqual:@"memory_runaway"]) {
+    @synchronized(state_lock) {
+      NSString *out = sf_launch_mem_detail;
+      sf_launch_mem_detail = nil;
+      return out;
+    }
+  }
+  if ([what isEqual:@"memory_runaway_live"]) {
+    @synchronized(state_lock) {
+      if (!sf_live_mem_detail.length) return nil;
+    }
+    __block NSString *out = nil;
+    state_change(^(NSMutableDictionary *state) {
+      if (sf_live_mem_detail.length) {
+        out = sf_live_mem_detail;
+        sf_live_mem_detail = nil;
+        [state removeObjectForKey:@"memory_runaway_pending"];
+        [state removeObjectForKey:@"memory_runaway_detail"];
+      }
+    });
+    return out;
+  }
+  return nil;
+}
+
 int64_t pion_sf_apple_tell(
     const void *what_ptr,
     int64_t what_len,
@@ -1838,6 +2002,15 @@ int64_t pion_sf_apple_tell(
   (void)b_ptr, (void)b_len;  // (no call reads `b`, as upstream's)
   @autoreleasepool {
     return (int64_t)sf_tell(sf_ns_utf8(what_ptr, what_len), sf_ns_utf8(a_ptr, a_len), (int32_t)n, (int32_t)m);
+  }
+}
+
+char *pion_sf_apple_detail(const void *what_ptr, int64_t what_len) {
+  @autoreleasepool {
+    NSString *s = sf_take_detail(sf_ns_utf8(what_ptr, what_len));
+    if (!s.length) return NULL;
+    const char *utf8 = s.UTF8String;
+    return utf8 ? strdup(utf8) : NULL;
   }
 }
 #endif
