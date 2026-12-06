@@ -152,20 +152,25 @@ fn rippled_look(v : view::View, corner : view::Live[Double], press : () -> Unit,
 }
 
 ///|
+/// A row read out by its name and, where it says one, what it is now (`value`; none where ""), in its name: what
+/// every host's reader says of a focused button or link (a value of their own is read by some hosts only).
+fn said_with(name : String, value : String) -> String {
+  if value == "" { name } else { name + ", " + value }
+}
+
+///|
 /// `v` pressed as an old view's box with an id is (Ctx::on_press: a tap, a mouse's click, Enter or Space with the focus,
 /// a screen reader's press): `press` done then; its ripple and sink as `corner` rounds it (press_look); read out as
-/// `role` named `label`, saying `value` (what it is now: none where ""), and whether it is the one chosen where
-/// `selected` says (None: says nothing of it).
+/// `role` named `label`, and whether it is the one chosen where `selected` says (None: says nothing of it).
 
-fn pressed_node(v : view::View, press : () -> Unit, corner : view::Live[Double], role : view::Role, label : () -> String, selected? : () -> Option[Bool], value? : () -> String, loc~ : String = "") -> Unit {
+fn pressed_node(v : view::View, press : () -> Unit, corner : view::Live[Double], role : view::Role, label : () -> String, selected? : () -> Option[Bool], loc~ : String = "") -> Unit {
   let selected = match selected { Some(x) => x, None => fn() { Option::None } }
-  let value = match value { Some(x) => x, None => fn() { "" } }
 
   v
   .presses(.Is(true))
   .focusable(.Is(true))
   .focus_ring_theme(loc="src/controls/page_node.mbt:180:3-183:22@ui")
-  .says(.By(fn() { Some(view::said(role, label=label(), value=value(), selected?=selected())) }), loc="src/controls/page_node.mbt:180:3-184:82@ui")
+  .says(.By(fn() { Some(view::said(role, label=label(), selected?=selected())) }), loc="src/controls/page_node.mbt:180:3-184:82@ui")
   .on_press(press)
   |> ignore
   rippled_look(loc=loc, v, corner, press)
@@ -1339,7 +1344,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       // (busy: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
-      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, title, value=fn() { if said_value { value() } else { "" } }, loc="src/controls/page_node.mbt:1569:7-1569:81@ui")
+      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.mbt:1569:7-1569:81@ui")
       pressed = pressed_by(r)
       // (bound only where it can be busy: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) {

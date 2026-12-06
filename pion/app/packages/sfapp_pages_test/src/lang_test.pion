@@ -125,7 +125,7 @@ test "Appearance language picker lists all 6 options and passes audit at narrow 
     if !(t.find(sf::t("common.language.system")) is Some(_)) {
       panic("the language chosen not said at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(scale)}")
     }
-    let lang_btn = collections::arr_filter(t.all(.Button), fn(n) { n.label == sf::t("common.language") && n.value == sf::t("common.language.system") })
+    let lang_btn = collections::arr_filter(t.all(.Button), fn(n) { n.label == sf::t("common.language") + ", " + sf::t("common.language.system") })
     { let __mbt_aa_30 = lang_btn.length(); let __mbt_aa_31 = 1; let __mbt_aa_32 : String = "language row at \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at lang_test.mbt:123" + ": " + __mbt_aa_32) } }
     let (bx, by, bw, bh) = lang_btn[0].rect
     t.tap(bx + bw / 2.0, by + bh / 2.0)

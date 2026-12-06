@@ -746,7 +746,7 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
         let mut pressed = fn() { }
         presses_node(r, fn() { if !busy() { pressed() } }, on=fn() { !busy() })
         pressed = press(r)
-        r.says(.By(fn() { Some(view::said(said_role, label=title(), value=if said_value { value() } else { "" }, expanded?=collections::opt_map(folds, fn(f) { f() }))) }), loc="src/controls/page_wide_node.mbt:834:7-834:101@ui") |> ignore
+        r.says(.By(fn() { Some(view::said(said_role, label=said_with(title(), if said_value { value() } else { "" }), expanded?=collections::opt_map(folds, fn(f) { f() }))) }), loc="src/controls/page_wide_node.mbt:834:7-834:101@ui") |> ignore
       }
       // what it is by: on its first line where lines are under it (row_lead: as tall as a list's title's line at least,
       // across its middle)
