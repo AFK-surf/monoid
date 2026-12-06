@@ -450,7 +450,7 @@ fn SharedHubLink::exchange_k(
     k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
     return
   }
-  if self.online.get(req.workspace + "/" + req.station) != Some(true) {
+  if !self.is_online(req.workspace + "/" + req.station) {
     k(effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)))
     return
   }

@@ -382,7 +382,7 @@ test "parity(phone-outcome-outbox): denied, decide->sign->link->revoke 4-step pr
   }, r_exp)
   debug_assert(r_exp.recv().unwrap_or(Err("closed")).is_ok(), "grant before expiry")
   let doors3 : Map[String, ActiveDoor] = Map::new()
-  doors3.set("p1", ActiveDoor::{ grant_id: "p1", port: 0, adb_server_port: 0, adb_server_pid: 0, adb_door_token: None, token: host_runtime::CancelToken::new(), tunnel_tokens: [] })
+  doors3.set("p1", ActiveDoor::{ grant_id: "p1", port: 0, adb_server_port: 0, adb_server_pid: 0, adb_door_token: None, token: host_runtime::CancelToken::new(), tunnel_tokens: [], internal_tokens: [] })
   let _ = sweep_expired_phone_tunnels(s3, doors3, Map::new(), [], 1800004000000L, 1800004000L)
   let e3 = d3_read_outbox_edit_outcomes(s3.db, th3)
   debug_assert(e3.length() == 2 && e3[1] == "{\"status\":\"ended\",\"scope\":\"hour\",\"why\":\"授权已到期\"}", "expiry sweep exact: " + e3[1])

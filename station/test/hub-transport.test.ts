@@ -308,3 +308,29 @@ test("deleted hub-cursor.json recovers with unix-second epoch floor instead of g
   await settle(hub);
   assert.equal(b2.client.connected(), true);
 });
+
+test("only explicitly listed requests can wake a peer", async () => {
+  const hub = new MockHub();
+  const a = station(hub, A);
+  const b = station(hub, B);
+  const said = new Map<string, boolean>();
+  hub.drop = (frame) => {
+    if (frame.type === "ask") said.set(frame.request.method, frame.wake === true);
+    return false;
+  };
+  a.client.start();
+  b.client.start();
+  await settle(hub);
+  for (const method of ["describe", "usage", "share.slotRenew", "session.future", "task.start", "vault.run", "mcp.list"]) {
+    b.bus.on(method, async () => true);
+    assert.equal(await a.bus.ask(B, { method, workspace: WS }), true);
+  }
+  assert.deepEqual([...said], [
+    ["describe", false], ["usage", false], ["share.slotRenew", false], ["session.future", false],
+    ["task.start", true], ["vault.run", true], ["mcp.list", true],
+  ]);
+  await a.bus.ask(B, { method: "peers", workspace: WS });
+  assert.equal(said.has("peers"), false);
+  a.client.stop();
+  b.client.stop();
+});

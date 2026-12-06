@@ -99,6 +99,7 @@ jobs:
       cold_start: ${{ steps.plan.outputs.cold_start }}
       mac_build_macos: ${{ steps.plan.outputs.mac_build_macos }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
+      station_host_sessions: ${{ steps.plan.outputs.station_host_sessions }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
       - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
@@ -1815,6 +1816,65 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "side-core-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/side-${{ matrix.part }}/kept", retention-days: 3, if-no-files-found: ignore }
 
+  # Linux x64 host_sessions unit test shard (1,150+ tests), wired directly into gate.needs so failure,
+  # cancellation, or unexpected skip blocks branch merges while keeping Linux station-host under 3m.
+  station-host-sessions:
+    needs: [plan, natives]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && needs.plan.outputs.station_host_sessions == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: pipeline-station-host-sessions, seed: station-host }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: Install native Linux station shell and runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
+          RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
+          echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
+          echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+      - name: Run Linux host_sessions unit tests
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          pionc test --json --package host_sessions pion/station-host
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
   station-host-macos:
     needs: [plan, natives-mac-shell-station]
@@ -1855,7 +1915,7 @@ jobs:
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
           node scripts/native.ts ensure runner:darwin-arm64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
-      - name: Check, test and build the macOS host
+      - name: Run macOS non-sessions host unit tests
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -1873,8 +1933,133 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
-          # Workspace unit tests typecheck all packages and warm CAS (no separate serial `pionc check`, matching Linux `station-host`).
-          pionc test --json pion/station-host
+          # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
+          pionc test --json --exclude host_sessions pion/station-host
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: pipeline-station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+
+  # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
+  station-host-macos-sessions:
+    needs: [plan, natives-mac-shell-station]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: pipeline-station-host-macos-sessions, seed: pipeline-station-host-macos }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - uses: ./.github/actions/natives
+        with:
+          targets: darwin-arm64
+          pattern: natives-mac-shell-station-${{ github.sha }}
+          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
+      - name: Install native Apple station shell and host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
+          echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
+          node scripts/native.ts ensure runner:darwin-arm64
+          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
+      - name: Run macOS host_sessions unit tests
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          real_clang="$(xcrun --find clang)"
+          cc_wrap="$RUNNER_TEMP/pion-rt-cc"
+          printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
+          chmod +x "$cc_wrap"
+          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          pionc test --json --package host_sessions pion/station-host
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: pipeline-station-host-macos-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+
+  # macOS arm64 station-host build and contract/integration shard (parallel with unit test shards).
+  station-host-macos-build:
+    needs: [plan, natives-mac-shell-station]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: pipeline-station-host-macos-build, seed: pipeline-station-host-macos }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - uses: ./.github/actions/natives
+        with:
+          targets: darwin-arm64
+          pattern: natives-mac-shell-station-${{ github.sha }}
+          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
+      - name: Install native Apple station shell and host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
+          command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd
+          # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
+          echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
+          node scripts/native.ts ensure runner:darwin-arm64
+          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
+      - name: Build and run macOS host contracts/integration
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          real_clang="$(xcrun --find clang)"
+          cc_wrap="$RUNNER_TEMP/pion-rt-cc"
+          printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
+          chmod +x "$cc_wrap"
+          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
@@ -1896,13 +2081,13 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: pipeline-station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, station-host-macos, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1912,11 +2097,29 @@ jobs:
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
+          STATION_HOST_REQUIRED: ${{ needs.plan.outputs.station_host_macos }}
+          STATION_HOST_SESSIONS_REQUIRED: ${{ needs.plan.outputs.station_host_sessions }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           if echo "$RESULTS" | jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' >/dev/null; then
             echo "::error::a branch job failed or was cancelled: main's protection keeps this branch out"
             exit 1
+          fi
+          if [ "$STATION_HOST_SESSIONS_REQUIRED" = "true" ]; then
+            res=$(echo "$RESULTS" | jq -r '.["station-host-sessions"].result // ""')
+            if [ "$res" != "success" ]; then
+              echo "::error::planned station-host job station-host-sessions ended with result '$res' (must be success)"
+              exit 1
+            fi
+          fi
+          if [ "$STATION_HOST_REQUIRED" = "true" ]; then
+            for req in station-host-macos station-host-macos-sessions station-host-macos-build; do
+              res=$(echo "$RESULTS" | jq -r --arg k "$req" '.[$k].result // ""')
+              if [ "$res" != "success" ]; then
+                echo "::error::planned station-host job $req ended with result '$res' (must be success)"
+                exit 1
+              fi
+            done
           fi
       # A run attempted again goes through only where what failed in the attempts before was GitHub's or the network's
       # (a runner that never came, a checkout, a 504), never a check that failed or ran its time out: those are found and

@@ -17,8 +17,14 @@ test("the installer braces every variable that words follow, so no shell takes a
 
 test("without a token the installer only updates a station already in a workspace", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /if \[ -z "\$token" \] && \[ ! -f "\$cur\/mesh\/cloud.json" \]; then/);
-  assert.match(script, /if \[ -n "\$token" \]; then\n  echo "加入 workspace…"/);
+  assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \[ ! -f "\$cur\/mesh\/cloud.json" \]; then/);
+  assert.match(script, /if \[ -n "\$token" \] \|\| \[ -n "\$token_file" \]; then\n  echo "加入 workspace…"/);
+});
+
+test("the installer passes only the enrollment file path to the station CLI", () => {
+  const script = installScript("https://ember.test");
+  assert.match(script, /set -- --token-file "\$token_file"/);
+  assert.doesNotMatch(script, /cat "\$token_file"/);
 });
 
 test("an update hands over to the new release only when the running station says it can and its service is unchanged", () => {

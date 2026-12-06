@@ -496,8 +496,10 @@ and kept in the store's `mesh_*` tables (`mesh_store.pion`), each peer brought l
 `relays` tool (host_sessions `relays_tool.pion`) changes the ways through the plane after reaching the relay
 (`probe_relay`) and lists, enrolls and revokes mesh relays through the directory. Through a hub, station_list's
 describes and a search ask every station at once (`fanout.ask`), and a serverless station sleeps as hub-sleep.ts says
-(host_mesh `hub_fanout.pion`: idle when no turn, job, terminal or mailbox message runs, `StationBusy` said by
-the sessions actor and the terminals' pump; let sleep, it stops as at any stop and never dials the hub again).
+(host_mesh `hub_fanout.pion`: idle when no turn, job, terminal or mailbox message runs and the sessions actor
+has no waiting work that needs to keep the station awake). A managed station can request sleep only with
+`--launcher-sleep`. After `sleep.ok` it shuts down through its launcher, or exits with status 42 after a
+standalone shutdown.
 This station's side of `stillfail-rescue` (rescue/trust.ts, client.ts) is the plane's (host_mesh `rescue_plane.pion`,
 `rescue_dial.pion`): its rescue's id bound by the station's key in `describe` (v2 with the rescue's direct addresses
 while they hold), `<data>/rescue/trust.json` written a second after the roster or the ways change, the peers' bindings
@@ -631,7 +633,7 @@ MoonBit harness.
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
 killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (ten shards — `faults-0`, `faults-1`, `moves`, `copies`,
-`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1`/`blackbox-2`/`blackbox-3` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+`live-peers` combining `live` with `peers.mjs` + `rig_tunnel.mjs`, `contracts` running `host_connects/tests` + `host_devices/tests/integration` + `host_mesh/integration` + `host_vault/tests` rebox, and `blackbox-0`/`blackbox-1`/`blackbox-2`/`blackbox-3` — apart from `station-host`'s non-sessions unit tests/build/CLI cases; `host_sessions` Linux unit tests run in `pipeline.yml`'s `station-host-sessions` and macOS splits `station-host-macos`, `station-host-macos-sessions`, and `station-host-macos-build`, all wired into `gate.needs`) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
 launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity

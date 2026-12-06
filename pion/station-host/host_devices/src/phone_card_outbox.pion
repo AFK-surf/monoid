@@ -185,7 +185,11 @@ pub fn DevicesStore::settle_phone_request_atomic(
       None => ()
     }
     Ok(())
-  })
+  })?
+  if (req.status is grant_proto::GrantStatus::Denied) || (req.status is grant_proto::GrantStatus::Ended) {
+    self.titles.forget(req.id)
+  }
+  Ok(())
 }
 
 fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
@@ -649,7 +653,13 @@ pub fn DevicesStore::session_title(self : DevicesStore, session_key : String) ->
 
 pub fn phone_request_shown_json(store : DevicesStore, rec : grant_proto::PhoneRequestRecord) -> String {
   let raw = rec.to_json()
-  let title_val = match store.grant_chat_title(rec) {
+  let title_opt = store.grant_chat_title(rec)
+  if (rec.status is grant_proto::GrantStatus::Pending) || (rec.status is grant_proto::GrantStatus::Granted) {
+    store.titles.record_shown(rec.id, rec.session, title_opt)
+  } else {
+    store.titles.forget(rec.id)
+  }
+  let title_val = match title_opt {
     Some(t) => base_codec::json_str(t)
     None => base_codec::json_null()
   }

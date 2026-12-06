@@ -12,6 +12,7 @@ fn p3_cc_open_db(dir : String) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic("Db::create failed: " + e.message)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   match station_store::init_schema(db, 1) {
     Ok(_) => ()
     Err(e) => panic("init_schema failed: " + e.message)

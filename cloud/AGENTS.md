@@ -48,6 +48,9 @@
   RelayLoad also keeps eight days of client performance and network aggregates from accepted client trace batches.
   The network dimension uses only the Worker's country and carrier. Aggregate rows carry no trace or account IDs.
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
+  Workspace managers can bind an L4ES organization and its scoped wake credential. The Directory stores the binding,
+  returns its summary to managers, and authorizes wake lookups against the Hub rollout and full station membership.
+  The API Worker alone verifies the organization and forwards wakes, using an independent Hub service credential.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal

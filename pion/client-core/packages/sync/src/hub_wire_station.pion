@@ -1,6 +1,7 @@
 // Station transports over streams-v1, with the station's normal mesh transport for excluded routes.
 import "base_codec"
 import "effect"
+import "i18n"
 import "mesh"
 import "wire"
 
@@ -20,6 +21,7 @@ pub struct HubWrappedStation {
   workspace : String
   station : String
   eligible : () -> Bool
+  lang : () -> String
   get_credential_k : (Bool, (effect::Exit[String]) -> Unit) -> Unit
   mesh_transport : StationTransport
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String]
@@ -56,9 +58,10 @@ pub fn HubWrappedStation::new(
   mesh_standby : Option[() -> Bool] = None,
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
+  lang : () -> String = fn() -> String { "en" },
 ) -> HubWrappedStation {
   let wrapped = HubWrappedStation::{
-    pool: pool, workspace: workspace, station: station, eligible: eligible,
+    pool: pool, workspace: workspace, station: station, eligible: eligible, lang: lang,
     get_credential_k: get_credential_k, mesh_transport: mesh_transport,
     mesh_streams: mesh_streams, mesh_events: mesh_events,
     mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
@@ -130,7 +133,7 @@ fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[Shared
     return None
   }
   match self.pool.active_link(self.workspace) {
-    Some(link) if link.welcomed && !link.closed && link.online.get(self.workspace + "/" + self.station) == Some(true) => Some(link)
+    Some(link) if link.welcomed && !link.closed && link.is_online(self.workspace + "/" + self.station) => Some(link)
     _ => None
   }
 }
@@ -301,7 +304,7 @@ fn HubWrappedStation::request_of(
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
-    headers: headers, trace: (self.trace_fence)(headers), body: body, sse: sse,
+    headers: wake_intent(method_name, path, headers), trace: (self.trace_fence)(headers), body: body, sse: sse,
   }
 }
 
@@ -386,7 +389,10 @@ fn HubWrappedStation::route_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let fallback = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
-  if !self.eligible() || hub_iroh_only(req.path, req.headers) {
+  let key = req.workspace + "/" + req.station
+  let direct = hub_iroh_only(req.path, req.headers)
+  let known = self.pool.station_sleeping(req.workspace, req.station)
+  if !self.eligible() || (direct && !known) {
     fallback()
     return
   }
@@ -407,7 +413,31 @@ fn HubWrappedStation::route_k(
   ready.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
-        if link.closed || link.online.get(req.workspace + "/" + req.station) != Some(true) {
+        if !self.eligible() { k(effect::Exit::Interrupted); return }
+        if link.is_sleeping(key) {
+          if !link.client_wake || header_said(req.headers, WAKE_HEADER).is_none() {
+            k(effect::Exit::Failed(hub_error("station_sleeping")))
+            return
+          }
+          link.wake_k(req.workspace, req.station, self.eligible, fn(woke : effect::Exit[Unit]) -> Unit {
+            match woke {
+              effect::Exit::Succeeded(_) if !self.eligible() => k(effect::Exit::Interrupted)
+              effect::Exit::Succeeded(_) if direct => fallback()
+              effect::Exit::Succeeded(_) => self.routed_k(link, req, on_head, on_piece, fallback, k, None, may_fallback=false)
+              effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
+                let why = i18n::tr(self.lang(), "station.core.wakeForbidden")
+                let body = base_codec::json_stringify(base_codec::json_obj([
+                  ("code", base_codec::json_str("forbidden")), ("error", base_codec::json_str(why)),
+                ])).to_bytes()
+                if on_head(403, [("content-type", "application/json")]) { let _ = on_piece(body) }
+                k(effect::Exit::Succeeded(()))
+              }
+              other => k(other)
+            }
+          })
+          return
+        }
+        if link.closed || !link.is_online(key) || direct {
           fallback()
           return
         }
@@ -424,6 +454,7 @@ fn HubWrappedStation::route_k(
           self.routed_k(link, req, on_head, on_piece, fallback, k, None)
         }
       }
+      effect::Exit::Failed(_) if known || link.is_sleeping(key) => k(effect::Exit::Failed(hub_error("station_sleeping")))
       effect::Exit::Failed(_) => fallback()
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
@@ -439,6 +470,7 @@ fn HubWrappedStation::routed_k(
   fallback : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
   gate : Option[effect::Semaphore],
+  may_fallback : Bool = true,
 ) -> Unit {
   let mut held = gate
   let give_back = fn() -> Unit {
@@ -475,7 +507,7 @@ fn HubWrappedStation::routed_k(
     on_piece(piece)
   }, fn(end : effect::Exit[Unit]) -> Unit {
     give_back()
-    if hub_can_fallback(end, started[0], exposed, req) {
+    if may_fallback && !link.is_sleeping(req.workspace + "/" + req.station) && hub_can_fallback(end, started[0], exposed, req) {
       fallback()
     } else {
       k(end)
@@ -502,7 +534,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
           chunks.push(chunk)
           size += chunk.length()
           true
-        }, fn(sent) { (self.mesh_transport.request_k)(method_name, path, sent, body, k) },
+        }, fn(sent) { (self.mesh_transport.request_k)(method_name, path, without_wake(sent), body, k) },
         fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Succeeded(_) => {
@@ -535,7 +567,7 @@ pub fn HubWrappedStation::streams(self : HubWrappedStation) -> StationStreams {
         on_head(s, hs)
         true
       }, fn(piece : Bytes) -> Bool { on_piece(piece); true },
-      fn(sent) { (self.mesh_streams.read_k)(method_name, path, sent, body, on_head, on_piece, k) }, k)
+      fn(sent) { (self.mesh_streams.read_k)(method_name, path, without_wake(sent), body, on_head, on_piece, k) }, k)
     },
     duplex_k: self.mesh_streams.duplex_k,
     screen_k: self.mesh_streams.screen_k,

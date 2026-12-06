@@ -21,7 +21,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
-import { BATCH_LINES, BULK, BULK_LANE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS } from "./requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
@@ -187,8 +187,8 @@ export class MeshWire implements StationWire {
       const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
       const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
       if (!noHedge || write) self.#noteActive(key, mesh);
-      const sent: RequestHead = noHedge || bulk || laneHeader !== undefined
-        ? { ...head, headers: head.headers.filter(([k]) => { const low = k.toLowerCase(); return low !== NO_HEDGE && low !== BULK && low !== BULK_LANE; }) }
+      const sent: RequestHead = noHedge || bulk || laneHeader !== undefined || head.headers.some(([key]) => key.toLowerCase() === WAKE)
+        ? { ...head, headers: wireHeaders(head.headers) }
         : head;
       const pickLink = (attempt = 0) =>
         bulk && lane !== null && typeof mesh.bulkLinkAt === "function"
@@ -462,7 +462,7 @@ export class MeshWire implements StationWire {
       const mesh = yield* waiting(status, RELAY, t("station.core.connecting"), env.mesh());
       yield* self.#holdSocket(key, mesh);
       const link = yield* waiting(status, { station: key }, t("station.core.connecting"), mesh.link(key, env.credentials(station.workspace), env.relays(station.workspace), env.off?.(station.workspace), `${head.method.toUpperCase()} ${route(head.path)}`));
-      const [reply, send] = yield* link.socket(head);
+      const [reply, send] = yield* link.socket({ ...head, headers: wireHeaders(head.headers) });
       yield* Effect.addFinalizer(() => Effect.sync(() => reply.cancel()));
       return { reply: { status: reply.status, headers: reply.headers, body: reply.body, via: link.path() }, send };
     });
@@ -488,7 +488,7 @@ export class MeshWire implements StationWire {
       const ask = (l: Link) => {
         const token = screen.peek ? 0 : mesh.mediaToken();
         const more = (taking: boolean) => ({ screen: { ...screen, ...(screen.audio && mesh.decodesOpus() ? { opus: true } : {}), ...(taking ? { datagrams: token } : {}), self: mesh.deviceId() } });
-        return Effect.map(l.duplex(head, more, token), ([reply, send]) => {
+        return Effect.map(l.duplex({ ...head, headers: wireHeaders(head.headers) }, more, token), ([reply, send]) => {
           // (a station from before sends them on the stream: the stream's own frames, as before)
           const datagrams = reply.datagrams === true && reply.headers.some(([k, v]) => k.toLowerCase() === DGRAM_HEADER && v === String(token));
           return [l, { ...reply, datagrams }, send] as [Link, Reply, import("./wire.ts").SocketOut];
@@ -533,7 +533,7 @@ export class MeshWire implements StationWire {
       const mesh = yield* waiting(status, RELAY, t("station.core.connecting"), env.mesh());
       yield* self.#holdSocket(key, mesh);
       const link = yield* waiting(status, { station: key }, t("station.core.connecting"), mesh.link(key, env.credentials(station.workspace), env.relays(station.workspace), env.off?.(station.workspace), "terminal"));
-      const [reply, send] = yield* link.duplex(head, { terminal });
+      const [reply, send] = yield* link.duplex({ ...head, headers: wireHeaders(head.headers) }, { terminal });
       yield* Effect.addFinalizer(() => Effect.sync(() => reply.cancel()));
       return { reply: { status: reply.status, headers: reply.headers, body: reply.body, via: link.path() }, send };
     });
@@ -547,7 +547,7 @@ export class MeshWire implements StationWire {
       const mesh = yield* waiting(status, RELAY, t("station.core.connecting"), env.mesh());
       yield* self.#holdSocket(key, mesh);
       const link = yield* waiting(status, { station: key }, t("station.core.connecting"), mesh.link(key, env.credentials(station.workspace), env.relays(station.workspace), env.off?.(station.workspace), "farview"));
-      const [reply, send] = yield* link.duplex(head, { farview: { screen } });
+      const [reply, send] = yield* link.duplex({ ...head, headers: wireHeaders(head.headers) }, { farview: { screen } });
       yield* Effect.addFinalizer(() => Effect.sync(() => reply.cancel()));
       return { reply: { status: reply.status, headers: reply.headers, body: reply.body, via: link.path() }, send };
     });
