@@ -82,6 +82,9 @@ fn runtime_first_of(
 }
 
 fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEvent) -> Unit {
+  if ev is sync::AuthBoundaryEvent::Workspace(ws, _) {
+    refresh_hub_workspace(sess, ws)
+  }
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {

@@ -470,6 +470,11 @@ fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
           ("publicKey", base_codec::json_str(base_codec::hex_encode(Bytes::new(2592)))),
         ]))
       }
+      if hub_key && op == "crypto.mldsa87Sign" {
+        return shell::AskResult::Ok(base_codec::json_obj([
+          ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
+        ]))
+      }
       holder[0].sql(op, args)
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
@@ -737,6 +742,75 @@ test "runtime Hub: an existing station can acquire a new grant after same-accoun
     None => panic("mounted wrapper did not request a new grant")
   }
   runtime_integration_must(fresh.id != old.id, "separate grant request for the new session")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+fn take_hub_ws_call(h : Harness, op : String, url : String = "") -> HeldCall {
+  let _ = h.rt.run_ready()
+  for call in h.held {
+    if !call.taken && call.op == op && (url == "" || call_url(call) == url) {
+      call.taken = true
+      return call
+    }
+  }
+  panic("missing Hub " + op)
+}
+
+fn hub_ws_reply(h : Harness, text : String) -> Unit {
+  let call = take_hub_ws_call(h, "ws.next")
+  h.sh.answer(call.id, base_codec::json_obj([("text", base_codec::json_str(text))]))
+  let _ = h.rt.run_ready()
+}
+
+fn hub_ws_sent(h : Harness, kind : String) -> String {
+  let call = take_hub_ws_call(h, "ws.send")
+  guard base_codec::json_get(call.args, "text") is Some(base_codec::Json::Str(text)) else { panic("missing Hub text") }
+  guard base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(frame) else { panic("invalid Hub text") }
+  guard base_codec::json_get(frame, "type") is Some(base_codec::Json::Str(actual)) && actual == kind else {
+    panic("expected " + kind + ": " + text)
+  }
+  guard base_codec::json_get(frame, "id") is Some(base_codec::Json::Str(id)) else { panic("missing Hub request id") }
+  h.sh.answer(call.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  id
+}
+
+test "runtime Hub: workspace authorization and lock changes refresh an online connector view" {
+  let url = "ws://localhost:8000/v1/hub/ws"
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1])
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h, IT_WS1, [])
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant) else { panic("no Hub grant requested") }
+  h.reply(grant, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"test\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+  let open = take_hub_ws_call(h, "ws.open", url=url)
+  h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+  hub_ws_reply(h, "{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  let hello = take_hub_ws_call(h, "ws.send")
+  h.sh.answer(hello.id, base_codec::json_obj([]))
+  hub_ws_reply(h, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  let roster = hub_ws_sent(h, "client.stations")
+  hub_ws_reply(h, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster + "\",\"workspace\":\"" + IT_WS1 + "\",\"stations\":[]}")
+  let first = hub_ws_sent(h, "connect.list")
+  hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + first + "\",\"connects\":[]}")
+  send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let shown = fn() { base_codec::json_get(emitted_view(81L), "hubConnectorsAvailable") is Some(base_codec::Json::Bool(true)) }
+  runtime_integration_must(shown(), "initial Hub connector view is online: " + emitted_text())
+
+  let _ = sess.core.auth.bump_workspace(IT_WS1)
+  let refreshed = hub_ws_sent(h, "connect.list")
+  runtime_integration_must(refreshed != first && !shown(), "new generation re-reads without showing the old snapshot")
+  hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + refreshed + "\",\"connects\":[]}")
+  runtime_integration_must(shown(), "Hub connector view returns after the authorization change: " + emitted_text())
+
+  sess.core.wake_paused_stations_on_lock_change(IT_WS1)
+  let after_lock = hub_ws_sent(h, "connect.list")
+  runtime_integration_must(after_lock != refreshed, "lock change re-reads the connected Hub")
+  hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + after_lock + "\",\"connects\":[]}")
+  runtime_integration_must(shown(), "the Hub connector view remains available")
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()
 }

@@ -332,6 +332,7 @@ pub struct Link {
   mut answer : Option[base_codec::Json]
   answered : effect::Deferred[Unit]
   gone : effect::Deferred[Closed]
+  mut close_sent : Bool
   mut came : Int
   mut missed : Int
   mut pinging : Bool
@@ -1261,6 +1262,10 @@ pub fn Link::closed_k(self : Link, k : (effect::Exit[Closed]) -> Unit) -> Unit {
 }
 
 pub fn Link::close(self : Link, reason : String = "closed") -> Unit {
+  if self.close_sent || self.gone.is_done() {
+    return
+  }
+  self.close_sent = true
   self.sh.tell(
     "conn.close",
     base_codec::json_obj([("id", self.conn), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str(reason))]),
@@ -1272,10 +1277,22 @@ pub fn Link::usable(self : Link) -> Bool {
 }
 
 pub fn Link::paths(self : Link) -> Array[base_codec::Json] {
-  match self.sh.ask("conn.paths", base_codec::json_obj([("id", self.conn)])) {
-    shell::AskResult::Ok(base_codec::Json::Arr(paths)) => paths
-    _ => []
+  guard self.sh.ask("conn.paths", base_codec::json_obj([("id", self.conn)])) is
+  shell::AskResult::Ok(base_codec::Json::Arr(paths)) else { return [] }
+  guard self.endpoint is base_codec::Json::Num(_, _) else { return paths }
+  let relays : Array[Option[String]] = []
+  for path in paths { relays.push(json_get_str(path, "relay")) }
+  let access = self.sh.relay_access(int_of(Some(self.endpoint)), relays)
+  if access == relays { return paths }
+  let mapped = paths.copy()
+  for i in 0..<paths.length() {
+    if access[i] != relays[i] && access[i] is Some(url) && paths[i] is base_codec::Json::Obj(fields) {
+      let fields = fields.copy()
+      base_codec::json_obj_set(fields, "relay", base_codec::json_str(url))
+      mapped[i] = base_codec::json_obj(fields)
+    }
   }
+  mapped
 }
 
 pub fn Link::path(self : Link) -> Option[String] {
@@ -1448,7 +1465,7 @@ pub fn Link::way(self : Link) -> (Option[String], Option[String]) {
     None => (pinned_path, None)
     Some(p) =>
     match json_get_str(p, "relay") {
-      Some(r) => (Some("relay"), if r.length() > 0 { Some(url_host(r).unwrap_or(r)) } else { None })
+      Some(r) => (Some("relay"), if r != "" { Some(url_host(r).unwrap_or(r)) } else { None })
       None => (Some(if self.pin == Some(tailnet_name) { tailnet_name } else { direct_name }), None)
     }
   }
