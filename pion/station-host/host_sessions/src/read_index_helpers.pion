@@ -17,60 +17,66 @@ let WORKSPACE_ACTIVITY_SINKS : Mutex[WorkspaceActivitySinkState] = Mutex::new(
 )
 
 fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  st.sinks.set(db_path, box)
-  let pending = st.undelivered.get(db_path).unwrap_or(false)
+  st.sinks.set(key, box)
+  let pending = st.undelivered.get(key).unwrap_or(false)
   WORKSPACE_ACTIVITY_SINKS.unlock()
   if pending {
-    let _ = flush_workspace_activity_ready(db_path)
+    let _ = flush_workspace_activity_ready(key)
   }
 }
 
 fn unregister_workspace_activity_sink(db_path : String) -> Unit {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let _ = st.sinks.remove(db_path)
-  let _ = st.undelivered.remove(db_path)
+  let _ = st.sinks.remove(key)
+  let _ = st.undelivered.remove(key)
   WORKSPACE_ACTIVITY_SINKS.unlock()
 }
 
 fn has_undelivered_workspace_activity_ready(db_path : String) -> Bool {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let pending = st.undelivered.get(db_path).unwrap_or(false)
+  let pending = st.undelivered.get(key).unwrap_or(false)
   WORKSPACE_ACTIVITY_SINKS.unlock()
   pending
 }
 
 fn should_retry_workspace_activity_ready(db_path : String) -> Bool {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let retry = st.undelivered.get(db_path).unwrap_or(false) && st.sinks.contains(db_path)
+  let retry = st.undelivered.get(key).unwrap_or(false) && st.sinks.contains(key)
   WORKSPACE_ACTIVITY_SINKS.unlock()
   retry
 }
 
 fn take_undelivered_workspace_activity_ready(db_path : String) -> Bool {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let pending = st.undelivered.get(db_path).unwrap_or(false)
+  let pending = st.undelivered.get(key).unwrap_or(false)
   if pending {
-    let _ = st.undelivered.remove(db_path)
+    let _ = st.undelivered.remove(key)
   }
   WORKSPACE_ACTIVITY_SINKS.unlock()
   pending
 }
 
 fn flush_workspace_activity_ready(db_path : String) -> Bool {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  if !st.undelivered.get(db_path).unwrap_or(false) {
+  if !st.undelivered.get(key).unwrap_or(false) {
     WORKSPACE_ACTIVITY_SINKS.unlock()
     return true
   }
-  let sink = st.sinks.get(db_path)
+  let sink = st.sinks.get(key)
   WORKSPACE_ACTIVITY_SINKS.unlock()
   match sink {
     Some(box) => {
       if box.try_send(Request::WorkspaceActivityReady) {
         wake()
         let st2 = WORKSPACE_ACTIVITY_SINKS.lock()
-        let _ = st2.undelivered.remove(db_path)
+        let _ = st2.undelivered.remove(key)
         WORKSPACE_ACTIVITY_SINKS.unlock()
         true
       } else {
@@ -82,10 +88,11 @@ fn flush_workspace_activity_ready(db_path : String) -> Bool {
 }
 
 fn notify_workspace_activity_ready(db_path : String) -> Unit {
+  let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  st.undelivered.set(db_path, true)
+  st.undelivered.set(key, true)
   WORKSPACE_ACTIVITY_SINKS.unlock()
-  let _ = flush_workspace_activity_ready(db_path)
+  let _ = flush_workspace_activity_ready(key)
 }
 
 pub fn enqueue_job_ends() -> Unit {
