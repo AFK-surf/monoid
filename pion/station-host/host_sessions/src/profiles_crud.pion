@@ -457,21 +457,8 @@ fn ProfileDoor::crud_route(
       return Some(Some(reply(200, base_codec::json_stringify(base_codec::json_obj([("job", job_j)])))))
     }
     ("DELETE", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "login" => {
-      if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      if config_profile(w, self.data, id).is_none() { return Some(Some(said_json(404, "unknown profile " + id))) }
-      match self.logins.pending.get(id) {
-        Some(pl) => {
-          if pl.workspace == "" || pl.workspace != ask.viewer.workspace {
-            return Some(Some(said_json(403, "cannot cancel a login started by another workspace")))
-          }
-          let _ = self.logins.drop_login(id)
-          self.logins.dirty = true
-          publish()
-        }
-        None => ()
-      }
-      return Some(Some(reply(200, "{\"job\":null}")))
+      return Some(Some(self.delete_profile_login_route(config_profile(w, self.data, id).is_some(), ask.viewer.read_only(), id, ask.viewer.workspace, publish)))
     }
     ("POST", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "move" => {
       if !ask.viewer.manages() { return Some(Some(said_json(403, "only the workspace's owners and admins share a profile"))) }
@@ -483,4 +470,25 @@ fn ProfileDoor::crud_route(
     }
     _ => None
   }
+}
+
+// Single authoritative `DELETE /profiles/:id/login` handler: propagates 403 (cross-workspace) and
+// 409 (worker already won `LoginCommitGate`, with current `job`) instead of faking `200 {"job":null}`.
+fn ProfileDoor::delete_profile_login_route(
+  self : ProfileDoor,
+  has_profile : Bool,
+  read_only : Bool,
+  id : String,
+  workspace : String,
+  publish : () -> Unit,
+) -> host_http::Reply {
+  if read_only { return said_json(403, "read-only members cannot change this station") }
+  if !has_profile { return said_json(404, "unknown profile " + id) }
+  let r = self.logins.drop_login(id, workspace=Some(workspace))
+  if r.status == 403 || r.status == 409 { return r }
+  if r.status == 200 {
+    self.logins.dirty = true
+    publish()
+  }
+  reply(200, "{\"job\":null}")
 }

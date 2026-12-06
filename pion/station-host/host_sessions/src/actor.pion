@@ -99,11 +99,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     let awake = AwakeHolder::new()
-    let profile_logins = open_profile_logins(data, share=share, connects=connects)
+    let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
     let screens = ScreenUpdates::new(connects)
-    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L}
+    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
     register_session_counts_sink(data + "/stillfail.db", box)
     register_workspace_activity_sink(data + "/stillfail.db", box)
     let awaiting_workspace_activity : Map[String, Bool] = Map::new()
@@ -343,6 +343,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
+        profiles.kimi_renew_round(w,now_tick)
         awake.sync(w, data, jobs, owner)
         if let Some(sp) = status_procs {
           if sp.sync(owner.active, owner.warm) {
@@ -405,6 +406,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let login_due = profile_logins.delay(remote_now())
         let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due },on_adopted_ended=Some(fn() -> Unit { remoting.resume_jobs_queue() }))
+        match profiles.kimi_renew_delay(now_tick) {
+          Some(kimi_due_ms) if kimi_due_ms >= 0L && (wait_ms < 0L || kimi_due_ms < wait_ms) => wait_ms = kimi_due_ms
+          _ => ()
+        }
         if remoting.has_active_rig_jobs() && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
         if serving && expire_next_at >= 0L {
           let expire_due = if expire_next_at > now_tick { expire_next_at - now_tick } else { 0L }
@@ -819,7 +824,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   )
                 }
                 PostLogin(body) => {
-                  let rep = profile_logins.start_login(body)
+                  let rep = profile_logins.start_login(w, body)
                   if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
                   rep
                 }
