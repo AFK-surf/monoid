@@ -618,7 +618,7 @@ fn ClientCore::carry_presets(self : ClientCore, address : String) -> Unit {
       StationGot::NotAnswered(_) => self.stars_mark(ws, id, "owed", true)
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
-        let before = stars_from_before(self.station_refusal(status, said), status)
+        let before = stars_from_before(status, said)
         if before {
           self.stars_mark(ws, id, "before", true)
           self.stars_mark(ws, id, "met", true)
