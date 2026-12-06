@@ -227,11 +227,7 @@ test "parity(job-own-chats-reuse): exact 1 memberRead & 1 saidRead per chat acro
       for i in 0..<count {
         let tid = (i + 1).to_int64()
         debug_assert(member_reads.get(tid).unwrap_or(0) == 1, "expected 1 memberRead for thread " + tid.to_string() + ", got " + member_reads.get(tid).unwrap_or(0).to_string())
-        // Note: when archived=true, openjobs.pion currently runs `saidRead` in both `scan(false)` and `scan(true)` (2x instead of 1x);
-        // keep archived=false strict at 1 here and track archived=true saidRead reuse as a real production gap in the ledger.
-        if !archived {
-          debug_assert(said_reads.get(tid).unwrap_or(0) == 1, "expected 1 saidRead for thread " + tid.to_string() + ", got " + said_reads.get(tid).unwrap_or(0).to_string())
-        }
+        debug_assert(said_reads.get(tid).unwrap_or(0) == 1, "expected 1 saidRead for thread " + tid.to_string() + ", got " + said_reads.get(tid).unwrap_or(0).to_string())
       }
       jno_must_run(db, "UPDATE threads SET title='Changed' WHERE id=1", [])
       debug_assert(jn_job_chat_title(db, viewer, "job-a") == "Changed", "read 2 title")
@@ -239,9 +235,7 @@ test "parity(job-own-chats-reuse): exact 1 memberRead & 1 saidRead per chat acro
       for i in 0..<count {
         let tid = (i + 1).to_int64()
         debug_assert(member_reads.get(tid).unwrap_or(0) == 2, "expected 2 memberReads after 2nd read")
-        if !archived {
-          debug_assert(said_reads.get(tid).unwrap_or(0) == 2, "expected 2 saidReads after 2nd read")
-        }
+        debug_assert(said_reads.get(tid).unwrap_or(0) == 2, "expected 2 saidReads after 2nd read")
       }
       st.close()
     }
