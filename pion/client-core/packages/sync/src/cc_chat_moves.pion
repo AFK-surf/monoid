@@ -269,6 +269,7 @@ fn StationEvents::keep_moved_event(self : StationEvents, b : sql::Burst, payload
   match store::put_moved_in_burst(b, self.station, session, dest) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      self.rows_told_untracked = true
       let thread = match prior_thread { Some(th) => base_codec::json_int(th); None => base_codec::Json::Null }
       sql::SqlResult::Ok(Some(j_set_field(payload, "priorThread", thread)))
     }

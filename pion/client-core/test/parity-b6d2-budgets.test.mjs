@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { assertCorpusShape, buildPion, coldRuntime, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { runViewWork3Scale } from "./view-work-3scale.mjs";
 
 const workspace = "ws";
 const station = "ws/maple";
@@ -4068,4 +4069,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
   } finally {
     three.sql.close();
   }
+});
+
+test("view-work [1] 3-scale 48/48 causes stay O(1)-in-held on ranked search and emit verified frames", { timeout: 180_000 }, async () => {
+  await runViewWork3Scale(process.env.PION_PARITY_BIN || path.join(dir, "parity_cli"));
 });

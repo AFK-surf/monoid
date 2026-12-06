@@ -15,6 +15,7 @@ pub struct Sql {
   pub verified_tables : Map[String, Bool]
   pub temporary : Bool
   mut on_failure : Option[(String) -> Unit]
+  mut on_write : Option[(String) -> Unit]
   mut trace_reads : Option[(String) -> Unit]
   pub mut full_error : Option[String]
   mut full_changed : Bool
@@ -44,7 +45,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -65,7 +66,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -91,6 +92,10 @@ pub fn Sql::is_read_only(self : Sql) -> Bool {
 
 pub fn Sql::observe_errors(self : Sql, f : (String) -> Unit) -> Unit {
   self.on_failure = Some(f)
+}
+
+pub fn Sql::observe_writes(self : Sql, f : (String) -> Unit) -> Unit {
+  self.on_write = Some(f)
 }
 
 fn Sql::failed[T](self : Sql, e : shell::ShellError) -> SqlResult[T] {
@@ -137,6 +142,7 @@ fn Sql::exec_now(self : Sql, sql : String) -> SqlResult[Unit] {
     return SqlResult::Ok(())
   }
   self.generation += 1L
+  match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
   // Arbitrary DDL may contain a VACUUM that applies a new page size.
   if self.page_bytes > 0L && sql != "BEGIN IMMEDIATE" && sql != "COMMIT" && sql != "ROLLBACK" {
@@ -171,6 +177,7 @@ fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> S
     return SqlResult::Ok(0)
   }
   self.generation += 1L
+  match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
@@ -256,6 +263,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   let _ = self.flush_soon()
   self.closed = true
   self.on_failure = None
+  self.on_write = None
   let _ = self.shell.ask("sql.close", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
 }
 

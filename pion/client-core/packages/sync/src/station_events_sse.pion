@@ -159,7 +159,10 @@ fn StationEvents::apply_sse_pin(
               base_codec::json_str(cid),
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => changed_chats.push(cid)
+              sql::SqlResult::Ok(_) => {
+                self.rows_told_untracked = true
+                changed_chats.push(cid)
+              }
             }
           }
           base_codec::JsonParseResult::Err(_) => ()
@@ -312,7 +315,7 @@ fn StationEvents::apply_sse_session_removed(
     base_codec::json_str(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => self.rows_told_chat_writes += 1L
   }
   // (`closeSessionJobs`: each open job of it over, written anew so it is among the latest kept, `store::jobs_kept`)
   match store::open_jobs_of_session(b, self.station, key) {
@@ -379,7 +382,7 @@ fn StationEvents::apply_sse_thread_removed(
     base_codec::json_int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => self.rows_told_chat_writes += 1L
   }
   sql::SqlResult::Ok(1)
 }
@@ -479,7 +482,7 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "hidden" || ev_name == "muted" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     let flag_v = match j_opt_bool(payload, ev_name) { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-    match patch_chats_for_thread_bool_in_burst(b, self.station, th, ev_name, flag_v) {
+    match self.patch_chats_for_thread_bool_in_burst(b, th, ev_name, flag_v) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(ids) => {
         for ci in 0..<ids.length() { changed_chats.push(ids[ci]) }
@@ -546,7 +549,10 @@ fn StationEvents::apply_one_sse_event(
             ],
           ) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => changed_chats.push(cid)
+            sql::SqlResult::Ok(_) => {
+              self.rows_told_untracked = true
+              changed_chats.push(cid)
+            }
           }
         }
         base_codec::JsonParseResult::Err(_) => ()
@@ -605,6 +611,7 @@ fn StationEvents::apply_one_sse_event(
     match store::put_moved_in_burst(b, self.station, sess, to_opt) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
+        self.rows_told_untracked = true
         changed_chats.push(sess)
         return sql::SqlResult::Ok(1)
       }
@@ -615,11 +622,9 @@ fn StationEvents::apply_one_sse_event(
     match self.upsert_chat_shared_in_burst(b, payload) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
+        self.note_chat_put(put)
         if !put.changed {
           return sql::SqlResult::Ok(0)
-        }
-        if !put.archived {
-          self.tell_row(put.id, put.before, Some(put.after))
         }
         changed_chats.push(cid)
         match j_opt_str(payload, "clientKey") {
