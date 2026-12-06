@@ -477,10 +477,7 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
   for topic in self.all_active_topics() {
     if self.search_touches_stations(topic, stations) {
       match self.station_searches.local.get(protocol::topic_key(topic)) {
-        Some(local) => {
-          local.hits = None
-          local.chat_matches = None
-        }
+        Some(local) => local.hits = None
         None => ()
       }
     }

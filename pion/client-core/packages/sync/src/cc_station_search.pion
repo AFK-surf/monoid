@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "protocol"
 import "outbox"
+import "sql"
 
 let SEARCH_STALE_MS : Int = 2000
 
@@ -31,6 +32,11 @@ struct SearchHeld {
   mut flight : Option[(Array[Bool], RequestHandle)]
 }
 
+/// Acyclic monotonic counter incremented whenever a SQL write may have touched `chat`.
+struct ChatGenCell {
+  mut gen : Int64
+}
+
 /// The searches of every station held while shown (`link.memory`, `link.errors`, `#searches`, `#searchTimers`).
 struct StationSearches {
   held : Map[String, SearchHeld]
@@ -38,6 +44,9 @@ struct StationSearches {
   readers : Map[String, Int]
   local : Map[String, LocalSearch]
   ready : outbox::FrameOutbox[SearchReply]
+  chat_table_gen : ChatGenCell
+  session_table_gen : ChatGenCell
+  mut observed_db : Option[sql::Sql]
   mut next : Int64
 }
 
@@ -49,7 +58,13 @@ struct SearchReply {
 }
 
 fn StationSearches::new(wake : () -> Unit) -> StationSearches {
-  StationSearches::{ held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(), ready: outbox::FrameOutbox::new(wake), next: 0L }
+  StationSearches::{
+    held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(),
+    ready: outbox::FrameOutbox::new(wake),
+    chat_table_gen: ChatGenCell::{ gen: 0L },
+    session_table_gen: ChatGenCell::{ gen: 0L },
+    observed_db: None, next: 0L,
+  }
 }
 
 fn SearchHeld::cancel(self : SearchHeld) -> Unit {
@@ -92,6 +107,7 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.readers.clear()
   self.local.clear()
   self.ready.clear()
+  self.observed_db = None
 }
 
 fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {

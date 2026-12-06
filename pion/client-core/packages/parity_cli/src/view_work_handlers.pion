@@ -1,0 +1,1366 @@
+// Real 3-scale view-work harness RPC handlers for `parity_cli`.
+// Drives the real `ClientCore`, `StationEvents`, `StationTransport`, `StationEventStream`,
+// `VaultHost`, `AsksHost`, and turn-level drain (`core_runtime/src/drain.pion` equivalent)
+// against real SQLite databases with zero module-global mutable state.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+import "vault_core"
+import "wire"
+
+struct ViewWorkState {
+  replies : Map[String, Map[String, (Int, Bytes)]]
+  resources_chunks : Map[String, (Bytes) -> Unit]
+  drive_watch_chunks : Map[String, (Bytes) -> Unit]
+  events_streams : Map[String, ((Array[(String, String)]) -> Unit, (Bytes) -> Unit)]
+  net_readings : Map[String, base_codec::Json]
+  way_readings : Map[String, (Option[String], Option[String])]
+  mut changelog_feed : Option[Bytes]
+  mut changelog_record : Option[Bytes]
+  vault_storage : Map[String, Bytes]
+  vault_secure : Map[String, Bytes]
+  mut lock_seed : Bytes
+  lock_entries : Array[form::Json]
+  mut lock_ws : String
+  mut vault_seed : Bytes
+  mut vault_key_id : String
+  mut vault_box_pub : String
+}
+
+fn ViewWorkState::new() -> ViewWorkState {
+  ViewWorkState::{
+    replies: Map::new(),
+    resources_chunks: Map::new(),
+    drive_watch_chunks: Map::new(),
+    events_streams: Map::new(),
+    net_readings: Map::new(),
+    way_readings: Map::new(),
+    changelog_feed: None,
+    changelog_record: None,
+    vault_storage: Map::new(),
+    vault_secure: Map::new(),
+    lock_seed: Bytes::new(32),
+    lock_entries: [],
+    lock_ws: "",
+    vault_seed: Bytes::new(32),
+    vault_key_id: "",
+    vault_box_pub: "",
+  }
+}
+
+fn ViewWorkState::reset(self : ViewWorkState) -> Unit {
+  self.replies.clear()
+  self.resources_chunks.clear()
+  self.drive_watch_chunks.clear()
+  self.events_streams.clear()
+  self.net_readings.clear()
+  self.way_readings.clear()
+  self.changelog_feed = None
+  self.changelog_record = None
+  self.vault_storage.clear()
+  self.vault_secure.clear()
+  self.lock_seed = Bytes::new(32)
+  self.lock_entries.clear()
+  self.lock_ws = ""
+  self.vault_seed = Bytes::new(32)
+  self.vault_key_id = ""
+  self.vault_box_pub = ""
+}
+
+fn vw_seed(tag : Int) -> Bytes {
+  let hex = "0123456789abcdef"
+  let mut s = ""
+  for i in 0..<32 {
+    let v = (tag * 37 + i * 17 + 11) % 251
+    s = s + hex.slice(v / 16, v / 16 + 1) + hex.slice(v % 16, v % 16 + 1)
+  }
+  base_codec::hex_decode(s).unwrap_or(Bytes::new(32))
+}
+
+fn vw_pub_hex(seed : Bytes) -> String {
+  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
+  base_codec::hex_encode(pk)
+}
+
+fn vw_entry_hash(entry : form::Json) -> String {
+  match lock::entry_hash(entry, sync::native_lock_crypto()) {
+    Ok(h) => h
+    Err(e) => panic("vw_entry_hash: " + lock::error_msg(e))
+  }
+}
+
+fn vw_sign_lock(seed : Bytes, ws : String, seq : Int, prev : Option[String], at : Double, kind : String, body : form::Json) -> form::Json {
+  let fs : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ]
+  match sync::sign_lock_entry(seed, form::Json::Obj(fs)) {
+    Ok(e) => e
+    Err(e) => panic("vw_sign_lock: " + e)
+  }
+}
+
+fn vw_push_wire(out : Array[base_codec::Json], raw : String) -> Unit {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(frame) => out.push(frame)
+    _ => ()
+  }
+}
+
+fn vw_refresh_topic(
+  core : sync::ClientCore,
+  name : String,
+  out : Array[base_codec::Json],
+  only : (protocol::Topic) -> Bool = fn(_t : protocol::Topic) -> Bool { true },
+) -> Unit {
+  for pair in core.refresh_topic_with_topics(name, include=only) {
+    let (json, _) = core.encode_sub_event(pair.0, pair.1)
+    vw_push_wire(out, json)
+  }
+}
+
+fn vw_refresh_cause(core : sync::ClientCore, cause : sync::RefreshCause, out : Array[base_codec::Json]) -> Unit {
+  for name in sync::topics_for_refresh(cause) {
+    vw_refresh_topic(core, name, out)
+  }
+}
+
+fn vw_push_unique_chat_key(
+  xs : Array[(String, String)],
+  seen : Map[String, Bool],
+  st : String,
+  id : String,
+) -> Unit {
+  let k = st + "\u{01}" + id
+  if seen.get(k).is_none() {
+    seen.set(k, true)
+    xs.push((st, id))
+  }
+}
+
+fn vw_thread_touch_key(st : String, th : Int) -> String {
+  st + "\u{01}" + th.to_string()
+}
+
+/// Faithful turn-level drain mirroring `core_runtime/src/drain.pion`.
+fn vw_drain_frames(sess : ParityCoreSession) -> Array[base_codec::Json] {
+  let core = sess.core
+  let _ = sess.rt.run_ready()
+  let out : Array[base_codec::Json] = []
+  let take_pending = fn() -> Unit {
+    for item in core.drain_pending_wire_events() {
+      vw_push_wire(out, item.0)
+    }
+  }
+  take_pending()
+  let evs = core.drain_frame()
+  let mut refresh_chat = false
+  let mut refresh_chat_all = false
+  let mut has_non_row_chat_touch = false
+  let mut subchats_unscoped = false
+  let chats_changed_scopes : Array[sync::ChatsChangedScope] = []
+  let touched_chat_threads : Map[String, Bool] = Map::new()
+  let seen_entry_threads : Map[String, Bool] = Map::new()
+  let search_entry_stations : Map[String, Bool] = Map::new()
+  let mut refresh_chats = false
+  let mut chat_commit = false
+  let mut refresh_chats_head = false
+  let mut refresh_stations = false
+  let mut refresh_stations_broad = false
+  let mut refresh_preset_overview = false
+  let overview_events : Array[(String, Array[String], Option[sync::OverviewDelta])] = []
+  let seen_overview_deltas : Map[String, Option[sync::OverviewDelta]] = Map::new()
+  let mut refresh_station_list = false
+  let mut refresh_station_accounts = false
+  let mut refresh_connects = false
+  let mut refresh_marks = false
+  let mut refresh_lock = false
+  let mut refresh_jobs = false
+  let mut refresh_live = false
+  let mut refresh_cards = false
+  let mut refresh_feedback = false
+  let mut refresh_chat_rows_meta = false
+  let changed_chat_keys : Array[(String, String)] = []
+  let seen_chat_keys : Map[String, Bool] = Map::new()
+  let mut all_chats_dirty = false
+  for i in 0..<evs.length() {
+    match evs[i] {
+      sync::CoreEvent::ConnectionChanged(st, state) => {
+        core.note_station_link(st, state)
+        refresh_station_accounts = true
+        refresh_live = true
+        refresh_chats_head = true
+        refresh_chat = true
+        refresh_chat_all = true
+        refresh_stations = true
+        refresh_stations_broad = true
+        refresh_station_list = true
+        refresh_connects = true
+        refresh_marks = true
+        refresh_cards = true
+      }
+      sync::CoreEvent::OutboxQueued(st, th, _, _) => {
+        refresh_chats = true
+        refresh_marks = true
+        match store::get_chat_by_thread(sess.db, st, th) {
+          sql::SqlResult::Ok(Some(rec)) => vw_push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, rec.id)
+          _ => { all_chats_dirty = true }
+        }
+      }
+      sync::CoreEvent::EntryAdded(st, th, _, _) | sync::CoreEvent::OutboxResolved(st, th, _, _) => {
+        match evs[i] {
+          sync::CoreEvent::EntryAdded(_, _, entry, _) => {
+            core.chat_entry_changed(st, th, entry.n)
+            search_entry_stations.set(st, true)
+          }
+          _ => ()
+        }
+        let tk = vw_thread_touch_key(st, th)
+        if seen_entry_threads.get(tk).is_none() {
+          seen_entry_threads.set(tk, true)
+          core.history_caught_up(st, th, false)
+          refresh_chat = true
+          has_non_row_chat_touch = true
+          subchats_unscoped = true
+          touched_chat_threads.set(tk, true)
+          refresh_chats = true
+          refresh_marks = true
+          match store::get_chat_by_thread(sess.db, st, th) {
+            sql::SqlResult::Ok(Some(rec)) => vw_push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, rec.id)
+            _ => { all_chats_dirty = true }
+          }
+        }
+      }
+      sync::CoreEvent::OverviewChanged(st, changed) => {
+        core.invalidate_overview_cache(st)
+        let delta = match seen_overview_deltas.get(st) {
+          Some(d) => d
+          None => {
+            let d = core.take_station_overview_delta(st)
+            seen_overview_deltas.set(st, d)
+            d
+          }
+        }
+        overview_events.push((st, changed, delta))
+        refresh_stations = true
+        if changed.contains("connects") { refresh_connects = true }
+        if sync::overview_changes_chats(changed) { refresh_chats_head = true }
+        if sync::overview_changes_fit(changed, delta=delta) { refresh_station_list = true }
+        for col in changed {
+          if col == "row" || col == "part" || col == "software" { refresh_station_list = true }
+          if col == "profiles" || col == "profiled" { refresh_station_accounts = true }
+          if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
+            refresh_chat = true
+            refresh_chat_all = true
+          }
+          if col == "connects" || col == "part" || col == "profiled" { refresh_live = true }
+        }
+      }
+      sync::CoreEvent::ChatsChanged(st, ids) => {
+        search_entry_stations.set(st, true)
+        chat_commit = true
+        let sc = core.take_chats_changed_scope(st, ids)
+        core.workspace_marks_changed(st, ids)
+        core.classify_rows_changed(st)
+        refresh_chats = true
+        refresh_chat_rows_meta = true
+        refresh_chat = true
+        refresh_marks = true
+        if sc.all_dirty {
+          refresh_chat_all = true
+          subchats_unscoped = true
+          all_chats_dirty = true
+        } else {
+          chats_changed_scopes.push(sc)
+          for pk in sc.drawn_pages.keys() { touched_chat_threads.set(pk, true) }
+          for th in sc.batch_threads.keys() {
+            touched_chat_threads.set(vw_thread_touch_key(sc.canon_st, th), true)
+            touched_chat_threads.set(vw_thread_touch_key(st, th), true)
+          }
+          for k in 0..<ids.length() { vw_push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, ids[k]) }
+        }
+      }
+      sync::CoreEvent::ThreadReadChanged(st, th, _, _) => {
+        refresh_chats = true
+        subchats_unscoped = true
+        refresh_marks = true
+        match store::get_chat_by_thread(sess.db, st, th) {
+          sql::SqlResult::Ok(Some(rec)) => {
+            core.workspace_marks_changed(st, [rec.id])
+            vw_push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, rec.id)
+          }
+          _ => { all_chats_dirty = true; core.workspace_marks_changed(st, []) }
+        }
+      }
+      sync::CoreEvent::OverlayApplied(at, target, kind) =>
+      if kind == "chat_window" {
+        refresh_chat = true
+        has_non_row_chat_touch = true
+        match base_codec::parse_int64_str(target) {
+          Some(th_i64) => touched_chat_threads.set(vw_thread_touch_key(at, th_i64.to_int()), true)
+          None => { refresh_chat_all = true }
+        }
+      } else if kind == "move" {
+        core.moves_again(at)
+      } else if kind == "slackApp" {
+        core.slack_apps_again(at)
+      } else if kind == "stationMarks" {
+        vw_refresh_topic(core, "stations", out)
+        vw_refresh_topic(core, "station", out)
+        vw_refresh_topic(core, "workspace", out)
+      } else if kind == "overview" {
+        core.invalidate_overview_cache(at)
+        refresh_stations = true
+        refresh_stations_broad = true
+        refresh_station_list = true
+        refresh_connects = true
+        refresh_station_accounts = true
+        refresh_live = true
+        refresh_chat = true
+        refresh_chat_all = true
+        refresh_chats_head = true
+      }
+      sync::CoreEvent::JobChanged(st, _, _) => {
+        core.search_station_changed(st)
+        refresh_jobs = true
+      }
+      sync::CoreEvent::SessionChanged(st, key, _) => core.transcript_session_changed(st, key)
+      sync::CoreEvent::LockUpdated(_, _, _, _) => { refresh_lock = true }
+      _ => ()
+    }
+  }
+  let search_stations = search_entry_stations.keys()
+  for st in search_stations { core.search_station_changed(st) }
+  core.search_entries_changed(search_stations)
+  if refresh_chat {
+    let subs = core.router.active_subs_snapshot()
+    for i in 0..<subs.length() {
+      let (sid, t) = subs[i]
+      if t.name == "chat" {
+        let hit = if refresh_chat_all {
+          true
+        } else {
+          let mut matched = false
+          match core.chat_sub_resolved_target(sid) {
+            Some((res_st, Some(res_th))) => {
+              let tk = vw_thread_touch_key(res_st, res_th)
+              if touched_chat_threads.get(tk).is_some() {
+                matched = true
+              } else {
+                for sc in chats_changed_scopes {
+                  if sc.has_unfound_ids && core.chat_sub_matches_changed_scope(sid, t, sc) { matched = true; break }
+                }
+              }
+            }
+            _ => if !has_non_row_chat_touch {
+              for sc in chats_changed_scopes {
+                if core.chat_sub_matches_changed_scope(sid, t, sc) { matched = true; break }
+              }
+            }
+          }
+          matched
+        }
+        if hit {
+          match core.router.refresh_sub(sid) {
+            Some(ev) => {
+              let (j, _) = core.encode_sub_event(t, ev)
+              vw_push_wire(out, j)
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    for name in ["chatOutline", "chatLetters", "chatThings"] {
+      vw_refresh_topic(core, name, out, only=fn(topic : protocol::Topic) -> Bool {
+        if refresh_chat_all { return true }
+        let params = base_codec::json_obj(topic.params)
+        let st = j_s(params, "station")
+        let th = match base_codec::json_get(params, "thread") {
+          Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+          _ => None
+        }
+        match core.resolve_consistent_chat_target(st, th, get_opt_str(params, "session")) {
+          Ok((resolved, Some(rth), _)) => touched_chat_threads.get(vw_thread_touch_key(resolved, rth)).is_some()
+          _ => true
+        }
+      })
+    }
+  }
+  if refresh_cards {
+    vw_refresh_topic(core, "screenCard", out)
+    vw_refresh_topic(core, "terminalCard", out)
+  }
+  if refresh_feedback { vw_refresh_topic(core, "chatFeedback", out) }
+  if refresh_chats_head && !refresh_chats {
+    let own = core.own_topic_host()
+    for pair in core.router.active_subs_snapshot() {
+      let (sid, t) = pair
+      if t.name != "chats" { continue }
+      let read = fn() -> protocol::CoreEvent {
+        core.answer_chats_topic(sid, t, own, changed_keys=Some([]), header_only=true).unwrap_or(protocol::CoreEvent::Waiting(sid))
+      }
+      match core.router.refresh_sub(sid, read_value=Some(read)) {
+        Some(ev) => { let (j, _) = core.encode_sub_event(t, ev); vw_push_wire(out, j) }
+        None => ()
+      }
+    }
+  }
+  if refresh_chats {
+    let ck_opt : Option[Array[(String, String)]] = if all_chats_dirty || changed_chat_keys.length() == 0 {
+      None
+    } else {
+      Some(changed_chat_keys)
+    }
+    let own = core.own_topic_host()
+    for pair in core.router.active_subs_snapshot() {
+      let (sid, t) = pair
+      if t.name != "chats" { continue }
+      let read = fn() -> protocol::CoreEvent {
+        core.answer_chats_topic(sid, t, own, changed_keys=ck_opt).unwrap_or(protocol::CoreEvent::Waiting(sid))
+      }
+      match core.router.refresh_sub(sid, read_value=Some(read)) {
+        Some(ev) => { let (j, _) = core.encode_sub_event(t, ev); vw_push_wire(out, j) }
+        None => ()
+      }
+    }
+    if subchats_unscoped || all_chats_dirty {
+      vw_refresh_topic(core, "chatSubchats", out)
+    } else if chats_changed_scopes.length() > 0 {
+      vw_refresh_topic(core, "chatSubchats", out, only=fn(topic : protocol::Topic) -> Bool {
+        for sc in chats_changed_scopes {
+          if core.subchats_topic_matches_changed_scope(topic, sc) { return true }
+        }
+        false
+      })
+    }
+    for name in ["shareIn", "projects", "project", "tags", "chatSearch", "search"] {
+      vw_refresh_topic(core, name, out)
+    }
+  }
+  if refresh_chat_rows_meta {
+    for pair in core.refresh_chat_row_topics_for(all_chats_dirty || changed_chat_keys.length() == 0, changed_chat_keys) {
+      let (j, _) = core.encode_sub_event(pair.0, pair.1)
+      vw_push_wire(out, j)
+    }
+  }
+  if chat_commit {
+    let covered = [
+      "chats", "chat", "chatSubchats", "shareIn", "projects", "project", "tags",
+      "agentCard", "pick", "workspaceMarks", "chatOutline", "chatLetters", "chatThings", "imageNear",
+    ]
+    if refresh_jobs { covered.push("fleet") }
+    if refresh_chat_rows_meta {
+      covered.push("chatRow")
+      covered.push("chatWatch")
+      covered.push("chatPeek")
+      covered.push("chatJobs")
+      covered.push("imageNear")
+    }
+    for sent in core.router.refresh_chat_reads(covered) {
+      let (j, _) = core.encode_sub_event(sent.0, sent.1)
+      vw_push_wire(out, j)
+    }
+  }
+  if refresh_chats || refresh_stations_broad {
+    vw_refresh_topic(core, "agentCard", out)
+  } else if overview_events.length() > 0 {
+    vw_refresh_topic(core, "agentCard", out, only=fn(topic : protocol::Topic) -> Bool {
+      let tst = j_s(base_codec::json_obj(topic.params), "station")
+      for ev in overview_events {
+        if ev.0 == tst && sync::overview_changes_agent_card(ev.1, delta=ev.2) { return true }
+      }
+      false
+    })
+  }
+  if refresh_stations { vw_refresh_topic(core, "chatWatch", out) }
+  if refresh_station_list || refresh_lock { vw_refresh_topic(core, "stations", out) }
+  if refresh_stations {
+    for name in ["settings", "shareIn", "fleet", "stationUpdates", "connect", "connectCandidates", "stationMove", "resources"] {
+      vw_refresh_topic(core, name, out)
+    }
+  }
+  if refresh_connects { vw_refresh_topic(core, "connects", out) }
+  if refresh_station_accounts {
+    for name in ["profiles", "profilesOverview", "usage"] { vw_refresh_topic(core, name, out) }
+  }
+  if refresh_stations || refresh_lock {
+    for name in ["station", "overview", "profile", "joinable"] { vw_refresh_topic(core, name, out) }
+  }
+  if refresh_stations_broad || refresh_lock {
+    vw_refresh_topic(core, "stationPart", out)
+  } else if overview_events.length() > 0 {
+    vw_refresh_topic(core, "stationPart", out, only=fn(topic : protocol::Topic) -> Bool {
+      let params = base_codec::json_obj(topic.params)
+      let tst = j_s(params, "station")
+      let eff = if tst.length() > 0 { tst } else { core.station }
+      let part = j_s(params, "part")
+      for ev in overview_events {
+        if ev.0 == eff && sync::overview_changes_station_part(ev.1, part, delta=ev.2) { return true }
+      }
+      false
+    })
+  }
+  if refresh_stations_broad || refresh_lock || all_chats_dirty {
+    vw_refresh_topic(core, "newChat", out)
+  } else if overview_events.length() > 0 {
+    vw_refresh_topic(core, "newChat", out, only=fn(topic : protocol::Topic) -> Bool {
+      let sc = j_s(base_codec::json_obj(topic.params), "scope")
+      let eff_ws = if sc.length() > 0 { sc } else { core.workspace }
+      for ev in overview_events {
+        let ev_ws = core.membership.station_workspace(ev.0, fallback_ws=core.workspace)
+        if (ev_ws.length() == 0 || eff_ws == ev_ws) && sync::overview_changes_new_chat(ev.1, delta=ev.2) { return true }
+      }
+      false
+    })
+  }
+  if refresh_stations_broad || refresh_lock || refresh_chats {
+    vw_refresh_topic(core, "pick", out)
+  } else if overview_events.length() > 0 {
+    vw_refresh_topic(core, "pick", out, only=fn(topic : protocol::Topic) -> Bool {
+      let params = base_codec::json_obj(topic.params)
+      let tst = j_s(params, "station")
+      let of_name = j_s(params, "of")
+      let t_ws = core.membership.station_workspace(tst, fallback_ws=core.workspace)
+      for ev in overview_events {
+        let ev_ws = core.membership.station_workspace(ev.0, fallback_ws=core.workspace)
+        if (ev_ws.length() == 0 || t_ws.length() == 0 || t_ws == ev_ws) && sync::overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
+      }
+      false
+    })
+  }
+  if refresh_stations_broad {
+    refresh_preset_overview = true
+  } else {
+    for ev in overview_events {
+      if sync::overview_changes_model(ev.1, delta=ev.2) { refresh_preset_overview = true; break }
+    }
+  }
+  if refresh_marks { vw_refresh_topic(core, "workspaceMarks", out) }
+  if refresh_lock {
+    for name in ["lock", "vaults", "rigs"] { vw_refresh_topic(core, name, out) }
+  }
+  if refresh_live {
+    vw_refresh_topic(core, "live", out)
+    vw_refresh_topic(core, "history", out)
+  }
+  if refresh_jobs {
+    for name in ["chatJobs", "longJobs", "job", "fleet"] { vw_refresh_topic(core, name, out) }
+  }
+  let choose_touched = core.take_choose_touched()
+  if choose_touched {
+    for name in ["newChat", "pick", "preset", "shareIn"] { vw_refresh_topic(core, name, out) }
+  } else if refresh_preset_overview {
+    vw_refresh_topic(core, "preset", out)
+  }
+  let choices = core.take_choice_record_refreshes()
+  let cnames : Map[String, Bool] = Map::new()
+  for k in choices.keys() {
+    match choices.get(k) {
+      Some(name) if !choose_touched || (name != "newChat" && name != "pick" && name != "preset" && name != "shareIn") =>
+      cnames.set(name, true)
+      _ => ()
+    }
+  }
+  for name in cnames.keys() {
+    vw_refresh_topic(core, name, out, only=fn(t : protocol::Topic) -> Bool { choices.contains(protocol::topic_key(t)) })
+  }
+  for name in core.take_device_touched() { vw_refresh_topic(core, name, out) }
+  if core.take_changelog_touched() { vw_refresh_cause(core, sync::RefreshCause::ChangelogChanged, out) }
+  if core.take_passwords_touched() {
+    vw_refresh_topic(core, "passwords", out)
+    vw_refresh_topic(core, "chat", out)
+  }
+  if core.take_ways_touched() { vw_refresh_cause(core, sync::RefreshCause::WaysChanged, out) }
+  if core.take_lock_draft_touched() { vw_refresh_topic(core, "lockDraft", out) }
+  let (pair_prompts, pair_lock) = core.take_pair_touched()
+  if pair_prompts { vw_refresh_topic(core, "lockPrompts", out) }
+  if pair_lock {
+    vw_refresh_topic(core, "lock", out)
+    vw_refresh_topic(core, "rigs", out)
+  }
+  if core.take_host_touched() {
+    for name in ["host", "way", "station", "stations"] { vw_refresh_topic(core, name, out) }
+  }
+  let (sessions_touched, stations_listed) = core.take_transcripts_touched()
+  let (slack, slack_names) = core.take_slack_touched()
+  let vault_cards = core.take_vault_touched()
+  if vault_cards || slack.length() > 0 || sessions_touched.length() > 0 {
+    vw_refresh_topic(core, "chat", out, only=fn(t : protocol::Topic) -> Bool {
+      vault_cards || core.chat_reads_touched(t, sessions_touched, slack, slack_names)
+    })
+  }
+  if slack_names.length() > 0 || sessions_touched.length() > 0 {
+    let touched : Map[String, Bool] = Map::new()
+    for pair in sessions_touched { touched.set(pair.0 + "\u{01}" + pair.1, true) }
+    vw_refresh_topic(core, "history", out, only=fn(t : protocol::Topic) -> Bool {
+      let p = base_codec::json_obj(t.params)
+      let st = j_s(p, "station")
+      let k = j_s(p, "key")
+      touched.contains(st + "\u{01}" + k) || slack_names.contains(st)
+    })
+    if sessions_touched.length() > 0 {
+      vw_refresh_topic(core, "chatWatch", out, only=fn(t : protocol::Topic) -> Bool {
+        core.chat_watch_live_touched(t, sessions_touched)
+      })
+      for name in ["live", "session", "agentCard"] {
+        vw_refresh_topic(core, name, out, only=fn(t : protocol::Topic) -> Bool {
+          let p = base_codec::json_obj(t.params)
+          touched.contains(j_s(p, "station") + "\u{01}" + j_s(p, "key"))
+        })
+      }
+    }
+  }
+  if stations_listed {
+    for name in ["sessions", "agentCard", "connect", "connectCandidates"] { vw_refresh_topic(core, name, out) }
+  }
+  if core.take_chat_pages_touched() {
+    for name in ["chatOutline", "chatLetters", "chatThings"] { vw_refresh_topic(core, name, out) }
+  }
+  if core.take_feedback_touched() { vw_refresh_topic(core, "chatFeedback", out) }
+  for name in core.take_station_cards_touched() { vw_refresh_topic(core, name, out) }
+  if core.take_lock_brands_touched() { vw_refresh_topic(core, "lock", out) }
+  let _ = sess.rt.run_ready()
+  take_pending()
+  out
+}
+
+fn vw_parse_cloud_workspace_fixture(j : base_codec::Json) -> sync::CloudWorkspace {
+  let id = j_s(j, "id")
+  let name = j_s(j, "name")
+  let rev = j_i(j, "rev")
+  let members : Array[sync::CloudMember] = []
+  for m in get_arr(j, "members") {
+    members.push(sync::CloudMember::{
+      sub: j_s(m, "sub"),
+      email: j_s(m, "email"),
+      role: j_s(m, "role"),
+    })
+  }
+  let stations : Array[sync::CloudStation] = []
+  for s in get_arr(j, "stations") {
+    let ips : Array[String] = []
+    for ip in get_arr(s, "ips") {
+      match ip { base_codec::Json::Str(x) => ips.push(x); _ => () }
+    }
+    stations.push(sync::CloudStation::{
+      id: j_s(s, "id"),
+      name: j_s(s, "name"),
+      online: j_b(s, "online"),
+      url: get_opt_str(s, "url"),
+      endpoint_id: get_opt_str(s, "endpointId"),
+      relay: get_opt_str(s, "relay"),
+      ips,
+      mode: get_opt_str(s, "mode"),
+      emoji: get_opt_str(s, "emoji"),
+      icon: get_opt_str(s, "icon"),
+      version: get_opt_str(s, "version"),
+      joined: j_b(s, "joined"),
+    })
+  }
+  sync::CloudWorkspace::{ id, name, rev, members, stations, raw: j }
+}
+
+fn vw_station_events_for(sess : ParityCoreSession, st : String) -> Option[sync::StationEvents] {
+  if st.length() == 0 {
+    return Some(sess.core.events)
+  }
+  sess.core.station_events(st)
+}
+
+fn vw_set_reply(vw : ViewWorkState, st : String, path : String, status : Int, body : Bytes) -> Unit {
+  let map = match vw.replies.get(st) {
+    Some(m) => m
+    None => {
+      let m : Map[String, (Int, Bytes)] = Map::new()
+      vw.replies.set(st, m)
+      m
+    }
+  }
+  map.set(path, (status, body))
+}
+
+fn vw_match_reply(m : Map[String, (Int, Bytes)], method : String, path : String) -> Option[(Int, Bytes)] {
+  match m.get(method + " " + path) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  if method == "GET" {
+    match m.get(path) {
+      Some(r) => return Some(r)
+      None => ()
+    }
+    for k in m.keys() {
+      let star = k.index_of("*")
+      if star >= 0 {
+        let pre = k.slice(0, star)
+        let suf = k.slice(star + 1, k.length())
+        if path.starts_with(pre) && (suf.length() == 0 || path.contains(suf)) {
+          return m.get(k)
+        }
+      }
+    }
+  }
+  None
+}
+
+fn vw_make_transport(vw : ViewWorkState, st : String) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      let hit = match vw.replies.get(st) {
+        Some(m) => vw_match_reply(m, method, path)
+        None => None
+      }
+      match hit {
+        Some((status, bytes)) => k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers: [], body: bytes }))
+        None => k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+      }
+    },
+    stream_k: fn(path : String, _headers : Array[(String, String)], on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if path == "/resources" || path.starts_with("/resources?") {
+        vw.resources_chunks.set(st, on_chunk)
+      } else if path.starts_with("/drive/watch") {
+        vw.drive_watch_chunks.set(st + "\n" + path, on_chunk)
+      }
+    },
+  }
+}
+
+fn vw_make_event_stream(vw : ViewWorkState, st : String) -> sync::StationEventStream {
+  sync::StationEventStream::{
+    open_live_k: None,
+    open_k: fn(
+      _path : String,
+      _headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit,
+      _k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      vw.events_streams.set(st, (on_headers, on_chunk))
+    },
+  }
+}
+
+fn vw_install_hosts(sess : ParityCoreSession, vw : ViewWorkState) -> Unit {
+  let rt = sess.rt
+  sess.core.set_asks_host(sync::AsksHost::{
+    kept: sync::KeptHost::{
+      get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+        if key == sync::CHANGELOG_KEY { k(Ok(vw.changelog_record)) } else { k(Ok(None)) }
+      },
+      set_k: fn(key : String, bytes : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+        if key == sync::CHANGELOG_KEY { vw.changelog_record = Some(bytes) }
+        k(Ok(()))
+      },
+      delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+        if key == sync::CHANGELOG_KEY { vw.changelog_record = None }
+        k(Ok(()))
+      },
+      saved_read_k: None,
+      random: fn(n : Int) -> Bytes { Bytes::new(n) },
+    },
+    fetch_k: fn(_method : String, _url : String, _headers : Array[(String, String)], _body : Option[Bytes], k : (Result[sync::AskReply, String]) -> Unit) -> Unit {
+      match vw.changelog_feed {
+        Some(body) => k(Ok(sync::AskReply::{ status: 200, headers: [("content-type", "application/json")], body }))
+        None => k(Ok(sync::AskReply::{ status: 304, headers: [], body: Bytes::new(0) }))
+      }
+    },
+    now_ms: fn() -> Int64 { rt.now() },
+    beta: false,
+    picture_via: None,
+  })
+  sess.core.set_vault_host(sync::VaultHost::{
+    storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(vw.vault_storage.get(key))) },
+    storage_set: fn(key : String, bytes : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { vw.vault_storage.set(key, bytes); k(Ok(())) },
+    storage_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { vw.vault_storage.remove(key); k(Ok(())) },
+    secure_get: fn(key : String, _reason : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(vw.vault_secure.get(key))) },
+    secure_set: fn(key : String, bytes : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { vw.vault_secure.set(key, bytes); k(Ok(())) },
+    secure_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { vw.vault_secure.remove(key); k(Ok(())) },
+    random: fn(n : Int) -> Bytes {
+      let hex = "0123456789abcdef"
+      let mut s = ""
+      for i in 0..<n {
+        let v = (i * 29 + 7) % 251
+        s = s + hex.slice(v / 16, v / 16 + 1) + hex.slice(v % 16, v % 16 + 1)
+      }
+      base_codec::hex_decode(s).unwrap_or(Bytes::new(n))
+    },
+    fetch: fn(_m : String, _u : String, _h : Array[(String, String)], _b : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit {
+      k(Ok((404, Bytes::new(0))))
+    },
+  })
+}
+
+fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession, vw : ViewWorkState, world : World) -> String {
+  if op == "viewwork.open" {
+    sess.core.stop()
+    vw.reset()
+    match j_oi64(args, "startMs") {
+      Some(start) => sess.rt = effect::Runtime::new_at(None, start)
+      None => ()
+    }
+    let sh = make_real_sqlite_shell(sess.rt, world)
+    sess.db = if j_b(args, "openAccount") {
+      match store::open_account_db(sh, "viewwork", slack_read=Some(sync::slack_read_item)) {
+        sql::SqlResult::Ok(h) => h.db
+        sql::SqlResult::Err(e) => return err_resp(e.to_string())
+      }
+    } else {
+      match sql::Sql::open(sh, "viewwork") {
+        sql::SqlResult::Ok(db) => db
+        sql::SqlResult::Err(e) => return err_resp(e.to_string())
+      }
+    }
+    let ws = j_s(args, "workspace")
+    let st = j_s(args, "station")
+    sess.core = sync::ClientCore::new(ws, st, sess.rt, sess.db, vw_make_transport(vw, st), fn() -> Unit {})
+    sess.core.utc_offset_min = j_i(args, "offsetMin")
+    let sub = j_s(args, "sub")
+    if sub.length() > 0 { let _ = sess.core.set_db_account_sub(sub) }
+    sess.core.set_viewer(j_s(args, "email"), sub=sub, role="owner")
+    match base_codec::json_get(args, "me") {
+      Some(me_j) if me_j is base_codec::Json::Obj(_) => {
+        let user = get_json(me_j, "user")
+        let wss : Array[sync::CloudWorkspaceRef] = []
+        for w in get_arr(me_j, "workspaces") {
+          let wid = j_s(w, "id")
+          let wrole = j_s(w, "role")
+          if wid.length() > 0 {
+            wss.push(sync::CloudWorkspaceRef::{ id: wid, name: j_s(w, "name"), role: wrole })
+            sess.core.membership.set_role(wid, wrole)
+          }
+        }
+        let relays = get_str_arr(me_j, "relay_urls")
+        let me = sync::CloudMe::{
+          sub: j_s(user, "sub"),
+          email: j_s(user, "email"),
+          name: j_s(user, "name"),
+          workspaces: wss,
+          relays,
+          raw: me_j,
+        }
+        let _ = sess.core.commit_cloud_me(me, now_ms=sess.rt.now())
+      }
+      _ => ()
+    }
+    sess.core.set_online(true)
+    vw_install_hosts(sess, vw)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "viewwork.attachStation" {
+    let st = j_s(args, "station")
+    let ws = j_s(args, "workspace")
+    let online = match base_codec::json_get(args, "online") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    sess.core.attach_station_transport(st, vw_make_transport(vw, st), workspace=ws)
+    match sess.core.station_events(st) {
+      Some(ev) => ev.set_event_stream(Some(vw_make_event_stream(vw, st)))
+      None => ()
+    }
+    sess.core.set_station_net_reader(st, fn() -> Option[base_codec::Json] { vw.net_readings.get(st) })
+    sess.core.set_station_way_reader(st, fn() -> Option[(Option[String], Option[String])] { vw.way_readings.get(st) })
+    sess.core.note_station_link(st, if online { sync::ConnectionState::Connected } else { sync::ConnectionState::Disconnected("offline") })
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "viewwork.start" {
+    sess.core.start()
+    let _ = sess.rt.run_ready()
+    let rates = get_str_arr(args, "ratesStations")
+    for st in vw.events_streams.keys() {
+      match vw.events_streams.get(st) {
+        Some((on_headers, on_chunk)) => {
+          let hdrs : Array[(String, String)] = if rates.contains(st) {
+            [("stillfail-live-rates", "1")]
+          } else {
+            []
+          }
+          on_headers(hdrs)
+          on_chunk("event: ping\ndata: {}\n\n".to_bytes())
+        }
+        None => ()
+      }
+    }
+    let _ = sess.rt.run_ready()
+    sess.core.resources_tune()
+    let _ = sess.rt.run_ready()
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.wire" {
+    let msg = get_json(args, "msg")
+    let out : Array[base_codec::Json] = []
+    match sess.core.handle_wire(base_codec::json_stringify(msg)) {
+      Some((reply, _)) => vw_push_wire(out, reply)
+      None => ()
+    }
+    let extra = vw_drain_frames(sess)
+    for f in extra { out.push(f) }
+    return ok_resp(base_codec::json_arr(out))
+  }
+  if op == "viewwork.wireBatch" {
+    let msgs = get_arr(args, "msgs")
+    let out : Array[base_codec::Json] = []
+    for msg in msgs {
+      match sess.core.handle_wire(base_codec::json_stringify(msg)) {
+        Some((reply, _)) => vw_push_wire(out, reply)
+        None => ()
+      }
+    }
+    let extra = vw_drain_frames(sess)
+    for f in extra { out.push(f) }
+    return ok_resp(base_codec::json_arr(out))
+  }
+  if op == "viewwork.stationReply" {
+    let st = j_s(args, "station")
+    let path = j_s(args, "path")
+    let status = match base_codec::json_get(args, "status") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 200
+    }
+    let body = base_codec::json_stringify(get_json(args, "body")).to_bytes()
+    vw_set_reply(vw, st, path, status, body)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "viewwork.streamChunk" {
+    let kind = j_s(args, "kind")
+    let st = j_s(args, "station")
+    let ev_name = j_s(args, "event")
+    let data = base_codec::json_stringify(get_json(args, "body"))
+    let chunk = ("event: " + ev_name + "\ndata: " + data + "\n\n").to_bytes()
+    if kind == "resources" {
+      sess.core.resources_tune()
+      let _ = sess.rt.run_ready()
+      match vw.resources_chunks.get(st) {
+        Some(on_chunk) => on_chunk(chunk)
+        None => return err_resp("no open resources stream for " + st)
+      }
+    } else if kind == "driveWatch" {
+      let mut sent = false
+      let prefix = st + "\n"
+      for k in vw.drive_watch_chunks.keys() {
+        if k.starts_with(prefix) {
+          match vw.drive_watch_chunks.get(k) {
+            Some(on_chunk) => { on_chunk(chunk); sent = true }
+            None => ()
+          }
+        }
+      }
+      if !sent { return err_resp("no open driveWatch stream for " + st) }
+    } else if kind == "events" {
+      match vw.events_streams.get(st) {
+        Some((_, on_chunk)) => on_chunk(chunk)
+        None => return err_resp("no open events stream for " + st)
+      }
+    } else {
+      return err_resp("unknown streamChunk kind: " + kind)
+    }
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.netSample" {
+    let st = j_s(args, "station")
+    vw.net_readings.set(st, get_json(args, "reading"))
+    match get_opt_str(args, "way") {
+      Some(w) => vw.way_readings.set(st, (Some(w), get_opt_str(args, "relay")))
+      None => ()
+    }
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.stationEvent" {
+    let st = j_s(args, "station")
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station: " + st)
+    }
+    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) }
+    match evs.apply_sse_batch([event]) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.sharedMarks" {
+    let st = j_s(args, "station")
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station: " + st)
+    }
+    match evs.apply_marks_to_db(get_json(args, "body"), true, shared_fence="fixture") {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.snapshot" {
+    let st = j_s(args, "station")
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station: " + st)
+    }
+    match evs.apply_snapshot(get_json(args, "body")) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.sharedDelta" {
+    let st = j_s(args, "station")
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station: " + st)
+    }
+    let rows = get_arr(args, "rows")
+    let gone = get_str_arr(args, "gone")
+    match evs.apply_shared_changed_delta(rows, gone, shared_fence=Some("fixture")) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.entries" {
+    let st = j_s(args, "station")
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station: " + st)
+    }
+    match evs.apply_thread_entries(j_i(args, "thread"), args, quiet=false) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.message)
+    }
+  }
+  if op == "viewwork.link" {
+    let state = match j_s(args, "state") {
+      "online" => sync::ConnectionState::Connected
+      "reconnecting" => sync::ConnectionState::Reconnecting(1000)
+      _ => sync::ConnectionState::Disconnected("offline")
+    }
+    sess.core.note_station_link(j_s(args, "station"), state)
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.cloudWorkspace" {
+    let raw = get_json(args, "value")
+    let ws = vw_parse_cloud_workspace_fixture(raw)
+    match sess.core.commit_cloud_workspace(ws) {
+      Ok(_) => {
+        let out : Array[base_codec::Json] = []
+        vw_refresh_cause(sess.core, sync::RefreshCause::CloudCommit, out)
+        for f in vw_drain_frames(sess) { out.push(f) }
+        return ok_resp(base_codec::json_arr(out))
+      }
+      Err(e) => return err_resp(e)
+    }
+  }
+  if op == "viewwork.changelog" {
+    match base_codec::json_get(args, "record") {
+      Some(base_codec::Json::Null) | None => ()
+      Some(rec) => { vw.changelog_record = Some(base_codec::json_stringify(rec).to_bytes()) }
+    }
+    match base_codec::json_get(args, "feed") {
+      Some(base_codec::Json::Null) | None => ()
+      Some(feed) => { vw.changelog_feed = Some(base_codec::json_stringify(feed).to_bytes()) }
+    }
+    sess.core.changelog_start()
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.lockSeed" {
+    let ws = j_s(args, "workspace")
+    let st = j_s(args, "station")
+    let sub = j_s(args, "sub")
+    let email = j_s(args, "email")
+    let seed = vw_seed(11)
+    let dev_seed = vw_seed(12)
+    let _ = sess.core.set_device_identity(vw_pub_hex(dev_seed), Some(sync::ed25519_key_id(seed)))
+    vw.lock_seed = seed
+    vw.lock_ws = ws
+    vw.lock_entries.clear()
+    let members : Array[form::Json] = [
+      form::Json::Obj([("sub", form::Json::Str(sub)), ("email", form::Json::Str(email)), ("role", form::Json::Str("owner"))]),
+    ]
+    for m in get_arr(args, "members") {
+      let ms = j_s(m, "sub")
+      if ms != sub && ms.length() > 0 {
+        members.push(form::Json::Obj([
+          ("sub", form::Json::Str(ms)),
+          ("email", form::Json::Str(j_s(m, "email"))),
+          ("role", form::Json::Str(j_s(m, "role"))),
+        ]))
+      }
+    }
+    let stations : Array[form::Json] = []
+    let st_ids = get_str_arr(args, "stations")
+    for i in 0..<st_ids.length() {
+      stations.push(form::Json::Obj([
+        ("key", form::Json::Str(vw_pub_hex(vw_seed(40 + i)))),
+        ("name", form::Json::Str(st_ids[i])),
+      ]))
+    }
+    let genesis = vw_sign_lock(
+      seed,
+      ws,
+      0,
+      None,
+      0.0,
+      "genesis",
+      form::Json::Obj([
+        ("owner", form::Json::Str(sub)),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([])),
+        ("members", form::Json::Arr(members)),
+        ("devices", form::Json::Arr([
+          form::Json::Obj([
+            ("id", form::Json::Str(vw_pub_hex(dev_seed))),
+            ("sub", form::Json::Str(sub)),
+            ("kind", form::Json::Str("app")),
+            ("label", form::Json::Str("Owner Mac")),
+            ("sign_key", form::Json::Str(sync::ed25519_key_id(seed))),
+          ]),
+        ])),
+        ("passkeys", form::Json::Arr([])),
+        ("stations", form::Json::Arr(stations)),
+        ("gateways", form::Json::Arr([])),
+      ]),
+    )
+    vw.lock_entries.push(genesis)
+    let arr : Array[base_codec::Json] = [sync::form_to_codec(genesis)]
+    let payload = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("entries", base_codec::json_arr(arr))])
+    let chunk = ("event: lock\ndata: " + base_codec::json_stringify(payload) + "\n\n").to_bytes()
+    match vw.events_streams.get(st) {
+      Some((_, on_chunk)) => on_chunk(chunk)
+      None => return err_resp("no open events stream for lockSeed on " + st)
+    }
+    let _ = sess.rt.run_ready()
+    sess.core.membership.clear_pending_auth_confirm(ws)
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.lockApprove" {
+    let st = j_s(args, "station")
+    if vw.lock_entries.length() == 0 { return err_resp("lockSeed must run before lockApprove") }
+    let prev = vw_entry_hash(vw.lock_entries[vw.lock_entries.length() - 1])
+    let seq = vw.lock_entries.length()
+    let target_sub = j_s(args, "sub")
+    let label = j_s(args, "label")
+    let new_dev = vw_seed(70 + seq)
+    let new_sign = vw_seed(90 + seq)
+    let at_sec = (sess.rt.now() / 1000L).to_double()
+    let entry = vw_sign_lock(
+      vw.lock_seed,
+      vw.lock_ws,
+      seq,
+      Some(prev),
+      at_sec,
+      "device",
+      form::Json::Obj([
+        ("id", form::Json::Str(vw_pub_hex(new_dev))),
+        ("sub", form::Json::Str(target_sub)),
+        ("kind", form::Json::Str("app")),
+        ("label", form::Json::Str(if label.length() > 0 { label } else { "New Phone" })),
+        ("sign_key", form::Json::Str(sync::ed25519_key_id(new_sign))),
+      ]),
+    )
+    vw.lock_entries.push(entry)
+    let arr : Array[base_codec::Json] = []
+    for e in vw.lock_entries { arr.push(sync::form_to_codec(e)) }
+    let payload = base_codec::json_obj([("workspace", base_codec::json_str(vw.lock_ws)), ("entries", base_codec::json_arr(arr))])
+    let chunk = ("event: lock\ndata: " + base_codec::json_stringify(payload) + "\n\n").to_bytes()
+    match vw.events_streams.get(st) {
+      Some((_, on_chunk)) => on_chunk(chunk)
+      None => return err_resp("no open events stream for lockApprove on " + st)
+    }
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.vaultSeed" {
+    let ws = j_s(args, "workspace")
+    let st = j_s(args, "station")
+    let sub = j_s(args, "sub")
+    let vid = j_s(args, "vault")
+    let seed = vw_seed(21)
+    let box_seed = vw_seed(22)
+    let key_id = sync::ed25519_key_id(seed)
+    let box_pub = match crypto::x25519_public_key(box_seed) {
+      Ok(b) => base_codec::hex_encode(b)
+      Err(_) => return err_resp("x25519_public_key failed")
+    }
+    vw.vault_seed = seed
+    vw.vault_key_id = key_id
+    vw.vault_box_pub = box_pub
+    vw.vault_storage.set("vault-box-pub", box_pub.to_bytes())
+    vw.vault_secure.set("vault-box", box_seed)
+    sess.core.set_vault_keys_shown(Some(key_id), Some(Some(box_pub)), None)
+    let p_gen = vw_sign_lock(
+      seed,
+      "person:" + sub,
+      0,
+      None,
+      0.0,
+      "genesis",
+      form::Json::Obj([
+        ("sub", form::Json::Str(sub)),
+        ("device", form::Json::Obj([
+          ("key", form::Json::Str(key_id)),
+          ("id", form::Json::Str(vw_pub_hex(vw_seed(23)))),
+          ("label", form::Json::Str("Owner Mac")),
+          ("sign_key", form::Json::Str(key_id)),
+        ])),
+      ]),
+    )
+    let _ = sess.core.load_person_lock_json(base_codec::json_arr([sync::form_to_codec(p_gen)]), sub)
+    sess.core.vault_identity_ready()
+    let header_raw = base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("ws", base_codec::json_str(ws)),
+      ("id", base_codec::json_str(vid)),
+      ("kind", base_codec::json_str("personal")),
+      ("name", base_codec::json_str("Personal")),
+      ("owner", base_codec::json_str(sub)),
+      ("members", base_codec::json_arr([base_codec::json_str(sub)])),
+      ("epoch", base_codec::json_int(0)),
+      ("seq", base_codec::json_int(0)),
+      ("at", base_codec::json_int(1)),
+    ])
+    let signed_vault = match sync::sign_vault_record(seed, vault_core::tag_vault, sync::codec_to_form(header_raw)) {
+      Ok(r) => sync::form_to_codec(r)
+      Err(e) => return err_resp("sign vault: " + e)
+    }
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station for vaultSeed: " + st)
+    }
+    let _ = evs.apply_sse_batch([wire::Event::{ id: None, name: "vault", data: base_codec::json_stringify(signed_vault) }])
+    let uses_path = "/vault/uses?vault=" + vid
+    vw_set_reply(vw, st, uses_path, 200, base_codec::json_stringify(base_codec::json_obj([("uses", base_codec::json_arr([]))])).to_bytes())
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.vaultItem" {
+    let ws = j_s(args, "workspace")
+    let st = j_s(args, "station")
+    let vid = j_s(args, "vault")
+    let iid = j_s(args, "id")
+    let name = j_s(args, "name")
+    let ver = j_i(args, "version")
+    let at = j_i64(args, "at")
+    let raw_item = base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("ws", base_codec::json_str(ws)),
+      ("vault", base_codec::json_str(vid)),
+      ("id", base_codec::json_str(iid)),
+      ("version", base_codec::json_int(ver)),
+      ("epoch", base_codec::json_int(0)),
+      ("ct", base_codec::json_str("AAAA")),
+      ("listing", base_codec::json_obj([
+        ("name", base_codec::json_str(name)),
+        ("kind", base_codec::json_str("token")),
+        ("modes", base_codec::json_arr([base_codec::json_str("env")])),
+        ("hosts", base_codec::json_arr([])),
+      ])),
+      ("at", base_codec::json_int64(at)),
+    ])
+    let signed_item = match sync::sign_vault_record(vw.vault_seed, vault_core::tag_item, sync::codec_to_form(raw_item)) {
+      Ok(r) => sync::form_to_codec(r)
+      Err(e) => return err_resp("sign vault item: " + e)
+    }
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station for vaultItem: " + st)
+    }
+    match evs.apply_sse_batch([wire::Event::{ id: None, name: "vault-item", data: base_codec::json_stringify(signed_item) }]) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.vaultUsed" {
+    let st = j_s(args, "station")
+    let vid = j_s(args, "vault")
+    let iid = j_s(args, "item")
+    let uses = get_json(args, "uses")
+    let uses_path = "/vault/uses?vault=" + vid
+    vw_set_reply(vw, st, uses_path, 200, base_codec::json_stringify(base_codec::json_obj([("uses", uses)])).to_bytes())
+    let evs = match vw_station_events_for(sess, st) {
+      Some(e) => e
+      None => return err_resp("unknown station for vaultUsed: " + st)
+    }
+    let req = base_codec::json_obj([
+      ("id", base_codec::json_str(j_s(args, "requestId"))),
+      ("vault", base_codec::json_str(vid)),
+      ("item", base_codec::json_str(iid)),
+      ("session", base_codec::json_str("c-1")),
+      ("chat", base_codec::json_str("c-1")),
+      ("mode", base_codec::json_str("env")),
+      ("reason", base_codec::json_str("run")),
+      ("hosts", base_codec::json_arr([])),
+      ("at", base_codec::json_int64(sess.rt.now())),
+      ("status", base_codec::json_str("granted")),
+    ])
+    match evs.apply_sse_batch([wire::Event::{ id: None, name: "vault-request", data: base_codec::json_stringify(req) }]) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.subchat" {
+    let st = j_s(args, "station")
+    let path = j_s(args, "path")
+    let body = base_codec::json_stringify(get_json(args, "body")).to_bytes()
+    vw_set_reply(vw, st, path, 200, body)
+    vw_set_reply(vw, st, path + "&again=1", 200, body)
+    sess.core.search_station_changed(st)
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
+  if op == "viewwork.advance" {
+    let total = j_i(args, "ms")
+    let fixed_step = match base_codec::json_get(args, "stepMs") {
+      Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => Some(n.to_int())
+      _ => None
+    }
+    let out : Array[base_codec::Json] = []
+    if total == 0 {
+      for f in vw_drain_frames(sess) { out.push(f) }
+      return ok_resp(base_codec::json_arr(out))
+    }
+    match fixed_step {
+      Some(step) => {
+        let mut left = total
+        while left > 0 {
+          let d = if left < step { left } else { step }
+          sess.rt.advance(d)
+          for f in vw_drain_frames(sess) { out.push(f) }
+          left -= d
+        }
+      }
+      None => {
+        // Jump directly to each scheduled timer deadline up to `end_ms` (matching `core_runtime` wake scheduling)
+        // instead of draining idle 100ms ticks when no timer fires.
+        let end_ms = sess.rt.now() + total.to_int64()
+        let mut ticks = 0
+        while sess.rt.now() < end_ms && ticks < 10000 {
+          ticks += 1
+          let now = sess.rt.now()
+          let target = match sess.rt.next_timer() {
+            Some(due) if due <= end_ms => due
+            _ => end_ms
+          }
+          let d = if target > now { (target - now).to_int() } else { 0 }
+          sess.rt.advance(d)
+          for f in vw_drain_frames(sess) { out.push(f) }
+          if d == 0 && sess.rt.next_timer() == Some(target) {
+            let step = if end_ms - now > 1L { 1 } else { (end_ms - now).to_int() }
+            if step <= 0 { break }
+            sess.rt.advance(step)
+            for f in vw_drain_frames(sess) { out.push(f) }
+          }
+        }
+      }
+    }
+    return ok_resp(base_codec::json_arr(out))
+  }
+  err_resp("unknown viewwork operation: " + op)
+}

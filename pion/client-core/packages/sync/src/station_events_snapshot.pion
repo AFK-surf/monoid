@@ -479,8 +479,8 @@ fn StationEvents::write_chat_listing_in_burst(
     match put_res {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
-        if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
-        changed_chats.push(put.id)
+        self.note_chat_put(put)
+        if put.changed { changed_chats.push(put.id) }
         match j_opt_str(item, "clientKey") {
           Some(ck) => {
             let cb = self.on_chat_client_key
@@ -801,6 +801,7 @@ fn StationEvents::drop_one_shared_in_burst(
   match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[st, base_codec::json_int(0), key]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      self.rows_told_chat_writes += 1L
       changed.push(id)
       sql::SqlResult::Ok(())
     }
@@ -853,10 +854,10 @@ fn StationEvents::apply_shared_delta_in_burst(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(cid, true)
+            self.note_chat_put(put)
             if put.changed {
               self.woke.shared_delta_written += 1
               affected.push(cid)
-              if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
             }
             match j_opt_str(newer, "clientKey") {
               Some(ck) => {
@@ -880,10 +881,10 @@ fn StationEvents::apply_shared_delta_in_burst(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         seen.set(cid, true)
+        self.note_chat_put(put)
         if put.changed {
           self.woke.shared_delta_written += 1
           affected.push(cid)
-          if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
         }
         match j_opt_str(row, "clientKey") {
           Some(ck) => {
@@ -910,10 +911,10 @@ fn StationEvents::apply_shared_delta_in_burst(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(id, true)
+            self.note_chat_put(put)
             if put.changed {
               self.woke.shared_delta_written += 1
               affected.push(id)
-              if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
             }
             match j_opt_str(row, "clientKey") {
               Some(ck) => {

@@ -331,6 +331,12 @@ fn ClientCore::wire_station_hooks(
       None => ()
     }
   }
+  self.ensure_search_chat_observer()
+  let chat_gen_cell = self.station_searches.chat_table_gen
+  events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
+  events.on_search_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64) -> Unit {
+    self.search_chats_committed(st, rows, before_gen, after_gen)
+  }
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.chat_moves_rows(st, rows)
     self.local_outbox.retire_renamed_rows(st, rows)
