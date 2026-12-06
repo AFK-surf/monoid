@@ -80,7 +80,7 @@ fn pt_cloud_keys(k : PtKeys) -> form::Json {
 
 /// The genesis of `ws`: alice the owner with two app devices, bob a member with one, carol a member with none (made
 /// one since, the lock knowing her), one station; signed by alice's first device.
-fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, String)]) -> form::Json {
+fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, String)], named_station : Bool = true) -> form::Json {
   let dev = fn(base : Bytes, sub : String, label : String, sign : Bytes) -> form::Json {
     form::Json::Obj([
       ("id", lw_s(lw_pub_hex(base))),
@@ -110,7 +110,7 @@ fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, St
       dev(k.b_base, "u-bob", "Bob Mac", k.b_sign),
     ])),
     ("passkeys", form::Json::Arr([])),
-    ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(PT_ST)), ("name", lw_s("Station One"))])])),
+    ("stations", form::Json::Arr(if named_station { [form::Json::Obj([("key", lw_s(PT_ST)), ("name", lw_s("Station One"))])] } else { [] })),
     ("gateways", form::Json::Arr([])),
   ]))
 }
@@ -278,6 +278,8 @@ struct PtWorld {
 }
 
 fn pt_world(name : String, who : String, email : String, role : String, chain : Array[form::Json], k : PtKeys) -> PtWorld {
+  // The new cores start with their own call IDs; earlier fixtures may have left replies.
+  LW_NOW.clear()
   let rt = effect::Runtime::new()
   let t_station = LwStation::new(rt)
   let trusted = pt_core(rt, name + "-t", "u-alice", "alice@example.com", "owner", chain, k.a1_base, Some(k.a1_sign), t_station)

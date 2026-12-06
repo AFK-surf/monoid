@@ -265,3 +265,61 @@ test "usage-workload: jobs legacy remote_runs proof, restarts/queued-cancel excl
   debug_assert(prop(cb0, "memComplete") is Bool(false) && prop(cb0, "memAvgKib") is Null, "post-asOf mem not smeared")
   db.close()
 }
+
+test "usage-workload: pre-handover follow beat + post-attach flush, flush_buffered held memory, and DST 167h window" {
+  let db = ucp_open(":memory:")
+  let sampler = WorkloadSampler::new()
+  let t0 = WL_Q0
+  // Pre-handover beat (db not yet attached): seeds baseline without marking flush due.
+  let due0 = sampler.note_sample(
+    t0,
+    false,
+    8,
+    Some(station_jobs::CpuSample::{ total_ms: 1000L, idle_ms: 900L, at_ms: t0 }),
+    Some((32000000000L, 64000000000L)),
+    true,
+  )
+  debug_assert(!due0, "first pre-handover beat seeds baseline only")
+
+  // Next 15s beat after DB attach: captures full [t0, t0+15s] CPU and memory segment and marks flush due.
+  let due1 = sampler.note_sample(
+    t0 + 15000L,
+    true,
+    8,
+    Some(station_jobs::CpuSample::{ total_ms: 1100L, idle_ms: 950L, at_ms: t0 + 15000L }),
+    Some((32000000000L, 64000000000L)),
+    true,
+  )
+  debug_assert(due1, "first post-attach 15s beat is due for initial flush")
+  debug_assert(sampler.drain_to_db(db, t0 + 15000L), "drains initial 15s segment")
+  debug_assert(uc_i64(db, "SELECT COALESCE(SUM(cpu_up_ms), 0) AS n FROM host_15m") == 15000L, "15s CPU captured")
+  debug_assert(uc_i64(db, "SELECT COALESCE(SUM(mem_up_ms), 0) AS n FROM host_15m") == 15000L, "15s mem captured")
+
+  // Subsequent 30s beat buffers cleanly; flush_buffered advances held memory up to t0+35s and drains.
+  let _ = sampler.note_sample(
+    t0 + 30000L,
+    true,
+    8,
+    Some(station_jobs::CpuSample::{ total_ms: 1200L, idle_ms: 1000L, at_ms: t0 + 30000L }),
+    Some((32000000000L, 64000000000L)),
+    true,
+  )
+  sampler.flush_buffered(db, t0 + 35000L)
+  debug_assert(uc_i64(db, "SELECT COALESCE(SUM(cpu_up_ms), 0) AS n FROM host_15m") == 30000L, "30s cumulative CPU")
+  debug_assert(uc_i64(db, "SELECT COALESCE(SUM(mem_up_ms), 0) AS n FROM host_15m") == 35000L, "35s cumulative mem via flush_buffered")
+
+  // DST spring-forward week: 167 hours with 2h stepMs -> 84 buckets, last bucket 1h.
+  let dst_args = base_codec::json_obj([
+    ("from", base_codec::json_str(WL_Q0.to_string())),
+    ("to", base_codec::json_str((WL_Q0 + 167L * 3600000L).to_string())),
+    ("stepMs", base_codec::json_str((7200000L).to_string())),
+    ("asOf", base_codec::json_str((WL_Q0 + 167L * 3600000L).to_string())),
+    ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("ws-home")), ("home", base_codec::json_bool(true))])),
+  ])
+  let dst_res = match readops_local::usage_workload(db, dst_args) { Ok(j) => j; Err(e) => panic(read_err(e)) }
+  let dst_buckets = match base_codec::json_get(dst_res, "buckets") { Some(Arr(xs)) => xs; _ => [] }
+  debug_assert(dst_buckets.length() == 84, "DST 167h week yields 84 buckets")
+  let last_b = dst_buckets[83]
+  debug_assert(ad_num(last_b, "end") - ad_num(last_b, "at") == 3600000L, "last DST bucket is 1h")
+  db.close()
+}

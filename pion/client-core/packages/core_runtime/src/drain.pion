@@ -27,11 +27,12 @@ fn push_unique_chat_key(
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let captured_epoch = sess.core.account_epoch
   // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
-  let next_due = sess.sh.turn_taking(fn() -> Bool {
+  let shell_due = sess.sh.turn_taking(fn() -> Bool {
     let shell_took = sess.sh.pump(0L)
     let secure_took = secure_drain()
     shell_took || secure_took
   })
+  let next_due = client_telemetry_turn(sess, shell_due)
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     return next_due
@@ -52,6 +53,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut chat_commit = false
     let mut refresh_chats = false
     let mut refresh_stations = false
+    let mut refresh_station_list = false
     let mut refresh_marks = false
     let mut refresh_lock = false
     let mut refresh_jobs = false
@@ -90,6 +92,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
           refresh_chat_all = true
           refresh_stations = true
+          refresh_station_list = true
           refresh_marks = true
           // (the cards of a station's screens and terminals say whether it is reached: `topics.ts` `LINKED`)
           refresh_cards = true
@@ -122,6 +125,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverviewChanged(_, changed) => {
           refresh_stations = true
           for col in changed {
+            if col == "row" || col == "part" || col == "fit" || col == "software" { refresh_station_list = true }
             if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
               refresh_chat = true
               refresh_chat_all = true
@@ -199,6 +203,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           emit_topic_refresh(sess, "composer")
         } else if kind == "overview" {
           refresh_stations = true
+          refresh_station_list = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
           refresh_live = true
           // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
@@ -382,8 +387,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_chats || refresh_stations {
       emit_topic_refresh(sess, "agentCard")
     }
-    if refresh_stations {
+    if refresh_station_list || refresh_lock {
       emit_topic_refresh(sess, "stations")
+    }
+    if refresh_stations {
       emit_topic_refresh(sess, "settings")
       // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
       emit_topic_refresh(sess, "shareIn")
@@ -430,6 +437,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_lock {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
+      // (this device may have come to approve others: its pairing endpoint up then)
+      keep_pair_mesh(sess)
       sess.core.adb_lock_changed()
       // (whether a workspace is in security mode, and where this device stands on its person's own lock: `rigs.ts`
       // `touched`, the rigs' `locked`, `vouched` and `personal`)
@@ -457,6 +466,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "shareIn")
     // (a wizard's model control changed: where its bot was made by scanning, the connect is added, `hooks.ready`)
     sess.core.forms_station_changed("")
+  }
+  let choices = sess.core.take_choice_record_refreshes()
+  let names : Map[String, Bool] = Map::new()
+  for key in choices.keys() {
+    match choices.get(key) {
+      Some(name) if !choose_touched || (name != "newChat" && name != "pick" && name != "preset" && name != "shareIn") =>
+      names.set(name, true)
+      _ => ()
+    }
+  }
+  for name in names.keys() {
+    emit_topic_refresh(sess, name, only=fn(topic) { choices.contains(protocol::topic_key(topic)) })
   }
   // a form changed, or what it reads did (its station's overview, the model control of the connect being added)
   if sess.core.take_forms_touched() || choose_touched {
@@ -586,5 +607,5 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // Draining notifications can enqueue fibers (including the contact commit timer).
   // Report their wake after the drain, even when the shell's turn found no timer.
   let _ = sess.sh.rt.run_ready()
-  sess.sh.rt.next_timer()
+  client_telemetry_turn(sess, sess.sh.rt.next_timer())
 }

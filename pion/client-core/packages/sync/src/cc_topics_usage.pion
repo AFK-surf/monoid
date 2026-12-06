@@ -343,27 +343,29 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       }
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
-      match self.db.all(
-        views::sql_fleet_archived_days(),
-        params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
-      ) {
-        sql::SqlResult::Ok(arows) => {
-          for r_i in 0..<arows.length() {
-            let row = arows[r_i]
-            match sql::col_opt_int64(row, 0) {
-              Some(day_idx) => {
-                let cnt = sql::col_int(row, 1)
-                if cnt > 0 {
-                  let raw_at = day_idx * 86400000L - off_ms + 43200000L
-                  let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
-                  archived_days.push((eff_at, cnt))
+      if self.archive_rows_confirmed(st) {
+        match self.db.all(
+          views::sql_fleet_archived_days(),
+          params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
+        ) {
+          sql::SqlResult::Ok(arows) => {
+            for r_i in 0..<arows.length() {
+              let row = arows[r_i]
+              match sql::col_opt_int64(row, 0) {
+                Some(day_idx) => {
+                  let cnt = sql::col_int(row, 1)
+                  if cnt > 0 {
+                    let raw_at = day_idx * 86400000L - off_ms + 43200000L
+                    let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
+                    archived_days.push((eff_at, cnt))
+                  }
                 }
+                None => ()
               }
-              None => ()
             }
           }
+          _ => ()
         }
-        _ => ()
       }
     }
     let (st_jobs, _) = if st_ok { self.jobs_for_station(st) } else { ([], false) }
@@ -540,55 +542,16 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
     let b = briefs[i]
     let addr = b.address
     let sname = if b.name.length() > 0 { b.name } else { addr }
-    let rate_doc = if !b.online {
-      base_codec::json_obj([("online", base_codec::json_bool(false)), ("supported", base_codec::json_bool(false)), ("items", base_codec::json_arr([]))])
-    } else {
-      match store::get_station_doc(self.db, addr, kind="rates") {
-        sql::SqlResult::Ok(Some(row)) => {
-          let doc = cctu_parse_or_null(row.json)
-          if present::cj_is_obj(doc) {
-            let with_on = if base_codec::json_get(doc, "online").is_some() { doc } else { present::cj_with(doc, "online", base_codec::json_bool(true)) }
-            if base_codec::json_get(with_on, "supported").is_some() { with_on } else { present::cj_with(with_on, "supported", base_codec::json_bool(true)) }
-          } else {
-            base_codec::Json::Null
-          }
-        }
-        _ => base_codec::Json::Null
-      }
-    }
+    let rate_doc = self.station_rates_value(addr)
     sources.push(present::RateSource::{
       address: addr,
       name: sname,
       value: rate_doc,
       named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
-        let mut title_opt : Option[String] = None
-        let mut model_opt : Option[String] = None
-        let mut chat_opt : Option[String] = None
-        match rate_doc {
-          base_codec::Json::Obj(_) => {
-            for it in present::cj_arr(rate_doc, "items") {
-              if present::cj_string(it, "key") == Some(key) {
-                title_opt = present::cj_string(it, "title")
-                model_opt = present::cj_string(it, "model")
-                chat_opt = present::cj_string(it, "chat")
-                break
-              }
-            }
-          }
-          _ => ()
-        }
         match self.chat_of_job_row(addr, key) {
-          Some((cid, ctitle, _, _)) => {
-            if chat_opt.is_none() {
-              chat_opt = Some(cid)
-            }
-            if title_opt.is_none() {
-              title_opt = ctitle
-            }
-          }
-          None => ()
+          Some((cid, title, _, _)) => (title, None, Some(cid))
+          None => (None, None, None)
         }
-        (title_opt, model_opt, chat_opt)
       },
     })
   }

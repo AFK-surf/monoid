@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool) -> base_codec::Json {
   post_state_at(db, owner, key, args, post, clock_now_ms(w))
@@ -34,6 +35,10 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
     Str(ts) if kind!="" && ts.trim()!="" => Some(ts.trim())
     _ => return text_result("about needs a state and a message timestamp",true)
   }
+  if post && field(args,"reply_to").trim() != "" {
+    return text_result("reply_to is for an existing Feishu conversation: the ts of a message in it",true)
+  }
+  let copied_files : Array[String] = []
   let result = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let turn = t.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",[sender])?
     if kind != "" && turn.is_none() { return Err(reject("no active turn")) }
@@ -43,8 +48,15 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
     let mut thread = base_codec::json_null()
     let mut number = base_codec::json_null()
     let mut stamp = base_codec::json_null()
+    let mut post_tid = base_codec::json_null()
+    let mut post_num = 0L
+    let mut post_identity = ""
+    let mut post_card : Option[String] = None
+    let mut post_text = ""
+    let mut post_ws = ""
+    let mut post_paths : Array[String] = []
     if post {
-      let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to)])? {
+      let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to)])? {
         Some(row) => row
         None => return Err(reject("unknown chat"))
       }
@@ -73,21 +85,36 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
           Some(card.to_json())
         }
       }
-      let msg = station_store::NewMessage::{thread:num,ts:None,author_kind:"agent",author:key,agent_identity:Some(identity),text:Some(text),attachments:None,quotes:None,declared:optional(state),client:None,card:card,options:None,proposal:None,at:now_ms}
-      let (n,_) = station_store::insert_message_in_tx(t,msg)?
+      let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
+      let ws_dir = text_column(th, "workspace")
+      let (final_text, final_paths) = match prepare_local_links(text, raw_paths, ws_dir) {
+        Ok(res) => res
+        Err(e) => return Err(reject(e))
+      }
+      if final_paths.length() > LETTER_FILES_MOST {
+        return Err(reject("at most 10 files per message"))
+      }
+      post_tid = tid
+      post_num = num
+      post_identity = identity
+      post_card = card
+      post_text = final_text
+      post_ws = ws_dir
+      post_paths = final_paths
       thread = tid
-      number = sql_db::int64_to_json(n)
-      stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
     }
+    let mut about_target : Option[Map[String,base_codec::Json]] = None
     if kind != "" {
-      let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
-      let target = match about {
+      about_target = match about {
         Some(ts) => {
-          let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
+          let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
           match found {
             None => return Err(reject("about must be the ts of a message in your conversation"))
             Some(r) => {
               if kind == "need_human" {
+                if !matches_null(sql_db::row_val(r,"proposal")) {
+                  return Err(reject("a project proposal is not a blocking question; do not end with need_human about it"))
+                }
                 let auth_ok = text_column(r,"author_kind") == "agent" && text_column(r,"author") == key
                 let latest_text = match t.first("SELECT text FROM merged WHERE thread=?1 AND n=?2",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n")])? {
                   Some(m) => text_column(m,"text").trim()
@@ -104,7 +131,41 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
         None if !post && kind=="need_human" => t.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 ORDER BY e.at DESC,e.n DESC LIMIT 1",[sender])?
         _ => None
       }
-      match target {
+    }
+    if post {
+      let final_attachments : Option[String] = if post_paths.length() > 0 && post_ws != "" {
+        let uploads_real = match uploads_of(owner.data, post_ws) {
+          Some(u) => {
+            let _ = station_sys::mkdir_p(u)
+            match uploads_of(owner.data, post_ws) {
+              Some(r) => r
+              None => return Err(reject("cannot use chat uploads directory"))
+            }
+          }
+          None => return Err(reject("cannot use chat uploads directory"))
+        }
+        match copy_attachments(post_ws, uploads_real, post_paths, now_ms) {
+          Ok(items) => {
+            for item in items {
+              let p = field(item, "path")
+              if p != "" { copied_files.push(p) }
+            }
+            Some(base_codec::json_stringify(base_codec::json_arr(items)))
+          }
+          Err(e) => return Err(reject(e))
+        }
+      } else {
+        None
+      }
+      let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
+      let (n,_) = station_store::insert_message_in_tx(t,msg)?
+      thread = post_tid
+      number = sql_db::int64_to_json(n)
+      stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
+    }
+    if kind != "" {
+      let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
+      match about_target {
         Some(r) => { thread=sql_db::row_val(r,"thread"); number=sql_db::row_val(r,"n"); stamp=sql_db::row_val(r,"ts") }
         None => ()
       }
@@ -119,6 +180,9 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
       }
       text_result(s,false)
     }
-    Err(e) => text_result(e.message,true)
+    Err(e) => {
+      for p in copied_files { let _ = station_sys::unlink(p) }
+      text_result(e.message,true)
+    }
   }
 }

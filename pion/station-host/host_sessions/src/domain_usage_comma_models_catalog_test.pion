@@ -73,9 +73,9 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   debug_assert(count_number(match before_gem { Obj(fs) => { let m : Map[String, base_codec::Json] = Map::new(); for p in fs { m.set(p.0, p.1) }; m }; _ => Map::new() }, "cost") == 0.0, "s-gem cost 0 before catalog")
   debug_assert(count_number(match before_gem { Obj(fs) => { let m : Map[String, base_codec::Json] = Map::new(); for p in fs { m.set(p.0, p.1) }; m }; _ => Map::new() }, "unpricedCalls") == 1.0, "s-gem 1 unpricedCall before catalog")
 
-  // Write catalog naming gemini-4-carbon -> reprice_all_sessions_in updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
+  // Write catalog naming gemini-4-carbon -> reprice_unpriced_sessions updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
   debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", "{\"etag\":\"\\\"g-1\\\"\",\"models\":{\"gemini-4-carbon\":{\"name\":\"Gemini 4 Carbon\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}}}}\n".to_bytes()), "write g-1 catalog")
-  reprice_all_sessions_in(root)
+  let _ = reprice_unpriced_sessions(root)
   let after_gem = match db.first("SELECT usage FROM session_usage WHERE session = 's-gem'", []) {
     Ok(Some(r)) => match base_codec::json_parse(text_column(r, "usage")) { Ok(j) => j; Err(e) => panic(e) }
     _ => panic("missing s-gem after")

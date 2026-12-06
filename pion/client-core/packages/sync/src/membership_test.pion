@@ -1070,7 +1070,7 @@ test "Slice 2B-1 R2: fail-closed direct auth.complete, unauth switch + sessions/
 
   // 1. Direct-param `auth.complete` with failing `on_accounts_persisted` MUST fail with `storage_error`
   //    and keep `unauthenticated == true` and `auth_store` empty!
-  let b_res = mt_expect_ok_json(mt_call(core, 1L, "auth.begin", base_codec::json_obj([])), "auth.begin")
+  let b_res = mt_expect_ok_json(mt_call(core, 1L, "auth.begin", base_codec::json_obj([("redirect_uri", base_codec::json_str("stillfail://auth/callback")), ("return_to", base_codec::json_str("/"))])), "auth.begin")
   let st_tok = j_str(b_res, "state")
   core.set_on_accounts_persisted(fn(_doc : base_codec::Json) -> Result[Unit, String] {
     Err("disk_full")

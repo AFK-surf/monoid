@@ -224,6 +224,20 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) { Some(why) => return reply(403,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))]))); None => () }
     None => ()
   }
+  let move_card : Option[(base_codec::Json, String)] = match owner {
+    Some(_) => match db.first("SELECT card, ts FROM entries WHERE thread=?1 AND n=?2 AND kind='message'", [id, n]) {
+      Ok(Some(r)) => match base_codec::json_parse(text_column(r, "card")) {
+        Ok(c) if base_codec::json_get(c, "move") is Some(Obj(_)) => Some((c, text_column(r, "ts")))
+        _ => None
+      }
+      _ => None
+    }
+    None => None
+  }
+  match (move_card, owner) {
+    (Some((c, ts)), Some(o)) => match move_card_may(o.data, c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
+    _ => ()
+  }
   let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id)
   match r {
     Ok((card_ts, kept_label, matched_id)) => {
@@ -231,6 +245,24 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         (Some((m,c,ts)),Some(o)) if card_ts != "" => {
           m.chosen(w,db,o.data,c,viewer,kept_label,tid_i64,ts,matched_id)
           o.inbox_changed = true
+        }
+        _ => ()
+      }
+      match (move_card, owner) {
+        (Some((c, ts)), Some(o)) if card_ts != "" => {
+          let lang = host_upkeep::config_lang(w, o.data)
+          if move_card_chosen(
+            o.data, lang, c, viewer, kept_label, tid_i64, ts, matched_id,
+            fn(sess : String, text : String) -> Unit { notify_session(w, db, sess, text) },
+            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool) -> Result[Unit, String] {
+              match o.moves {
+                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy)
+                None => Err("mover not available")
+              }
+            },
+          ) {
+            o.inbox_changed = true
+          }
         }
         _ => ()
       }
@@ -246,11 +278,18 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
   }
 }
 
-fn choices(db : sql_db::Db, key : base_codec::Json) -> Result[(String,Array[Map[String,base_codec::Json]]),String] {
+fn choices(
+  db : sql_db::Db,
+  key : base_codec::Json,
+  resolve_author : Option[(String) -> Result[Option[String], String]] = None,
+) -> Result[(String,Array[Map[String,base_codec::Json]]),String] {
   let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
   let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
   let rows = match db.all(sql,[key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
   let text = StringBuilder()
-  for row in rows { text.write_string("<card-choice>"+text_column(row,"viewer")+" chose "+text_column(row,"option")+"</card-choice>\n") }
+  for row in rows {
+    let who = resolve_delivery_author(text_column(row, "viewer"), resolve_author)
+    text.write_string("<card-choice>"+who+" chose "+text_column(row,"option")+"</card-choice>\n")
+  }
   Ok((text.to_string(),rows))
 }

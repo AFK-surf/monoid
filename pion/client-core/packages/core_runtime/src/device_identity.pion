@@ -391,16 +391,22 @@ fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
     }
     return
   }
-  self.keep.set_sealed(SIGNER_KEY, drawn, fn(s : Result[Unit, String]) -> Unit {
+  self.seal_signer_k(drawn, id, k)
+}
+
+fn DeviceIdentity::seal_signer_k(self : DeviceIdentity, seed : Bytes, id : String, k : (SignerRead) -> Unit, preserve_signer : Bool = false) -> Unit {
+  let failed = fn(why : String) -> Unit {
+    wipe(seed)
+    let unreadable = SignerRead::Unreadable(why)
+    k(if preserve_signer { unreadable } else { self.settle(None, unreadable) })
+  }
+  self.keep.set_sealed(SIGNER_KEY, seed, fn(s : Result[Unit, String]) -> Unit {
     if self.closed {
-      k(closed_read([drawn]))
+      k(closed_read([seed]))
       return
     }
     match s {
-      Err(e) => {
-        wipe(drawn)
-        k(self.settle(None, SignerRead::Unreadable("lock-signer not kept: " + e)))
-      }
+      Err(e) => failed("lock-signer not kept: " + e)
       Ok(_) =>
       // read back the same before it is taken: what signs is what the next run reads
       self.keep.get_sealed(SIGNER_KEY, fn(g : Result[Option[Bytes], String]) -> Unit {
@@ -409,31 +415,85 @@ fn DeviceIdentity::make_now(self : DeviceIdentity, k : (SignerRead) -> Unit) -> 
           _ => None
         }
         if self.closed {
-          k(closed_read(match back { Some(b) => [drawn, b]; None => [drawn] }))
+          k(closed_read(match back { Some(b) => [seed, b]; None => [seed] }))
           return
         }
         match back {
           Some(b) => {
-            let same = same_bytes(b, drawn)
+            let same = same_bytes(b, seed)
             wipe(b)
             if same {
-              k(self.settle(Some(drawn), SignerRead::Kept(id)))
+              k(self.settle(Some(seed), SignerRead::Kept(id)))
             } else {
-              wipe(drawn)
-              k(self.settle(None, SignerRead::Unreadable("lock-signer did not read back as it was kept")))
+              failed("lock-signer did not read back as it was kept")
             }
           }
           None => {
-            wipe(drawn)
             let why = match g {
               Err(e) => "lock-signer not read back: " + e
               _ => "lock-signer did not read back as it was kept"
             }
-            k(self.settle(None, SignerRead::Unreadable(why)))
+            failed(why)
           }
         }
       })
     }
+  })
+}
+
+/// Read the previous store only for a key still named by a held lock. Serialize the replacement with key loads and makes.
+/// Reply with whether the lookup is settled and whether it installed a signer.
+fn DeviceIdentity::recover_signer_k(
+  self : DeviceIdentity,
+  id : String,
+  may : () -> Bool,
+  past : (String, (Result[Array[Bytes], String]) -> Unit) -> Unit,
+  k : (Bool, Bool) -> Unit,
+) -> Unit {
+  self.run(fn(done : () -> Unit) -> Unit {
+    let can_replace = match self.signer {
+      SignerRead::Kept(_) | SignerRead::NoneKept => self.plain_cleaned
+      SignerRead::Unreadable(_) => false
+    }
+    if self.closed || !can_replace || !may() {
+      done()
+      k(false, false)
+      return
+    }
+    past(SIGNER_KEY, fn(read : Result[Array[Bytes], String]) -> Unit {
+      let mut found : Option[Bytes] = None
+      match read {
+        Ok(seeds) => {
+          for seed in seeds {
+            if found.is_none() && !self.closed && signer_id_of(seed) == Some(id) {
+              found = Some(seed)
+            } else {
+              wipe(seed)
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      match found {
+        Some(seed) if !self.closed && may() => self.seal_signer_k(self.hold(seed), id, fn(read_back : SignerRead) -> Unit {
+          let wrote = match read_back {
+            SignerRead::Kept(got) => got == id
+            _ => false
+          }
+          k(wrote, wrote)
+          done()
+        }, preserve_signer=true)
+        _ => {
+          let settled = found.is_none() && (read is Ok(_)) && !self.closed && may()
+          match found {
+            Some(seed) => wipe(seed)
+            None => ()
+          }
+          done()
+          k(settled, false)
+        }
+      }
+    })
   })
 }
 
@@ -753,8 +813,13 @@ fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Uni
     return
   }
   // (the vaults' page reads the same view of this device: `vaults` is projected from the lock's)
-  if sess.core.set_device_identity(identity.base_id(), identity.signer_id()) {
+  let changed = sess.core.set_device_identity(identity.base_id(), identity.signer_id())
+  let vault_changed = note_vault_signer_from_host(sess.core, identity)
+  if changed {
+    sess.core.vault_identity_ready()
     emit_topic_refresh(sess, "lock")
+  }
+  if changed || vault_changed {
     emit_topic_refresh(sess, "vaults")
   }
 }
@@ -784,6 +849,8 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   if e2e_mode == 2 {
     // E2E `{ page: true }` (web page in a desktop browser): no app keys, no sealer, no personal lock, no vault.
     sess.core.device_kind = "web"
+    client_startup_read(sess, "signer_ms")
+    client_startup_read(sess, "box_ms")
     identity.read_base_k(fn(r : Result[String, String]) -> Unit {
       match r {
         Err(e) => log_runtime_warn(e)
@@ -796,15 +863,17 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   if e2e_mode == 1 {
     // E2E `{ sealed: false }` (old app with no sealer): plain `lock-signer` only, no personal lock or vault.
     identity.plain_only = true
+    client_startup_read(sess, "box_ms")
     identity.plain_set = Some(fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       storage_set_k(sess.sh, key, v, k)
     })
   } else {
     // (this device's key on its person's own lock: its id read now, its seed only by an act of the person's)
+    wire_lock_signer_recovery(sess.core, identity, secure_past_k, fn() -> Unit { tell_device_identity(sess, identity) })
     identity.set_personal_keep(runtime_personal_keep(sess.sh))
     sess.core.set_personal_host(runtime_personal_host(sess, identity))
     // (the vault's box key kept for the person, its public half read now with nobody asked)
-    sess.core.set_vault_host(runtime_vault_host(sess))
+    sess.core.set_vault_host(runtime_vault_host(sess), on_box_read=fn() { client_startup_read(sess, "box_ms") })
     // (the password manager's keys and Bitwarden's fetch)
     sess.core.set_passwords_host(runtime_passwords_host(sess))
   }
@@ -834,6 +903,7 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   sess.core.set_device_identity_loading(true)
   identity.load_k(fn(r : SignerRead) -> Unit {
     sess.core.set_device_identity_loading(false)
+    client_startup_read(sess, "signer_ms")
     match r {
       SignerRead::Unreadable(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
       _ => ()

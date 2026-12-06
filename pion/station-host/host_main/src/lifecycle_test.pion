@@ -16,7 +16,7 @@ fn run_test_has(dir : String, name : String) -> Bool { file_id(dir + "/" + name)
 
 // This process's run/ as supervise_with writes it (status.sock a file standing in for the socket).
 fn run_test_mine(dir : String, pid : Int64, fd : Int) -> (Launcher, Int64) {
-  let control = Launcher::{fd:fd, ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1, passwords:None, updates:None}
+  let control = Launcher::{fd:fd, sleep_capable:false, sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1, passwords:None, updates:None}
   run_test_put(dir, "ports.json", "{\"admin\":4760}")
   control.ports_id = file_id(dir + "/ports.json")
   run_test_put(dir, "hub.json", "{\"pid\":" + pid.to_string() + "}")

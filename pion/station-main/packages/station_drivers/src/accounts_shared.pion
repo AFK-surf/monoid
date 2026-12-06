@@ -236,7 +236,7 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
     Some(ra) => ra
     None => {
       let base = if since_ms > 0L { since_ms } else { now_ms }
-      if base + SPENT_FOR_MS > now_ms { base + SPENT_FOR_MS } else { now_ms + SPENT_FOR_MS }
+      base + SPENT_FOR_MS
     }
   }
 }

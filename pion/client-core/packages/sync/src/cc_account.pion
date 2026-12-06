@@ -28,6 +28,8 @@ pub fn ClientCore::switch_workspace(self : ClientCore, ws : String) -> Unit {
     })
   }
   self.workspace = ws
+  self.queue_view_refresh(fn(t) { protocol::topic_workspace(t).is_none() })
+  self.archive_topics_moved(protocol::Topic::{ name: "archive", params: [] })
   match self.membership.role_of(ws) {
     Some(r) => { self.viewer_role = r }
     None => if self.db_account_sub.is_some() { self.viewer_role = "member" }
@@ -99,6 +101,11 @@ pub fn ClientCore::set_db_account_sub(
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  self.view_refresh.clear()
+  self.choose.records_by_topic.clear()
+  self.choose.record_refreshes.clear()
+  self.archive_forget_where(fn(_st : String) -> Bool { true })
+  self.archives_unconfirmed.clear()
   // (what waited behind the workspace in view was the account's)
   self.in_view_waits_let_go()
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
@@ -190,6 +197,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_pages.clear()
   self.chat_places.clear()
   self.chat_place_order.clear()
+  self.former_places_reading.clear()
   self.chat_sub_snapshots.clear()
   self.chat_sub_targets.clear()
   self.chat_row_dest_ws.clear()
@@ -240,6 +248,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
     }
   }
   self.status_reset()
+  self.clear_client_spans()
   self.client_reports.cancel_station_traces()
   self.status_downs.clear()
   self.status_db_notes.clear()
@@ -385,6 +394,7 @@ pub fn ClientCore::switch_account_db(
   self.extra_sync.clear()
 
   // Atomically switch every DB holder to `new_db`.
+  self.adb_save_pending_grants()
   self.db = new_db
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_db)
@@ -469,6 +479,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.extra_events.clear()
   self.extra_sync.clear()
 
+  self.adb_save_pending_grants()
   self.db = new_mem_db
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_mem_db)
@@ -784,8 +795,8 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   advanced
 }
 
-/// Clear lock-refusal admission blocks and re-trigger `on_station_admission_needed` for every
-/// live station in `ws` (or all workspaces when `ws == ""`) currently paused for admission.
+/// Clear lock-refusal blocks and wake stations retrying a refused lock or paused for admission,
+/// in `ws` (or all workspaces when `ws == ""`).
 pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : String) -> Unit {
   // (a lock held, or the person's own lock moved: the chain handed over by itself where it is to be, a turn after,
   // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
@@ -804,16 +815,20 @@ pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : S
   if !self.live {
     return
   }
-  if (ws.length() == 0 || self.events.workspace == ws) && self.events.is_paused_for_admission() {
-    self.notify_station_admission_needed(self.station)
-  }
-  let ks = self.extra_events.keys()
-  for i in 0..<ks.length() {
-    let st = ks[i]
-    match self.extra_events.get(st) {
-      Some(ev) => if (ws.length() == 0 || ev.workspace == ws) && ev.is_paused_for_admission() {
+  let wake = fn(st : String, ev : StationEvents) -> Unit {
+    if ws.length() == 0 || ev.workspace == ws {
+      if ev.is_paused_for_admission() {
         self.notify_station_admission_needed(st)
+      } else if ev.link.lock {
+        ev.note_cloud_reconnected()
       }
+    }
+  }
+  wake(self.station, self.events)
+  let ks = self.extra_events.keys()
+  for st in ks {
+    match self.extra_events.get(st) {
+      Some(ev) => wake(st, ev)
       None => ()
     }
   }

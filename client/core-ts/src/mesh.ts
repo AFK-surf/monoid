@@ -19,7 +19,7 @@
 // its names, so that another program is built on it (scripts/base.ts holds it so).
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { dialLine, formatPrepareTrace, type PrepareTrace, record, recordDht, recording, said, stationTag } from "./record.ts";
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Semaphore } from "effect";
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Scope, Semaphore } from "effect";
 import { CoreError, asCoreError, failedIn } from "./error.ts";
 import type { BaseHost, Pull } from "./host-of.ts";
 import { t } from "./lang.ts";
@@ -33,6 +33,30 @@ import type { Wakes } from "./wake.ts";
 type J = any;
 
 export const DEVICE_KEY = "device";
+export const ON_DEMAND_IDLE_FG_MS = 2 * 60_000;
+export const ON_DEMAND_IDLE_BG_MS = 30_000;
+
+const identityLocks = new WeakMap<BaseHost, Semaphore.Semaphore>();
+
+/// The endpoint's key can be read before any transport exists.
+export function readDeviceIdentity(host: BaseHost): Effect.Effect<{ secret: Uint8Array; deviceId: string }, CoreError> {
+  let lock = identityLocks.get(host);
+  if (lock === undefined) identityLocks.set(host, (lock = Semaphore.makeUnsafe(1)));
+  return lock.withPermits(1)(Effect.gen(function* () {
+    let secret = yield* Effect.mapError(host.storageGet(DEVICE_KEY), asCoreError);
+    if (secret === null || secret.length !== 32) {
+      secret = new Uint8Array(32);
+      host.randomBytes(secret);
+      yield* Effect.mapError(host.storageSet(DEVICE_KEY, secret), asCoreError);
+    }
+    return { secret, deviceId: hex(ed25519.getPublicKey(secret)) };
+  }));
+}
+/// The device ID from the bound endpoint, or from its key before the endpoint is needed.
+export function readDeviceId(host: BaseHost, mesh: Pick<Mesh, "deviceId"> | null = null): Effect.Effect<string, CoreError> {
+  return mesh === null ? Effect.map(readDeviceIdentity(host), ({ deviceId }) => deviceId) : Effect.succeed(mesh.deviceId());
+}
+
 export const RENEW_MS = 5 * 60_000;
 export const CONNECT_TIMEOUT_MS = 10_000;
 /// How long a dial waits for its endpoint to get onto a relay before its CONNECT_TIMEOUT_MS counts all the same
@@ -269,6 +293,9 @@ export type LinkNet = {
   lan?: string[];
   /// Live P2P (iroh) link reading when primary traffic goes via a Hub; absent otherwise or before P2P connects.
   p2p?: LinkNet | null;
+  standby?: boolean;
+  rxBps?: number;
+  txBps?: number;
 };
 
 /// One dial attempt of the latest round to a peer (`Mesh.diag`).
@@ -625,6 +652,40 @@ function headersOf(v: J): [string, string][] {
   return Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? x : JSON.stringify(x)]);
 }
 
+type StreamLease = {
+  take: () => Effect.Effect<() => void>;
+  link: () => Effect.Effect<Link, CoreError>;
+};
+const streamLeases = new WeakMap<Link, StreamLease>();
+
+/// Both halves of a duplex stream keep its lease. A reset terminates both at once.
+class StreamLifetime {
+  #incoming = true;
+  #outgoing: boolean;
+  #cancelled = false;
+  readonly #stream: IrohStream;
+  readonly #release: () => void;
+  constructor(stream: IrohStream, release: () => void, finished: boolean) {
+    this.#stream = stream;
+    this.#release = release;
+    this.#outgoing = !finished;
+  }
+  readEnded(): void {
+    this.#incoming = false;
+    if (!this.#outgoing) this.#release();
+  }
+  writeEnded(): void {
+    this.#outgoing = false;
+    if (!this.#incoming) this.#release();
+  }
+  cancel(): void {
+    if (this.#cancelled) return;
+    this.#cancelled = true;
+    try { this.#stream.reset(0); }
+    finally { this.#release(); }
+  }
+}
+
 export class Link {
   readonly conn: IrohConnection;
   readonly endpoint?: IrohEndpoint;
@@ -724,6 +785,18 @@ export class Link {
   /// would read.
   /// `media`: a token its frames' datagrams are taken under before its head goes (IrohStream.receiveMediaDatagrams), the
   /// head made knowing whether they are (`head` a function); the fourth of what it gives.
+  #useStream<A>(open: (link: Link, release: () => void) => Effect.Effect<A, CoreError>): Effect.Effect<A, CoreError> {
+    return Effect.suspend(() => {
+      const lease = streamLeases.get(this);
+      if (lease === undefined) return open(this, () => {});
+      return Effect.uninterruptibleMask((restore) => Effect.flatMap(lease.take(), (release) =>
+        restore(Effect.flatMap(lease.link(), (link) => open(link, release))).pipe(
+          Effect.onExit((exit) => exit._tag === "Failure" ? Effect.sync(release) : Effect.void),
+        ),
+      ));
+    });
+  }
+
   #open(head: J | ((media: boolean) => J), finish: boolean, body: Uint8Array | null, wrote?: (sent: number) => void, media = 0, guard?: () => boolean): Effect.Effect<[IrohStream, Lines, J, boolean], CoreError> {
     let opened: IrohStream | null = null;
     return Effect.gen({ self: this }, function* () {
@@ -764,7 +837,7 @@ export class Link {
     }).pipe(Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : Effect.sync(() => opened?.reset(0)))));
   }
 
-  static #body(link: Link, stream: IrohStream, lines: Lines): Pull<Uint8Array> & { claim(): Uint8Array | null; restore(prefix: Uint8Array): void } {
+  static #body(link: Link, stream: IrohStream, lines: Lines, lifetime: StreamLifetime): Pull<Uint8Array> & { claim(): Uint8Array | null; restore(prefix: Uint8Array): void } {
     let carry: Uint8Array | null = lines.carry.length > 0 ? lines.carry : null;
     let done = false;
     let started = false;
@@ -788,9 +861,15 @@ export class Link {
         }
         if (done) return Effect.succeed(null);
         return Effect.map(
-          Effect.tapError(stream.read(), () => Effect.sync(() => (done = true))),
+          stream.read().pipe(Effect.onExit((exit) => exit._tag === "Failure" ? Effect.sync(() => {
+            done = true;
+            lifetime.cancel();
+          }) : Effect.void)),
           (chunk) => {
-            if (chunk === null) done = true;
+            if (chunk === null) {
+              done = true;
+              lifetime.readEnded();
+            }
             else link.came += chunk.length;
             return chunk;
           },
@@ -802,10 +881,7 @@ export class Link {
   /// One request on its own stream; `wrote`: how much of its body has gone, as it goes.
   request(head: RequestHead, body: Uint8Array, wrote?: (sent: number) => void, guard?: () => boolean): Effect.Effect<Reply, CoreError> {
     const wire = { method: head.method, path: head.path, headers: Object.fromEntries(head.headers) };
-    return Effect.mapError(
-      Effect.map(this.#open(wire, true, body, wrote, 0, guard), ([stream, lines, reply]) => ({ status: reply.status, headers: headersOf(reply.headers), body: Link.#body(this, stream, lines), cancel: () => stream.reset(0) })),
-      (e) => this.refused ?? e,
-    );
+    return this.#request(wire, body, wrote, guard);
   }
 
   /// A preview page's WebSocket on its own stream: the stream stays open both ways.
@@ -823,12 +899,16 @@ export class Link {
   }
 
   #duplex(wire: J | ((media: boolean) => J), media = 0): Effect.Effect<[Reply, SocketOut], CoreError> {
-    return Effect.map(this.#open(wire, false, null, undefined, media), ([stream, lines, reply, taking]) => {
+    return this.#useStream((link, release) => Effect.map(link.#open(wire, false, null, undefined, media), ([stream, lines, reply, taking]) => {
+      const lifetime = new StreamLifetime(stream, release, false);
+      const failed = Effect.sync(() => lifetime.cancel());
       const out: SocketOut = {
-        write: (bytes) => Effect.mapError(stream.write(bytes), cut),
-        finish: () => void Effect.runFork(Effect.ignore(stream.finish())),
+        write: (bytes) => Effect.mapError(stream.write(bytes), cut).pipe(Effect.onExit((exit) => exit._tag === "Failure" ? failed : Effect.void)),
+        finish: () => void Effect.runFork(Effect.ignore(stream.finish().pipe(Effect.onExit((exit) =>
+          exit._tag === "Success" ? Effect.sync(() => lifetime.writeEnded()) : failed,
+        )))),
       };
-      const body = Link.#body(this, stream, lines);
+      const body = Link.#body(link, stream, lines, lifetime);
       const tapping = stream.tap;
       // (what came past the reply goes to the host with it, so it reads the frames from their start)
       const tap =
@@ -843,15 +923,25 @@ export class Link {
                   return tapped;
                 });
               });
-      return [{ status: reply.status, headers: headersOf(reply.headers), body, cancel: () => stream.reset(0), tap, ...(taking ? { datagrams: true } : {}) }, out] as [Reply, SocketOut];
-    });
+      return [{ status: reply.status, headers: headersOf(reply.headers), body, cancel: () => lifetime.cancel(), tap, ...(taking ? { datagrams: true } : {}) }, out] as [Reply, SocketOut];
+    }));
   }
 
   /// A request with no body whose head line carries further fields (`more`, after its headers), on its own stream: this
   /// phone's adb offered to the station, or asked about, its head's `adb` (adb.ts).
   ask(head: RequestHead, more: Record<string, unknown>, guard?: () => boolean): Effect.Effect<Reply, CoreError> {
     const wire = { method: head.method, path: head.path, headers: Object.fromEntries(head.headers), ...more };
-    return Effect.map(this.#open(wire, true, null, undefined, 0, guard), ([stream, lines, reply]) => ({ status: reply.status, headers: headersOf(reply.headers), body: Link.#body(this, stream, lines), cancel: () => stream.reset(0) }));
+    return this.#request(wire, null, undefined, guard);
+  }
+
+  #request(wire: J, body: Uint8Array | null, wrote?: (sent: number) => void, guard?: () => boolean): Effect.Effect<Reply, CoreError> {
+    return this.#useStream((link, release) => Effect.mapError(
+      Effect.map(link.#open(wire, true, body, wrote, 0, guard), ([stream, lines, reply]) => {
+        const lifetime = new StreamLifetime(stream, release, true);
+        return { status: reply.status, headers: headersOf(reply.headers), body: Link.#body(link, stream, lines, lifetime), cancel: () => lifetime.cancel() };
+      }),
+      (e) => link.refused ?? e,
+    ));
   }
 
   /// The next stream the station opens on the link; null once it closed.
@@ -1083,6 +1173,17 @@ function relayQualityOf(raw: unknown, now: number): RelayQualityState {
 }
 
 /// An opening shared by everyone who asks for the same station address meanwhile.
+type ReclaimState = {
+  lock: Semaphore.Semaphore;
+  onDemand: boolean;
+  activeStreams: number;
+  holds: number;
+  standby: boolean;
+  idleSince: number | null;
+  released: Deferred.Deferred<void>;
+  timer: { cancel: Deferred.Deferred<void>; at: number } | null;
+};
+
 type Opening = { done: Deferred.Deferred<Link, CoreError>; result: { ok: Link } | { err: CoreError; unanswered: boolean } | null; controls?: DialControl[] };
 
 /// A link tried beside an opening still under way (`hedge`).
@@ -1097,7 +1198,7 @@ export type MeshEnv = {
   iroh: Iroh;
   /// Program-owned admission to additional transports, on the same endpoint.
   prepare?(address: string, endpoint: IrohEndpoint, trace?: PrepareTrace): Effect.Effect<string | undefined, CoreError>;
-  linked?(address: string, link: Link, endpoint: IrohEndpoint): Effect.Effect<void, CoreError>;
+  linked?(address: string, link: Link, endpoint: IrohEndpoint, hold?: Effect.Effect<void, never, Scope.Scope>): Effect.Effect<void, CoreError>;
   wakes: Wakes;
   /// The protocol its links are dialled on (what the peer's endpoint takes).
   alpn: Uint8Array;
@@ -1118,6 +1219,9 @@ export type MeshEnv = {
   /// Relay paths kept open per settled station on the main endpoint when the host exposes `setDisabledRelays`,
   /// `insertRelay`, and `removeRelay` (unset or <= 0: disabled).
   hotRelays?: number;
+  onDemandIdleFgMs?: number;
+  onDemandIdleBgMs?: number;
+  away?: (addr: string) => boolean;
   /// Relay paths kept open per settled idle station (`idle` returns true for every open link of that station) on the
   /// main endpoint when the host exposes relay controls (unset or <= 0: disabled).
   idleHotRelays?: number;
@@ -1158,6 +1262,11 @@ export class Mesh {
   /// put on.
   #relayToken: RelayToken | null = null;
   readonly #links = new Map<string, Opening>();
+  readonly #reclaim = new Map<string, ReclaimState>();
+  readonly #released = new WeakSet<Link>();
+  readonly #dialEpoch = new WeakMap<Link, Deferred.Deferred<void>>();
+  readonly #raceControls = new Map<string, DialControl>();
+  #background = false;
   #changed: Deferred.Deferred<void>[] = [];
   readonly #racing = new Set<string>();
   #stuck: { endpoint: IrohEndpoint; wakeGen: number } | null = null;
@@ -1197,9 +1306,9 @@ export class Mesh {
   readonly #fences = new Map<string, string[]>();
   /// By address: the ways open to it (the link requests go on among them), each pinged every TICK_MS while it has any.
   readonly #ways = new Map<string, Way[]>();
-  readonly #steering = new Set<string>();
+  readonly #steering = new Map<string, Deferred.Deferred<void>>();
   /// Ways let go, closed RETIRE_MS later (what is still coming on them comes meanwhile).
-  readonly #retiring = new Set<Link>();
+  readonly #retiring = new Map<Link, string>();
   /// Completed when a link is retired so `env.linked` yields ingress ownership at once instead of waiting RETIRE_MS.
   readonly #linkEnded = new WeakMap<Link, Deferred.Deferred<void>>();
   readonly #exploring = new Set<string>();
@@ -1327,14 +1436,7 @@ export class Mesh {
     if (own.length > 0) throw new Error(`MeshEnv.says names ${own.join(" and ")}: a control line's own, which the mesh writes`);
     return Effect.gen(function* () {
       const host = env.host;
-      const stored = yield* Effect.mapError(host.storageGet(DEVICE_KEY), asCoreError);
-      let secret: Uint8Array;
-      if (stored !== null && stored.length === 32) secret = stored;
-      else {
-        secret = new Uint8Array(32);
-        host.randomBytes(secret);
-        yield* Effect.mapError(host.storageSet(DEVICE_KEY, secret), asCoreError);
-      }
+      const { secret } = yield* readDeviceIdentity(host);
       const daysRaw = parseJson(yield* Effect.orElseSucceed(host.storageGet(NET_DAY_KEY), () => null)) as J;
       const days: Record<string, Day> = daysRaw !== null && typeof daysRaw === "object" && !Array.isArray(daysRaw) ? daysRaw : {};
       const speedsRaw = parseJson(yield* Effect.orElseSucceed(host.storageGet(SPEED_KEY), () => null)) as J;
@@ -1923,6 +2025,7 @@ export class Mesh {
   replaced(addr: string, link: Link): Effect.Effect<void> {
     return Effect.suspend(() => {
       const loop: Effect.Effect<void> = Effect.suspend(() => {
+        if (this.#released.has(link)) return Effect.never;
         if (!this.#isCurrent(addr, link)) return Effect.void;
         const d = Deferred.makeUnsafe<void>();
         this.#changed.push(d);
@@ -2449,7 +2552,7 @@ export class Mesh {
   }
 
   #isIdle(addr: string): boolean {
-    return this.#env.idle?.(addr) === true;
+    return (!this.isOnDemand(addr) || !this.busy(addr)) && this.#env.idle?.(addr) === true;
   }
 
   #stationIdle(id: string): boolean {
@@ -2461,7 +2564,7 @@ export class Mesh {
       if (o.result === null) return false;
       if ("ok" in o.result && o.result.ok.usable()) {
         any = true;
-        if (!check(a)) return false;
+        if (!this.#isIdle(a)) return false;
       }
     }
     return any;
@@ -2490,6 +2593,8 @@ export class Mesh {
     if (this.#closed) return;
     const addrs = addr !== undefined ? [addr] : [...this.#links.keys()];
     for (const a of addrs) {
+      const state = this.#reclaim.get(a);
+      if (state?.onDemand) this.#idleDeadline(a, state);
       if (this.#isIdle(a)) continue;
       this.#wakeSteer(a);
       const id = endpointId(a);
@@ -2580,7 +2685,10 @@ export class Mesh {
       return [...this.relays];
     }
     const mainStations = this.#openMainStationIds();
-    if (mainStations.size === 0) return [...this.relays];
+    if (mainStations.size === 0) {
+      const standby = this.#links.size === 0 && [...this.#reclaim.values()].some((state) => state.onDemand && state.standby);
+      return standby ? [] : [...this.relays];
+    }
     const union = new Set<string>();
     for (const id of mainStations) {
       const hot = this.#hot.get(id);
@@ -3055,8 +3163,9 @@ export class Mesh {
           }
         }
       });
-    const runOpen = open(this.#env, endpoint, relays, endpointId(addr), credentials, fresh, null, ctx, ips, addr, onDone, onRelayReady, fallbackRelay).pipe(
-      Effect.tapError(noteMainFail),
+    const runOpen = this.#dialLease(addr,
+      open(this.#env, endpoint, relays, endpointId(addr), credentials, fresh, null, ctx, ips, addr, onDone, onRelayReady, fallbackRelay)
+        .pipe(Effect.tapError(noteMainFail)),
     );
     if (!this.#hasHotMode()) return runOpen;
     return Effect.gen({ self: this }, function* () {
@@ -3077,9 +3186,168 @@ export class Mesh {
   /// The link to a station at `addr`, opening it (or opening again a closed one) with a credential from `credentials`,
   /// its workspace's; `theirs`: the relays its workspace has of its own; `off`: the ways it turned off (relays, kinds of
   /// way), none gone that way. The same station at another address (in another workspace) has a link of its own.
+  #leaseState(addr: string): ReclaimState {
+    let state = this.#reclaim.get(addr);
+    if (state === undefined) {
+      state = { lock: Semaphore.makeUnsafe(1), onDemand: false, holds: 0, activeStreams: 0, standby: false, idleSince: null, released: Deferred.makeUnsafe<void>(), timer: null };
+      this.#reclaim.set(addr, state);
+    }
+    return state;
+  }
+
+  isOnDemand(addr: string): boolean {
+    return this.#reclaim.get(addr)?.onDemand === true;
+  }
+
+  isStandby(addr: string): boolean {
+    return this.#reclaim.get(addr)?.standby === true && this.current(addr) === null;
+  }
+
+  busy(addr: string): boolean {
+    const state = this.#reclaim.get(addr);
+    return state !== undefined && (state.holds > 0 || state.activeStreams > 0);
+  }
+
+  setOnDemand(addr: string, onDemand: boolean): void {
+    if (!onDemand && !this.#reclaim.has(addr)) return;
+    const state = this.#leaseState(addr);
+    if (state.onDemand === onDemand) return;
+    state.onDemand = onDemand;
+    this.#idleDeadline(addr, state);
+    this.refreshIdle(addr);
+  }
+
+  setBackground(background: boolean): void {
+    if (this.#background === background) return;
+    this.#background = background;
+    for (const [addr, state] of this.#reclaim) this.#idleDeadline(addr, state);
+  }
+
+  #cancelDeadline(state: ReclaimState): void {
+    if (state.timer !== null) Deferred.doneUnsafe(state.timer.cancel, Effect.void);
+    state.timer = null;
+  }
+
+  #canRelease(addr: string, state: ReclaimState): boolean {
+    return !this.#closed && state.onDemand && !this.busy(addr) && this.current(addr) !== null;
+  }
+
+  #idleDeadline(addr: string, state: ReclaimState): void {
+    if (!this.#canRelease(addr, state)) {
+      state.idleSince = null;
+      this.#cancelDeadline(state);
+      return;
+    }
+    const now = this.now();
+    if (state.idleSince === null) state.idleSince = now;
+    const away = this.#background || this.#env.away?.(addr) === true;
+    const duration = away ? (this.#env.onDemandIdleBgMs ?? ON_DEMAND_IDLE_BG_MS) : (this.#env.onDemandIdleFgMs ?? ON_DEMAND_IDLE_FG_MS);
+    const at = state.idleSince + duration;
+    if (state.timer !== null && state.timer.at === at) return;
+    this.#cancelDeadline(state);
+    const wait = Math.max(0, at - now);
+    const timer = { cancel: Deferred.makeUnsafe<void>(), at };
+    state.timer = timer;
+    this.#env.runner.fork(Effect.andThen(
+      Effect.raceFirst(Effect.as(Deferred.await(timer.cancel), false),
+        Effect.as(laterSleep(wait), true)), // timer: reclaim an idle on-demand connection at its local deadline
+      (elapsed) => elapsed ? this.#release(addr, state, timer) : Effect.void,
+    ));
+  }
+
+  #takeLease(addr: string, kind: "holds" | "activeStreams"): Effect.Effect<() => void> {
+    const state = this.#leaseState(addr);
+    return state.lock.withPermits(1)(Effect.sync(() => {
+      state[kind]++;
+      this.#cancelDeadline(state);
+      this.refreshIdle(addr);
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        state[kind]--;
+        this.#idleDeadline(addr, state);
+      };
+    }));
+  }
+
+  hold(addr: string, _reason: string): Effect.Effect<void, never, Scope.Scope> {
+    return Effect.asVoid(Effect.acquireRelease(this.#takeLease(addr, "holds"), (release) => Effect.sync(release)));
+  }
+
+  #dialLease(addr: string, dial: Effect.Effect<Link, CoreError>): Effect.Effect<Link, CoreError> {
+    return Effect.suspend(() => {
+      const released = this.#leaseState(addr).released;
+      return Effect.raceFirst(
+        Effect.map(dial, (link) => {
+          this.#dialEpoch.set(link, released);
+          return this.#ownLink(addr, link);
+        }),
+        Effect.andThen(Deferred.await(released), () => Effect.fail(unreached({ message: "idle link released" }))),
+      );
+    });
+  }
+
+  #ownLink(addr: string, link: Link): Link {
+    streamLeases.set(link, {
+      take: () => this.#takeLease(addr, "activeStreams"),
+      link: () => this.#released.has(link) ? this.link(addr, link.credentials) : Effect.succeed(link),
+    });
+    return link;
+  }
+
+  /// Close transport ways without reporting a logical station outage.
+  release(addr: string): Effect.Effect<void> {
+    return this.#release(addr, this.#leaseState(addr));
+  }
+
+  #release(addr: string, state: ReclaimState, timer?: NonNullable<ReclaimState["timer"]>): Effect.Effect<void> {
+    return Effect.andThen(state.lock.withPermits(1)(Effect.sync(() => {
+      if ((timer !== undefined && state.timer !== timer) || !this.#canRelease(addr, state)) return false;
+      const opening = this.#links.get(addr);
+      this.#links.delete(addr);
+      const links = new Set((this.#ways.get(addr) ?? []).map((way) => way.link));
+      if (opening?.result && "ok" in opening.result) links.add(opening.result.ok);
+      for (const [link, owner] of this.#retiring) if (owner === addr) {
+        this.#retiring.delete(link);
+        links.add(link);
+      }
+      for (const link of links) {
+        this.#released.add(link);
+        link.close();
+        this.#count(addr, link);
+      }
+      this.#ways.delete(addr);
+      this.#wakeSteer(addr);
+      const steer = this.#steering.get(addr);
+      if (steer !== undefined) {
+        this.#steering.delete(addr);
+        Deferred.doneUnsafe(steer, Effect.void);
+      }
+      for (const control of opening?.controls ?? []) cancelDial(control);
+      cancelDial(this.#hedges.get(addr)?.control);
+      this.#hedges.delete(addr);
+      cancelDial(this.#raceControls.get(addr));
+      Deferred.doneUnsafe(state.released, Effect.void);
+      state.released = Deferred.makeUnsafe<void>();
+      this.#rescued.delete(addr);
+      state.standby = true;
+      state.idleSince = null;
+      this.#relaxStation(endpointId(addr));
+      this.#cancelDeadline(state);
+      this.#keepDays();
+      this.#keepQuality();
+      return true;
+    })), (released) => released ? this.#letGo() : Effect.void);
+  }
+
   /// `asker`: what waits on it (a request's method and route, `events`, `screen`; `again` when the mesh opens it
   /// itself), said on the dial's span: whether someone was waiting on a slow dial, or it came about in the background.
   link(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string): Effect.Effect<Link, CoreError> {
+    return Effect.scoped(Effect.andThen(this.hold(addr, "connect"), this.#link(addr, credentials, theirs, off, asker)));
+  }
+
+  #link(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string): Effect.Effect<Link, CoreError> {
     return Effect.gen({ self: this }, function* () {
       this.#setWays(addr, theirs, off, false);
       const existing = this.#links.get(addr);
@@ -3266,7 +3534,9 @@ export class Mesh {
             self.#unansweredAt.delete(addr);
             self.#handshakeRescueCooldown.delete(addr);
           }
+          self.#leaseState(addr).standby = false;
           self.#adopt(addr, link.success);
+          self.#idleDeadline(addr, self.#leaseState(addr));
           commitDial(winnerControl ?? undefined);
         }
         self.#scheduleSyncRelays();
@@ -3280,6 +3550,8 @@ export class Mesh {
   /// Closes the link to a station at `addr`, if one is open or opening: taken for gone. Its links at other addresses
   /// (in other workspaces) stay.
   dropLink(addr: string): void {
+    const state = this.#reclaim.get(addr);
+    if (state !== undefined) this.#cancelDeadline(state);
     const opening = this.#links.get(addr);
     if (opening?.controls) for (const c of opening.controls) cancelDial(c);
     cancelDial(this.#hedges.get(addr)?.control);
@@ -3975,7 +4247,7 @@ export class Mesh {
   /// A link through `relay` alone, on that relay's own endpoint (`#pinnedEndpoint`); through a fence's relays, or a path
   /// punched through them, on the fence's.
   #dialPinned(addr: string, relay: string, credentials: CredentialSource, fresh: boolean, ctx: SpanContext | undefined, onDone?: (attempt: DialAttempt) => void, onRelayReady?: () => void, countOnlineFail = true): Effect.Effect<Link, CoreError> {
-    return Effect.suspend(() => {
+    return this.#dialLease(addr, Effect.suspend(() => {
       const singleRelay = relay !== LAN && relay !== TAILNET && !isFenced(relay);
       const startNetGen = this.#netGen;
       const inFlightKey = `${addr}\0${pinnedIdentity(relay)}\0${startNetGen}`;
@@ -4031,7 +4303,7 @@ export class Mesh {
           }),
         ),
       );
-    });
+    }));
   }
 
   /// The station said where a device dials it straight (`link.lan`, `link.tailnet`, its answer to a link's
@@ -4086,9 +4358,9 @@ export class Mesh {
     this.#atDialledAt.set(key, this.now());
     this.#atDialling.add(key);
     this.#dialing++;
-    return Effect.flatMap(this.#pinnedEndpoint(kind), (endpoint) =>
+    return this.#dialLease(addr, Effect.flatMap(this.#pinnedEndpoint(kind), (endpoint) =>
       endpoint === null ? Effect.fail(unreached({ message: `no ${kind} endpoint` })) : open(this.#env, endpoint, [], endpointId(addr), credentials, fresh, kind, undefined, at, addr, onDone),
-    ).pipe(
+    )).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           this.#dialing--;
@@ -4101,7 +4373,8 @@ export class Mesh {
   /// `link` is a way to the station as well, if it is still wanted; pinged from now on.
   #adopt(addr: string, link: Link): void {
     // (one dialled before its workspace turned that way off)
-    if (this.#closed || !this.#links.has(addr) || !link.usable() || this.#wayOff(addr, link)) {
+    if (this.#closed || !this.#links.has(addr) || !link.usable() || this.#wayOff(addr, link) ||
+      this.#dialEpoch.get(link) !== this.#leaseState(addr).released) {
       link.close();
       this.#env.runner.fork(this.#letGo());
       return;
@@ -4131,7 +4404,7 @@ export class Mesh {
         ended = Deferred.makeUnsafe<void>();
         this.#linkEnded.set(link, ended);
       }
-      const follow=Effect.andThen(link.admitted(),()=>this.#env.linked!(addr,link,link.endpoint!));
+      const follow=Effect.andThen(link.admitted(),()=>this.#env.linked!(addr,link,link.endpoint!,this.hold(addr,"leaf-ingress")));
       this.#env.runner.fork(Effect.ignore(Effect.raceFirst(follow,Effect.raceFirst(Effect.asVoid(link.conn.closed()),Deferred.await(ended))),{log:"Unhandled",message:"link transport admission"}));
     }
     if (this.#hasHotMode()) {
@@ -4162,8 +4435,13 @@ export class Mesh {
   /// still 24 s, unpinged (2026-11-11).
   #steerIf(addr: string): void {
     if (this.#steering.has(addr) || this.#live(addr).length === 0) return;
-    this.#steering.add(addr);
-    this.#env.runner.fork(this.#steer(addr));
+    const stop = Deferred.makeUnsafe<void>();
+    this.#steering.set(addr, stop);
+    this.#env.runner.fork(Effect.raceFirst(this.#steer(addr), Deferred.await(stop)).pipe(
+      Effect.ensuring(Effect.sync(() => {
+        if (this.#steering.get(addr) === stop) this.#steering.delete(addr);
+      })),
+    ));
   }
 
   /// Requests to the station go on `way` from now on; the link they went on stays open as another way.
@@ -4424,12 +4702,12 @@ export class Mesh {
     );
     const ended = this.#linkEnded.get(way.link);
     if (ended !== undefined) Deferred.doneUnsafe(ended, Effect.void);
-    this.#retiring.add(way.link);
+    this.#retiring.set(way.link, addr);
     this.#env.runner.fork(
       Effect.andThen(
         Effect.sleep(RETIRE_MS),
         Effect.sync(() => {
-          this.#retiring.delete(way.link);
+          if (!this.#retiring.delete(way.link)) return;
           if (this.#isCurrent(addr, way.link)) return;
           way.link.close();
           this.#count(addr, way.link);
@@ -4663,7 +4941,6 @@ export class Mesh {
         }
         if (waitMs <= TICK_MS) this.#maybeReportHealth(false);
       }
-      this.#steering.delete(addr);
     });
   }
 
@@ -4887,17 +5164,18 @@ export class Mesh {
   /// The ways to a station dialled and pinged now, as a person asks; the requests moved to the best if it is clearly
   /// better.
   remeasure(addr: string): Effect.Effect<void, CoreError> {
-    return Effect.gen({ self: this }, function* () {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      yield* this.hold(addr, "measure");
       const link = this.current(addr);
       if (link === null || !link.usable()) return yield* Effect.fail(meshError(t("core-logic.mesh.not_connected")));
       this.#deadRelays.clear();
-    this.#deadRelayFails.clear();
+      this.#deadRelayFails.clear();
       this.#handshakeRescueCooldown.clear();
       yield* this.#explore(addr, link.credentials);
       for (let i = 0; i <= MIN_SAMPLES; i++) yield* this.#sample(addr);
       this.#choose(addr, "asked");
       this.#prune(addr);
-    });
+    }));
   }
 
   /// The endpoint on `relay` alone: relay-only, no lookups, no IP transports. With lookups it found where a station was
@@ -4962,7 +5240,7 @@ export class Mesh {
       const used = new Set<string>();
       for (const ways of this.#ways.values()) for (const w of ways) if (w.link.pinned !== null && w.link.usable()) used.add(w.link.pinned);
       for (const [, l] of this.#openLinks()) if (l.pinned !== null) used.add(l.pinned);
-      for (const l of this.#retiring) if (l.pinned !== null && l.usable()) used.add(l.pinned);
+      for (const l of this.#retiring.keys()) if (l.pinned !== null && l.usable()) used.add(l.pinned);
       for (const [relay, d] of [...this.#pinned]) {
         if (used.has(relay)) continue;
         this.#pinned.delete(relay);
@@ -5300,7 +5578,13 @@ export class Mesh {
       const recovered = () => heard && answered();
       const span = this.#env.tracer.span("mesh.race", Kind.Internal);
       span.own("station", endpointId(addr));
+      if (!this.#isCurrent(addr, old) || this.#closed) {
+        this.#racing.delete(addr);
+        span.end();
+        return;
+      }
       const raceControl = makeDialControl(false);
+      this.#raceControls.set(addr, raceControl);
       const raceEndpoint = this.#endpoint;
       const raceWakeGen = this.#wakeGen;
       let mainTimedOut = false;
@@ -5410,6 +5694,7 @@ export class Mesh {
       if (freshFiber !== null && (won === "old" || won === "cancelled")) {
         this.#env.runner.fork(Effect.map(Fiber.join(freshFiber), (r) => (r._tag === "Success" ? r.success.close() : undefined)));
       }
+      this.#raceControls.delete(addr);
       this.#racing.delete(addr);
       const wonLink = won !== "old" && won !== "cancelled" && won !== "neither" ? won : null;
       span.own("race", won === "old" || won === "cancelled" ? "old" : won === "neither" ? "neither" : "new");
@@ -5421,7 +5706,9 @@ export class Mesh {
         span.own("via", relayHost(wonVia));
       }
       span.end();
-      if (won === "neither") {
+      if (!this.#isCurrent(addr, old) || this.#closed) {
+        wonLink?.close();
+      } else if (won === "neither") {
         this.#dropIf(addr, old);
         if (mainTimedOut) this.#markStuck(raceEndpoint, raceWakeGen);
       } else if (won !== "old" && won !== "cancelled") {
@@ -5434,6 +5721,9 @@ export class Mesh {
   close(): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       this.#closed = true;
+      for (const state of this.#reclaim.values()) this.#cancelDeadline(state);
+      for (const control of this.#raceControls.values()) cancelDial(control);
+      for (const stop of this.#steering.values()) Deferred.doneUnsafe(stop, Effect.void);
       this.#maybeReportHealth(true);
       for (const o of this.#links.values()) if (o.controls) for (const c of o.controls) cancelDial(c);
       for (const h of this.#hedges.values()) cancelDial(h.control);
@@ -5445,7 +5735,7 @@ export class Mesh {
       this.#notify();
       for (const ways of this.#ways.values()) for (const w of ways) w.link.close();
       this.#ways.clear();
-      for (const l of this.#retiring) l.close();
+      for (const l of this.#retiring.keys()) l.close();
       this.#retiring.clear();
       for (const [, d] of [...this.#pinned]) {
         const e = yield* Deferred.await(d);

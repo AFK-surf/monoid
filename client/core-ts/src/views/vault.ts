@@ -67,7 +67,7 @@ import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
 import { keep } from "../lock-keep.ts";
 import { allFoldedDevices } from "../lock-moved.ts";
-import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, readSeen, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerOf, signerShown, stateOf } from "./lock.ts";
+import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, readSeen, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerLoading, signerOf, signerShown, stateOf } from "./lock.ts";
 import { checkChain, crypto as personCrypto, personRules } from "../personal-lock.ts";
 import {
   type PreRegDeviceKey,
@@ -91,7 +91,7 @@ import type { AuthBoundary, Topic } from "../protocol.ts";
 import { StationAddr } from "../station/addr.ts";
 import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
-import { get, hex, isObject, sha256, utf8 } from "../util.ts";
+import { fromUtf8, get, hex, isObject, sha256, utf8 } from "../util.ts";
 import {
   type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type Plain, type Request, type Save, type Scope, type Vault,
   SCOPES, TAG, allows, askOk, askOwners, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryNextKey, recoveryPair, recoverySignPair, recoveryWsTag, saveContext, rulesCrypto, sealWith, sign, signPersonRecoveryPub, signPersonSucceed, signedOk, toWords, trySealWith, usableBoxKey,
@@ -841,8 +841,8 @@ type Mem = {
   lastSignedBoxAt: Map<string, number>;
   /// Per-`(ws, device)` semaphore serializing durable `BoxCert.at` watermark reads, allocation, and persistence.
   boxAtLocks: Map<string, ReturnType<typeof Semaphore.makeUnsafe>>;
-  /// Per `<ws>/<station>` last uploaded pre-registration tuple fingerprint (`base|key|sign_key|box|label`).
-  preRegSent: Map<string, string>;
+  /// Serializes each account's updates to its persisted station registration records.
+  preRegSentLocks: Map<string, Semaphore.Semaphore>;
   /// Per `<ws>/<station>` stations that returned 404/405 for `/lock/device-keys` (older stations).
   preRegOld: Set<string>;
   /// Immutable snapshots created by `vault.setupPreview` and consumed by `vault.setup` (bounded, 10-min TTL).
@@ -870,7 +870,7 @@ const SETUP_SNAPSHOT_MAX = 16;
 const mems = new WeakMap<Inner, Mem>();
 const mem = (inner: Inner): Mem => {
   let m = mems.get(inner);
-  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSent: new Map(), preRegOld: new Set(), setupSnapshots: new Map() }));
+  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSentLocks: new Map(), preRegOld: new Set(), setupSnapshots: new Map() }));
   return m;
 };
 const setupTurn = (inner: Inner, sub: string): ReturnType<typeof Semaphore.makeUnsafe> => {
@@ -3305,6 +3305,8 @@ function owner(inner: Inner): Owner {
     // Shown: the workspace's stations read again, what is held showing meanwhile.
     start: (t: Topic) => {
       const ws = t.workspace as string;
+      const sub = inner.workspaces.owner(ws);
+      if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
       for (const s of stationsOf(inner, ws)) {
         const address = `${ws}/${s.id}`;
         inner.scheduler.enqueue(address, `${address} vault`, Priority.shown, readStation(inner, address));
@@ -3766,7 +3768,7 @@ function autoBox(inner: Inner, ws: string): void {
 /// mode, the account's personal lock has not been created yet (`standing === "none"`), this device keeps app keys,
 /// AND at least one station in `ws` explicitly advertises `"device-keys"` in `GET /lock` `serves`.
 /// Strictly isolated from `#myKey` / `mayBeginQuietly` and never prompts the user.
-function preRegBox(inner: Inner, ws: string): void {
+export function preRegBox(inner: Inner, ws: string): void {
   const m = mem(inner);
   if (!able(inner) || safeMode(inner, ws) || m.preRegging.has(ws)) return;
   const sub = inner.workspaces.owner(ws);
@@ -3795,6 +3797,71 @@ export function blockAccountPreReg(inner: Inner, sub: string): () => void {
   return () => {
     m.preRegBlocked.delete(sub);
   };
+}
+
+export const PREREG_RENEW_SECS = 14 * 86400;
+type PreRegSent = { fp: string; at: number };
+
+function preRegStore(inner: Inner, sub: string) {
+  const key = `vault-prereg-sent-${hex(utf8(sub))}`;
+  const m = mem(inner);
+  let lock = m.preRegSentLocks.get(sub);
+  if (lock === undefined) m.preRegSentLocks.set(sub, (lock = Semaphore.makeUnsafe(1)));
+  const read = Effect.map(Effect.result(inner.host.storageGet(key)), (stored) => {
+    if (stored._tag === "Failure") return null;
+    const records = new Map<string, PreRegSent>();
+    let parsed: unknown;
+    try { parsed = stored.success === null ? null : JSON.parse(fromUtf8(stored.success)); }
+    catch { return records; }
+    if (isObject(parsed)) for (const [addr, entry] of Object.entries(parsed)) {
+      if (isObject(entry) && typeof entry.fp === "string" && typeof entry.at === "number" && Number.isSafeInteger(entry.at)) {
+        records.set(addr, { fp: entry.fp, at: entry.at });
+      }
+    }
+    return records;
+  });
+  const write = (records: Map<string, PreRegSent>) => Effect.ignore(
+    records.size === 0 ? inner.host.storageDelete(key) : inner.host.storageSet(key, utf8(JSON.stringify(Object.fromEntries(records)))),
+  );
+  return {
+    read,
+    remember: (addr: string, fp: string, valid: () => boolean) => lock.withPermits(1)(Effect.flatMap(read, (records) => {
+      if (records === null || !valid()) return Effect.void;
+      records.set(addr, { fp, at: nowS(inner) });
+      return write(records);
+    })),
+    forget: (addr: string, valid: () => boolean) => lock.withPermits(1)(Effect.flatMap(read, (records) =>
+      records !== null && valid() && records.delete(addr) ? write(records) : Effect.void,
+    )),
+    clear: () => lock.withPermits(1)(Effect.tap(read, () => write(new Map()))),
+  };
+}
+
+function preRegFingerprint(base: string, key: string, signer: string, box: string, label: string): string {
+  return `${base}|${key}|${signer}|${box}|${label}`;
+}
+
+function preRegFresh(entry: PreRegSent | undefined, fp: string, now: number): boolean {
+  return entry?.fp === fp && now >= entry.at && now - entry.at < PREREG_RENEW_SECS;
+}
+
+/// Public local metadata suffices to check the last registration without opening iroh or a sealed key.
+export function currentPreRegs(inner: Inner, sub: string): Effect.Effect<ReadonlySet<string>> {
+  return Effect.gen(function* () {
+    const meta = inner.adb.personal().preRegMeta(sub);
+    if (meta === null || meta.claimed === true) return new Set<string>();
+    const sent = yield* preRegStore(inner, sub).read;
+    if (sent === null || sent.size === 0) return new Set<string>();
+    yield* signerLoading(inner) ?? Effect.void;
+    const signer = signerShown(inner);
+    if (signer === null) return new Set<string>();
+    const deviceId = yield* Effect.orElseSucceed(inner.deviceId(), () => null);
+    const pub = yield* Effect.orElseSucceed(inner.host.storageGet(BOX_PUB), () => null);
+    if (pub === null || meta.base !== deviceId) return new Set<string>();
+    const label = truncateUtf8(prefs.deviceName(inner.data) ?? "", TOFU_LABEL_MAX);
+    const fp = preRegFingerprint(meta.base, meta.key, signer, fromUtf8(pub), label);
+    return new Set([...sent].filter(([, entry]) => preRegFresh(entry, fp, nowS(inner))).map(([addr]) => addr));
+  });
 }
 
 const preRegAtKey = (sub: string) => `vault-prereg-at-${hex(utf8(sub))}`;
@@ -3834,14 +3901,15 @@ export function clearAccountPreReg(inner: Inner, sub: string): void {
   m.preRegGen.set(sub, (m.preRegGen.get(sub) ?? 0) + 1);
   const personal = inner.adb.personal();
   const slot = personal.preRegMeta(sub);
-  const targets: string[] = [];
+  const capable = new Set<string>();
+  const owned = new Set<string>();
   if (slot === null || slot.claimed !== true) {
     for (const [ws, owner] of inner.workspaces.owned()) {
       if (owner !== sub) continue;
       for (const s of stationsOf(inner, ws)) {
         const addr = `${ws}/${s.id}`;
-        m.preRegSent.delete(addr);
-        if (servesDeviceKeys(inner, ws, s.id) && !m.preRegOld.has(addr)) targets.push(addr);
+        owned.add(addr);
+        if (servesDeviceKeys(inner, ws, s.id) && !m.preRegOld.has(addr)) capable.add(addr);
       }
     }
   }
@@ -3850,7 +3918,9 @@ export function clearAccountPreReg(inner: Inner, sub: string): void {
     Effect.ignore(
       Effect.ensuring(
         Effect.gen(function* () {
-          // Immediately clear local unclaimed pre-reg slot without waiting on the network (honors core rule 5).
+          // Clear both local records before station cleanup. The store serializes this after any write already begun.
+          const sent = yield* preRegStore(inner, sub).clear();
+          for (const addr of sent?.keys() ?? []) if (owned.has(addr)) capable.add(addr);
           yield* personal.clearUnclaimedPreReg(sub);
           // Wait for any in-flight PUT for `sub` to finish BEFORE sending DELETE (bounded by OTHERS_MS); even if a slow
           // future-skewed PUT arrives after DELETE, `{ at }` advances the station tombstone to reject `at <= revokedAt` with 409.
@@ -3863,10 +3933,10 @@ export function clearAccountPreReg(inner: Inner, sub: string): void {
             ); // timer: bounded wait for in-flight pre-reg PUT before sign-out DELETE
             yield* personal.clearUnclaimedPreReg(sub);
           }
-          if (targets.length > 0) {
+          if (capable.size > 0) {
             const delAt = yield* bumpPreRegLastAt(inner, sub, nowS(inner));
             const delAll = Effect.all(
-              targets.map((addr) => Effect.ignore(ask(inner, addr, "DELETE", "/lock/device-keys", { at: delAt }))),
+              [...capable].map((addr) => Effect.ignore(ask(inner, addr, "DELETE", "/lock/device-keys", { at: delAt }))),
               { concurrency: "unbounded" },
             );
             yield* Effect.ignore(Effect.timeoutOption(delAll, OTHERS_MS)); // timer: bounded background sign-out DELETE cleanup
@@ -3947,7 +4017,6 @@ function renewBoxKey(inner: Inner, dead: string | null): Effect.Effect<string, C
     priv.fill(0);
     yield* Effect.mapError(inner.host.storageSet(BOX_PUB, utf8(pub)), asCoreError);
     boxIs(inner, pub);
-    m.preRegSent.clear();
     lockSeen(inner).touch("self");
     inner.views?.vaultChanged(null);
     return pub;
@@ -5915,6 +5984,7 @@ export class Vaults {
       const inner = self.#inner;
       const m = mem(inner);
       const sub = inner.workspaces.owner(self.ws);
+      const myGen = sub === null ? 0 : m.preRegGen.get(sub) ?? 0;
       let inflight: Deferred.Deferred<void> | null = null;
       let set: Set<Deferred.Deferred<void>> | undefined;
       if (sub !== null) {
@@ -5937,7 +6007,8 @@ export class Vaults {
           if (!(curLock instanceof CoreError) && certs(inner, self.ws, curLock).some((c) => c.sub === sub && typeof c.recovery === "string")) return;
           // Only create/upload pre-registration keys when at least one station explicitly advertises `"device-keys"` in
           // `GET /lock` `serves`: never generate `Signer` or `BOX_KEY` in the background on older stations or mock tests.
-          const eligible = stationsOf(inner, self.ws).filter((s) => servesDeviceKeys(inner, self.ws, s.id) && !m.preRegOld.has(`${self.ws}/${s.id}`));
+          const fresh = yield* currentPreRegs(inner, sub);
+          const eligible = stationsOf(inner, self.ws).filter((s) => servesDeviceKeys(inner, self.ws, s.id) && !m.preRegOld.has(`${self.ws}/${s.id}`) && !fresh.has(`${self.ws}/${s.id}`));
           if (eligible.length === 0) return;
           const mesh = yield* inner.mesh();
           if (typeof mesh.sign !== "function") return;
@@ -5950,10 +6021,12 @@ export class Vaults {
           if (meta === null || m.preRegBlocked.has(sub)) return;
           const base = mesh.deviceId();
           if (meta.base !== base) return;
-          const myGen = m.preRegGen.get(sub) ?? 0;
           const label = truncateUtf8(prefs.deviceName(inner.data) ?? "", TOFU_LABEL_MAX);
-          const fp = `${base}|${meta.key}|${signer.id}|${box}|${label}`;
-          const targets = eligible.filter((s) => m.preRegSent.get(`${self.ws}/${s.id}`) !== fp);
+          const fp = preRegFingerprint(base, meta.key, signer.id, box, label);
+          const sentStore = preRegStore(inner, sub);
+          const sent = yield* sentStore.read;
+          const targets = eligible.filter((s) => !preRegFresh(sent?.get(`${self.ws}/${s.id}`), fp, nowS(inner)));
+          const valid = () => !m.preRegBlocked.has(sub) && (m.preRegGen.get(sub) ?? 0) === myGen && inner.store.authGen.workspaceAuthGen(self.ws) === authGen;
           if (targets.length === 0) return;
           const lastAt = Math.max(m.preRegLastAt.get(sub) ?? 0, yield* readPreRegLastAt(inner, sub));
           let at = yield* bumpPreRegLastAt(inner, sub, Math.max(nowS(inner), lastAt + 1));
@@ -5980,10 +6053,11 @@ export class Vaults {
           };
           let record = buildRecord(at);
           for (const s of targets) {
-            if (m.preRegBlocked.has(sub) || (m.preRegGen.get(sub) ?? 0) !== myGen || inner.store.authGen.workspaceAuthGen(self.ws) !== authGen) break;
+            if (!valid()) break;
             const addr = `${self.ws}/${s.id}`;
             let res = yield* Effect.result(self.#station(s.id, "PUT", "/lock/device-keys", record));
             if (res._tag === "Failure" && res.failure.status === 409 && res.failure.code === "prereg_revoked") {
+              yield* sentStore.forget(addr, valid);
               // Clock-lag recovery on genuine re-sign-in: read the station's tombstone timestamp and advance `at` once if within skew bounds.
               const probed = yield* Effect.result(self.#station(s.id, "GET", "/lock/device-keys", null));
               if (probed._tag === "Success") {
@@ -5992,16 +6066,14 @@ export class Vaults {
                 if (typeof revAt === "number" && Number.isSafeInteger(revAt) && revAt >= at && revAt + 1 <= nowS(inner) + TOFU_FUTURE_SKEW_SECS) {
                   at = yield* bumpPreRegLastAt(inner, sub, revAt + 1);
                   record = buildRecord(at);
-                  if (!m.preRegBlocked.has(sub) && (m.preRegGen.get(sub) ?? 0) === myGen && inner.store.authGen.workspaceAuthGen(self.ws) === authGen) {
+                  if (valid()) {
                     res = yield* Effect.result(self.#station(s.id, "PUT", "/lock/device-keys", record));
                   }
                 }
               }
             }
             if (res._tag === "Success") {
-              if ((m.preRegGen.get(sub) ?? 0) === myGen && !m.preRegBlocked.has(sub)) {
-                m.preRegSent.set(addr, fp);
-              }
+              yield* sentStore.remember(addr, fp, valid);
             } else if (res.failure.status === 404 || res.failure.status === 405) {
               m.preRegOld.add(addr);
             } else if (res.failure.status === 409) {

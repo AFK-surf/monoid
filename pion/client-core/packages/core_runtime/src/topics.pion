@@ -41,6 +41,25 @@ fn emit_refresh_for(
   }
 }
 
+/// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
+fn emit_me_changes(sess : RuntimeSession) -> Unit {
+  let changes = sess.core.take_cloud_me_changes()
+  if changes.account {
+    emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
+  }
+  if changes.workspaces.length() == 0 { return }
+  for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
+    emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
+      if topic.name == "joinable" || topic.name == "workspaces" { return true }
+      match protocol::topic_scope_of(topic) {
+        protocol::TopicScope::Workspace(ws) | protocol::TopicScope::VaultWorkspace(ws) | protocol::TopicScope::Vault(ws, _) =>
+        changes.workspaces.contains(ws)
+        _ => true
+      }
+    })
+  }
+}
+
 fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
   former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
     if sess.core.db_account_sub != Some(sub) { return }
@@ -62,6 +81,17 @@ fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> 
       other.kept_token = None
     }
   }
+}
+
+fn flush_unseen_runtime_topics(sess : RuntimeSession) -> Unit {
+  if !sess.core.attend_shown() { return }
+  let names : Array[String] = []
+  for sub in sess.runtime_subs {
+    if sub.unseen_change && !names.contains(sub.topic.name) {
+      names.push(sub.topic.name)
+    }
+  }
+  for name in names { emit_topic_refresh(sess, name) }
 }
 
 fn emit_topic_refresh(
@@ -92,6 +122,10 @@ fn emit_topic_refresh(
         owners.contains(opt_str_param(params,"station").unwrap_or("") + "\u{01}" + opt_str_param(params,"key").unwrap_or(""))
       }
     }
+  }
+  if protocol::evaluate_topic_policy(protocol::Topic::{ name: topic_name, params: [] }).lazy_when_idle {
+    sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) })
+    return
   }
   let deltas = if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {
@@ -127,7 +161,31 @@ fn emit_topic_refresh(
         None => ()
       }
     }
-    match evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only) {
+    if !sess.core.attend_shown() && sub.last_val.is_some() && !protocol::topic_sends_unseen(topic_name) {
+      let (ag, vg) = runtime_gens(sess, sub.topic)
+      if sub.auth_gen == ag && sub.vault_gen == vg {
+        sub.unseen_change = true
+        continue
+      }
+    }
+    sub.unseen_change = false
+    let began = sess.sh.rt.now()
+    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only)
+    let opening = match got {
+      Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
+      take_runtime_chat_opening(sess, sub)
+      _ => {
+        match sub.opening {
+          Some(t) => {
+            t.computes += 1L
+            t.work_ms += sess.sh.rt.now() - began
+          }
+          None => ()
+        }
+        None
+      }
+    }
+    match got {
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
       // account signed out among them)
       Some(protocol::CoreEvent::Err(eid, err)) => {
@@ -212,6 +270,7 @@ fn emit_topic_refresh(
       }
       _ => ()
     }
+    finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, got is Some(protocol::CoreEvent::Err(_, _)))
   }
 }
 

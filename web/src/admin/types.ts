@@ -39,6 +39,7 @@ export type WorkspacePage = Timed & {
   customLimits?: boolean;
   /** Whether this workspace is enabled on the Monoid Hub allowlist. */
   hubEnabled?: boolean;
+  l4es?: { url: string; org_id: number; org_name: string; token_prefix: string; updated_at: number };
   members: (Timed & { id: string; title: string; person: PersonLike; role: string })[];
   /** Emails added that have not signed in yet. */
   added?: (Timed & { id: string; email: string; line: string })[];
@@ -108,4 +109,23 @@ export type HubLoadView = {
     seen: string;
     numbers: { label: string; value: number }[];
   }[];
+};
+
+export type MetricsTable = {
+  id: string;
+  title: string;
+  columns: string[];
+  rows: { label: string; cells: string[] }[];
+};
+
+export type MetricsSection = { charts: RelayChart[]; tables: MetricsTable[] };
+
+export type ClientMetricsView = {
+  range: Range;
+  ranges: { id: Range; label: string }[];
+  empty: boolean;
+  numbers: Relay["numbers"];
+  ticks: Relay["ticks"];
+  local: MetricsSection;
+  network: MetricsSection;
 };

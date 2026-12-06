@@ -1103,9 +1103,16 @@ export class Links {
               }
               return { idle: true, postFreeze: false } as const;
             });
+            const preferred = opened.success.preferred?.pipe(Effect.as({ preferred: true } as const)) ?? Effect.never;
             const lost = () => (opened.success.drop ? opened.success.drop() : self.#requests.wire.reset?.(link.addr));
             for (;;) {
-              const next = yield* Effect.raceAllFirst([Effect.result(Effect.mapError(body.take, asCoreError)).pipe(Effect.map((r) => ({ chunk: r }) as const)), gone, replaced, idle]);
+              const pull = Effect.result(Effect.mapError(body.take, asCoreError)).pipe(Effect.map((r) => ({ chunk: r }) as const));
+              const next = yield* Effect.raceAllFirst([pull, gone, replaced, idle, preferred]);
+              if ("preferred" in next) {
+                handing = true;
+                why = t("station.core.replaced");
+                break;
+              }
               if ("gone" in next) {
                 lost();
                 why = GONE;

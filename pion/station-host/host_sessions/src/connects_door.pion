@@ -256,7 +256,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "session" {
     return match bind_single(w,db,owner,self.data,seg(parts[1]),field(input,"session"),field(input,"title"),viewer.email) {
       Ok(key) => Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("session",base_codec::json_str(key))]))))
-      Err(e) => Some(said_error(500,e))
+      Err(e) => Some(said_error(if e.starts_with("unknown connect ") { 404 } else { 500 },e))
     }
   }
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "reconnect" {
@@ -577,7 +577,10 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {
-    Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); true }
+    Some(Some(raw)) => {
+      ask.answer_projected(raw.status, "application/json", raw.body, once_compat_project)
+      true
+    }
     Some(None) => true
     None => false
   }

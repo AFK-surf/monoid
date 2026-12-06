@@ -173,13 +173,14 @@ fn session_refills_at_with_config(
   )
 }
 
-fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], now_ms : Int64) -> Int64 {
+fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], now_ms : Int64, since_ms~ : Int64 = 0L) -> Int64 {
   let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let active : Map[String, Int] = Map::new()
   for key in owner.active.keys() {
     let id = owner.active[key].profile
     active.set(id, active.get(id).unwrap_or(0) + 1)
   }
+  let eff_since = if since_ms > 0L { since_ms } else { now_ms }
   session_refills_at_with_config(
     db,
     cfg,
@@ -188,7 +189,7 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     text_column(srow, "runtime"),
     optional(text_column(srow, "model")),
     now_ms,
-    now_ms,
+    eff_since,
     fn(_id : String, _rt : String) -> Bool { false },
   )
 }

@@ -83,6 +83,7 @@ pub struct ChangingOverlay {
   pub body_json : Option[base_codec::Json]
   pub fallback_method : Option[String]
   pub fallback_path : Option[String]
+  changes_archive : Bool
   pub previous_chat_json : Option[String]
   pub mut done : Bool
   mut row_changed : Bool
@@ -106,10 +107,14 @@ pub struct LocalOutbox {
   mut next_change_id : Int
   queued_messages : Array[OutboxMessage]
   queued_pending : Array[PendingChatOp]
+  first_sends : Map[String, FirstChatSends]
+  first_stations_read : Map[String, Bool]
+  mut may_dispatch_first : (String) -> Bool
   queued_overlays : Array[ChangingOverlay]
   in_flight_threads : Map[String, String]
   delivering_threads : Map[String, String]
-  in_flight_pending : Map[String, Bool]
+  in_flight_pending : Map[String, Int]
+  mut first_flight_seq : Int
   in_flight_overlays : Map[String, (Int64, Int)]
   station_epochs : Map[String, Int64]
   mut on_moved_reply : (String, String) -> Unit
@@ -128,7 +133,9 @@ pub struct LocalOutbox {
   /// files of a message once it took them (`release`): `local_outbox_upload.pion` `dispatch_uploads`.
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
+  pub mut station_sleeping : (String) -> Bool
   pub mut on_uploads_sent : (Array[String]) -> Unit
+  pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
   /// The language its person reads in and the cloud's origin (`ClientCore.lang`, `cloud_origin`, set with them): what a
   /// station's refusal is said in, and whose name it says (`parse_station_error`).
@@ -192,10 +199,14 @@ pub fn LocalOutbox::new(
     next_change_id: 1,
     queued_messages: [],
     queued_pending: [],
+    first_sends: Map::new(),
+    first_stations_read: Map::new(),
+    may_dispatch_first: fn(_station : String) -> Bool { true },
     queued_overlays: [],
     in_flight_threads: Map::new(),
     delivering_threads: Map::new(),
     in_flight_pending: Map::new(),
+    first_flight_seq: 0,
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
     on_moved_reply: fn(_station : String, _session : String) -> Unit {},
@@ -214,8 +225,10 @@ pub fn LocalOutbox::new(
       k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
+    station_sleeping: fn(_st : String) -> Bool { false },
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
     send_reports: None,
+    on_archive_changed: fn(_st : String) -> Unit {},
     on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
     lang: "zh",
     origin: "https://app.still.fail",
@@ -239,6 +252,8 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   for i in 0..<self.queued_overlays.length() {
     self.station_epochs.set(self.queued_overlays[i].station, self.station_epoch(self.queued_overlays[i].station))
   }
+  self.first_sends.clear()
+  self.first_stations_read.clear()
   self.db = new_db
   self.queued_messages.clear()
   self.queued_pending.clear()
@@ -332,6 +347,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
   self.station_transports.remove(station)
   self.clear_staged_pending_station(station)
+  self.forget_first_sends(station)
   let kept_msgs : Array[OutboxMessage] = []
   for i in 0..<self.queued_messages.length() {
     if self.queued_messages[i].station != station {
@@ -558,8 +574,13 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               Some(base_codec::Json::Null) | None => None
               Some(v) => Some(v)
             }
-            // Completed overlays from a prior session (`done` set) whose answer already landed are dropped on cold start.
-            if base_codec::json_get(cj, "done").is_some() {
+            // A confirmed restore still guards its row until this station confirms the shared list.
+            let restore = base_codec::json_get(cj, "restore").is_some() || proto_str(cj, "sendAfterRestore").is_some()
+            let done = match base_codec::json_get(cj, "done") {
+              Some(base_codec::Json::Bool(false)) | Some(base_codec::Json::Null) => None
+              other => other
+            }
+            if done.is_some() && !restore {
               let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
               continue
             }
@@ -583,16 +604,17 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               body_json: body_opt,
               fallback_method: j_opt_str(cj, "fallbackMethod"),
               fallback_path: j_opt_str(cj, "fallbackPath"),
+              changes_archive: changing_changes_archive(cj, cr.station, kind_s, path_s, cid),
               previous_chat_json: None,
-              done: false,
+              done: done.is_some(),
               row_changed: false,
               lane_key: overlay_lane_key(cr.station, kind_s, path_s, t_lane),
               resolved_session: rsess,
               resolved_thread: rth,
-              is_restore: base_codec::json_get(cj, "restore").is_some(),
-              restore_guard: false,
+              is_restore: restore,
+              restore_guard: j_bool(cj, "restoreGuard"),
               raw_json: cr.json,
-              done_rev: None,
+              done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
             })
           }
         }
@@ -891,6 +913,7 @@ pub fn LocalOutbox::send_message(
   client : Option[base_codec::Json] = None,
   cc : Option[base_codec::Json] = None,
   extra : Array[(String, base_codec::Json)] = [],
+  restore : Option[String] = None,
   on_kept : () -> Unit = fn() -> Unit { () },
 ) -> sql::SqlResult[Unit] {
   match self.keep_refused() {
@@ -927,6 +950,7 @@ pub fn LocalOutbox::send_message(
   for i in 0..<extra.length() {
     raw_fields.push(extra[i])
   }
+  match restore { Some(s) => raw_fields.push(("restore", base_codec::json_str(s))); None => () }
   let msg = OutboxMessage::{
     station: st,
     id: msg_id,
@@ -955,7 +979,7 @@ pub fn LocalOutbox::send_message(
   }
   on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
-  if !self.online || (self.station_down)(st) || self.transport_for(st).is_none() {
+  if !self.online || self.wait_for_station(st) || self.transport_for(st).is_none() {
     self.send_failed(st, client_key)
   }
   if self.online {
@@ -980,6 +1004,9 @@ fn LocalOutbox::pump_thread(self : LocalOutbox, rt : effect::Runtime, station : 
     let m = self.queued_messages[i]
     if m.station == station && m.thread == thread && !m.final_failed && m.seq.is_none() {
       if m.state == "failed" {
+        if !m.unreached && j_bool(m.raw_json, "restoreFailed") {
+          continue
+        }
         // Head-of-line is failed (transient or awaiting explicit retry/discard): block thread so later messages NEVER jump ahead!
         return
       }
@@ -1023,6 +1050,10 @@ fn LocalOutbox::mark_message_transient_failed(
   ))
 }
 
+fn LocalOutbox::wait_for_station(self : LocalOutbox, st : String) -> Bool {
+  (self.station_down)(st) && !(self.station_sleeping)(st)
+}
+
 fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg : OutboxMessage) -> Unit {
   let fk = thread_flight_key(msg.station, msg.thread)
   let transport = match self.transport_for(msg.station) {
@@ -1037,8 +1068,8 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       return
     }
   }
-  // Its station down: not tried, sent once it is reached (`#deliver`, #9811).
-  if (self.station_down)(msg.station) {
+  // A known sleeping station can be woken by this write. Ordinary offline messages wait for reconnect.
+  if self.wait_for_station(msg.station) {
     self.in_flight_threads.remove(fk)
     self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station))
     return
@@ -1054,6 +1085,13 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   // (its files still going up waited for: sent once all are up)
   if self.dispatch_uploads(rt, msg) {
     return
+  }
+  match proto_str(msg.raw_json, "restore") {
+    Some(session) => {
+      self.restore_for_send(rt, msg, session)
+      return
+    }
+    None => ()
   }
   let req_fn = transport.request_k
   let send = self.send_trace_id(msg.station, msg.client_key)
@@ -1219,6 +1257,7 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
   for i in 0..<targets.length() {
     self.pump_thread(rt, targets[i].0, targets[i].1)
   }
+  self.flush_first_sends(rt, None)
   let pends : Array[PendingChatOp] = []
   for i in 0..<self.queued_pending.length() {
     pends.push(self.queued_pending[i])
@@ -1289,6 +1328,7 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
   for i in 0..<targets.length() {
     self.pump_thread(rt, station, targets[i])
   }
+  self.flush_first_sends(rt, Some(station))
   let pends : Array[PendingChatOp] = []
   for i in 0..<self.queued_pending.length() {
     if self.queued_pending[i].station == station {

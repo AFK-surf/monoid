@@ -251,7 +251,7 @@ test "4H-16a ops of 4H-16a: a read goes once over the station, a write queued, a
   let _ = rt.run_ready()
   ch_must(core.local_outbox.total_outbox_count() > before || st1.count("PUT", "/runtimes") == 1, "a write sent its way")
   match ch_call(core, 4, "copies.handoff", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":3}") {
-    Some(f) => ch_must(bc_s(f).contains("bad_params") && bc_s(f).contains("origin"), "no origin: " + bc_s(f))
+    Some(f) => ch_must(bc_s(f).contains("invalid_params") && bc_s(f).contains("origin"), "no origin: " + bc_s(f))
     None => panic("copies.handoff not refused")
   }
 }
@@ -322,4 +322,26 @@ test "client.metric: a chat opened and a first page shown whole after it was let
   let spans = bc_s(base_codec::json_arr(core.take_client_spans()))
   ch_must(spans.contains("\"name\":\"ui.chat_open\"") && spans.contains("\"stillfail.duration_ms\":812") && spans.contains("\"stillfail.cold_start\":true") && spans.contains("\"stillfail.wait_core_ms\":640") && spans.contains("\"stillfail.wait_ws_ms\":790") && spans.contains("\"stillfail.waiting_seen\":true") && spans.contains("\"stillfail.cancelled\":false") && !spans.contains("secret") && spans.contains("\"stillfail.since_core_ms\":900"), "chat_open: " + spans)
   ch_must(spans.contains("\"name\":\"app.first_page_ready\"") && spans.contains("\"stillfail.duration_ms\":2311") && spans.contains("\"stillfail.in_view_ms\":2040"), "first_page_ready: " + spans)
+}
+
+test "driveBrowse uses the host's name ranks and falls back when the host has none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  bc_read_drive(core, st1, rt)
+  let asked : Array[Array[String]] = []
+  core.set_browse_collation(fn(names : Array[String]) -> Option[Array[Int]] {
+    asked.push(names)
+    Some([2, 1, 0])
+  })
+  let topic = bc_browse(ch_st("st1"), "columns", "")
+  let name_order = bc_topic(core, 70, topic)
+  ch_must(asked.length() == 1 && asked[0] == ["src", "b10.txt", "b2.txt"], "the host orders exactly the visible names")
+  ch_must(name_order.contains("\"folders\":{\"\":[\"src\",\"b2.txt\",\"b10.txt\"]}"), "folders remain first")
+  core.set_browse_collation(fn(_names : Array[String]) -> Option[Array[Int]] { Some([0, 1, 2]) })
+  let host_order = bc_topic(core, 71, topic)
+  ch_must(host_order.contains("\"folders\":{\"\":[\"src\",\"b10.txt\",\"b2.txt\"]}"), "the topic shows the host's order")
+  core.set_browse_collation(fn(_names : Array[String]) -> Option[Array[Int]] { None })
+  let fallback = bc_topic(core, 72, topic)
+  ch_must(fallback.contains("\"folders\":{\"\":[\"src\",\"b2.txt\",\"b10.txt\"]}"), "a host without collation uses the natural order")
 }

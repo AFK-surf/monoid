@@ -23,7 +23,7 @@ test "station activity: a foreground request keeps it active IDLE_GRACE_MS; a ba
   release()
   release()
   sa_must(!a.is_active("ws/st", 999999L), "let go of once, however often told")
-  let kept = wire_only_stripped([("a", "1"), (NO_HEDGE_HEADER, "1"), ("Stillfail-Bulk", "1"), ("stillfail-bulk-lane", "2")])
+  let kept = wire_only_stripped([("a", "1"), (NO_HEDGE_HEADER, "1"), ("Stillfail-Bulk", "1"), ("stillfail-bulk-lane", "2"), ("Stillfail-Wake", "1")])
   sa_must(kept.length() == 1 && kept[0].0 == "a", "the wire's own marks never sent")
 }
 

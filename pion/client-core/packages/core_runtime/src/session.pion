@@ -14,6 +14,7 @@ import "views"
 
 struct RuntimeSub {
   id : Int64
+  mut opening : Option[ChatOpeningTrace]
   topic : protocol::Topic
   keyed : Bool
   mut last_val : Option[base_codec::Json]
@@ -21,6 +22,7 @@ struct RuntimeSub {
   mut walks : protocol::DiffWork
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
+  mut unseen_change : Bool
   mut kept_token : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
   // it held under others is not taken (`#firstFrom`)
@@ -47,6 +49,8 @@ struct RuntimeSession {
   /// Every database the session holds open, one a signed-in account and the signed-out one (`account_pool.pion`).
   pool : AccountDbPool
   core : sync::ClientCore
+  telemetry : ClientTelemetry
+  mut startup_trace : Option[ClientStartupTrace]
   refresh_coord : sync::AccountRefreshCoordinator
   accounts : Array[AccountInfo]
   prefs : Map[String, base_codec::Json]
@@ -217,6 +221,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
+  sess.core.clear_client_spans()
+  sess.telemetry.clear(sess.core.client_trace_generation())
   // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers.
   match sess.hub_pool {
     Some(pool) => pool.close()
@@ -280,6 +286,7 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
+  sess.startup_trace = None
   match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
   // (approving face to face ends with the session: its connections let go, its endpoint the stations' one mesh)
   sess.core.pair_let_go()
@@ -356,6 +363,8 @@ fn new_runtime_session(
   device_writes : Option[DeviceWrites] = None,
   cred_disk_delete_failed : Option[Map[String, Bool]] = None,
 ) -> RuntimeSession {
+  wire_request_wakes(sh)
+  wire_former_chat_places(core, sh)
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)
@@ -367,6 +376,8 @@ fn new_runtime_session(
     db: db,
     pool: pool,
     core: core,
+    telemetry: ClientTelemetry::new(),
+    startup_trace: None,
     refresh_coord: refresh_coord,
     accounts: accounts,
     prefs: prefs_map,

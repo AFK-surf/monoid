@@ -157,6 +157,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
               Some(ov) => {
                 let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
                 self.choose_overview_came(canon)
+                self.read_profile_pace_if_shown(canon)
                 self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
                 self.push_subs_where(fn(t : protocol::Topic) -> Bool {
                   t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
@@ -172,6 +173,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
           }
           _ => ()
         }
+        if req.method != "GET" && req.effect.changes_archive() { self.archive_changed(canon) }
         k(Ok(parsed))
       } else {
         k(Err(station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
@@ -179,6 +181,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     }
     fk(effect::Exit::Succeeded(()))
   }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named("choose:" + st + ":" + name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
       k(Err(match self.write_refused(st) { Some(e) => e; None => self.gate_err() }))
@@ -526,7 +529,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     self.choose_keep_choice(scope_ws, id, final_next)
   }
-  self.choose_changed()
+  if any_field { self.choose_changed() }
   Ok(())
 }
 
@@ -817,7 +820,6 @@ fn ClientCore::choose_migrate(self : ClientCore, params : base_codec::Json) -> U
 /// `setDefaultTui` (`pick.defaultTui`): the device's preference; a chat or preset with a model keeps its own.
 fn ClientCore::choose_set_default_tui(self : ClientCore, on : Bool) -> Unit {
   self.choose_put("defaultTui", Some(base_codec::json_bool(on)))
-  self.choose_changed()
 }
 
 /// What starring a model in `scope` tells (`views/presets.ts` `carryAll(…, "stars")`), where its host carries them.

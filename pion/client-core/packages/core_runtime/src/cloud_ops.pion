@@ -130,8 +130,9 @@ fn runtime_cloud_op_k(
   } else {
     sync::CloudWriteFence::{ ws: "", read_gen: 0, cred_epoch: 0L, req_seq: 0L, account_epoch: sess.core.account_epoch }
   }
+  let span_factory = sess.core.client_cloud_trace(method, path, mounted=sub == sess.core.membership.effective_sub())
   let _ = sess.core.rt.fork_quiet_named("cloud-op:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, may_send=may_send, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, may_send=may_send, span_factory=span_factory, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match res {
         Err(e) => {
           k(Err(e))
@@ -347,7 +348,8 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
         effect::Exit::Succeeded(Ok(me)) =>
         match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
           Ok(true) => {
-            emit_refresh_for(sess, sync::RefreshCause::MeReread)
+            keep_account_profile(sess, me)
+            emit_me_changes(sess)
             let _ = reconcile_station_autodial(sess)
             read_linked_workspaces(sess)
             login_sessions_me_came(sess)

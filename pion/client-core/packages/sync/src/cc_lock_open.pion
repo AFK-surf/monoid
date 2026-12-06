@@ -354,7 +354,7 @@ fn ClientCore::commit_genesis_k(
   let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
   let may = fn() -> Bool { self.rt.now() < deadline && self.fence_broken(fence).is_none() }
   let body = base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(genesis)])), ("cas", base_codec::json_bool(true))])
-  self.cloud_lock_req_k(fence.sub, "POST", path, Some(body), CLOUD_WRITE_MS - LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
+  self.cloud_lock_rate_limited_k(fence, "POST", path, Some(body), deadline, fn(step : CloudLockStep) -> Unit {
     match self.fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -694,7 +694,8 @@ fn ClientCore::bring_genesis_k(
 fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let ws = fence.ws
   // the workspace as the cloud has it now: the station may have come back to it a moment ago
-  self.cloud_lock_req_k(fence.sub, "GET", "/v1/workspaces/" + encode_uri_component(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {
+  let deadline = self.rt.now() + CLOUD_WRITE_MS.to_int64()
+  self.cloud_lock_rate_limited_k(fence, "GET", "/v1/workspaces/" + encode_uri_component(ws), None, deadline, fn(step : CloudLockStep) -> Unit {
     match self.fence_broken(fence) {
       Some(e) => {
         k(Err(e))

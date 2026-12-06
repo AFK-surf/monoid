@@ -1147,6 +1147,37 @@ fn ac_opt_str_json(v : Option[String]) -> base_codec::Json {
   }
 }
 
+fn lock_device_json(id : String, d : lock::Device) -> base_codec::Json {
+  let exp_j = match d.exp {
+    Some(e) => base_codec::json_int64(e.to_int64())
+    None => base_codec::json_null()
+  }
+  let eps : Array[String] = []
+  match d.endpoints {
+    Some(xs) => {
+      for j in 0..<xs.length() {
+        eps.push(xs[j])
+      }
+      sort_strings_ac(eps)
+    }
+    None => ()
+  }
+  let eps_j : Array[base_codec::Json] = []
+  for j in 0..<eps.length() {
+    eps_j.push(base_codec::json_str(eps[j]))
+  }
+  base_codec::json_arr([
+    base_codec::json_str(id),
+    base_codec::json_str(d.sub),
+    base_codec::json_str(d.kind),
+    ac_opt_str_json(d.sign_key),
+    base_codec::json_bool(d.own),
+    exp_j,
+    ac_opt_str_json(d.by),
+    base_codec::json_arr(eps_j),
+  ])
+}
+
 /// Compute full-set structured canonical JSON lock digests `(full_digest, security_boundary_digest)`
 /// from a verified `lock::LockState`:
 /// - Uses `base_codec::json_stringify` over sorted canonical tuple arrays (eliminating delimiter ambiguity).
@@ -1155,9 +1186,10 @@ fn ac_opt_str_json(v : Option[String]) -> base_codec::Json {
 ///   (with `own`), sorted `signed`, sorted `persons`, sorted `gateways`, canonical `cloud_keys`, `moved`,
 ///   and sorted `stations` (in `full_digest`).
 /// - Strictly EXCLUDES volatile `head` / `seq` so non-boundary updates never cause spurious bumps.
+/// - `omit_device` subtracts exactly one primary device and its history when checking a Vault handoff.
 /// - NEVER derives `revoked` from `lock.members` (newcomers awaiting approval and migrated members
 ///   are legitimately absent from `lock.members`).
-pub fn canonical_lock_digest(st : lock::LockState) -> (String, String) {
+pub fn canonical_lock_digest(st : lock::LockState, omit_device : Option[String] = None) -> (String, String) {
   let origins_copy : Array[String] = []
   for i in 0..<st.origins.length() {
     origins_copy.push(st.origins[i])
@@ -1186,43 +1218,16 @@ pub fn canonical_lock_digest(st : lock::LockState) -> (String, String) {
   let ds = st.devices.entries()
   for i in 0..<ds.length() {
     let (id, d) = ds[i]
-    let exp_j = match d.exp {
-      Some(e) => base_codec::json_int64(e.to_int64())
-      None => base_codec::json_null()
+    if omit_device != Some(id) {
+      devices_k.push((id, lock_device_json(id, d)))
     }
-    let eps : Array[String] = []
-    match d.endpoints {
-      Some(xs) => {
-        for j in 0..<xs.length() {
-          eps.push(xs[j])
-        }
-        sort_strings_ac(eps)
-      }
-      None => ()
-    }
-    let eps_j : Array[base_codec::Json] = []
-    for j in 0..<eps.length() {
-      eps_j.push(base_codec::json_str(eps[j]))
-    }
-    devices_k.push((
-      id,
-      base_codec::json_arr([
-        base_codec::json_str(id),
-        base_codec::json_str(d.sub),
-        base_codec::json_str(d.kind),
-        ac_opt_str_json(d.sign_key),
-        base_codec::json_bool(d.own),
-        exp_j,
-        ac_opt_str_json(d.by),
-        base_codec::json_arr(eps_j),
-      ]),
-    ))
   }
 
   let sign_keys_k : Array[(String, base_codec::Json)] = []
   let sks = st.sign_keys.entries()
   for i in 0..<sks.length() {
     let (dev_id, keys) = sks[i]
+    if omit_device == Some(dev_id) { continue }
     let kcopy : Array[String] = []
     for j in 0..<keys.length() {
       kcopy.push(keys[j])

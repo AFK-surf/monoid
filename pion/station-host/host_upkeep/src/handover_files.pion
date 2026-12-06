@@ -125,22 +125,48 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
       for e in entries { let (h,p) = e; if lacking.contains(h) { put(h,p)?; let _ = lacking.remove(h) } }
       Ok(())
     }
+    let use_pack = jstr(begun,"pack") == PACK_ENCODING
+    let unans = why_in(lang,"carryUnanswered",[])
     for s in sessions {
-      let entries : Array[(String,String)] = []
       let text = files.read(jstr(s,"at"))?.unwrap_or("")
-      for line in text.split("\n") {
-        if line == "" { continue }
-        let f = match base_codec::json_parse(line) { Ok(j) => j; Err(e) => return Err(e) }
-        if jstr(f,"hash") == "" { continue }
-        entries.push((jstr(f,"hash"),jstr(f,"path")))
-        if entries.length() >= HANDOVER_LACK_MOST { batch(entries)?; entries.clear() }
+      if use_pack {
+        let pack_entries : Array[PackEntry] = []
+        for line in text.split("\n") {
+          if line == "" { continue }
+          let f = match base_codec::json_parse(line) { Ok(j) => j; Err(e) => return Err(e) }
+          let h = jstr(f,"hash")
+          if h == "" { continue }
+          let sz = match base_codec::json_get(f,"size") { Some(Num(n,_)) => n.to_int64(); _ => 0L }
+          pack_entries.push(PackEntry::{ hash: h, path: jstr(f,"path"), size: sz })
+          if pack_entries.length() >= HANDOVER_LACK_MOST {
+            let _ = send_pack_batch(scratch,pack_entries,held,ask,ask_file,unans)?
+            pack_entries.clear()
+          }
+        }
+        let _ = send_pack_batch(scratch,pack_entries,held,ask,ask_file,unans)?
+        let _ = send_pack_batch(scratch,[PackEntry::{ hash: jstr(s,"list"), path: jstr(s,"at"), size: 0L }],held,ask,ask_file,unans)?
+      } else {
+        let entries : Array[(String,String)] = []
+        for line in text.split("\n") {
+          if line == "" { continue }
+          let f = match base_codec::json_parse(line) { Ok(j) => j; Err(e) => return Err(e) }
+          if jstr(f,"hash") == "" { continue }
+          entries.push((jstr(f,"hash"),jstr(f,"path")))
+          if entries.length() >= HANDOVER_LACK_MOST { batch(entries)?; entries.clear() }
+        }
+        batch(entries)?
+        batch([(jstr(s,"list"),jstr(s,"at"))])?
       }
-      batch(entries)?
-      batch([(jstr(s,"list"),jstr(s,"at"))])?
     }
-    let bundles : Array[(String,String)] = []
-    match jget(index,"bundles") { Obj(fs) => { for kv in fs { let (h,p) = kv; match p { Str(path) => bundles.push((h,path)); _ => () } } }; _ => () }
-    batch(bundles)?
+    if use_pack {
+      let bundles : Array[PackEntry] = []
+      match jget(index,"bundles") { Obj(fs) => { for kv in fs { let (h,p) = kv; match p { Str(path) => bundles.push(PackEntry::{ hash: h, path: path, size: 0L }); _ => () } } }; _ => () }
+      let _ = send_pack_batch(scratch,bundles,held,ask,ask_file,unans)?
+    } else {
+      let bundles : Array[(String,String)] = []
+      match jget(index,"bundles") { Obj(fs) => { for kv in fs { let (h,p) = kv; match p { Str(path) => bundles.push((h,path)); _ => () } } }; _ => () }
+      batch(bundles)?
+    }
     let named = match index { Obj(fs) => { let c : Array[(String,base_codec::Json)] = []; for f in fs { c.push(f) }; base_codec::json_obj_set(c,"jobs",base_codec::json_arr([])); base_codec::json_obj(c) }; o => o }
     let text = base_codec::json_stringify(named)
     let hash = crypto::sha256_hex(text.to_bytes())

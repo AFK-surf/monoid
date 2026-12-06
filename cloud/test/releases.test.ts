@@ -43,6 +43,13 @@ test("a release is served whole or by ranges, the versioned builds cached for go
     assert.equal(whole.headers.get("accept-ranges"), "bytes");
     assert.equal(whole.headers.get("cache-control"), "public, max-age=31536000, immutable");
     assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), zip);
+    const head = await h.fetch(`/releases/${name}`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("accept-ranges"), "bytes");
+    assert.equal(Number(head.headers.get("content-length")), zip.length);
+    assert.equal(head.headers.get("etag"), whole.headers.get("etag"));
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+    assert.equal((await h.fetch("/releases/desktop/stillfail-0.1.1199-arm64-mac.zip", { method: "HEAD" })).status, 404);
     const feed = await h.fetch("/releases/desktop/stillfail-mac.yml");
     assert.equal(feed.headers.get("cache-control"), "no-store");
     assert.equal(await feed.text(), "version: 0.1.1200\n");

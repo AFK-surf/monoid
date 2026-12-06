@@ -23,7 +23,7 @@ pub struct ColabLeasePool { pub pool : String; pub accounts : Array[ColabAccount
 // This is the same on-disk pool as the task runner. It holds its directory
 // lock across reservation and counts starting VMs towards the limit of three.
 // Reap must see credentials of disabled accounts too, so it can stop their VMs.
-pub fn plan_reap_colab(w : World, data : String, profiles : base_codec::Json, node : String, script : String) -> Option[Array[String]] {
+pub fn plan_reap_colab(data : String, profiles : base_codec::Json, node : String, script : String) -> Option[Array[String]] {
   let accounts : Array[ColabAccount] = []
   match profiles {
     Arr(items) => { for profile in items {
@@ -32,19 +32,31 @@ pub fn plan_reap_colab(w : World, data : String, profiles : base_codec::Json, no
       let id = station_common::json_str_field(profile,"id").unwrap_or("")
       let home = station_common::json_str_field(profile,"home").unwrap_or("")
       let auth = home + "/colab-auth.json"
-      if id != "" && home != "" && fs_exists(w,auth) { accounts.push(ColabAccount::{id:id,auth_file:auth}) }
+      if id != "" && home != "" && station_sys::stat_raw(auth).is_some() { accounts.push(ColabAccount::{id:id,auth_file:auth}) }
     } }
     _ => ()
   }
+  // Sort by id ascending to match Node `allColabAccounts` (`sandbox.ts` / `sandbox.test.ts:141`).
+  let mut si = 1
+  while si < accounts.length() {
+    let cur = accounts[si]
+    let mut sj = si - 1
+    while sj >= 0 && accounts[sj].id > cur.id {
+      accounts[sj + 1] = accounts[sj]
+      sj = sj - 1
+    }
+    accounts[sj + 1] = cur
+    si = si + 1
+  }
   let pool = data + "/colab"
-  if accounts.length() == 0 && !fs_exists(w,pool + "/vms") && !fs_exists(w,pool + "/state.json") { return None }
+  if accounts.length() == 0 && station_sys::stat_raw(pool + "/vms").is_none() && station_sys::stat_raw(pool + "/state.json").is_none() { return None }
   Some([node,script,"reap",ColabLeasePool::{pool:pool,accounts:accounts}.to_json()])
 }
 
 pub fn reap_colab(w : World, t : host_runtime::CancelToken, data : String, profiles : base_codec::Json, node : String, script : String) -> Result[Unit,String] {
   if host_runtime::cancelled(t) { return Err("Colab upkeep cancelled") }
   reap_unstarted(w,data + "/colab")?
-  match plan_reap_colab(w,data,profiles,node,script) {
+  match plan_reap_colab(data,profiles,node,script) {
     Some(args) => { let _ = command(w,t,args,600000)?; Ok(()) }
     None => Ok(())
   }

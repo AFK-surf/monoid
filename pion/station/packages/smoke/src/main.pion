@@ -973,39 +973,44 @@ fn run_smoke_rc_soak(world : World, total_iters : Int) -> Unit {
   )
 }
 
-fn run_builder_footprint(sep : String) -> Unit {
-  // No Rust shell needed: footprint only reads one LF-terminated JSON request line (bounded to
-  // host_shim::MAX_LINE_BYTES = 16 MiB) from stdin and exits.
+fn run_builder_footprint(sep : String, keep_open : Bool) -> Unit {
+  // No Rust shell needed: footprint reads LF-terminated JSON request lines (bounded to
+  // host_shim::MAX_LINE_BYTES = 16 MiB) from stdin. Without `--keep-open`, answers one
+  // line and exits (preserving the one-shot CLI contract); with `--keep-open`, serves
+  // sequential requests on one process until stdin EOF or stdout write failure.
   if !host_shim::start("", true) {
     host_shim::exit_process(1)
   }
   let reader = host_shim::LineReader::new()
-  let mut line_opt : Option[String] = None
-  let mut too_long = false
-  let mut waiting = true
+  let mut running = true
+  let mut write_failed = false
+  let wait_ms = if keep_open { (-1).to_int64() } else { 5000.to_int64() }
 
-  while waiting {
-    match host_shim::wait(5000.to_int64()) {
+  while running {
+    match host_shim::wait(wait_ms) {
       None => ()
       Some(host_shim::HostEvent::StdinEof) => {
         // Match MoonBit host.line(): only complete LF-terminated frames are accepted;
         // an unterminated fragment at EOF exits 0 quietly without responding.
-        waiting = false
+        running = false
       }
       Some(host_shim::HostEvent::StdinData(chunk)) => {
         let items = reader.push(chunk)
         for i in 0..<items.length() {
-          match items[i] {
-            host_shim::LineItem::Line(l) => {
-              line_opt = Some(l)
-              waiting = false
-              break
-            }
-            host_shim::LineItem::TooLong(_) => {
-              too_long = true
-              waiting = false
-              break
-            }
+          let out = match items[i] {
+            host_shim::LineItem::Line(line) => base_codec::json_stringify(footprint::answer(line, sep))
+            host_shim::LineItem::TooLong(_) => base_codec::json_stringify(footprint::error_json("line too long", "EINVAL"))
+          }
+          if !host_shim::write_stdout_line(out) {
+            write_failed = true
+            running = false
+            break
+          }
+          if keep_open {
+            host_shim::malloc_trim()
+          } else {
+            running = false
+            break
           }
         }
       }
@@ -1013,20 +1018,8 @@ fn run_builder_footprint(sep : String) -> Unit {
     }
   }
 
-  // Exit 1 if stdout write fails (broken pipe / closed stdout) so caller observes incomplete delivery.
-  if too_long {
-    let err = base_codec::json_stringify(footprint::error_json("line too long", "EINVAL"))
-    let ok = host_shim::write_stdout_line(err)
-    host_shim::exit_process(if ok { 0 } else { 1 })
-  }
-  match line_opt {
-    None => host_shim::exit_process(0)
-    Some(line) => {
-      let out = base_codec::json_stringify(footprint::answer(line, sep))
-      let ok = host_shim::write_stdout_line(out)
-      host_shim::exit_process(if ok { 0 } else { 1 })
-    }
-  }
+  host_shim::stop()
+  host_shim::exit_process(if write_failed { 1 } else { 0 })
 }
 
 fn flag_value(argv : Array[String], name : String) -> Option[String] {
@@ -1446,7 +1439,7 @@ fn run_smoke_mux_churn(world : World, cycles : Int, shell_dir : String) -> Unit 
 
 fn usage_exit() -> Unit {
   let _ = host_shim::write_stderr_line(
-    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--sep <sep>] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
+    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] [--keep-open] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--sep <sep>] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
   )
   host_shim::exit_process(2)
 }
@@ -1501,7 +1494,8 @@ fn main(world : World) -> Unit {
           Some(s) => s
           None => footprint::default_sep()
         }
-        run_builder_footprint(sep)
+        let keep_open = flag_present(argv, "--keep-open")
+        run_builder_footprint(sep, keep_open)
       }
       Some("memory") => {
         let shell_dir = match flag_value(argv, "--shell-dir") {

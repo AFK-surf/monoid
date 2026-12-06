@@ -10,9 +10,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
-
-/// The most spans held for the host to take: the oldest let go past it.
-let CLIENT_SPANS_MOST : Int = 64
+import "shell"
 
 /// A line said within this of the same one is not said again (`execute.ts`'s minute).
 let CLIENT_ERROR_AGAIN_MS : Int64 = 60000L
@@ -20,20 +18,30 @@ let CLIENT_ERROR_AGAIN_MS : Int64 = 60000L
 /// What this device was told of reporting (`inner.reporting`: None until the app says it) and what it made of it.
 struct ClientReports {
   mut on : Option[Bool]
+  shell : shell::Shell
+  mut generation : Int64
+  mut random_fallback : Int64
+  mut current : Option[ClientSpan]
+  calls : Map[Int64, ClientSpan]
+  file_spans : Map[String, Bool]
+  station_traces : Map[String, StationOpeningTrace]
+  mut enabled : Bool
+  mut refresh_unanswered : Option[Int64]
   reported : Map[String, Int64]
   mut bar_switches : Int
   spans : Array[base_codec::Json]
   sends : Map[Int, ChatSendTrace]
   send_targets : Map[String, Int]
   clock : effect::Runtime
+  mut trace_clock : Option[() -> Int64]
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
-fn ClientReports::new(clock : effect::Runtime) -> ClientReports {
-  ClientReports::{ on: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, send_seq: 0, backs: Map::new(), started_at: clock.now() }
+fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
+  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), file_spans: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), started_at: clock.now() }
 }
 
 fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -44,21 +52,15 @@ fn ClientReports::record(r : ClientReports, name : String, attrs : Array[(String
   if r.on == Some(false) {
     return
   }
-  let fields = [("name", base_codec::json_str(name)), ("attrs", base_codec::json_obj(attrs))]
-  if status_code != 1 {
-    fields.push(("status_code", base_codec::json_int(status_code)))
+  let span = r.start_span(name, if name.starts_with("GET ") || name.starts_with("POST ") { 3 } else { 1 })
+  for attr in attrs {
+    span.put(attr.0, attr.1)
   }
-  r.spans.push(base_codec::json_obj(fields))
-  while r.spans.length() > CLIENT_SPANS_MOST {
-    let rest = r.spans.copy()
-    r.spans.clear()
-    for i in 1..<rest.length() {
-      r.spans.push(rest[i])
-    }
-  }
+  span.failed = status_code == 2
+  r.end_span(span)
 }
 
-/// The spans what the UI said made since last asked (`{name, attrs}`), taken.
+/// Completed client spans since last asked, taken by the host for OTLP export.
 pub fn ClientCore::take_client_spans(self : ClientCore) -> Array[base_codec::Json] {
   let out = self.client_reports.spans.copy()
   self.client_reports.spans.clear()
@@ -82,12 +84,16 @@ fn ClientCore::call_client_reports(self : ClientCore, id : Int64, params : base_
   }
   self.client_reports.on = Some(param_bool(p, "on"))
   if !param_bool(p, "on") {
-    self.client_reports.spans.clear()
-    self.client_reports.cancel_station_traces()
-    // (what was counted is dropped: `useCounts.setOn(false)`)
-    self.use_counts.clear()
+    self.stop_client_reporting()
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+}
+
+fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
+  self.client_reports.on = Some(false)
+  self.clear_client_spans()
+  self.client_reports.cancel_station_traces()
+  self.use_counts.clear()
 }
 
 /// `client.error {source, message}`.
@@ -109,12 +115,12 @@ fn ClientCore::call_client_error(self : ClientCore, id : Int64, params : base_co
   }
   if again {
     self.client_reports.reported.set(key, now)
-    self.client_span("client.error", [
+    self.client_reports.record("client.error", [
       ("stillfail.source", base_codec::json_str(source)),
       ("stillfail.message", base_codec::json_str(message)),
       ("error.type", base_codec::json_str("client")),
       ("exception.message", base_codec::json_str(message)),
-    ])
+    ], status_code=2)
   }
   answer
 }

@@ -15,7 +15,7 @@ test "an old vault database accepts its first browser grant request after upgrad
     Err(e) => panic(e)
   }
   let item = Item::{listing,filename:"",username:"",owner:"",value:"",lasts:"",secret:base_codec::json_null()}
-  let request = UseRequest::{id:"first",item:"item",mode:"browser",hosts:[],reason:"test",command:""}
+  let request = UseRequest::{id:"first",item:"item",mode:"browser",hosts:[],reason:"test",command:"",timeout:("idle",3600)}
   let saved = db.tx_err(fn(tx : sql_db::Db) -> Result[Unit,GrantError] {
     insert_request(tx,"w1","s1","v1",item,request,"public-box",100L)
   },storage)
@@ -48,7 +48,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
   let reads = match opened { Ok(box) => box; Err(e) => panic(e) }
   let actor = VaultActor::{reads,path,stop:host_runtime::CancelToken::new(),held:Mutex::new(Map::new()),unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new())}
   let hosts = ["signin.example.test"].to_imm()
-  let leased = Lease::{vault:"v1",item:"i1",scope_name:"hour",session:"s1",mode:"browser",hosts,signer:"sub_alice",device,
+  let leased = Lease::{vault:"v1",item:"i1",cross_ws:"",cross_owner:"",scope_name:"hour",session:"s1",mode:"browser",hosts,signer:"sub_alice",device,
     sign_key:signer,filename:"",secret:"prior sign-in fixture",username:"",once:false,idle_sec:0L}
   actor.held.lock().set(held_key("w1","r1"),Held::Granted(leased,200L,1))
   actor.held.unlock()
@@ -68,7 +68,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
     Err(e) => panic(grant_error(e))
   }
   debug_assert(opened == "{\"cookies\":\"refreshed sign-in fixture\"}","the app's existing decryption context reads the updated cookies")
-  let q = UseRequest::{id:"r2",item:"i1",mode:"browser",hosts:[],reason:"test",command:""}
+  let q = UseRequest::{id:"r2",item:"i1",mode:"browser",hosts:[],reason:"test",command:"",timeout:("idle",3600)}
   debug_assert(actor.request_locked(caller,"w1","v1",q,201L,fn(_ : String,_ : String,_ : String) -> Bool { true }).is_ok(),"the next request carries the update")
   let row = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id='r2'",[]) { Ok(Some(row)) => row; _ => panic("no next request") }
   let request = match from_row(row,"body") { Ok(doc) => doc; Err(e) => panic(grant_error(e)) }

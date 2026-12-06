@@ -53,6 +53,9 @@ struct ChooseState {
   /// How many times a station's models were made (`choose_models_of` not answered of `models_made`).
   mut models_runs : Int
   mut touched : Bool
+  mut record_reads : Option[Map[String, Bool]]
+  records_by_topic : Map[String, Map[String, Bool]]
+  mut record_refreshes : Map[String, String]
   /// What the host keeps as `device/choice`, whole (other parts of it are other readers').
   mut device : base_codec::Json
   /// Whether `device/choice` is there but could not be read (`data.device.isUnloaded("choice")`): nothing is written
@@ -97,6 +100,9 @@ fn ChooseState::new() -> ChooseState {
     models_made: Map::new(),
     models_runs: 0,
     touched: false,
+    record_reads: None,
+    records_by_topic: Map::new(),
+    record_refreshes: Map::new(),
     device: base_codec::json_obj([]),
     me_seq: 0L,
     device_unread: false,
@@ -283,6 +289,7 @@ pub fn ClientCore::set_on_device_choice_saved(self : ClientCore, f : (base_codec
 pub fn ClientCore::set_choose_host(self : ClientCore, online : (String) -> Bool, now : () -> Int64) -> Unit {
   self.choose.online = Some(online)
   self.choose.wall_now.read = Some(now)
+  self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
 }
 
 /// Whether `newChat` or `pick` should be answered again (what is chosen changed), taken.
@@ -292,8 +299,29 @@ pub fn ClientCore::take_choose_touched(self : ClientCore) -> Bool {
   t
 }
 
+/// Topics that actually read a changed choice, independent of their other inputs.
+pub fn ClientCore::take_choice_record_refreshes(self : ClientCore) -> Map[String, String] {
+  let changed = self.choose.record_refreshes
+  self.choose.record_refreshes = Map::new()
+  changed
+}
+
+fn ClientCore::choose_record_changed(self : ClientCore, key : String) -> Unit {
+  self.router.invalidate_first_reads(fn(topic) {
+    let topic_key = protocol::topic_key(topic)
+    match self.choose.records_by_topic.get(topic_key) {
+      Some(reads) if reads.contains(key) => {
+        self.choose.record_refreshes.set(topic_key, topic.name)
+        true
+      }
+      _ => false
+    }
+  })
+}
+
 /// `Choose`'s `#changed`.
 fn ClientCore::choose_changed(self : ClientCore) -> Unit {
+  self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
   self.choose.touched = true
 }
 
@@ -348,7 +376,15 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
 }
 
 /// `#record`: a `choice` record (`None` where none is kept, or its workspace is not the account's to read).
+fn ClientCore::observe_choice_record(self : ClientCore, key : String) -> Unit {
+  match self.choose.record_reads {
+    Some(reads) => reads.set(key, true)
+    None => ()
+  }
+}
+
 fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_codec::Json] {
+  self.observe_choice_record(key)
   match choose_record_at(key) {
     None => present::cj_get(self.choose.device, key)
     Some((ws, name)) => {
@@ -379,6 +415,7 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
         return
       }
       self.choose.device = next
+      self.choose_record_changed(key)
       // (one on the disk that could not be read is never written over with what this run holds alone: written, over
       // what it holds, once it is read, `#dirty`)
       if self.choose.device_unread {
@@ -396,9 +433,22 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
       if !self.choose_ws_held(ws) {
         return
       }
-      let _ = match value {
+      let same = match (store::get_workspace_pref(self.db, ws, name), value) {
+        (sql::SqlResult::Ok(Some(raw)), Some(next)) => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(old) => present::cj_eq(old, next)
+          _ => false
+        }
+        (sql::SqlResult::Ok(None), None) => true
+        _ => false
+      }
+      if same { return }
+      let written = match value {
         Some(v) => store::put_workspace_pref(self.db, ws, name, base_codec::json_stringify(v))
         None => store::delete_workspace_pref(self.db, ws, name)
+      }
+      match written {
+        sql::SqlResult::Ok(_) => self.choose_record_changed(key)
+        _ => ()
       }
     }
   }
@@ -1084,31 +1134,6 @@ fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[Str
   Some((named, keys, ef.moved))
 }
 
-/// `buildOf`: a station's build of its version (`0.1.N` or `N`).
-fn choose_build_of(version : Option[String]) -> Option[Int] {
-  let v = match version {
-    Some(s) => s.trim()
-    None => return None
-  }
-  let digits = if v.starts_with("0.") {
-    let rest = v.slice(2, v.length())
-    let dot = rest.index_of(".")
-    if dot <= 0 || !present::mn_digits(rest.slice(0, dot)) {
-      return None
-    }
-    rest.slice(dot + 1, rest.length())
-  } else {
-    v
-  }
-  if !present::mn_digits(digits) || digits.length() > 9 {
-    return None
-  }
-  match base_codec::parse_int64_str(digits) {
-    Some(n) => Some(n.to_int())
-    None => None
-  }
-}
-
 /// `#safeModeBlock`: the unified safe-mode block of station `addr` (`views/lock.ts` `safeModeBlockFor`), null where
 /// safe mode is off or protects it.
 fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed : Option[base_codec::Json]) -> base_codec::Json {
@@ -1116,8 +1141,9 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
     return base_codec::Json::Null
   }
   let scope_ws = choose_scope_of(addr)
+  let safe_guard = self.choose_guard(scope_ws)
   let id = present::choose_station_id(addr)
-  let (named, keys, moved) = match self.choose_guard(scope_ws) {
+  let (named, _, _) = match safe_guard {
     Some(g) => g
     None => return base_codec::Json::Null
   }
@@ -1125,11 +1151,7 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
     return base_codec::Json::Null
   }
   let version = match listed {
-    Some(l) =>
-    match present::cj_text(l, "version") {
-      Some(v) => Some(v)
-      None => None
-    }
+    Some(l) => present::cj_text(l, "version")
     None => None
   }
   let version2 = match version {
@@ -1146,26 +1168,34 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
       v
     }
   }
-  let too_old = match choose_build_of(version2) {
-    Some(b) => b >= views::counted_from() && b < (if moved { views::moved_from_build() } else { 7143 })
-    None => false
+  self.station_safe_mode_block(addr, safe_guard, version2, self.choose_role(scope_ws) == "owner", self.choose_link_up(addr))
+}
+
+fn ClientCore::station_safe_mode_block(
+  self : ClientCore,
+  addr : String,
+  safe_guard : Option[(Array[String], Array[String], Bool)],
+  version : Option[String],
+  owner : Bool,
+  read_update : Bool,
+) -> base_codec::Json {
+  let (named, keys, moved) = match safe_guard {
+    Some(g) => g
+    None => return base_codec::Json::Null
   }
-  let owner = self.choose_role(scope_ws) == "owner"
+  let id = present::choose_station_id(addr)
+  if present::ch_has(named, id) {
+    return base_codec::Json::Null
+  }
+  let too_old = self.station_outdated_for_lock(choose_scope_of(addr), id, version, moved)
   let can = match self.device_sign_key {
     Some(k) => present::ch_has(keys, k) && owner
     None => false
   }
   let can_protect = !too_old && can
   let can_manage = owner
-  let mut can_update = false
-  if too_old && can_manage && self.choose_link_up(addr) {
-    let updates = present::cj_arr(self.choose_overview_or_null(addr), "updates")
-    for i in 0..<updates.length() {
-      if cj_string(updates[i], "id") == Some("station") && present::cj_true(updates[i], "updatable") {
-        can_update = true
-      }
-    }
-  }
+  let can_update = too_old && can_manage && read_update &&
+  present::cj_true(self.overview_part(addr, "software").unwrap_or(base_codec::Json::Null), "updatable")
   let fields : Array[(String, base_codec::Json)] = [
     ("reason", base_codec::json_str(if too_old { "tooOld" } else { "unprotected" })),
     ("canManage", base_codec::json_bool(can_manage)),

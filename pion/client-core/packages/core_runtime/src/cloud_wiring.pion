@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "mesh"
 import "protocol"
 import "sync"
 import "views"
@@ -23,6 +24,44 @@ fn schedule_deferred_me_reconcile(sess : RuntimeSession, cs : sync::CloudSync) -
     }
     fk(effect::Exit::Succeeded(()))
   })
+}
+
+/// Commit a pushed list entry or a versioned view without fetching a second copy.
+fn apply_runtime_cloud_patch(sess : RuntimeSession, cs : sync::CloudSync, sub : String, event : sync::CloudEvent) -> Bool {
+  if sess.stopped { return false }
+  let now = pion_core_wall_now_ms()
+  match event {
+    sync::CloudEvent::WorkspacesChanged(change) => {
+      match sess.core.cloud_list_patch(sub, change) {
+        Some((ws, me)) =>
+        match sess.core.accept_account_me(me, session_now(sess, sub).unwrap_or(""), now_ms=now, network_read=false, patch_workspace=Some(ws)) {
+          Ok(true) => {
+            emit_me_changes(sess)
+            let _ = reconcile_station_autodial(sess)
+            true
+          }
+          _ => false
+        }
+        None => {
+          if sess.core.membership.has_loaded_cloud_me() { return false }
+          cs.trigger_me_reconcile()
+          true
+        }
+      }
+    }
+    sync::CloudEvent::WorkspaceChanged(ws, change) =>
+    match sess.core.cloud_workspace_patch(sub, ws, change, now) {
+      Some(changed) => {
+        if changed {
+          emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
+          let _ = reconcile_station_autodial(sess)
+        }
+        true
+      }
+      None => false
+    }
+    _ => false
+  }
 }
 
 /// Bind and wire production commit hooks + dynamic `/v1/events` WebSocket on live `sess.cloud`
@@ -62,6 +101,24 @@ fn wire_live_cloud_sync(
     }),
   )
   cs.set_commit_hooks(
+    apply_event_patch=Some(fn(event : sync::CloudEvent) -> Bool { apply_runtime_cloud_patch(sess, cs, sub, event) }),
+    on_me_listed=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
+      if sess.core.membership.is_session_invalidated() {
+        return
+      }
+      match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
+        Ok(true) => {
+          keep_account_profile(sess, me)
+          emit_me_changes(sess)
+          let _ = reconcile_station_autodial(sess)
+          read_linked_workspaces(sess, missing_only=true)
+        }
+        Err(msg) => if msg == "reentrant_membership_commit" {
+          schedule_deferred_me_reconcile(sess, cs)
+        }
+        _ => ()
+      }
+    }),
     on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {
@@ -69,7 +126,8 @@ fn wire_live_cloud_sync(
       }
       match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
         Ok(true) => {
-          emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+          keep_account_profile(sess, me)
+          emit_me_changes(sess)
           let _ = reconcile_station_autodial(sess)
           read_linked_workspaces(sess)
           login_sessions_me_came(sess)
@@ -87,7 +145,7 @@ fn wire_live_cloud_sync(
       match sess.core.commit_cloud_workspace(ws, req_seq=req_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=cap_ep) {
         Ok(true) => {
           clear_ws_confirm_401_state(sess, ws.id, committed_req_seq=req_seq)
-          sess.core.memberships_workspace_committed(ws.id)
+          sess.core.memberships_workspace_committed(ws.id, same_rev_hint=cs.take_memberships_hint(ws.id))
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws.id))
           let _ = reconcile_station_autodial(sess)
         }
@@ -166,7 +224,8 @@ fn runtime_make_refresh_host(
       }
     },
     do_refresh_http_k: fn(rtok : String, now_ms : Int64, hk : (effect::Exit[Result[sync::RefreshedTokens, sync::RefreshTokenError]]) -> Unit) -> Unit {
-      sync::refresh_token_k(sess.sh, req_origin, rtok, now_ms, hk)
+      sync::refresh_token_k(sess.sh, req_origin, rtok, now_ms, hk,
+        trace=if is_active_account && sess.session_gen == req_session_gen { sess.core.client_refresh_trace() } else { mesh::Span::none() })
     },
     get_mem_tuple: fn(target_sub : String) -> Option[(String, String)] {
       if is_active_account && sess.session_gen != req_session_gen {
@@ -462,7 +521,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                 fk(effect::Exit::Succeeded(()))
                 return
               }
-              Ok(true) => ()
+              Ok(true) => { keep_account_profile(sess, me) }
             }
             // (the account read again whole, its sign-ins with it, answered once they are read: `refreshAccount`)
             let sessions_read = [false]
@@ -544,6 +603,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               "member"
             }
             sess.core.set_viewer(me.email, sub=me.sub, role=viewer_role)
+            emit_me_changes(sess)
             let ws_target : Option[String] = match want_ws {
               Some(w) => if w.length() > 0 { Some(w) } else if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
               None => if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
@@ -699,9 +759,9 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
 }
 
 fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Unit {
-  match sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=pion_core_wall_now_ms(), tombstone=true) {
+  match sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=pion_core_wall_now_ms(), tombstone=true, beta_refused=true) {
     Ok(true) => {
-      emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+      emit_me_changes(sess)
       let _ = reconcile_station_autodial(sess)
       login_sessions_me_came(sess)
     }

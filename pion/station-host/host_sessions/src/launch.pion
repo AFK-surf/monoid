@@ -206,7 +206,6 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
   let skills = launch_workspace_skills(data, row, home)?
-  if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -281,7 +280,11 @@ fn build_planned_launch_spec(
   resume_opt : Option[String],
   external : Option[String],
   git_identity : Option[station_drivers::SessionGitIdentity],
+  station_env : Array[(String, String)] = station_environment(),
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
+  if kind is station_drivers::RuntimeKind::Agy {
+    install_agy_hook_with(assets, profile.home, node_exec, station_sys::os_name())?
+  }
   let launch_model = match optional(text_column(row, "model")) {
     Some(m) => Some(m)
     None => profile.model
@@ -299,7 +302,7 @@ fn build_planned_launch_spec(
       os_name: station_sys::os_name(),
       assets_dir: assets,
       data_dir: data,
-      station_env: station_environment(),
+      station_env: station_env,
       agent_env: agent_env,
       node_exec: node_exec,
       sdk_dir: sdk_dir,

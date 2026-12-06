@@ -3188,7 +3188,7 @@ export class Hub {
     if (this.modelServers === null) throw new Error(`session ${key}: this station runs no model server`);
     this.servedSessions.set(key, server);
     try {
-      return servedAt(profile, await this.modelServers.ensure(server));
+      return servedAt(profile, await this.modelServers.ensure(server, profile.model));
     } catch (error) {
       this.servedSessions.delete(key);
       this.releaseClaim(key);

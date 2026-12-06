@@ -143,38 +143,33 @@ fn ClientCore::roster_managed_for(self : ClientCore, sub : String, ws : String, 
 /// cloud's answer. Answers later.
 fn ClientCore::call_cloud_op_signed(
   self : ClientCore,
-  id : Int64,
   req : OpRequest,
   sub : String,
   ws : String,
   exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
-) -> Option[protocol::CoreEvent] {
+  answer : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
   // (where the chain moved: said as statements in this person's own log, `rosterMoved`, before the cloud's write)
   match self.held_lock_state(ws) {
     Some(s) => if s.moved.is_some() && sub == self.membership.effective_sub() && self.can_read_workspace(ws) {
-      return self.call_cloud_op_moved(id, req, ws, exec)
+      self.call_cloud_op_moved(req, ws, exec, answer)
+      return
     }
     None => ()
   }
   let (st, role) = match self.roster_managed(sub, ws) {
     Ok(x) => x
-    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+    Err(e) => { answer(Err(e)); return }
   }
-  let fence = self.lock_fence(ws, sub)
-  // (every answer taken only under what it was asked under: an account, its access or the workspace's authorization
-  // changed meanwhile answers that, never what came for before)
+  let fence = self.lock_fence(ws, sub, by_hand=true)
+  // A successful value is visible only under the workspace authorization the write was asked under.
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch != fence.epoch {
-      self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
-      return
-    }
     match r {
-      Ok(v) =>
-      match self.fence_broken(fence) {
-        Some(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
-        None => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+      Ok(_) => match self.fence_broken(fence) {
+        Some(e) => answer(Err(e))
+        None => answer(r)
       }
-      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      Err(_) => answer(r)
     }
   }
   let p = cloud_path_parts(req.path)
@@ -285,7 +280,6 @@ fn ClientCore::call_cloud_op_signed(
       }
     }
   }
-  None
 }
 
 /// A cloud operation of a moved workspace's roster (`execute.ts` `op` with `hooks.roster` as `rosterMoved`, `added`'s
@@ -293,17 +287,17 @@ fn ClientCore::call_cloud_op_signed(
 /// failure where saying fails, the cloud not asked then); people added noted for their admission here.
 fn ClientCore::call_cloud_op_moved(
   self : ClientCore,
-  id : Int64,
   req : OpRequest,
   ws : String,
   exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
-) -> Option[protocol::CoreEvent] {
+  answer : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
   let sub = self.membership.effective_sub()
   // (what it is asked under from the start to its answer, never made anew on the way: the account, the workspace
   // theirs still, the moved root held still)
   let mf = match self.held_genesis_of(ws) {
     Some(g) => self.moved_read_fence(ws, g)
-    None => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
+    None => { answer(Err(lock_moved_err())); return }
   }
   let fence = self.lock_fence(ws, sub)
   let off = self.lock_off_statement(ws)
@@ -311,17 +305,10 @@ fn ClientCore::call_cloud_op_moved(
     self.moved_read_stands(mf) && !self.lock_reopened(ws) && (off.is_none() || self.lock_off_statement(ws) == off)
   }
   let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch != mf.epoch {
-      self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
-      return
-    }
     if !stands() {
-      self.reply_later(protocol::CoreEvent::Err(id, self.gate_err()))
-      return
-    }
-    match r {
-      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      answer(Err(self.gate_err()))
+    } else {
+      answer(r)
     }
   }
   let p = cloud_path_parts(req.path)
@@ -373,7 +360,6 @@ fn ClientCore::call_cloud_op_moved(
     })
     None => write()
   }
-  None
 }
 
 /// The emails a `workspace.addMembers` asked for (its body's `emails`), lower case and trimmed.

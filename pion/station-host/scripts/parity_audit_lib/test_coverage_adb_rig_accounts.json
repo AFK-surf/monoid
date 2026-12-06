@@ -2,33 +2,17 @@
   "track": "Test-Matrix-H",
   "scope": "station/test/adb*.test.ts (11) + station/test/rig*.test.ts (10) + station/test/accounts*.test.ts (10)",
   "total": 31,
-  "summary": {
-    "deferred_gap": 2,
-    "deferred_parity4": 2,
-    "partial": 22,
-    "ported_new": 5
-  },
+  "summary": {"partial": 15, "ported_new": 16},
   "entries": [
     {
       "ts_file": "station/test/adb-activity.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/adb_activity_test.pion",
-          "test": "parity(adb-activity): adb use is service activity, not reconnects or station maintenance across arbitrary chunk splits"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/adb_activity_test.pion",
-          "test": "parity(adb-activity): older phone encrypted STLS transport is opaque and not guessed as activity"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/adb_activity_test.pion",
-          "test": "parity(adb-activity): agent running same command without maintenance marker is still counted as use"
-        }
+        {"file": "pion/station-host/host_devices/src/adb_activity_test.pion", "test": "parity(adb-activity): adb use is service activity, not reconnects or station maintenance across arbitrary chunk splits"},
+        {"file": "pion/station-host/host_devices/src/adb_activity_test.pion", "test": "parity(adb-activity): older phone encrypted STLS transport is opaque and not guessed as activity"},
+        {"file": "pion/station-host/host_devices/src/adb_activity_test.pion", "test": "parity(adb-activity): agent running same command without maintenance marker is still counted as use"}
       ],
-      "bugs_fixed": [
-        "pion/station-host/host_devices/src/phone_grant_door.pion: aligned AdbActivityTracker::finish_service with Node station/src/adb/activity.ts (exact shell/KEEP_LENDING/KEEP_TCP/DISPLAY_MARK/localabstract:scrcpy_<8hex> maintenance filter) and exposed callback constructor."
-      ],
+      "bugs_fixed": ["pion/station-host/host_devices/src/phone_grant_door.pion: aligned AdbActivityTracker::finish_service with Node station/src/adb/activity.ts (exact shell/KEEP_LENDING/KEEP_TCP/DISPLAY_MARK/localabstract:scrcpy_<8hex> maintenance filter) and exposed callback constructor."],
       "missing_assertions": [],
       "notes": "All 3 AdbActivity wire parser cases (chunked 7-byte splits across CNXN/OPEN/WRTE/OKAY/CLSE + maintenance filters, STLS opaque mode, and unmarked agent commands) verified in adb_activity_test.pion."
     },
@@ -36,326 +20,213 @@
       "ts_file": "station/test/adb-ask-latest-bounded.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/adb_latest_bounded_test.pion",
-          "test": "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_thread_rows PRIMARY KEY without TEMP B-TREE and O(1) single-chat fast path"
-        }
+        {"file": "pion/station-host/host_devices/src/adb_latest_bounded_test.pion", "test": "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_thread_rows PRIMARY KEY without TEMP B-TREE and O(1) single-chat fast path"},
+        {"file": "pion/station-host/host_devices/src/adb_latest_bounded_test.pion", "test": "parity(adb-ask-latest-bounded): ADB_LATEST_THREAD_ROW_SQL keeps constant non-zero SQLITE_STMTSTATUS_VM_STEP across 40 vs 400 older memberships"}
       ],
-      "bugs_fixed": [
-        "pion/station-host/host_devices/src/phone_card_outbox.pion: added latest_thread_rows PRIMARY KEY fast path (zero TEMP B-TREE) and O(1) LIMIT 2 single-membership fast path to select_latest_session_thread."
-      ],
-      "missing_assertions": [
-        "Async latest-thread preparation worker gating across threads, concurrent ask dedup during preparation, and failed-preparation fail-closed behavior"
-      ],
-      "notes": "Bounded latest_thread_rows PRIMARY KEY selection (verified via EXPLAIN QUERY PLAN), O(1) single-chat fast path, and create_phone_request_with_card target selection ported; async worker preparation gating remains partial."
+      "bugs_fixed": ["pion/station-host/host_devices/src/phone_card_outbox.pion: added latest_thread_rows PRIMARY KEY fast path (zero TEMP B-TREE) and O(1) LIMIT 2 single-membership fast path to select_latest_session_thread."],
+      "missing_assertions": ["lines 11-100, 101-114, 115-126, 137-147, 148-190: async latest-thread preparation worker gating across threads, concurrent ask dedup during preparation, removed-session abort, failed-preparation fail-closed, and shared worker handover wait"],
+      "notes": "Bounded latest_thread_rows PRIMARY KEY selection (verified via EXPLAIN QUERY PLAN and constant real non-zero SQLITE_STMTSTATUS_VM_STEP across 40 vs 400 older memberships), O(1) single-chat fast path, and create_phone_request_with_card target selection ported; async worker preparation gating remains partial."
     },
     {
       "ts_file": "station/test/adb-displays.test.ts",
-      "status": "deferred_parity4",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "scrcpy virtual display parsing, screencap display selection, am stack list root-task parsing, and virtual display lifecycle"
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): the display scrcpy made, as it says it"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): the phone's density: the override over the physical"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): screencap's id of a display: SurfaceFlinger's, by its unique id"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): the root tasks on a display, as am stack list says them"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): screencap's id of a display where SurfaceFlinger names no unique ids: by its layer stack"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): what holds the display up and the station's looks at it are not the agent's use; the agent's on it is"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): phone_use says the chat's own screen and how to work on it, or why there is none"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): a display made on the phone in the grant's adb server, held while used, closed when idle"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): continuous socket drain handles streaming frames, detects peer EOF, and phone_use entry opens display"},
+        {"file": "pion/station-host/host_devices/src/phone_displays_test.pion", "test": "parity(adb-displays): revoke cleanup runs am stack remove over station adb before tearing down stream"}
       ],
-      "notes": "ADB virtual display / scrcpy management depends on unmerged ADB/Browser parity slice (PR #10347)."
+      "bugs_fixed": ["pion/station-host/host_devices/src/phone_displays.pion, mcp_handlers.pion: implemented PhoneDisplays virtual-display lifecycle (scrcpy launch, display_ime_policy=hide on SDK >= 33, jar size-check push reuse, SurfaceFlinger uniqueId & ColorOS layerStack resolution, root_tasks_on + off-actor station-ADB am stack remove before stream teardown, idle expiry, and actor-level in-flight opening_waiters coalescing so concurrent same-grant opens share one scrcpy launch) and phone_use_reached/phone_use_displayed formatting wired into DevicesActor and mcp_handlers.pion."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 8 cases of station/test/adb-displays.test.ts plus continuous drain, peer EOF, non-home workspace scoping, FinishDisplayOpen revalidation, off-actor revoke task cleanup over station ADB, and full DevicesService/mcp_handlers.pion message-loop E2E (concurrent same-grant open coalescing launching scrcpy once + gate-synchronized open-vs-revoke race) verified in phone_displays_test.pion and adb_displays_e2e.pion."
     },
     {
       "ts_file": "station/test/adb-door.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence expiry, and cross-ws phone_port_owner"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "1. sqlite grant read error strictly fails closed and never falls back to empty list"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/adb_door_parity_test.pion",
-          "test": "parity(adb-door): gate_check admits session agent, job, station adb; refuses other chat, unknown, unreadable, missing/revoked; enforces workspace dir"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/adb_door_parity_test.pion",
-          "test": "parity(adb-door): adb_failure_frame formats ADB FAIL with 4-hex byte length"
-        }
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence expiry, and cross-ws phone_port_owner"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "1. sqlite grant read error strictly fails closed and never falls back to empty list"},
+        {"file": "pion/station-host/host_devices/src/adb_door_parity_test.pion", "test": "parity(adb-door): gate_check admits session agent, job, station adb; refuses other chat, unknown, unreadable, missing/revoked; enforces workspace dir"},
+        {"file": "pion/station-host/host_devices/src/adb_door_parity_test.pion", "test": "parity(adb-door): adb_failure_frame formats ADB FAIL with 4-hex byte length"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live loopback openDoor proxy half-close forwarding, real child process CWD admission, and gone-server FAIL frame in unit tests (partially covered by host_devices/tests/integration)"
-      ],
-      "notes": "SQLite fail-closed grant lookup, gate_check (runner/job/station adb admission, other-chat/unknown/unreadable/expired refusal, workspace directory boundary), adb_failure_frame wire formatting, and cross-ws phone_port_owner covered; live loopback door proxy unit tests remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: SQLite fail-closed grant lookup, gate_check (runner/job/station adb admission, other-chat/unknown/unreadable/expired refusal, workspace directory boundary), adb_failure_frame wire formatting, cross-ws phone_port_owner, live loopback open_grant_door half-close forwarding, real child CWD admission vs other-dir refusal, and gone-server FAIL frame all verified across devices_test.pion, adb_door_parity_test.pion, and adb_door_e2e.pion."
     },
     {
       "ts_file": "station/test/adb-grant-title-bounded.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "8. P1-1 workspace-isolated link notify + P1-2 grant_chat_title fallback + P1-4c relay revoke station check"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitle + P2-3/P2-4"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/adb_grant_title_parity_test.pion",
-          "test": "parity(adb-grant-title): unnamed surface chat uses first words only when it is latest, and missing original chat falls back to latest or None"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
-          "test": "parity(adb-grant-title-bounded): known title, chat/stillfail, and empty/mention-only skip latest lookup (0 calls) and cap UTF-8 safely"
-        }
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "8. P1-1 workspace-isolated link notify + P1-2 grant_chat_title fallback + P1-4c relay revoke station check"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitle + P2-3/P2-4"},
+        {"file": "pion/station-host/host_devices/src/adb_grant_title_parity_test.pion", "test": "parity(adb-grant-title): unnamed surface chat uses first words only when it is latest, and missing original chat falls back to latest or None"},
+        {"file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion", "test": "parity(adb-grant-title-bounded): known title, chat/stillfail, and empty/mention-only skip latest lookup (0 calls) and cap UTF-8 safely"}
       ],
-      "bugs_fixed": [
-        "pion/station-host/host_devices/src/phone_card_outbox.pion: DevicesStore::grant_chat_title now queries the request own chat first and skips latest_session_thread_row (verified 0 calls) when already named, chat/stillfail, or empty/mention-only (strip_angle_mentions), with UTF-8 safe 80-byte truncation."
-      ],
+      "bugs_fixed": ["pion/station-host/host_devices/src/phone_card_outbox.pion: DevicesStore::grant_chat_title now queries the request own chat first and skips latest_session_thread_row (verified 0 calls) when already named, chat/stillfail, or empty/mention-only (strip_angle_mentions), with UTF-8 safe 80-byte truncation."],
       "missing_assertions": [],
       "notes": "All 3 adb-grant-title-bounded cases (known title skipping latest lookup across 40/400 chats, both surfaces + mention-only stripping + missing chat fallback, and unnamed surface first-words only when latest) verified."
     },
     {
       "ts_file": "station/test/adb-grants-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/adb_parity_test.pion",
-          "test": "adb-grants-bounded parity: EXPLAIN QUERY PLAN on production SQL constants and 400-pending isolation"
-        }
+        {"file": "pion/station-host/host_devices/src/adb_parity_test.pion", "test": "adb-grants-bounded parity: EXPLAIN QUERY PLAN on production SQL constants and 400-pending isolation"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite statement proxy row-fetch counters (reads=[1,1], titles=[0,0]) on PhoneGrants.linked() link-change callbacks"
-      ],
-      "notes": "EXPLAIN QUERY PLAN directly on production constants ADB_GRANTS_BY_OWNER_SQL, ADB_GRANTS_BY_SESSION_SQL, and ADB_PENDING_BY_SESSION_SQL strictly asserts composite (owner=? AND status=?) / (session=? AND status=?) index bindings with zero SCAN/TEMP B-TREE and 400-pending isolation."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: EXPLAIN QUERY PLAN on production SQL constants plus notify_phone_link_change over 400 pending + 1 granted row proving 0 events/titles on unchanged link and 1 event on link change."
     },
     {
       "ts_file": "station/test/adb-grants.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "3. irreversible INSERT OR IGNORE ask creation & WHERE status='pending' approval"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "6. adb_revokes 1:1 Node format, 256-cap eviction, read-only revokes_of_owner, and restart persistence"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "settle_phone_request_atomic commits or rolls back adb_revokes with adb_requests and enforces 256 cap"
-        }
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "3. irreversible INSERT OR IGNORE ask creation & WHERE status='pending' approval"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "6. adb_revokes 1:1 Node format, 256-cap eviction, read-only revokes_of_owner, and restart persistence"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "settle_phone_request_atomic commits or rolls back adb_revokes with adb_requests and enforces 256 cap"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full 26-case PhoneGrants lifecycle including card-close race, title notification suppression on internal reads, and joined-chat fallback when original chat is deleted"
-      ],
+      "missing_assertions": ["lines 133-167, 191-333, 366-466, 486-529: PhoneGrants full 26-case lifecycle including internal-read title suppression, joined-chat fallback when original chat is deleted, card-close/reask cancellation races, and live agent-handback/expiry notifications"],
       "notes": "Core irreversible pending->granted/denied/revoked SQLite transitions, adb_revokes 256-cap, and atomic settlement covered in host_devices/src/devices_test.pion."
     },
     {
       "ts_file": "station/test/adb-send.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion",
-          "test": "parity(adb-send): stage_phone_send_file dedups content-addressed upload and PhoneFetchFold handles progress/path/error/EOF/old-app prompts"
-        }
+        {"file": "pion/station-host/host_devices/src/domain_devices_screens_browser_part1_test.pion", "test": "parity(adb-send): stage_phone_send_file dedups content-addressed upload and PhoneFetchFold handles progress/path/error/EOF/old-app prompts"}
       ],
-      "bugs_fixed": [
-        "pion/station-host/host_devices/src/phone_send.pion: stage_phone_send_file reuses existing content-addressed upload without overwriting (preserving inode/mtime); PhoneFetchFold + format_phone_send_failure add structured {error, at, old} handling, per-progress TouchPhoneGrant renewal, and Node-aligned old-app/resume prompts."
-      ],
+      "bugs_fixed": ["pion/station-host/host_devices/src/phone_send.pion: stage_phone_send_file reuses existing content-addressed upload without overwriting (preserving inode/mtime); PhoneFetchFold + format_phone_send_failure add structured {error, at, old} handling, per-progress TouchPhoneGrant renewal, and Node-aligned old-app/resume prompts."],
       "missing_assertions": [],
       "notes": "Content-addressed upload staging dedup, ranged read_staged_part, missing-file error, PhoneFetchFold (progress/path/error/peer-closed-stream EOF mapping/old-app detection), and format_phone_send_failure prompts verified in domain_devices_screens_browser_part1_test.pion; live reverse fetch E2E verified in host_devices/tests/integration (test_revoke_and_phone_send_fetch_protocol + phone_tunnel_e2e.pion)."
     },
     {
       "ts_file": "station/test/adb-servers-reap.test.ts",
-      "status": "deferred_parity4",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "GrantServers.ensure null-cache avoidance when adb is missing, rejected-start eviction, and idle ADB server reaping"
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_devices/src/grant_servers_test.pion", "test": "parity(adb-servers-reap): left-behind adb servers are reaped by start time; mismatched or missing start-time is left alone and retained"},
+        {"file": "pion/station-host/host_devices/src/grant_servers_test.pion", "test": "parity(adb-servers-reap): servers stopped together write record atomically via unique temp files"},
+        {"file": "pion/station-host/host_devices/src/grant_servers_test.pion", "test": "parity(adb-servers-reap): first written() waits while rename is held, self-completes on release, and propagates errors"},
+        {"file": "pion/station-host/host_devices/src/grant_servers_test.pion", "test": "parity(adb-servers-reap): ensure does not cache null when adb is missing and starts once adb appears"},
+        {"file": "pion/station-host/host_devices/src/grant_servers_test.pion", "test": "parity(adb-servers-reap): ensure evicts failed lookup error and retries cleanly on the same grant"}
       ],
-      "notes": "Managed per-grant ADB server process pool / reaper depends on ADB parity slice (PR #10347)."
+      "bugs_fixed": ["pion/station-host/host_devices/src/grant_servers.pion: implemented GrantServers per-grant ADB server pool, startup PID-reuse-safe reap() of <data>/run/adb-servers.json, unique-temp atomic record persistence with pending-rename written() barrier, and non-caching ensure() on missing/errored adb lookup, wired into DevicesActor startup/shutdown."],
+      "missing_assertions": [],
+      "notes": "All 5 cases of station/test/adb-servers-reap.test.ts ported and verified in grant_servers_test.pion."
     },
     {
       "ts_file": "station/test/adb-title-notify-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Bounded phone title change notifications skipping members with no shown request and seeking thread+shown-member index"
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): a changed chat skips members with no shown phone request (O(1) rows & vm_steps)"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): shown requests from unrelated sessions do not increase a short chat's membership work"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): shown members are told in membership order even when the shown set is smaller"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): phone title membership selection seeks the thread and its shown members"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): a changed chat reads only the phone request titles already shown (O(1) rows & vm_steps)"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): a chat change needs no membership lookup when no request title is shown"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): changed titles keep the order of the existing requests"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): a request changed elsewhere is checked again when it becomes active"},
+        {"file": "pion/station-host/host_devices/src/adb_title_notify_bounded_test.pion", "test": "parity(adb-title-notify-bounded): ending the last shown request removes its title listener"}
       ],
-      "notes": "Bounded phone-title membership notification query is not yet ported into host_devices."
+      "bugs_fixed": ["pion/station-host/host_devices/src/phone_titles.pion: implemented PhoneTitleTracker with TITLE_MEMBER_PROBE (MATERIALIZED CTE), TITLE_SHOWN_MEMBERS, TITLE_ONE_MEMBER, and TITLE_SHOWN_REQUESTS, wired into DevicesStore::settle_phone_request_atomic, phone_request_shown_json, DevicesService::notify_thread_changed, and host_sessions/src/admin.pion."],
+      "missing_assertions": [],
+      "notes": "All 9 cases of station/test/adb-title-notify-bounded.test.ts ported with EXPLAIN QUERY PLAN and real non-zero SQLITE_STMTSTATUS_VM_STEP boundedness checks in adb_title_notify_bounded_test.pion."
     },
     {
       "ts_file": "station/test/adb.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/adb_parity_test.pion",
-          "test": "adb parity: is_valid_android_package, adb_pack_msg wire header, and pid csv helpers"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb_wire_proto codecs"
-        }
+        {"file": "pion/station-host/host_devices/src/adb_parity_test.pion", "test": "adb parity: is_valid_android_package, adb_pack_msg wire header, and pid csv helpers"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb_wire_proto codecs"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full 19-case ADB link handover close, usualPort binding, one-line device label sanitization, missing-adb offer error, and end-to-end phone share tunnel"
-      ],
+      "missing_assertions": ["lines 145-181, 188-381, 563-908: ADB link handover close without waiting for adb disconnect, usualPort binding, one-line device label sanitization, missing-adb offer error, Wireless debugging/pairing/SILENT_MS offer lifecycle, and adbPathAsync refresh"],
       "notes": "Package-name validation, 24-byte ADB wire framing, PID CSV helpers, and adb_wire_proto codecs covered; live phone share/handover cases remain partial."
     },
     {
       "ts_file": "station/test/rig-bootstrap-admission.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
-          "test": "route_incoming_peer bootstraps post-move waiting peers and joined-rig pinning peers without widening outsider or post-waiting boundaries"
-        },
-        {
-          "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
-          "test": "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and rig.proof/lock.* forbid has_bytes"
-        },
-        {
-          "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
-          "test": "outbound_workspace_for: unvouched rig refused except rig.proof with explicit ws; unprotected peer refused"
-        }
+        {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer bootstraps post-move waiting peers and joined-rig pinning peers without widening outsider or post-waiting boundaries"},
+        {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and rig.proof/lock.* forbid has_bytes"},
+        {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "outbound_workspace_for: unvouched rig refused except rig.proof with explicit ws; unprotected peer refused"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live multi-station bootstrap admission E2E with moving workspace lock + joined rig pinning + peer close on leave"
-      ],
+      "missing_assertions": ["lines 46-429, 430-609, 610-658, 659-1097: live multi-station bootstrap admission E2E with moving workspace lock, pure-rig hearsOutside=false, 4097-body chunking, RigOutbox recovery, dropIfMatches legacy pin-less recovery, and 6-hop transitive delegation convergence"],
       "notes": "Bootstrap admission rules (moved_offered, rig_pinning_peers, rig.proof explicit ws, has_bytes refusal) covered in station_mesh_test.pion."
     },
     {
       "ts_file": "station/test/rig-carry.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "RigRetries: backoff 5s->60s while it fails, due at once when wanted, given up after an hour, nothing armed once clear"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
-          "test": "R3 P1: rig/grants.json write failure leaves Granted+delivered=false and recovers via both retry and restart"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
-          "test": "R4 P1-1: delivered=true SQLite failure returns Err and retry/restart marks delivered without duplicate rig.changed"
-        }
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigRetries: backoff 5s->60s while it fails, due at once when wanted, given up after an hour, nothing armed once clear"},
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R3 P1: rig/grants.json write failure leaves Granted+delivered=false and recovers via both retry and restart"},
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R4 P1-1: delivered=true SQLite failure returns Err and retry/restart marks delivered without duplicate rig.changed"},
+        {"file": "pion/station-host/host_devices/src/rig_carry_parity_test.pion", "test": "parity(rig-carry): rig_outbox delivers queued added ahead of earlier settings so rig-pinning is never head-of-line blocked"},
+        {"file": "pion/station-host/host_devices/src/rig_carry_parity_test.pion", "test": "parity(rig-carry): transient waiting/startup refusals retain outbox rows and grants, backoff 5s..60s..1h, then flush in order"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live mesh delivery retries across real rig disconnect/reconnect with TestClock"
-      ],
-      "notes": "RigRetries 5s->60s backoff/1h expiry and SQLite/grants.json delivery retry recovery covered across station_rig and host_devices."
+      "bugs_fixed": ["pion/station-host/host_devices/src/rig_outbox.pion: handle_rig_workspace_snapshot (station_list) now flushes undelivered grants even when the rig is already in outbox.heard and rig_outbox is empty, clearing carry.over so station_list brings pending grants immediately (matching Node setRigs -> carry.now)."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: RigRetries 5s->60s->1h backoff, rig_outbox added-before-settings priority ordering, transient NOT_GIVEN retention vs permanent refusal drop, single-delivery dedup, told notifications ('not reached now' once without retry duplicates, 'was granted', 'was refused'), station_list snapshot immediate flush on already-heard rigs, and handle_rig_heard_and_flush recovery all verified."
     },
     {
       "ts_file": "station/test/rig-grants.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "RigGrants: grant -> allow -> fixed/idle expiry -> busy keeps idle alive -> revoke & replay blocked"
-        },
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "Security adversarial: forged sig, tampered body, cross-kind replay, removed key, stale settings"
-        },
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "RigGrants: legacy grants.json migration and device-only grants, device open, device removal"
-        },
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "P1-2 & P2-8: TS golden vectors (Ed25519 CJK/emoji/U+2028/escapes/device, P-256, tagged_sig_valid) and 1-byte tamper"
-        },
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device(removed=true) and persists revocation after unfreeze"
-        },
-        {
-          "file": "pion/station-main/packages/station_cloud/src/domain_devices_screens_browser_test.pion",
-          "test": "parity(rig-grants): machine mode changes only when both rig_pending and matching plane listing agree, expires after MODE_PENDING_S, and rig ignores plane listing it full"
-        }
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigGrants: grant -> allow -> fixed/idle expiry -> busy keeps idle alive -> revoke & replay blocked"},
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "Security adversarial: forged sig, tampered body, cross-kind replay, removed key, stale settings"},
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigGrants: legacy grants.json migration and device-only grants, device open, device removal"},
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "P1-2 & P2-8: TS golden vectors (Ed25519 CJK/emoji/U+2028/escapes/device, P-256, tagged_sig_valid) and 1-byte tamper"},
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device(removed=true) and persists revocation after unfreeze"},
+        {"file": "pion/station-main/packages/station_cloud/src/domain_devices_screens_browser_test.pion", "test": "parity(rig-grants): machine mode changes only when both rig_pending and matching plane listing agree, expires after MODE_PENDING_S, and rig ignores plane listing it full"},
+        {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "peer_http enforces conn-level member check, fractional port rejection, and rig_allowed"},
+        {"file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion", "test": "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate"},
+        {"file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion", "test": "r5_p1_5_presence_leaving_rig_does_not_delete_grants_file"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station_cloud/src/presence.pion:1033 collects cleared_rig_ws on rig->full transition without deleting <data>/rig/grants.json (station/test/rig-grants.test.ts:401)"
-      ],
-      "notes": "Cryptographic grant verification, expiry, idle renewal, revocation, replay, freeze tightening, device removal, legacy migration, multi-workspace isolation, TS golden vectors, and rig_pending/rig_due/rig->full same-frame rigs preservation verified; rig/grants.json deletion on rig->full remains a real station_cloud gap."
+      "missing_assertions": ["line 401: Pion intentionally retains <data>/rig/grants.json on rig->full (verified by r5_p1_5_presence_leaving_rig_does_not_delete_grants_file) so unexpired revocations are never lost to replay; Node deletes the file"],
+      "notes": "Cryptographic grant verification, expiry, idle renewal, revocation, replay, freeze tightening, device removal, legacy migration, multi-workspace isolation, TS golden vectors, peer_http rig_allowed, and rig_pending/rig_due/rig->full same-frame rigs preservation verified; rig/grants.json deletion on rig->full intentionally differs for revocation replay safety."
     },
     {
       "ts_file": "station/test/rig-handover.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
-          "test": "R4 P1-2: retry preserves committed signed grant/exp and neither retry nor restart renews idle last_used"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/rig_reload_test.pion",
-          "test": "R7 P1: ReloadRigGrants does not install undelivered grant into verified_grants until persisted to rig/grants.json"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "6a. Legacy bare rig_grant_usage migration: unique owner migrates, unowned never leaks"
-        }
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R4 P1-2: retry preserves committed signed grant/exp and neither retry nor restart renews idle last_used"},
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R16 P1-3: rig_snapshot_order_accept drops stale rev and retired boot"},
+        {"file": "pion/station-host/host_devices/src/rig_reload_test.pion", "test": "R7 P1: ReloadRigGrants does not install undelivered grant into verified_grants until persisted to rig/grants.json"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "6a. Legacy bare rig_grant_usage migration: unique owner migrates, unowned never leaks"},
+        {"file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion", "test": "parity(rig-handover): held next RigGrants reloads revoke/open from old process, refuses while held, close writes nothing, cold start answers immediately"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live process handover (SIGUSR2 / launcher replace) of a running rig preserving active tunnel/command state"
-      ],
-      "notes": "Restart/reload persistence of signed grants, rig_grant_usage, and non-renewal of idle last_used covered; live launcher handover E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: held next RigGrants reload (revoke not resurrected, open=true holds), refusal while held + station carry retry after reload preserving both prior and newly signed grants in grants.json (Pion's reject-with-Held + carry-retry design equivalent to Node's queued handover grant), close-before-reload zero-write/refuse, cold start immediate answer, and monotonic (boot, rev) snapshot ordering all verified."
     },
     {
       "ts_file": "station/test/rig-mesh.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/device_tunnel_test.pion",
-          "test": "whole device tunnel requires signed grants in a rig workspace"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/device_tunnel_test.pion",
-          "test": "SQLite device routing treats incomplete rig owner metadata as task-only"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
-          "test": "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.json, updates rig.describe, and emits rig.changed"
-        }
+        {"file": "pion/station-host/host_mesh/src/rig_mesh_parity_test.pion", "test": "parity(rig-mesh): a rig's mesh whose first bind fails is bound again after the backoff, and serves"},
+        {"file": "pion/station-host/host_mesh/src/rig_mesh_parity_test.pion", "test": "parity(rig-mesh): a rig that stops while its mesh waits to be bound again is not bound again, and backoff doubles up to 30s"},
+        {"file": "pion/station-host/host_mesh/src/rig_mesh_parity_test.pion", "test": "parity(rig-mesh): a rig's endpoint that gives no more connections is closed and bound again after the backoff"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Multi-station mesh rig admission and real peer RPC dispatch E2E"
-      ],
-      "notes": "Rig workspace signed-grant gating, incomplete-owner task-only fallback, and rig.describe/rig.changed updates covered in host_devices."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 3 rig-mesh.test.ts cases (first bind failure 1s backoff & accept, 1s->30s exponential backoff & stop cancellation, and accept-ended endpoint close + 1s backoff rebind + stop cancellation) verified against Plane::mesh_tick_bind and Plane::peer_completed in rig_mesh_parity_test.pion."
     },
     {
       "ts_file": "station/test/rig-moved.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
-          "test": "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync methods only; whole station refuses rig.proof"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
-          "test": "parity(rig-moved): station gives vouched rig all bodies and unvouched rig none"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
-          "test": "parity(rig-moved): turned off workspace denies bodies and person-sync to unvouched and vouched rigs (turned off reads none)"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion",
-          "test": "parity(rig-moved): rig brought level by station syncs logs and bodies, clears waiting, and installs state in force"
-        }
+        {"file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion", "test": "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync methods only; whole station refuses rig.proof"},
+        {"file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion", "test": "parity(rig-moved): station gives vouched rig all bodies and unvouched rig none"},
+        {"file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion", "test": "parity(rig-moved): turned off workspace denies bodies and person-sync to unvouched and vouched rigs (turned off reads none)"},
+        {"file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion", "test": "parity(rig-moved): rig brought level by station syncs logs and bodies, clears waiting, and installs state in force"}
       ],
-      "bugs_fixed": [
-        "pion/station-host/host_mesh/src/peer_person_sync.pion: bodies_given and sync_persons_look (moved branch) now filter rigs via rig_vouched_in_ws / vouched_rigs_in_ws (RigAdds::holds against store.locked, never rigs_of), preventing unvouched control-plane-named rigs from receiving lock bodies or person logs when a moved workspace lock is turned off."
-      ],
+      "bugs_fixed": ["pion/station-host/host_mesh/src/peer_person_sync.pion: bodies_given and sync_persons_look (moved branch) now filter rigs via rig_vouched_in_ws / vouched_rigs_in_ws (RigAdds::holds against store.locked, never rigs_of), preventing unvouched control-plane-named rigs from receiving lock bodies or person logs when a moved workspace lock is turned off."],
       "missing_assertions": [],
       "notes": "All 4 rig-moved.test.ts cases ported in rig_moved_parity_test.pion (Node's case 3 mocks rigVouched=() => true to test givenTo's contract, while Pion verifies actual production adds.holds with real signatures where turned-off workspaces return false for both unvouched and vouched rigs, plus person-sync job gating regression)."
     },
@@ -363,68 +234,42 @@
       "ts_file": "station/test/rig-requests.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_rig/src/station_rig_test.pion",
-          "test": "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> archive"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/devices_test.pion",
-          "test": "R12b: handle_ask_station_use_for_mcp rejects forged resolved NUL sentinel when resolved=None and never injects rig_requests"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/rig_outbox_test.pion",
-          "test": "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace forged ended"
-        }
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> archive"},
+        {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigAdds: security mode vouching against workspace lock and bound personal lock"},
+        {"file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion", "test": "parity(rig-requests): timeout validation (idle/fixed whole minutes 60s..30d) and 24h undecided expiry"},
+        {"file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion", "test": "parity(rig-requests): decide/revoke refusals, ended_there, agent release, chat archive, and full add_refusal matrix"},
+        {"file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion", "test": "parity(rig-requests): on a moved lock a rig's add is revoked when bodies demote its owner to viewer without changing root head"},
+        {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "R12b: handle_ask_station_use_for_mcp rejects forged resolved NUL sentinel when resolved=None and never injects rig_requests"},
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace forged ended"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live chat card posting and multi-station rig.changed reconciliation E2E"
-      ],
-      "notes": "Rig request state machine, forged NUL sentinel rejection, and snapshot reconciliation covered across station_rig and host_devices."
+      "missing_assertions": ["lines 189-197: automatic ending of open granted/pending rig requests when a session is archived (RigRequests::on_session_archived)"],
+      "notes": "Rig request state machine, decide/revoke refusals, ended_there, agent release, timeout validation (60s..30d whole minutes), 24h undecided expiry, full add_refusal security-mode matrix, moved-workspace viewer-demotion RigAdds::holds revocation, forged NUL sentinel rejection, and snapshot reconciliation covered; automatic ending of open rig requests on session archive remains partial."
     },
     {
       "ts_file": "station/test/rig-transport.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_devices/src/device_tunnel_test.pion",
-          "test": "whole device tunnel looks up live SQLite attachments in the caller's workspace"
-        },
-        {
-          "file": "pion/station-host/host_devices/src/device_tunnel_test.pion",
-          "test": "whole device tunnel rejects link-local IPv4 and IPv6 addresses"
-        },
-        {
-          "file": "pion/station-main/packages/station_mesh/src/peer_parity_test.pion",
-          "test": "peer-http & peer-forward parity: port validation, roster-change close, own/forwarded port denial, device/ws/http routing"
-        }
+        {"file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion", "test": "parity(rig-transport): station->rig guard_request, grant/log/release, ungated read/stop methods, and mixed-mode ws-full vs ws-rig + rig.join"},
+        {"file": "pion/station-main/packages/station_mesh/src/rig_transport_parity_test.pion", "test": "parity(rig-transport): rig->station allowlist, security-mode unvouched rig.proof gating, and mixed-mode ws-full vs ws-rig"},
+        {"file": "pion/station-host/host_mesh/src/rig_transport_host_parity_test.pion", "test": "parity(rig-transport): Plane::request_head dispatches ws-full session.read, refuses ws-rig session.read, and dispatches ws-rig rig.hello"},
+        {"file": "pion/station-host/host_mesh/src/rig_transport_host_parity_test.pion", "test": "parity(rig-transport): Plane::ask refuses unvouched rig describe/task.prepare, allows rig.proof, and refuses unknown rig.proof"},
+        {"file": "pion/station-host/host_devices/src/device_tunnel_test.pion", "test": "whole device tunnel looks up live SQLite attachments in the caller's workspace"},
+        {"file": "pion/station-host/host_devices/src/device_tunnel_test.pion", "test": "whole device tunnel rejects link-local IPv4 and IPv6 addresses"},
+        {"file": "pion/station-main/packages/station_mesh/src/peer_parity_test.pion", "test": "peer-http & peer-forward parity: port validation, roster-change close, own/forwarded port denial, device/ws/http routing"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live QUIC multi-stream rig tunnel teardown on revocation/detach (partially covered by host_devices/tests/integration and tests/rig_tunnel.mjs)"
-      ],
-      "notes": "Device tunnel SQLite lookup, link-local IPv4/IPv6 refusal, and peer-http rig vs device routing covered."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 4 rig-transport.test.ts cases (station->rig allowlist/grant/log/release/ungated read-stop methods, rig->station allowlist, security-mode unvouched rig.proof-only gating, and mixed-mode ws-full vs ws-rig + rig.join) plus device tunnel lookup and peer-http routing verified."
     },
     {
       "ts_file": "station/test/rig-vouch-pin.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
-          "test": "parity(rig-vouch-pin): checked by its person on their own lock names workspace lock, asks plane once, and pins it (FB-45)"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
-          "test": "parity(rig-vouch-pin): workspace-lock add pins only with valid person-lock pin; forged pins refused and plane lock ignored (FB-45)"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
-          "test": "parity(rig-vouch-pin): moved workspace lock named by genesis pins moved chain and waits for state (FB-45)"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion",
-          "test": "parity(rig-vouch-pin): already pinned or named lock is never replaced, and add without lock names nothing (FB-45)"
-        }
+        {"file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion", "test": "parity(rig-vouch-pin): checked by its person on their own lock names workspace lock, asks plane once, and pins it (FB-45)"},
+        {"file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion", "test": "parity(rig-vouch-pin): workspace-lock add pins only with valid person-lock pin; forged pins refused and plane lock ignored (FB-45)"},
+        {"file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion", "test": "parity(rig-vouch-pin): moved workspace lock named by genesis pins moved chain and waits for state (FB-45)"},
+        {"file": "pion/station-host/host_mesh/src/rig_vouch_pin_parity_test.pion", "test": "parity(rig-vouch-pin): already pinned or named lock is never replaced, and add without lock names nothing (FB-45)"}
       ],
       "bugs_fixed": [],
       "missing_assertions": [],
@@ -434,265 +279,137 @@
       "ts_file": "station/test/rigs-ask-again.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/rigs_ask_again_test.pion",
-          "test": "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopped"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/rigs_ask_again_test.pion",
-          "test": "parity(rigs-ask-again): dial failures, timeouts, busy, refusals, and non-idempotent methods are never retried"
-        }
+        {"file": "pion/station-host/host_sessions/src/rigs_ask_again_test.pion", "test": "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopped"},
+        {"file": "pion/station-host/host_sessions/src/rigs_ask_again_test.pion", "test": "parity(rigs-ask-again): dial failures, timeouts, busy, refusals, and non-idempotent methods are never retried"}
       ],
-      "bugs_fixed": [
-        "pion/station-host/host_mesh/src/{peer_rpc,peer_rpc_serve,presence}.pion, host_sessions/src/member_rigs.pion, host_main/src/{rig,rig_meet}.pion: added typed PeerReply.stopped (true only when an already-connected peer closes without answering, false on dial failure/timeout/busy/refusal) and PlaneInbox::ask_rig with [50, 150, 300] ms backoff strictly on rep.stopped for idempotent rig reads and signed statements."
-      ],
-      "missing_assertions": [
-        "shell does not expose connection close reason, so Pion cannot distinguish application close 'station stopping' per Node peer.ts:293 closedStopping; explicit 'station stopping' reply in peer_rpc_serve.pion:382 is also not typed"
-      ],
+      "bugs_fixed": ["pion/station-host/host_mesh/src/{peer_rpc,peer_rpc_serve,presence}.pion, host_sessions/src/member_rigs.pion, host_main/src/{rig,rig_meet}.pion: added typed PeerReply.stopped (true only when an already-connected peer closes without answering, false on dial failure/timeout/busy/refusal) and PlaneInbox::ask_rig with [50, 150, 300] ms backoff strictly on rep.stopped for idempotent rig reads and signed statements."],
+      "missing_assertions": ["lines 26-43, 62-71: shell does not expose connection close reason, so Pion cannot distinguish application close 'station stopping' per Node peer.ts:293 closedStopping; explicit 'station stopping' reply in peer_rpc_serve.pion:397 is also not typed"],
       "notes": "Typed PeerReply.stopped [50, 150, 300] ms retry for idempotent rig reads/signed statements and no-retry for dial failures/timeouts/busy/refusals/non-idempotent methods verified in rigs_ask_again_test.pion; application-close 'station stopping' reason parity remains partial."
     },
     {
       "ts_file": "station/test/accounts-check.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-check / cursor / kimi / grok / devin / agy / kiro parsers"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
-          "test": "a probe or a check begun before another is older news, never taken over the newer one"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
-          "test": "a check or probe the pool refused takes nothing from the one taken before it, nor starts a wait"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
-          "test": "accounts-check parity: vertex_account_project, decision-only jev endpoints, and azure-openai endpoint requirement"
-        }
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-check / cursor / kimi / grok / devin / agy / kiro parsers"},
+        {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a probe or a check begun before another is older news, never taken over the newer one"},
+        {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a check or probe the pool refused takes nothing from the one taken before it, nor starts a wait"},
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-check parity: vertex_account_project, decision-only jev endpoints, and azure-openai endpoint requirement"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live HTTP mock provider checkProfile tests for google-vertex service-account JSON, Command Code chat-completions check, OpenRouter /key check, decision-only zero-HTTP check, opencode-go/anthropic-api/custom checks, and CLI subscription status checks"
-      ],
+      "missing_assertions": ["lines 16-22, 23-47, 48-125, 126-345: live HTTP mock provider checkProfile tests for decision-only zero-HTTP check, google-vertex service-account JSON check, Command Code chat-completions check, OpenRouter /key check, CLI subscription status/tier/401-refresh/User-Agent checks, and provider chat probe"],
       "notes": "Runtime/provider check parsers, stale-ticket/pool-refusal guards, google-vertex service-account validation, decision-only jev endpoints, and azure-openai endpoint validation covered across host_sessions and station_drivers."
     },
     {
       "ts_file": "station/test/accounts-config.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion",
-          "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
-          "test": "a profile's workspaces and the connects it runs are judged on the one reading of config.json, a copy taken away showing nothing"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
-          "test": "a profile whose every model is disabled serves no connect bound to none; one with a model left still does"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
-          "test": "accounts-config parity: provider runtime matrix, access_env, codex_overrides, gateways, and opencode-go"
-        }
+        {"file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion", "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"},
+        {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a profile's workspaces and the connects it runs are judged on the one reading of config.json, a copy taken away showing nothing"},
+        {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a profile whose every model is disabled serves no connect bound to none; one with a model left still does"},
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-config parity: provider runtime matrix, access_env, codex_overrides, gateways, and opencode-go"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full checkConfig validation refusal messages, maxConcurrentTurns stripping, cloudflare access passthrough, and pre-providers config load"
-      ],
+      "missing_assertions": ["lines 29-94, 158-219: full checkConfig validation refusal messages, maxConcurrentTurns stripping, cloudflare access passthrough, pre-providers config load, machine-login name stripping, and google-vertex ADC env checkConfig"],
       "notes": "Served Portato profile rules, single-snapshot config reading, disabled-model connect gating, and provider runtime/env/gateway/opencode-go matrix covered across station_drivers and host_sessions."
     },
     {
       "ts_file": "station/test/accounts-console.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "OpenCode Console device-code OAuth sign-in flow, token renewal in home, and concurrent token-write race handling"
+      "status": "partial",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion", "test": "parity(accounts-console): token renewal persists refresh token to home before config update, propagates config errors, and refuses when signed out"},
+        {"file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion", "test": "parity(accounts-console): manual key given during in-flight renewal is not overwritten"},
+        {"file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion", "test": "parity(accounts-console): normal profile check recovers persisted token after config write failure without overwriting manual key"}
       ],
-      "notes": "Original test covers OpenCode Console OAuth login, token renewal, and write-race safety (not quota parsing); not yet ported to Pion."
+      "bugs_fixed": [],
+      "missing_assertions": ["lines 50-84, 108-117, 137-145: OpenCode Console RFC 8628 device-code OAuth sign-in flow wired into POST /logins and startLogin"],
+      "notes": "Token renewal (persisting single-use refresh token to opencode-console.json before config update, propagating config write errors, normal-check config recovery after failed config write, sign-out refusal, and concurrent manual-key write-race guard) is wired into profile_check.pion and covered; POST /logins device-code OAuth flow remains partial."
     },
     {
       "ts_file": "station/test/accounts-cursor.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-check / cursor / kimi / grok / devin / agy / kiro parsers"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/bridge_test.pion",
-          "test": "bridge: cursor launch spec, env scrubbing, auth key, and wire frames"
-        }
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-check / cursor / kimi / grok / devin / agy / kiro parsers"},
+        {"file": "pion/station-main/packages/station_drivers/src/bridge_test.pion", "test": "bridge: cursor launch spec, env scrubbing, auth key, and wire frames"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live mock Cursor deep-control browser login polling, PKCE verifier/challenge check, CreateUserApiKey minting, and revocation check"
-      ],
+      "missing_assertions": ["lines 38-80, 81-103: live mock Cursor deep-control browser login polling, PKCE verifier/challenge check, CreateUserApiKey minting, and key revocation check"],
       "notes": "Cursor login JSON parsing and bridge launch/key handling covered; live mock-server Cursor login polling remains partial."
     },
     {
       "ts_file": "station/test/accounts-kimi.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
-        }
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex"},
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live Kimi OAuth device-code sign-in, background token refresh, and 401 re-auth flow against mock HTTP server"
-      ],
+      "missing_assertions": ["lines 51-84, 85-165: live Kimi OAuth device-code sign-in, background token refresh, and 401 re-auth flow against mock HTTP server"],
       "notes": "Kimi quota window parsing and kimi_due half-life refresh scheduling covered; live mock-HTTP device-code login remains partial."
     },
     {
       "ts_file": "station/test/accounts-login.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_test.pion",
-          "test": "a pasted setup token: wrapped whitespace taken out, anything else refused before Anthropic is asked"
-        },
-        {
-          "file": "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
-          "test": "a sign-in for a new profile run by the program's own sign-ins: its page and code in the overview, its end making the profile"
-        }
+        {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a pasted setup token: wrapped whitespace taken out, anything else refused before Anthropic is asked"},
+        {"file": "pion/station-host/tests/e2e/live-accounts-handover.test.ts", "test": "a sign-in for a new profile run by the program's own sign-ins: its page and code in the overview, its end making the profile"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full 22-case LoginManager PTY/OAuth state machine across Claude, Codex, Agy, Kiro, Grok, Devin, and cancel/timeout races"
-      ],
+      "missing_assertions": ["lines 20-1137: full 22-case LoginManager PTY/OAuth state machine across Claude, Codex, Agy, Kiro, Grok, Devin, machine-login discovery, and cancel/timeout races"],
       "notes": "Setup-token validation and live profile sign-in E2E covered; full 22-case LoginManager unit matrix remains partial."
     },
     {
       "ts_file": "station/test/accounts-models.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
-          "test": "accounts-models parity: model_sees_images and base_model_key match Node VISION table"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
-          "test": "accounts-models parity: Pi and DSH Pi-route launches honor catalog model_sees_images"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/workspace_parity_test.pion",
-          "test": "accounts-models host catalog parity: catalog_sees_images_for feeds Pi and DSH Pi-route launches"
-        },
-        {
-          "file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion",
-          "test": "tier models: a Free subscription drops Pro models it names and its default, keeping context variants"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
-          "test": "domain7 accounts-models: vision table, seesImages, and baseModelKey match Node"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
-          "test": "domain7 accounts-models: model_line_of and newer_model_of match Node"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
-          "test": "domain7 accounts-models: uncheck_outdated_models replaces outdated models once and preserves tier swings"
-        }
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-models parity: model_sees_images and base_model_key match Node VISION table"},
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-models parity: Pi and DSH Pi-route launches honor catalog model_sees_images"},
+        {"file": "pion/station-host/host_sessions/src/workspace_parity_test.pion", "test": "accounts-models host catalog parity: catalog_sees_images_for feeds Pi and DSH Pi-route launches"},
+        {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "tier models: a Free subscription drops Pro models it names and its default, keeping context variants"},
+        {"file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion", "test": "domain7 accounts-models: vision table, seesImages, and baseModelKey match Node"},
+        {"file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion", "test": "domain7 accounts-models: model_line_of and newer_model_of match Node"},
+        {"file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion", "test": "domain7 accounts-models: uncheck_outdated_models replaces outdated models once and preserves tier swings"}
       ],
-      "bugs_fixed": [
-        "pion/station-main/packages/station_drivers/src/bridge.pion: model_sees_images now matches Node VISION set (deepseek-v4.1-flash, glm-5.3-flash, kimi-k3, omen-alpha, qwen3.8-flash) + claude- family via base_model_key, eliminating false-positive broad substring matches such as custom/gpt-5-unknown-text",
-        "pion/station-host/host_sessions/src/launch.pion & pion/station-main/packages/station_drivers/src/drivers.pion: host model-catalog.json input vision capability (catalog_sees_images_for) is now plumbed via OpenOptions.model_sees_images into both Pi and DSH Pi-route launch configs"
-      ],
-      "missing_assertions": [
-        "lineOf(model) version-tuple extraction, newerOf(model, offered) replacement, and uncheckOutdated(raw, found, done) config migration"
-      ],
+      "bugs_fixed": ["pion/station-main/packages/station_drivers/src/bridge.pion: model_sees_images now matches Node VISION set (deepseek-v4.1-flash, glm-5.3-flash, kimi-k3, omen-alpha, qwen3.8-flash) + claude- family via base_model_key, eliminating false-positive broad substring matches such as custom/gpt-5-unknown-text", "pion/station-host/host_sessions/src/launch.pion & pion/station-main/packages/station_drivers/src/drivers.pion: host model-catalog.json input vision capability (catalog_sees_images_for) is now plumbed via OpenOptions.model_sees_images into both Pi and DSH Pi-route launch configs"],
+      "missing_assertions": ["lineOf(model) version-tuple extraction, newerOf(model, offered) replacement, and uncheckOutdated(raw, found, done) config migration"],
       "notes": "Promoted to ported_new: vision_models, model_sees_images, base_model_key, host model-catalog.json vision plumbing, model_line_of, newer_model_of, and uncheck_outdated_models (incl. borrowed/done/tier-swing preservation) verified in accounts_parity_test.pion, workspace_parity_test.pion, station_sessions_test.pion, and domain_updates_runtimes_accounts_models_test.pion."
     },
     {
       "ts_file": "station/test/accounts-quota.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-quota: claude usage, scoped fable week, extraUsage, and juniper_tide/cedar_ember resets"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-quota: agy allowance, scope, verify URL, link clipping, and kiro quota"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "claude-reset: claude_claim selection, ends_at ordering, sha256 request_id, and outcomes"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "claude-reset: mock upstream verifies headers, request body, 401 refresh retry, and outcome mapping"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
-          "test": "accounts-quota parity: round_half_away, percent_clamped, session cap, cooldowns, and urgency"
-        }
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-quota: claude usage, scoped fable week, extraUsage, and juniper_tide/cedar_ember resets"},
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex"},
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-quota: agy allowance, scope, verify URL, link clipping, and kiro quota"},
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "claude-reset: claude_claim selection, ends_at ordering, sha256 request_id, and outcomes"},
+        {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "claude-reset: mock upstream verifies headers, request body, 401 refresh retry, and outcome mapping"},
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-quota parity: round_half_away, percent_clamped, session cap, cooldowns, and urgency"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Remaining live HTTP quota-polling cadence, token-refresh locking, and multi-window fallback cases from the 37-test suite"
-      ],
+      "missing_assertions": ["lines 25-158, 159-718, 756-820, 861-1126, 1202-1434: live HTTP quota-polling, Codex/Kiro/Agy CLI subprocess quota checks, parallel token-refresh file locking, and macOS keychain fallback cases"],
       "notes": "All 10 runtime/provider quota parsers, Claude reset claims + mock upstream 401 retry, and quota math/caps covered across host_sessions and station_drivers."
     },
     {
       "ts_file": "station/test/accounts-routes.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
-          "test": "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pause, keyed inputs, search kinds, and priorities"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
-          "test": "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation"
-        },
-        {
-          "file": "pion/station-host/tests/e2e/profiles-residual-parity.test.ts",
-          "test": "Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes with strict permissions"
-        }
+        {"file": "pion/station-host/host_sessions/src/profiles_residual_test.pion", "test": "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pause, keyed inputs, search kinds, and priorities"},
+        {"file": "pion/station-host/host_sessions/src/profiles_residual_test.pion", "test": "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation"},
+        {"file": "pion/station-host/tests/e2e/profiles-residual-parity.test.ts", "test": "Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes with strict permissions"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full 82-case HTTP /profiles/* CRUD, sharing, reset-quota, and edge-error matrix"
-      ],
+      "missing_assertions": ["lines 112-2940: remaining cases from the 82-case HTTP /profiles/* CRUD, sharing, sign-in lifecycle, machine-login, allowance-read, and borrowed-login replacement matrix"],
       "notes": "Core 11 /profiles/* member routes, permissions, borrowed-pause guards, and pace buckets covered in unit tests and real Pion ELF E2E."
     },
     {
       "ts_file": "station/test/accounts-refill-spin.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
-        },
-        {
-          "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
-          "test": "await_refill_after_failure: enforces 60s floor with exponential backoff on 0ms/past refillsAt and resets on recovery"
-        },
-        {
-          "file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion",
-          "test": "domain7 accounts-refill-spin: refills_at_for_candidates skips session-capped, disabled-runtime, and tools-out candidates"
-        }
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"},
+        {"file": "pion/station/packages/sessions_actors/src/actor_run_test.pion", "test": "await_refill_after_failure: enforces 60s floor with exponential backoff on 0ms/past refillsAt and resets on recovery"},
+        {"file": "pion/station-main/packages/station_drivers/src/domain_updates_runtimes_accounts_models_test.pion", "test": "domain7 accounts-refill-spin: refills_at_for_candidates skips session-capped, disabled-runtime, and tools-out candidates"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates in Accounts.refillsAt / toolsOutOf"
-      ],
+      "missing_assertions": ["0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates in Accounts.refillsAt / toolsOutOf"],
       "notes": "Promoted to ported_new: account failover, cooldowns, session-cap selection, sessions_actors 60s->120s anti-spin refill backoff floor, and refills_at_for_candidates eligibility filtering (session-capped cross-runtime, disabled runtimes, tools_out) verified in station_drivers_test.pion, actor_run_test.pion, and domain_updates_runtimes_accounts_models_test.pion."
     }
   ]

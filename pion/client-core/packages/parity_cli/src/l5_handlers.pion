@@ -99,16 +99,66 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
     }
     let frame_ob : outbox::FrameOutbox[sync::CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
-    let evs = sync::StationEvents::new(
-      j_s(args, "workspace"),
-      j_s(args, "station"),
-      db,
-      frame_ob,
-      make_noop_transport(),
-    )
+    let workspace = j_s(args, "workspace")
+    let station = j_s(args, "station")
+    let lang = j_s(args, "lang")
+    let transport = make_noop_transport()
+    let evs = if lang.length() > 0 {
+      let core = sync::ClientCore::new(workspace, station, rt, db, transport, fn() -> Unit {})
+      let msg = base_codec::json_obj([
+        ("id", base_codec::json_int(1)), ("call", base_codec::json_str("prefs.set")),
+        ("params", base_codec::json_obj([("language", base_codec::json_str(lang))])),
+      ])
+      match core.handle_wire(base_codec::json_stringify(msg)) {
+        Some((answer, _)) if answer.contains("\"ok\"") => ()
+        Some((answer, _)) => return Some(err_resp(answer))
+        None => return Some(err_resp("language preference had no answer"))
+      }
+      match core.station_events(station) {
+        Some(events) => events
+        None => return Some(err_resp("station was not found"))
+      }
+    } else {
+      sync::StationEvents::new(workspace, station, db, frame_ob, transport)
+    }
     let email = j_s(args, "viewerEmail")
     if email.length() > 0 {
       evs.set_viewer_email(email)
+    }
+    let delta = get_json(args, "delta")
+    if delta is base_codec::Json::Obj(_) {
+      let gone : Array[String] = []
+      for value in j_arr_l3(delta, "gone") {
+        if value is base_codec::Json::Str(id) { gone.push(id) }
+      }
+      match evs.apply_shared_changed_delta(j_arr_l3(delta, "rows"), gone, shared_fence=Some("fixture")) {
+        sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+        _ => ()
+      }
+    }
+    let marks = get_json(args, "marks")
+    if marks is base_codec::Json::Obj(_) {
+      let selection = get_json(args, "scopedMarks")
+      let scoped = selection is base_codec::Json::Obj(_)
+      let sessions : Array[String] = []
+      for value in j_arr_l3(selection, "sessions") {
+        if value is base_codec::Json::Str(key) { sessions.push(key) }
+      }
+      let threads : Array[Int] = []
+      for value in j_arr_l3(selection, "threads") {
+        if value is base_codec::Json::Num(thread, _) { threads.push(thread.to_int()) }
+      }
+      match evs.apply_marks_to_db(marks, !scoped, scoped_sessions=sessions, scoped_threads=threads, shared_fence="fixture") {
+        sql::SqlResult::Err(e) => return Some(ok_resp(base_codec::json_obj([("marksError", base_codec::json_str(e.to_string()))])))
+        _ => ()
+      }
+    }
+    let snapshot = get_json(args, "snapshot")
+    if snapshot is base_codec::Json::Arr(_) {
+      match evs.apply_snapshot(snapshot, shared_fence=Some("fixture")) {
+        sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+        _ => ()
+      }
     }
     let batches = j_arr_l3(args, "batches")
     let results : Array[base_codec::Json] = []

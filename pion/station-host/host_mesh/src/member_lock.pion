@@ -84,7 +84,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       form::Json::Str("heads"),
     ]
     fields.push(("serves", form::Json::Arr(serves)))
-    fields.push(("builds", self.members.builds.of_lock_devices(store, ws, secs.to_double())))
+    fields.push(("builds", self.members.builds.of_lock_devices(store, ws, secs.to_double(), now_ms=clock_monotonic_us() / 1000L)))
     return lock_said(200, fields)
   }
   if method != "POST" { return lock_said(405, [("error", form::Json::Str("GET or POST"))]) }

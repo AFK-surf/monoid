@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
+import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -77,7 +78,14 @@ async function bootStation(opts: {
       c.conn,
       method,
       path,
-      { "content-type": "application/json", "stillfail-lang": "en", ...extraHeaders, ...(bytes ? { "content-length": String(bytes.length) } : {}) },
+      {
+        "content-type": "application/json",
+        "stillfail-lang": "en",
+        "stillfail-runtimes": RUNTIME_KINDS.join(","),
+        "stillfail-profile-services": "1",
+        ...extraHeaders,
+        ...(bytes ? { "content-length": String(bytes.length) } : {}),
+      },
       bytes,
     );
     const text = r.body.toString("utf8");
@@ -331,6 +339,10 @@ test("blackbox HTTP: disabled-runtimes (canonical overview order, localized en/z
     const ov = await s.ask(s.owner, "GET", "/overview");
     assert.equal(ov.status, 200, ov.text);
     assert.deepEqual(ov.json.disabledRuntimes, ["dsh", "pi"]);
+    // Legacy client omitting stillfail-runtimes receives pre-Hermes LEGACY projection (omits "pi").
+    const legacyOv = await adminRaw(s.owner.conn, "GET", "/overview", { "content-type": "application/json", "stillfail-lang": "en" });
+    assert.equal(legacyOv.status, 200);
+    assert.deepEqual(JSON.parse(legacyOv.body.toString("utf8")).disabledRuntimes, ["dsh"]);
 
     // Disable codex via PUT /runtimes and open a claude session.
     assert.equal((await s.ask(s.owner, "PUT", "/runtimes", { runtime: "codex", enabled: false })).status, 200);

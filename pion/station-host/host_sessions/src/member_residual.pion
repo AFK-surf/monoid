@@ -103,7 +103,7 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   db.close()
   match res {
     Ok(body) => self.ask.answer(200, "application/json", body)
-    Err(e) => self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => self.ask.answer(if e == "search requires a query" { 400 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
 }
 

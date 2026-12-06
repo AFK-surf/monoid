@@ -341,6 +341,20 @@ int32_t pion_core_secure_test_asked(void) {
 
 // ── `kept.read`, `picked.*`, `listen.*` (core_app_calls.h's calls) ──
 
+void pion_core_kept_stage(int64_t id, const char *json, int64_t json_len, const uint8_t *bytes, int64_t len) {
+    static const char query[] = "{\"name\":\"phone-test.txt\",\"offset\":-1}";
+    static const char append[] = "{\"name\":\"phone-test.txt\",\"offset\":2}";
+    if (json_len == sizeof(query) - 1 && !memcmp(json, query, sizeof(query) - 1) && len == 0) {
+        secure_answer(id, "{\"path\":\"/staged/phone-test.txt\",\"size\":2}");
+    } else if (json_len == sizeof(append) - 1 && !memcmp(json, append, sizeof(append) - 1) &&
+               len == 3 && !memcmp(bytes, "end", 3)) {
+        secure_answer(id, "{\"path\":\"/staged/phone-test.txt\",\"size\":5}");
+    } else {
+        secure_answer(id, "stage unavailable");
+        g_secure_tail->frame[8] = 2;
+    }
+}
+
 void pion_core_kept_read(int64_t id, const char *at, int64_t at_len, int64_t start, int64_t end) {
     if (at == NULL || at_len <= 0 || start < 0 || end < start) {
         secure_answer_bytes(id, "kept.read: at, start and end", NULL, 0);
@@ -585,4 +599,11 @@ int32_t pion_core_e2e_use_mesh(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;
+}
+
+void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len) {
+  (void)ask;
+  (void)ask_len;
+  *out_len = 0;
+  return NULL;
 }

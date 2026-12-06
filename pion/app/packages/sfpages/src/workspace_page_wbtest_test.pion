@@ -670,3 +670,23 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
     sf::presenters_reset()
   }
 }
+
+test "L4ES workspace settings open a binding panel and send the entered token" {
+  for case in page_cases {
+    let (width, platform) = case
+    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let t = setting_tester(.Workspace, width, platform=platform, h=844.0, over=fn(src) { ws_changing(src, calls) })
+    t.tap_text("L4ES 算力")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("the workspace row must open a panel") }
+    ws_press(t, .TextField, "唤醒令牌")
+    t.type_text("sbx_wake_example")
+    t.draw()
+    ws_press(t, .Button, "绑定")
+    t.draw()
+    let bound = mbt_compat::arr_filter(calls, fn(entry) { entry.0 == "workspace.setL4es" })
+    if bound.length() != 1 { panic("submit must call the core once") }
+    if settings::text(Some(bound[0].1), "wakeToken") != "sbx_wake_example" { panic("submit must pass the token") }
+    sf::presenters_reset()
+  }
+}

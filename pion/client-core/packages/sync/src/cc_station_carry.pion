@@ -161,6 +161,7 @@ fn ClientCore::station_send_k(
   // (`bare`: no body, as `requests.call` sends a `null` one)
   let bytes = if bare { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
   let headers = if bare { [("accept", "application/json")] } else { [("accept", "application/json"), ("content-type", "application/json")] }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went sends nothing, `on_drop` told)
     if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !may() {

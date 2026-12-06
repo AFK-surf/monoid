@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_upkeep"
+import "js_json"
 import "pieces"
+import "reader_serve"
 import "readops_core"
 import "readops_local"
 import "sql_db"
@@ -90,6 +92,37 @@ test "station-i18n-cards parity: English archive policy, approval cards, list se
     Err(msg) => debug_assert(!rrs_has_han(msg), "English validation error has Han: " + msg)
   }
 
+  // Quote fallback author follows station language (reader_serve::quotes_of).
+  let q_in = match js_json::parse("[{\"text\":\"earlier\"}]") {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+  let en_quotes = reader_serve::quotes_of(q_in, default_author=station_ops::tr(station_ops::Lang::En, "station.quote.author", []))
+  debug_assert(en_quotes.length() == 1, "one English quote")
+  debug_assert(js_json::stringify(en_quotes[0]).contains("\"author\":\"Message\""), "English quote fallback author must be Message")
+  let zh_quotes = reader_serve::quotes_of(q_in, default_author=station_ops::tr(station_ops::Lang::Zh, "station.quote.author", []))
+  debug_assert(zh_quotes.length() == 1, "one Chinese quote")
+  debug_assert(js_json::stringify(zh_quotes[0]).contains("\"author\":\"消息\""), "Chinese quote fallback author must be 消息")
+
+  // Model fusion sidekick effort uses localized wording matching core-ts (shared base_codec::model_name_with).
+  debug_assert(
+    station_ops::model_name("fusion-claude-opus-4-6-sidekick-claude-sonnet-4-6-xhigh") == "Opus 4.6 + Sonnet 4.6 (Extra high)",
+    "English fusion sidekick model_name",
+  )
+  debug_assert(
+    station_ops::model_name("fusion-claude-opus-4-6-sidekick-claude-sonnet-4-6-xhigh", lang=Some(station_ops::Lang::Zh)) == "Opus 4.6 + Sonnet 4.6 (超高)",
+    "Chinese fusion sidekick model_name",
+  )
+
+  // Production caller `format_dec_models` (used by `dec_models_list`) formats verified decision models via `station_ops::model_name`.
+  let by_model : Map[String, Array[String]] = Map::new()
+  by_model.set("fusion-claude-opus-4-6-sidekick-claude-sonnet-4-6-xhigh", ["p-en"])
+  let listed_en = format_dec_models(by_model, base_codec::json_obj([("language", base_codec::json_str("en"))]))
+  debug_assert(listed_en.length() == 1, "format_dec_models returns 1 model")
+  debug_assert(field(listed_en[0], "name") == "Opus 4.6 + Sonnet 4.6 (Extra high)", "format_dec_models formats English fusion name")
+  let listed_zh = format_dec_models(by_model, base_codec::json_obj([("language", base_codec::json_str("zh"))]))
+  debug_assert(field(listed_zh[0], "name") == "Opus 4.6 + Sonnet 4.6 (超高)", "format_dec_models formats Chinese fusion name")
+
   let samples = [
     station_ops::tr(station_ops::Lang::En, "station.vault.card.hintApprove", []),
     station_ops::tr(station_ops::Lang::En, "station.signin.card.title", [("site", "github.com"), ("reason", "Check CI")]),
@@ -131,11 +164,7 @@ test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary ke
     }).is_ok(),
     "seed 30 sessions and 150 runtime_sessions",
   )
-  let page_sql =
-  "SELECT r.session_key AS key, r.id AS id, s.runtime_session_id AS current, s.archived_at AS archived_at " +
-  "FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key " +
-  "WHERE (r.session_key, r.id) > (?1, ?2) ORDER BY r.session_key, r.id LIMIT ?3"
-  let plan = aaa_explain(db, page_sql, [base_codec::json_str(""), base_codec::json_str(""), base_codec::json_int(16)])
+  let plan = aaa_explain(db, station_store::RUNTIME_SESSIONS_PAGE_SQL, [base_codec::json_str(""), base_codec::json_str(""), base_codec::json_int(16)])
   debug_assert(plan.contains("SEARCH r USING PRIMARY KEY") || plan.contains("SEARCH r USING INDEX") || plan.contains("SEARCH r USING COVERING INDEX"), "runtime_sessions page plan must seek r: " + plan)
   debug_assert(!plan.contains("SCAN r") && !plan.contains("SCAN s") && !plan.contains("TEMP B-TREE"), "runtime_sessions page must not scan or temp B-tree: " + plan)
 
@@ -143,25 +172,35 @@ test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary ke
   let mut after_id = ""
   let seen : Map[String, Bool] = Map::new()
   let mut total = 0
+  let mut first_page_steps = 0
+  let mut max_page_steps = 0
+  let mut page_idx = 0
   while true {
-    let rows = match db.all(page_sql, [base_codec::json_str(after_k), base_codec::json_str(after_id), base_codec::json_int(16)]) {
+    let mut page_steps = 0
+    db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+      page_steps += vm_steps
+    }))
+    let rows = match station_store::runtime_sessions_page(db, after_k, after_id, limit=16) {
       Ok(rs) => rs
       Err(e) => panic(e.message)
     }
+    db.set_query_observer(None)
+    debug_assert(page_steps > 0, "real non-zero vm_steps on production runtime_sessions_page")
+    if page_idx == 0 { first_page_steps = page_steps }
+    if page_steps > max_page_steps { max_page_steps = page_steps }
+    page_idx += 1
     debug_assert(rows.length() <= 16, "page size <= 16")
     if rows.length() == 0 { break }
     for r in rows {
-      let k = text_column(r, "key")
-      let id = text_column(r, "id")
-      let cur = text_column(r, "current")
-      debug_assert(cur == k + "-r4", "current matches")
-      debug_assert(sql_db::is_json_null(sql_db::row_val(r, "archived_at")), "archived_at must be NULL")
-      seen.set(k + "/" + id, true)
+      debug_assert(r.current == Some(r.key + "-r4"), "current matches")
+      debug_assert(r.archived_at.is_none(), "archived_at must be NULL")
+      seen.set(r.key + "/" + r.id, true)
       total += 1
-      after_k = k
-      after_id = id
+      after_k = r.key
+      after_id = r.id
     }
   }
+  debug_assert(first_page_steps > 0 && max_page_steps <= first_page_steps * 2, "bounded vm_steps per page across full traversal")
   debug_assert(total == 150 && seen.length() == 150, "all 150 runtime_sessions read exactly once")
   db.close()
 }

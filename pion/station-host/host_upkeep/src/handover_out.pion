@@ -369,6 +369,18 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   r
 }
 
+fn mark_sessions_handed(db : sql_db::Db, keys : Array[String], ws : String) -> Result[Unit, String] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for k in keys {
+      let _ = t.run("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')", [base_codec::json_str("handed:" + ws), base_codec::json_str(k)])?
+    }
+    Ok(())
+  }) {
+    Err(e) => Err(e.message)
+    Ok(_) => Ok(())
+  }
+}
+
 // After it went: shown there, out of sight here and said where it is; what was taken here since its rows went sent
 // after it and shown again (handover.ts `#afterGone`). Owed until it is answered (asked again as this station starts).
 fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]]) -> Result[Unit,String] {
@@ -376,10 +388,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
     Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
     Ok(_) => ()
   }
-  match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    for k in o.keys { let _ = t.run("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",[base_codec::json_str("handed:" + o.ws),base_codec::json_str(k)])? }
-    Ok(())
-  }) { Err(e) => return Err(e.message); Ok(_) => () }
+  mark_sessions_handed(db, o.keys, o.ws)?
   // Only after peer `handover.show` succeeded and local rows are marked `handed:` do we clear stopped.log & ReleaseStopped.
   // If `handover.show` fails and settles to rollback (`not held there`), stopped.log and HoldStopped remain intact.
   forget_arrived(o.data,o.keys)

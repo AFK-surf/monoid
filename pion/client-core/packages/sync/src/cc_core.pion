@@ -90,6 +90,10 @@ pub struct ClientCore {
   chat_peeks : ChatPeekStore
   // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
   station_searches : StationSearches
+  mut cloud_me_changes : CloudMeChanges
+  archives : Map[String, ArchiveSlot]
+  view_refresh : ViewRefresh
+  archives_unconfirmed : Map[String, String]
   // what each station said of the transfers into its drive (`driveTransfers`, cc_drive_transfers.pion)
   drive_transfers : DriveTransfersStore
   // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
@@ -124,6 +128,7 @@ pub struct ClientCore {
   device_pages : DevicePages
   // a station's files as they are browsed: places, trees, widths (cc_drive_browse.pion)
   browse_held : present::BrowseHeld
+  mut browse_collate : (Array[String]) -> Option[Array[Int]]
   // what a UI said of itself (cc_calls_client.pion)
   client_reports : ClientReports
   /// The pages shown, counted for the host to send (`cc_calls_words.pion`, `use-counts.ts`).
@@ -275,7 +280,6 @@ pub struct ClientCore {
   fill : Fill
   /// The requests waited on now (`cc_status.pion`).
   status : Status
-  pub status_waits : Array[views::StatusWaitEntry]
   pub status_downs : Array[views::StatusDownSocket]
   pub status_db_notes : Array[views::StatusDbNote]
   /// The notices noticed of the chats' rows and those shown now (`cc_notices.pion`).
@@ -302,6 +306,8 @@ pub struct ClientCore {
   /// Which account signed in here a workspace is (`workspaces.owner`), as the host knows every account's `/v1/me`
   /// (`set_workspace_owner_reader`); none set, the mounted account's alone (`cc_call_auth.pion`).
   mut workspace_owner_reader : Option[(String) -> Option[String]]
+  mut device_notify : Option[base_codec::Json]
+  mut save_device_notify : Option[(base_codec::Json) -> Unit]
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -318,6 +324,7 @@ pub struct ClientCore {
   pub mut notify_kinds : views::NotifyKindsInput
   pub mut lang : String
   pub mut device_app : String
+  pub mut device_os : String
   pub mut device_locale : String
   pub mut device_build : String
   pub mut own_built_at : Int64
@@ -330,6 +337,7 @@ pub struct ClientCore {
   pub mut account_epoch : Int64
   pub mut run_epoch : Int64
   restore_check_seqs : Map[String, Int64]
+  mut restore_check_next : Int64
   chat_windows : Map[String, Int]
   /// The `chat` topics `core_runtime`'s own subscriptions hold, by id (`runtime_chat_held`): a chat window they name is
   /// still in use (`chat_window_in_use`).
@@ -338,6 +346,8 @@ pub struct ClientCore {
   chat_pages : Map[String, ChatPage]
   chat_places : Map[String, Option[(Int, Option[Double])]]
   chat_place_order : Array[String]
+  former_places_reading : Map[String, Array[Bool]]
+  mut former_place_host : Option[FormerPlaceHost]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
   chat_sub_targets : Map[Int64, (String, Option[Int])]
   chat_row_dest_ws : Map[Int64, String]
@@ -396,7 +406,7 @@ pub fn ClientCore::new(
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   // (the first station's transport says this core's build as every one attached after it does: `station_build.pion`)
   let build_said = BuildSaid::new()
-  let reports = ClientReports::new(rt)
+  let reports = ClientReports::new(rt, db.shell)
   let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   events.woke.reports = Some(reports)
@@ -454,6 +464,10 @@ pub fn ClientCore::new(
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
     station_searches: StationSearches::new(on_frame_wake),
+    cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
+    archives: Map::new(),
+    view_refresh: ViewRefresh::new(),
+    archives_unconfirmed: Map::new(),
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
@@ -472,6 +486,7 @@ pub fn ClientCore::new(
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
+    browse_collate: fn(_names : Array[String]) -> Option[Array[Int]] { None },
     client_reports: reports,
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
@@ -568,7 +583,6 @@ pub fn ClientCore::new(
     downloads: Downloads::new(),
     fill: Fill::new(),
     status: Status::new(),
-    status_waits: [],
     status_downs: [],
     status_db_notes: [],
     notices: NoticesRun::new(),
@@ -584,6 +598,8 @@ pub fn ClientCore::new(
     call_auth: None,
     call_auth_enforced: false,
     workspace_owner_reader: None,
+    device_notify: None,
+    save_device_notify: None,
     notify_on: true,
     notify_asked: false,
     notify_push: true,
@@ -597,6 +613,7 @@ pub fn ClientCore::new(
     notify_kinds: default_notify_kinds(),
     lang: "zh",
     device_app: "desktop",
+    device_os: "macos",
     device_locale: "",
     device_build: "",
     own_built_at: 0L,
@@ -608,11 +625,14 @@ pub fn ClientCore::new(
     account_epoch: 1L,
     run_epoch: 1L,
     restore_check_seqs: Map::new(),
+    restore_check_next: 0L,
     chat_windows: Map::new(),
     runtime_chats: Map::new(),
     chat_pages: Map::new(),
     chat_places: Map::new(),
     chat_place_order: [],
+    former_places_reading: Map::new(),
+    former_place_host: None,
     chat_sub_snapshots: Map::new(),
     chat_sub_targets: Map::new(),
     chat_row_dest_ws: Map::new(),
@@ -693,6 +713,7 @@ pub fn ClientCore::new(
   ) -> Unit {
     core.composer_uploaded_k(st, files, true, k)
   }
+  core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.arm_pending_made_hook()
@@ -704,6 +725,7 @@ pub fn ClientCore::new(
 }
 
 fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.local_outbox.on_archive_changed = fn(st : String) -> Unit { self.archive_changed(st) }
   self.composers.resolve_alias = fn(st : String, sess : String) -> Option[(String, String)] {
     self.resolve_composer_alias(st, sess)
   }

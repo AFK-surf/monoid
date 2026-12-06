@@ -45,6 +45,8 @@ struct TurnOwner {
   mcp : Option[McpServers]
   // The agents' memory kept level with the workspace's other stations (PUT /memory writes through it).
   memory : Option[host_upkeep::MemoryHandle]
+  // The station's mover handle (used by confirmed `station_move all: true` cards to start a real whole-station move).
+  moves : Option[MoveHandle]
   rooms : RoomUses
   mut inbox_changed : Bool
   assets : String

@@ -1,0 +1,65 @@
+fn Parser::color(self : Parser, mode : Int, first : Int, end : Int) -> Option[Color] {
+  if mode == 5 && end - first == 1 {
+    let index = self.params[first]
+    if index >= 0 && index <= 255 { return Some(Color::Indexed(index)) }
+  }
+  if mode == 2 && end - first == 3 {
+    let r = self.params[first]
+    let g = self.params[first + 1]
+    let b = self.params[first + 2]
+    if r >= 0 && g >= 0 && b >= 0 && r <= 255 && g <= 255 && b <= 255 { return Some(Color::Rgb(r, g, b)) }
+  }
+  None
+}
+
+fn Terminal::sgr(self : Terminal) -> Unit {
+  let p = self.parser
+  let screen = self.screen()
+  let mut i = 0
+  while i < p.params.length() {
+    let code = max(0, p.params[i])
+    let style = screen.style
+    let start = i
+    while p.seps[i] == 58 && i + 1 < p.params.length() { i += 1 }
+    if code == 38 || code == 48 {
+      let mut color : Option[Color] = None
+      if i > start {
+        let mode = p.params[start + 1]
+        let first = if mode == 2 && i - start == 5 { start + 3 } else { start + 2 }
+        color = p.color(mode, first, i + 1)
+      } else if i + 1 < p.params.length() && p.seps[i + 1] != 58 {
+        let mode = p.params[i + 1]
+        let components = if mode == 2 { 3 } else if mode == 5 { 1 } else { 0 }
+        let end = min(i + 2 + components, p.params.length())
+        color = p.color(mode, i + 2, end)
+        i = end - 1
+      }
+      if color is Some(c) {
+        screen.style = if code == 38 { Style::{ ..style, fg: c } } else { Style::{ ..style, bg: c } }
+      }
+    } else if i == start {
+      screen.style = match code {
+        0 => default_style()
+        1 => Style::{ ..style, bold: true }
+        2 => Style::{ ..style, dim: true }
+        3 => Style::{ ..style, italic: true }
+        4 | 21 => Style::{ ..style, underline: true }
+        7 => Style::{ ..style, inverse: true }
+        9 => Style::{ ..style, strike: true }
+        22 => Style::{ ..style, bold: false, dim: false }
+        23 => Style::{ ..style, italic: false }
+        24 => Style::{ ..style, underline: false }
+        27 => Style::{ ..style, inverse: false }
+        29 => Style::{ ..style, strike: false }
+        39 => Style::{ ..style, fg: Default }
+        49 => Style::{ ..style, bg: Default }
+        _ if code >= 30 && code <= 37 => Style::{ ..style, fg: Indexed(code - 30) }
+        _ if code >= 40 && code <= 47 => Style::{ ..style, bg: Indexed(code - 40) }
+        _ if code >= 90 && code <= 97 => Style::{ ..style, fg: Indexed(code - 90 + 8) }
+        _ if code >= 100 && code <= 107 => Style::{ ..style, bg: Indexed(code - 100 + 8) }
+        _ => style
+      }
+    }
+    i += 1
+  }
+}

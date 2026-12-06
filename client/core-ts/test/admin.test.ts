@@ -559,11 +559,36 @@ test("Hub load reads the account's on-demand list and formats the selected range
   assert.equal((admin(topic, () => ({ ok: { at: null } }), NOW * 1000, 480) as J).ok.empty, true);
 });
 
-test("Hub report token rotation routes a bodyless POST to the operator's cloud", () => {
-  const call = request("admin.hubRotateReportToken", { account: "operator", report_token: "ignored" });
-  assert.equal(call?.method, "POST");
-  assert.equal(call.path, "/v1/admin/hub/rotate-report-token");
-  assert.equal(call.body, null);
-  assert.deepEqual(call.target, { cloud: "operator" });
-  assert.throws(() => request("admin.hubRotateReportToken", {}), CoreError);
+test("Client metrics reads only the operator list and projects the selected range", () => {
+  const topic = { topic: "adminClientMetrics", account: "a", range: "week" };
+  assert.deepEqual(sources(topic), [{ topic: "admin", account: "a", list: "client-metrics" }]);
+  const weekly = {
+    start: NOW, step: 3600, empty: false,
+    counts: { hang_windows: 8, connect_attempts: 20, connect_failures: 3, station_reconnects: 7, send_live: 3, send_timeout: 11 },
+    histograms: {
+      first_page: { samples: 5, p50: 50, p95: 100 },
+      chat_send: { samples: 3, p50: 1000, p95: 20_001 },
+      mesh_speed: { samples: 10, p50: 2_000_000, p95: 5_000_000 },
+    },
+    series: { first_page: [50, null, 100], chat_send: [250, null, 20_001] },
+    dims: { via: [{ name: "relay-a.example.com", samples: 5, p50: 2_000_000 }] },
+  };
+  const read = (account: string, list: string) => {
+    assert.equal(account, "a");
+    assert.equal(list, "client-metrics");
+    return { ok: { day: { empty: true }, week: weekly } };
+  };
+  const result = admin(topic, read, NOW * 1000, 480) as J;
+  assert.equal(result.ok.range, "week");
+  assert.deepEqual(result.ok.numbers.map((n: J) => n.value), ["100 ms", "8", "85.0%", "1.9 MB/s"]);
+  assert.deepEqual(result.ok.local.charts[0].series[0].values, [50, null, 100]);
+  assert.deepEqual(result.ok.local.tables[0].rows[2].cells, ["3", "1,000 ms", "> 20,000 ms"]);
+  const via = result.ok.network.tables.find((table: J) => table.id === "via");
+  assert.equal(via.columns.at(-1), "p50");
+  const connect = result.ok.network.tables.find((table: J) => table.id === "connectSamples");
+  assert.deepEqual(connect.rows.at(-1).cells, ["7"]);
+  assert.deepEqual(via.rows, [
+    { label: "relay-a.example.com", cells: ["5", "1.9 MB/s"] },
+  ]);
+  assert.equal((admin({ ...topic, range: "day" }, read, NOW * 1000, 480) as J).ok.empty, true);
 });

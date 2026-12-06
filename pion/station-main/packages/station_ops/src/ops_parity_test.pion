@@ -332,3 +332,21 @@ test "parity(ops-files-rename): write_private and write_health retry transient E
   debug_assert(match mem.read_text("/d/target") { Ok(t) => t == "new"; _ => false }, "existing file preserved")
   debug_assert(mem_store.find_idx("/d/target.42.2.tmp") < 0, "temp file cleaned on failure")
 }
+
+test "parity(tools-reach): ports_to_try and own_data match station/src/ops/files.ts" {
+  let eq_ints = fn(a : Array[Int], b : Array[Int]) -> Bool {
+    if a.length() != b.length() { return false }
+    for i in 0..<a.length() { if a[i] != b[i] { return false } }
+    true
+  }
+  debug_assert(eq_ints(ports_to_try(Some(5000), Some(12671), 4750, true), [5000]), "named port alone")
+  debug_assert(eq_ints(ports_to_try(None, Some(12671), 4750, true), [12671, 4750, 0]), "remembered + usual + any")
+  debug_assert(eq_ints(ports_to_try(None, Some(4750), 4750, true), [4750, 0]), "deduped usual")
+  debug_assert(eq_ints(ports_to_try(None, None, 4750, true), [4750, 0]), "own data tries usual then any")
+  debug_assert(eq_ints(ports_to_try(None, None, 4750, false), [0]), "non-own data skips usual")
+  debug_assert(eq_ints(ports_to_try(None, Some(12671), 4750, false), [12671, 0]), "non-own data tries remembered then any")
+  let home = "/home/u"
+  debug_assert(own_data("/home/u/.stillfail", home), "own .stillfail dir")
+  debug_assert(!own_data("/home/u/.ember", home), "other hidden dir is not own")
+  debug_assert(!own_data("/tmp/scratchpad/inst", home), "scratchpad is not own")
+}

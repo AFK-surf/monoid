@@ -1,0 +1,22 @@
+import "base_codec"
+import "station_common"
+
+// `files.access` response row parser wired into `helper_grants.pion` (`DesktopHelper::volume_for`).
+
+/// Parses a `files.access` response (`{ access: [{ path, grant, state, top? }] }`)
+/// into `(path, grant, state)` tuples.
+fn parse_files_access_rows(doc : base_codec::Json) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  match base_codec::json_get(doc, "access") {
+    Some(Arr(rows)) => {
+      for row in rows {
+        let p = station_common::json_str_field(row, "path").unwrap_or("")
+        let g = station_common::json_str_field(row, "grant").unwrap_or("")
+        let s = station_common::json_str_field(row, "state").unwrap_or("unknown")
+        if p != "" { out.push((p, g, s)) }
+      }
+    }
+    _ => ()
+  }
+  out
+}

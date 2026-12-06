@@ -396,6 +396,10 @@ export type PersonalEnv = {
     /// (`join`: an answer to a read already out of a station does: a read as the stations are first reached, of no
     /// change that it has to hear)
     read: (sub: string, at?: string, join?: boolean) => Effect.Effect<Entry[][] | null>;
+    /// Null uses the usual read. A list means some Hub-backed stations deferred bootstrap I/O.
+    backgroundRead?: (sub: string, at?: string) => Effect.Effect<string[] | null>;
+    usesHub?: (sub: string) => boolean;
+    afterRead?: (sub: string, at?: string) => void;
     bring: (sub: string, chain: Entry[], within?: Asked, bodies?: Stated) => Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError>;
     /// Bring a freshly signed batch chain (`seq=0..N`) to the person's stations, returning the station IDs that
     /// accepted it (for targeting subsequent vault creation) and any 409 conflict refusal.
@@ -841,6 +845,51 @@ export class PersonalLock {
           env.changed();
         }
       }
+      if (join && env.stations?.backgroundRead !== undefined) {
+        const plan = yield* env.stations.backgroundRead(sub, at);
+        if (plan !== null) {
+          yield* Effect.forEach(plan, (address) => this.#refreshStations(sub, address, within, true, false), { concurrency: "unbounded", discard: true });
+          if (!this.hasLocalLockWork(sub)) yield* this.#checkCloudHint(sub);
+          return null;
+        }
+      }
+      return yield* this.#refreshStations(sub, at, within, join, true);
+    });
+  }
+
+  hasLocalLockWork(sub: string): boolean {
+    return this.pinnedOf(sub).length > 0 || (this.#aside.get(sub)?.length ?? 0) > 0 ||
+      (this.#pending.get(sub)?.length ?? 0) > 0 || this.tofuWal(sub) !== null;
+  }
+
+  readonly #cloudHintsChecked = new Set<string>();
+
+  /// Run P2P station verification for any positive Cloud hint (initial GET or `personal_lock` push).
+  /// When zero stations answer (e.g., roster has not arrived yet), clear the hint flag so a subsequent
+  /// background read once stations arrive retries verification over P2P.
+  #verifyCloudHint(sub: string): Effect.Effect<void, CoreError> {
+    return Effect.map(this.#refreshStations(sub, undefined, undefined, false, false), (read) => {
+      if (read === null) this.#cloudHintsChecked.delete(sub);
+    });
+  }
+
+  /// For a deferred bootstrap, Cloud can prompt a station read. Only stations supply the result.
+  #checkCloudHint(sub: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.#cloudHintsChecked.has(sub)) return Effect.void;
+      this.#cloudHintsChecked.add(sub);
+      return Effect.gen({ self: this }, function* () {
+        const got = yield* this.#env.cloud(sub, "GET", PATH, null) as Effect.Effect<{ entries?: unknown[] } | null, CoreError>;
+        if (Array.isArray(got?.entries) && got.entries.length > 0) {
+          yield* this.#verifyCloudHint(sub);
+        }
+      }).pipe(Effect.catch(() => Effect.sync(() => void this.#cloudHintsChecked.delete(sub))));
+    });
+  }
+
+  #refreshStations(sub: string, at: string | undefined, within: Asked | undefined, join: boolean, cloudFallback: boolean): Effect.Effect<LockRead | null, CoreError> {
+    const env = this.#env;
+    return Effect.gen({ self: this }, function* () {
       const bound = (this.#pinned.get(sub)?.length ?? 0) > 0 ? within : undefined;
       // (a read and what is done with what it brings are one work, so that one past the wait is taken all the same)
       const step = <A>(work: Effect.Effect<A, CoreError>): Effect.Effect<A | typeof LATE, CoreError> =>
@@ -859,11 +908,12 @@ export class PersonalLock {
           const { chain, more } = this.#best(sub, chains);
           yield* this.#heard(sub, chain, more, { chains, n, no });
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
+          if (join && chains.every((chain) => chain.length === 0)) stations.afterRead?.(sub, at);
           if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, stations.reachedAnswered?.(sub) ?? false, this.#othersIn(sub, chains));
         }
         return chains !== null;
       }));
-      if (kept !== false) return made;
+      if (kept !== false || !cloudFallback) return made;
       yield* step(Effect.gen({ self: this }, function* () {
         const said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
         let entries = Array.isArray(said?.entries) ? said.entries : [];
@@ -2582,7 +2632,8 @@ export class PersonalLock {
   cloudNotified(sub: string, head: unknown): void {
     const pinnedNow = this.#pinned.get(sub) ?? [];
     if (!this.#loaded.has(sub) && pinnedNow.length === 0) return;
-    if (head === null && pinnedNow.length === 0 && !this.#cloudSeen.has(sub)) return;
+    if (head === null && pinnedNow.length === 0 &&
+      (!this.#cloudSeen.has(sub) || this.#env.stations?.usesHub?.(sub) === true)) return;
     if (isObject(head) && typeof head.seq === "number" && typeof head.hash === "string" && typeof head.genesis === "string") {
       const at = pinnedNow[head.seq];
       if (pinnedNow.length > 0 && rootOf(pinnedNow) === head.genesis && at !== undefined && entryHash(at) === head.hash) {
@@ -2600,7 +2651,11 @@ export class PersonalLock {
       Effect.gen({ self: this }, function* () {
         while (state.again) {
           state.again = false;
-          yield* Effect.ignore(this.#syncFromCloud(sub), { log: "Unhandled", message: "personal lock synced from cloud push" });
+          const hintOnly = !this.#pinned.get(sub)?.length && this.#env.stations?.usesHub?.(sub) === true;
+          const sync = hintOnly
+            ? this.#verifyCloudHint(sub)
+            : this.#syncFromCloud(sub);
+          yield* Effect.ignore(sync, { log: "Unhandled", message: "personal lock synced from cloud push" });
         }
       }),
       Effect.sync(() => void this.#cloudPulling.delete(sub)),

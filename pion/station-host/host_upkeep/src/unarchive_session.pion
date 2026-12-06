@@ -93,6 +93,43 @@ fn profile_homes(w : World, data : String) -> Array[(String,String)] {
   out
 }
 
+// Resolve `sources` using the process location-hint cache, discarding any batch whose
+// `merge_location_hints` returns false (a newer report arrived while locating) and re-scanning.
+// Exhausting all 3 attempts returns `Err` so `restore_session` never thaws an un-restored room.
+fn locate_sources_with_hints_via(
+  data : String,
+  profiles : Array[(String, String)],
+  sources : Array[locate::Source],
+  places : Array[String],
+  scan : (base_codec::Json) -> (Array[(String, String)], base_codec::Json),
+) -> Result[Array[(String, String)], String] {
+  for _ in 0..<3 {
+    let snap = snapshot_location_hints(data, profiles, sources)
+    let (paths, found_hints) = scan(snap.value)
+    if merge_location_hints(snap, found_hints) {
+      return Ok(paths)
+    }
+  }
+  Err("location hints changed while locating transcripts")
+}
+
+fn locate_sources_with_hints(
+  data : String,
+  profiles : Array[(String, String)],
+  sources : Array[locate::Source],
+  places : Array[String],
+) -> Result[Array[(String, String)], String] {
+  if !host_native::acquire_shell(data + "/shell") { return Err("this station's shell is not available") }
+  let res = locate_sources_with_hints_via(data, profiles, sources, places, fn(hints : base_codec::Json) -> (Array[(String, String)], base_codec::Json) {
+    let finder = locate::Finder::new(builders_core::ShellClient::new(), "/")
+    finder.use_hints(hints)
+    let (paths, _) = finder.sources(data, profiles, sources, places)
+    (paths, finder.hints())
+  })
+  host_native::release_shell()
+  res
+}
+
 // The transcripts of the runtime session a session goes on from (cold.ts `historyFilesSoon` with `ofRuntimeSession`):
 // found where the live view finds them (the locator), only those in the station's storage, Claude's subagents' files
 // beside it too. Those it went on from before stay packed (`packLeft`), read as they are.
@@ -113,10 +150,7 @@ pub fn current_transcripts(w : World, db : sql_db::Db, data : String, key : Stri
   let workspace = row_text(row,"workspace")
   let cwd = row_text(row,"cwd")
   let places = if cwd != "" && cwd != workspace { [cwd,workspace] } else { [workspace] }
-  if !host_native::acquire_shell(data + "/shell") { return Err("this station's shell is not available") }
-  let finder = locate::Finder::new(builders_core::ShellClient::new(),"/")
-  let (paths,_) = finder.sources(data,profile_homes(w,data),sources,places)
-  host_native::release_shell()
+  let paths = locate_sources_with_hints(data, profile_homes(w, data), sources, places)?
   let root = real(data).unwrap_or(data)
   let files : Array[String] = []
   for found in paths {

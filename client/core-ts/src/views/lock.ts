@@ -44,7 +44,7 @@ import type { SpanContext } from "../trace.ts";
 import { equal, get, hex, isObject, sha256, utf8 } from "../util.ts";
 import { type Checked, checkLock, lockChain, signerIn } from "../vault/lock-check.ts";
 import { AGAIN_MOST, againOf, hashOf, keep, links } from "../lock-keep.ts";
-import { levelVaults, levelVaultsOf, tookOut, tookOutMoved, vaultAsks, vaultCome, vaultReady } from "./vault.ts";
+import { currentPreRegs, preRegBox, levelVaults, levelVaultsOf, tookOut, tookOutMoved, vaultAsks, vaultCome, vaultReady } from "./vault.ts";
 import { laterSleep } from "../runtime.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
@@ -945,6 +945,9 @@ function readSaid(inner: Inner, ws: string, says: string): void {
   if (at.get(ws) === says && held(inner, ws) !== null) return;
   // Held as far already (a station told it first).
   if (says !== "" && held(inner, ws)?.head?.hash === says) return;
+  // Unlocked Hub-routed workspace with no lock held locally: Cloud's explicit `lock: null` (`says === ""`)
+  // must not dial all stations over iroh. When a lock IS held locally, `says === ""` still runs reset verification.
+  if (says === "" && !held(inner, ws)?.head && inner.stations?.wire?.hubConfigured?.(ws) === true) return;
   at.set(ws, says);
   const forget = () => Effect.sync(() => void (at.get(ws) === says && at.delete(ws)));
   const again = Effect.andThen(Effect.sleep(LIMITED_WAIT), Effect.sync(() => { const now = cloudSays(view(inner, ws)); if (now !== undefined) readSaid(inner, ws, now); })); // timer: a retry after a failure (429)
@@ -3324,6 +3327,14 @@ function personShownOf(inner: Inner) {
 /// it; one the control plane has not seen for a month is not waited for.
 
 
+export function shouldReadBackgroundPersonalLock(facts: {
+  hubOnline: boolean; localLockWork: boolean; safe: boolean; grant: boolean;
+  pairing: boolean; shown: boolean; nativeUnregistered: boolean;
+}): boolean {
+  return !facts.hubOnline || facts.localLockWork || facts.safe || facts.grant ||
+    facts.pairing || facts.shown || facts.nativeUnregistered;
+}
+
 export function personalStations(inner: Inner): NonNullable<PersonalEnv["stations"]> {
   const heardOf = (sub: string): Set<string> => {
     let m = answeredOf.get(inner);
@@ -3344,7 +3355,44 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     }
     return true;
   };
+  const usesHub = (sub: string) => inner.workspaces.owned().some(([ws, owner]) =>
+    sub === owner && inner.stations?.wire?.hubConfigured?.(ws) === true);
   const env: NonNullable<PersonalEnv["stations"]> = {
+    usesHub,
+    backgroundRead: (sub, only) => Effect.gen(function* () {
+      const hubOnline = inner.stations?.wire?.hubOnline;
+      const asked = personStations(inner, sub).filter((at) => only === undefined || at.toString() === only);
+      if (hubOnline === undefined) return null;
+      const personal = inner.adb.personal();
+      const localLockWork = personal.hasLocalLockWork(sub);
+      if (localLockWork) return null;
+      // Account bootstrap can precede both workspace metadata and its Hub roster.
+      if (asked.length === 0) return [];
+      const nativeNone = inner.host.appKeys === true && personal.standing(sub) === "none";
+      const registered = nativeNone ? yield* currentPreRegs(inner, sub) : new Set<string>();
+      const shown = new Set(inner.store.liveTopics().flatMap((topic) =>
+        (topic.topic === "lock" || topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses") &&
+        typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
+      const decisions = yield* Effect.forEach(asked, (at) => {
+        // Keep deferred workspaces behind their existing station-sync lane.
+        const later = only === undefined && inner.stations.dialsLaterIn?.(at.workspace) === true;
+        return Effect.map(later ? Effect.succeed(false) : hubOnline.call(inner.stations.wire, at), (online) => ({
+          address: at.toString(), later,
+          read: shouldReadBackgroundPersonalLock({
+            hubOnline: online, localLockWork, safe: safeMode(inner, at.workspace),
+            grant: inner.adb.hasActiveGrant(at.toString()), pairing: pairs.active(inner, at.workspace),
+            shown: shown.has(at.workspace), nativeUnregistered: nativeNone && !registered.has(at.toString()),
+          }),
+        }));
+      }, { concurrency: "unbounded" });
+      if (decisions.every(({ read }) => read)) return null;
+      return decisions.filter(({ later, read }) => !later && read).map(({ address }) => address);
+    }),
+    afterRead: (sub, only) => {
+      for (const [workspace, owner] of inner.workspaces.owned()) {
+        if (owner === sub && (only === undefined || ofAddress(only) === workspace)) preRegBox(inner, workspace);
+      }
+    },
     names: (sub) => personStations(inner, sub).map((at) => str(arr(get(view(inner, at.workspace), "stations")).find((s) => s?.id === at.station)?.name) || at.station.slice(0, 8)),
     read: (sub, only, join) => {
       const asked = personStations(inner, sub).filter((at) => only === undefined || at.toString() === only);
@@ -3616,15 +3664,15 @@ function owner(inner: Inner): Owner {
     start: (t: Topic) => {
       if (inner.provider.kind !== "stillfail") return;
       const ws = t.workspace as string;
-      // The device's own key is the mesh's: brought up to know it.
+      // The device's identity can be read without bringing up a transport.
       inner.runner.fork(
         Effect.ignore(
-          Effect.map(inner.mesh(), (m) => {
-            bases.set(inner, m.deviceId());
-            if (t.topic !== "lockPrompts") part(inner, ws).base = m.deviceId();
+          Effect.map(inner.deviceId(), (deviceId) => {
+            bases.set(inner, deviceId);
+            if (t.topic !== "lockPrompts") part(inner, ws).base = deviceId;
             lockSeen(inner).touch("self");
           }),
-          { log: "Unhandled", message: "mesh brought up" },
+          { log: "Unhandled", message: "device identity read" },
         ),
       );
       // The prompts are of what each workspace's lock holds, read as their workspaces change.
@@ -3632,6 +3680,8 @@ function owner(inner: Inner): Owner {
       if (t.topic === "lockDraft") inner.scheduler.enqueue("cloud", `lock/${ws}/draft`, Priority.shown, draft(inner, ws));
       // Shown: read again now, what is held showing meanwhile; then what its stations keep.
       else inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
+        const sub = inner.workspaces.owner(ws);
+        if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
         inner.runner.fork(readStations(inner, ws));
         // (and the devices that came to them, each one's last use shown there: `readSeen`)
         inner.runner.fork(readSeen(inner, ws));
@@ -4153,11 +4203,12 @@ export const pairs: {
   /// Whether this device waits in a workspace that a code shown on a trusted device approves it in by that workspace's
   /// own entry (views/pair.ts `waitingIn`): one asked with the person's own lock then (`begin`'s `personal`).
   waiting(inner: Inner): boolean;
+  active(inner: Inner, ws: string): boolean;
   /// Whom this device's try dials, or would, for its person's own lock, and whether the stations alone name them
   /// (views/pair.ts `personalDialled`, `personalUnverified`).
   dialled(inner: Inner, sub: string): readonly PersonDevice[];
   unverified(inner: Inner, sub: string): boolean;
-} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, waiting: () => false };
+} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, waiting: () => false, active: () => false };
 
 /// The draft of turning it on: the devices that came to the stations (that asked the cloud for credentials, where no
 /// station says), the stations asked whether they understand a lock (GET /lock: one from before answers 404).
@@ -5064,7 +5115,7 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
     }
     const isMoved = movedRoot(cloudEntries) !== null;
     const p = part(inner, ws);
-    const base = p.base ?? bases.get(inner) ?? (yield* Effect.orElseSucceed(Effect.map(inner.mesh(), (m) => m.deviceId()), () => null));
+    const base = p.base ?? bases.get(inner) ?? (yield* Effect.orElseSucceed(inner.deviceId(), () => null));
     const leftHints = probed.flatMap((r) => (r.kind === "head" && r.head.genesis === expectedGenesis && r.entries === null ? (p.left.get(r.id) ?? []) : []));
     const fCloud = fold(cloudEntries);
     const chainHints = [...fCloud.devices.values()]
@@ -6440,9 +6491,9 @@ export class Lock {
   }
 
   #base(): Effect.Effect<string, CoreError> {
-    return Effect.map(this.#inner.mesh(), (m) => {
-      knowBase(this.#inner, this.ws, m.deviceId());
-      return m.deviceId();
+    return Effect.map(this.#inner.deviceId(), (deviceId) => {
+      knowBase(this.#inner, this.ws, deviceId);
+      return deviceId;
     });
   }
 

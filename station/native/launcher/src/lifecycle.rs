@@ -80,6 +80,9 @@ const TAKEN_OVER: [&str; 2] = ["admin", "mcp"];
 /// Starts in a row that end before Node says ready, after which the launcher gives up (the service starts it again).
 pub const START_FAILURES: u32 = 5;
 
+/// A service manager can power off the host after an intentional sleep.
+const SLEEP_EXIT: i32 = 42;
+
 /// G6 crash-loop circuit breaker for `"pion"` engine: K = 3 abnormal crashes within 5 minutes (300 s).
 pub const PION_BREAKER_THRESHOLD: usize = 3;
 pub const PION_BREAKER_WINDOW: Duration = Duration::from_secs(300);
@@ -1123,6 +1126,12 @@ impl<O: Os> Lifecycle<O> {
                 log::info("the station's installer started by the launcher");
             } else {
                 log::warn("the station's installer not started by the launcher either");
+            }
+        } else if message["sleep"] == true {
+            if slot == Slot::Current && self.stopping.is_none() {
+                log::info("stopping for station sleep");
+                self.exit = SLEEP_EXIT;
+                self.stop();
             }
         } else if message["restartFront"] == true {
             if slot == Slot::Current {
@@ -2315,6 +2324,28 @@ mod tests {
         station.stop();
         station.said(Slot::Current, json!({"restartFront": true}));
         assert_eq!(station.os.restarted_fronts, 1);
+    }
+
+    #[test]
+    fn sleep_stops_the_station_and_exits_without_a_restart() {
+        let mut station = station("sleep", false);
+        let current = station.last();
+        station.up(Slot::Current, "0.1.0", 5000);
+        station.start_next();
+        let next = station.last();
+        station.heard(next, vec![json!({"sleep": true})]);
+        assert!(station.stopping.is_none());
+        station.heard(current, vec![json!({"sleep": true})]);
+        assert_eq!(station.told(current), ["stop"]);
+        assert_eq!(station.told(next), ["stop"]);
+        assert_eq!(station.finished(), None);
+        station.ended(current, EXITED_0);
+        assert_eq!(station.finished(), None);
+        station.ended(next, EXITED_0);
+        assert_eq!(station.finished(), Some(42));
+        station.pass(s(300));
+        assert_eq!(station.last(), next);
+        assert!(station.restart_at.is_none());
     }
 
     #[test]

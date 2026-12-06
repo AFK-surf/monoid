@@ -255,6 +255,8 @@ pub fn project_status(
 
   if items.length() == 0 {
     return base_codec::json_obj([
+      ("state", base_codec::Json::Null),
+      ("text", base_codec::Json::Null),
       ("items", base_codec::json_arr([])),
       ("lines", base_codec::json_arr([])),
     ])

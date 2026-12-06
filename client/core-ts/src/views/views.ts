@@ -129,7 +129,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1432,6 +1432,9 @@ export class Views implements Owner {
   /// The list rows made from each record (with what else they were made with), so a row whose record did not change
   /// is not made again (rule 7). Kept as long as the record is.
   readonly #rowsMade = new WeakMap<object, { sig: string; list: string; row: J }>();
+  /// What `#chatsMade`, `#listKeyOf` and `#aroundOf` read of each station's overview part (`slackUsers` and `move`
+  /// alone), kept by station so volatile fields (`running`, `interrupted`, `features`, `connects`) only wake `#chatsOf`.
+  readonly #listParts = new Map<string, Derived<{ slackUsers: string[]; move: J }>>();
   /// The key each station's rows are kept by (listRowKey), with what it was made of: made again only as one of those is
   /// another (the members, the station's part as read, the same objects while they are the same).
   readonly #listKeys = new Map<string, { of: unknown[]; key: string }>();
@@ -2856,7 +2859,8 @@ export class Views implements Owner {
       case "adminItem":
       case "adminOverview":
       case "adminRelays":
-      case "adminHubLoad": {
+      case "adminHubLoad":
+      case "adminClientMetrics": {
         const now = this.#core.host.nowMs();
         return admin(view, (account, list) => this.value({ topic: "admin", account, list }), now, this.#core.host.utcOffsetMin(now));
       }
@@ -3108,7 +3112,7 @@ export class Views implements Owner {
     const offset = host.utcOffsetMin(nowMs);
     const key = `${scope}\u0001${mine}\u0001${watching}\u0001${visibility}\u0001${windowed}\u0001${first}\u0001${filterKey(filter)}\u0001${Math.floor((nowMs + offset * 60_000) / DAY_MS)}\u0001${offset}`;
     let kept = this.#chatsMadeKept.get(key);
-    if (kept === undefined) kept = computed(() => this.#chatsMade(scope, mine, watching, visibility, first, windowed, filter));
+    if (kept === undefined) kept = computed(() => timed("chats.rows", () => this.#chatsMade(scope, mine, watching, visibility, first, windowed, filter)));
     this.#chatsMadeKept.delete(key);
     this.#chatsMadeKept.set(key, kept);
     // (a few lists': those shown, and the last ones left)
@@ -3325,12 +3329,12 @@ export class Views implements Owner {
       if (!(read && "ok" in read)) unread.push(s.address);
       if (read && "ok" in read) reads.set(s.address, "ok");
       else if (read && "err" in read) reads.set(s.address, { err: read.err.message });
-      // What the list reads of its station's overview, kept beside it (account.ts overviewPart): not the whole of it,
-      // the largest record there is (3.25 ms of the list's 21.8 ms in Hermes, five stations read and parsed, 2026-11-11),
-      // and the list made again only as this changes, not with each quota, usage or job of the overview.
-      const part = data.overviewPart(s.address);
+      // What the list's rows read of its station's overview (`slackUsers` and `move` alone, `#listPartOf`): volatile
+      // fields of `overviewPart` (`running`, `interrupted`, `features`, `connects`) only wake `#chatsOf`, never
+      // `#chatsMade`.
+      const listPart = this.#listPartOf(s.address);
       if (read && "ok" in read) {
-        const slackUsers = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
+        const slackUsers = listPart.slackUsers;
         this.local.settle(s.address, data.rowsRev(s.address));
         // (the window's rows as they were, the same rows: the list it made them into last time, so that they are taken
         // as they were by one comparison, `was.listed === listed` below)
@@ -3347,7 +3351,7 @@ export class Views implements Owner {
         const failed = this.local.failedOutboxes(s.address);
         // (and the chats made here whose first words are on their way: #unsentRow)
         const going = this.local.goingFirsts(s.address);
-        const movePart = get(part, "move");
+        const movePart = listPart.move;
         const moveDismissed = this.local.moveFailedDismissed(s.address);
         // What a row is made with besides its record: a row whose record and these are as they were is the one made
         // before (rule 7: the list redoes only the rows that changed). Not its station's link: what that makes of a row
@@ -3753,15 +3757,40 @@ export class Views implements Owner {
     return out;
   }
 
+  /// What `#chatsMade`, `#listKeyOf` and `#aroundOf` read of `station`'s overview part (`slackUsers` and `move`),
+  /// returning the same object reference (and the same `slackUsers` array reference) while they are equal so volatile
+  /// fields (`running`, `interrupted`, `features`, `connects`) do not wake `#chatsMadeKept` or re-hash `listRowKey`.
+  #listPartOf(station: string): { slackUsers: string[]; move: J } {
+    let d = this.#listParts.get(station);
+    if (d === undefined) {
+      let made = false;
+      let prevPart: unknown;
+      let prev: { slackUsers: string[]; move: J };
+      d = computed(() => {
+        const part = this.#core.data.overviewPart(station);
+        if (made && part === prevPart) return prev;
+        prevPart = part;
+        const rawSlack = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
+        const move = get(part, "move");
+        const slackUsers = made && equal(prev.slackUsers, rawSlack) ? prev.slackUsers : rawSlack;
+        const sameMove = made && equal(prev.move, move);
+        if (made && slackUsers === prev.slackUsers && sameMove) return prev;
+        made = true;
+        return (prev = { slackUsers, move: sameMove ? prev.move : move });
+      });
+      this.#listParts.set(station, d);
+    }
+    return d.get();
+  }
+
   /// The key the rows of station `s` are kept by beside their records (listRowKey), made again only as what it is made
   /// of is another: one short string a station, not a row.
   #listKeyOf(s: StationInfo, several: boolean, me: J, members: J[], hint: ArchiveHint): string {
-    const part = this.#core.data.overviewPart(s.address);
+    const slackUsers = this.#listPartOf(s.address).slackUsers;
     const gone = this.#goneOf(s.address);
-    const of: unknown[] = [s.address, s.name, several ? s.emoji : null, several ? s.icon : null, several, get(me, "email"), members, part, hint, gone, lang(), brand.name()];
+    const of: unknown[] = [s.address, s.name, several ? s.emoji : null, several ? s.icon : null, several, get(me, "email"), members, slackUsers, hint, gone, lang(), brand.name()];
     const was = this.#listKeys.get(s.address);
     if (was !== undefined && was.of.length === of.length && was.of.every((x, i) => x === of[i])) return was.key;
-    const slackUsers = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
     const key = listRowKey(s, several ? { emoji: s.emoji, icon: s.icon } : null, me, slackUsers, members, hint, gone);
     this.#listKeys.set(s.address, { of, key });
     return key;
@@ -3776,10 +3805,10 @@ export class Views implements Owner {
   /// its workspace or the station in it is not read.
   #aroundOf(station: string): Around | null {
     // (as many times as records are written: made again only as what it is made of is another, the workspace's value,
-    // the station's part, the prefs, the language, the viewer)
+    // the station's slackUsers, the prefs, the language, the viewer)
     const scope = ofAddress(station);
     const ws = this.value({ topic: "workspace", workspace: scope });
-    const of: unknown[] = [ws === undefined ? undefined : "ok" in ws ? ws.ok : ws, this.#core.data.overviewPart(station), this.#core.store.select({ topic: "prefs" }, archiveHintIn), this.#goneOf(station), this.#core.emailOf(scope), lang(), brand.name()];
+    const of: unknown[] = [ws === undefined ? undefined : "ok" in ws ? ws.ok : ws, this.#listPartOf(station).slackUsers, this.#core.store.select({ topic: "prefs" }, archiveHintIn), this.#goneOf(station), this.#core.emailOf(scope), lang(), brand.name()];
     const was = this.#arounds.get(station);
     if (was !== undefined && was.of.every((x, i) => x === of[i])) return was.around;
     const around = this.#aroundMade(station);
@@ -3796,7 +3825,7 @@ export class Views implements Owner {
     const me = this.me(scope);
     const members = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
     const hint = this.#core.store.select({ topic: "prefs" }, archiveHintIn);
-    const slackUsers = arr(get(this.#core.data.overviewPart(station), "slackUsers")).filter((u): u is string => typeof u === "string");
+    const slackUsers = this.#listPartOf(station).slackUsers;
     const mark = stations.length > 1 ? { emoji: s.emoji, icon: s.icon } : null;
     return { s, mark, me, slackUsers, members, hint, gone: this.#goneOf(station), key: this.#listKeyOf(s, stations.length > 1, me, members, hint) };
   }
