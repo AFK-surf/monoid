@@ -10,7 +10,10 @@ fn Workbench::update_lock(self : Workbench, value : mbt_compat::MbtJson) -> Unit
   if flag(me, "waiting") {
     if !(self.mode is Mode::Safe) { self.reset_input("6 位配对码", false) }
     self.mode = Mode::Safe
-    if words(pair, "state") == "wrong" { self.result = first(words(pair, "error"), "配对码有误。请在受信任设备上核对后重试。") }
+    if words(pair, "state") == "wrong" {
+      self.result = first(words(pair, "error"), "配对码有误。请在受信任设备上核对后重试。")
+      self.result_error = true
+    }
   } else if self.mode is Mode::Safe {
     self.mode = Mode::Ready
     self.field.text = ""
@@ -18,9 +21,63 @@ fn Workbench::update_lock(self : Workbench, value : mbt_compat::MbtJson) -> Unit
   }
 }
 
+fn Workbench::draw_auth_link(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
+  let theme = self.theme
+  let compact = root.h <= 16
+  let margin = if compact { 1 } else { 2 }
+  let content = cellbuf::Rect::new(root.x + margin, root.y, widgets::clamp(root.w - margin * 2, 0, root.w), root.h)
+  let top = if compact { 0 } else { 1 }
+  widgets::label(screen, content, top, "登录 Monoid", widgets::style(theme.text, theme.background, 1))
+  let status_y = top + (if compact { 1 } else { 2 })
+  let status = if self.auth_listening { "本机回调监听中。使用 SSH 时可直接点击或复制下方链接，在本地浏览器完成后粘贴回调地址。" }
+  else { "请直接点击或复制下方授权链接，在本地浏览器完成后粘贴回调地址。" }
+  widgets::label(screen, content, status_y, status, widgets::style(theme.muted, theme.background, 0))
+  let link_y = status_y + (if compact { 1 } else { 2 })
+  let link = screen.link(self.auth_url)
+  let uri = cellbuf::Style::{fg: theme.accent, bg: theme.background, attrs: 9, link_id: link}
+  let action_text = "打开授权页面 ↗"
+  let after = screen.draw(content.x, content.y + link_y, content.right(), action_text, uri)
+  self.remember_hit(cellbuf::Rect::new(content.x, content.y + link_y, widgets::clamp(after - content.x, 0, content.w), 1), HitTarget::Link(self.auth_url))
+  if after + 2 < content.right() {
+    let _ = screen.draw(after + 2, content.y + link_y, content.right(), "（已释放鼠标，支持终端原生点击与拖选）", widgets::style(theme.muted, theme.background, 0))
+  }
+  // Draw the full authorization URL edge-to-edge with no vertical box borders so
+  // native terminal drag-selection and URL auto-detection work cleanly over SSH.
+  let url_y = link_y + (if compact { 1 } else { 2 })
+  let url_len = self.auth_url.length()
+  let line_w = widgets::clamp(root.w, 1, root.w)
+  let max_url_rows = widgets::clamp(root.h - url_y - (if compact { 5 } else { 7 }), 1, 8)
+  let url_ink = cellbuf::Style::{fg: theme.accent, bg: theme.background, attrs: 8, link_id: link}
+  let mut offset = 0
+  let mut url_rows = 0
+  while offset < url_len && url_rows < max_url_rows {
+    let end = widgets::clamp(offset + line_w, offset, url_len)
+    let _ = screen.draw(root.x, root.y + url_y + url_rows, root.right(), widgets::slice(self.auth_url, offset, end), url_ink)
+    offset = end
+    url_rows = url_rows + 1
+  }
+  let label_y = url_y + url_rows + 1
+  widgets::label(screen, content, label_y, "回调地址：", widgets::style(theme.muted, theme.background, 0))
+  let input_y = label_y + 1
+  if input_y < root.h {
+    self.field.draw(screen, cellbuf::Rect::new(content.x, content.y + input_y, content.w, 1), theme)
+  }
+  let hint_y = input_y + (if compact { 1 } else { 2 })
+  widgets::label(screen, content, hint_y, "Enter  提交回调   Ctrl+Y  复制链接   Ctrl+O  打开浏览器   Esc  取消", widgets::style(theme.muted, theme.background, 0))
+  if self.result != "" {
+    let notice_y = widgets::clamp(hint_y + (if compact { 1 } else { 2 }), 0, root.h - 1)
+    let color = if self.result_error { theme.error_red } else { theme.accent }
+    widgets::label(screen, content, notice_y, self.result, widgets::style(color, theme.background, 0))
+  }
+}
+
 fn Workbench::draw_auth(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
   let theme = self.theme
   let safe = self.mode is Mode::Safe
+  if !safe && self.auth_url != "" {
+    self.draw_auth_link(screen, root)
+    return
+  }
   let pane = widgets::modal(screen, root, theme, if safe { "安全模式" } else { "Monoid" }, 72, 13)
   if safe {
     let pair = field(field(self.lock_view, "me"), "pair")
@@ -43,22 +100,14 @@ fn Workbench::draw_auth(self : Workbench, screen : cellbuf::ScreenBuf, root : ce
     }
   } else {
     widgets::label(screen, pane, 1, "登录 Monoid", widgets::style(theme.text, theme.panel, 1))
-    if self.auth_url == "" {
-      widgets::label(screen, pane, 3, "按 Enter 开始，在浏览器中完成授权。", widgets::style(theme.muted, theme.panel, 0))
-      widgets::label(screen, pane, 5, "Enter  登录", widgets::style(theme.accent, theme.panel, 1))
-      self.remember_hit(cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), HitTarget::AuthBegin)
-    } else {
-      let status = if self.auth_listening { "本机回调监听中。使用 SSH 时可粘贴浏览器回调地址。" }
-      else { "粘贴浏览器回调地址以完成授权。" }
-      widgets::label(screen, pane, 3, status, widgets::style(theme.muted, theme.panel, 0))
-      let uri = cellbuf::Style::{fg: theme.accent, bg: theme.panel, attrs: 8, link_id: screen.link(self.auth_url)}
-      widgets::label(screen, pane, 5, "打开授权页面 ↗", uri)
-      self.remember_hit(cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), HitTarget::Link(self.auth_url))
-      self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 7, pane.w, if pane.h > 7 { 1 } else { 0 }), theme)
-      widgets::label(screen, pane, 9, "Enter  提交回调   Esc  取消", widgets::style(theme.muted, theme.panel, 0))
-    }
+    widgets::label(screen, pane, 3, "按 Enter 开始，在浏览器中完成授权。", widgets::style(theme.muted, theme.panel, 0))
+    widgets::label(screen, pane, 5, "Enter  登录", widgets::style(theme.accent, theme.panel, 1))
+    self.remember_hit(cellbuf::Rect::new(pane.x, pane.y + 5, pane.w, 1), HitTarget::AuthBegin)
   }
-  if self.result != "" { widgets::label(screen, pane, pane.h - 1, self.result, widgets::style(theme.error_red, theme.panel, 0)) }
+  if self.result != "" {
+    let color = if self.result_error { theme.error_red } else { theme.accent }
+    widgets::label(screen, pane, pane.h - 1, self.result, widgets::style(color, theme.panel, 0))
+  }
 }
 
 fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Array[Action] {
@@ -72,7 +121,7 @@ fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Arr
     let may_type = state == "code" || state == "wrong"
     if key == 13 {
       if state == "finding" || state == "checking" || (self.pair_started && state == "") { return [] }
-      if !may_type { self.pair_started = true; self.result = ""; return [Action::StartSafeModePair] }
+      if !may_type { self.pair_started = true; self.result = ""; self.result_error = false; return [Action::StartSafeModePair] }
       let code = self.field.text.trim()
       if code.length() == 6 {
         let mut valid = true
@@ -80,9 +129,10 @@ fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Arr
           let digit = code.code_unit_at(i)
           if digit < 48 || digit > 57 { valid = false }
         }
-        if valid { self.field.text = ""; self.result = ""; return [Action::SubmitPairCode(code)] }
+        if valid { self.field.text = ""; self.result = ""; self.result_error = false; return [Action::SubmitPairCode(code)] }
       }
       self.result = "请输入受信任设备显示的 6 位数字。"
+      self.result_error = true
     } else if may_type { self.field.handle(event) }
     return []
   }
@@ -91,13 +141,27 @@ fn Workbench::auth_key(self : Workbench, key : Int, event : input::Event) -> Arr
     self.auth_listening = false
     self.field.text = ""
     self.result = ""
+    self.result_error = false
     return [Action::CancelAuth]
+  }
+  if self.auth_url != "" {
+    if let input::Event::Key(k, mods, _) = event {
+      if k == 121 && mods == 4 {
+        self.result = "已复制授权链接到剪贴板（OSC 52），请在本地浏览器打开。"
+        self.result_error = false
+        return [Action::CopyOsc52(self.auth_url)]
+      }
+      if k == 111 && mods == 4 {
+        return [Action::OpenExternalUrl(self.auth_url)]
+      }
+    }
   }
   if key == 13 {
     if self.auth_url == "" { return [Action::BeginAuth] }
     let url = self.field.text.trim()
-    if http_url(url) { self.field.text = ""; return [Action::SubmitAuthCallback(url)] }
+    if http_url(url) { self.field.text = ""; self.result = ""; self.result_error = false; return [Action::SubmitAuthCallback(url)] }
     self.result = "粘贴浏览器的完整回调地址，再按 Enter。"
+    self.result_error = true
   } else if self.auth_url != "" { self.field.handle(event) }
   []
 }

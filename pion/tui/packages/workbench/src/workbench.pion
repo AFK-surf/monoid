@@ -80,6 +80,7 @@ pub struct Workbench {
   mut auth_listening : Bool
   mut pair_started : Bool
   mut result : String
+  mut result_error : Bool
   field : widgets::TextInput
   cache : richtext::HistoryCache
   mut history_dirty : Bool
@@ -126,7 +127,7 @@ pub fn Workbench::new(client_prefix : String) -> Workbench {
     workspaces: [], workspace_marks: mbt_compat::MbtJson::Null, chats: mbt_compat::MbtJson::Null, archived: mbt_compat::MbtJson::Null, chat: mbt_compat::MbtJson::Null,
     lock_view: mbt_compat::MbtJson::Null, live: mbt_compat::MbtJson::Null, history: mbt_compat::MbtJson::Null, tail: [], tail_dirty: true, live_session: "", drafts: mbt_compat::MbtJson::Null, prefs: mbt_compat::MbtJson::Null, new_chat: mbt_compat::MbtJson::Null,
     pick: mbt_compat::MbtJson::Null, skills: mbt_compat::MbtJson::Null, stations: mbt_compat::MbtJson::Null, login: Map::new(), login_leases: Map::new(), qr: Map::new(),
-    auth_url: "", auth_listening: false, pair_started: false, result: "", field: widgets::TextInput::new("", false),
+    auth_url: "", auth_listening: false, pair_started: false, result: "", result_error: false, field: widgets::TextInput::new("", false),
     cache: richtext::HistoryCache::new(), history_dirty: true, history_width: 0, transcript: [], seen_seq: 0L,
     arrivals: 0, visible_height: 0, selected_message: -1, anchor_seq: None, anchor_requested: false, draft_cleared: false, collapsed: Map::new(), quote: [], pending: [],
     send_id: 0, client_prefix, list_at: 0, sidebar_rows: [], board_col: 0, board_row: 0, menu_row: mbt_compat::MbtJson::Null,
@@ -163,6 +164,7 @@ fn Workbench::reset_input(self : Workbench, placeholder : String, masked : Bool)
   self.field.masked = masked
   self.selection = 0
   self.result = ""
+  self.result_error = false
 }
 
 fn Workbench::clear_chat(self : Workbench, actions : Array[Action]) -> Unit {
@@ -332,6 +334,8 @@ pub fn Workbench::topic(self : Workbench, name : String, params : mbt_compat::Mb
           self.auth_url = ""
           self.auth_listening = false
           self.field.text = ""
+          self.result = ""
+          self.result_error = false
         }
         self.account = active
         self.viewer = words(accounts[0], "email")

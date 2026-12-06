@@ -31,6 +31,7 @@ struct Host {
   mut draft_error : String
   mut passthrough : Bool
   mut invalidate : Bool
+  mut mouse_on : Bool
   mut kitty : Bool
   mut grapheme : Bool
   mut inline_chat : String
@@ -38,7 +39,7 @@ struct Host {
 }
 
 fn Host::new(app : app_core::App) -> Host {
-  Host::{app, queue: [], subscriptions: [], streams: [], running: true, failed: false, draft_error: "", passthrough: false, invalidate: false, kitty: false, grapheme: false, inline_chat: "", inline_seq: 0L}
+  Host::{app, queue: [], subscriptions: [], streams: [], running: true, failed: false, draft_error: "", passthrough: false, invalidate: false, mouse_on: true, kitty: false, grapheme: false, inline_chat: "", inline_seq: 0L}
 }
 
 fn Host::enqueue(self : Host, effects : Array[app_core::HostEffect]) -> Unit {
@@ -157,11 +158,13 @@ fn Host::dispatch(self : Host) -> Unit {
       }
       app_core::HostEffect::CancelStream(owner, ticket) => self.cancel_streams(owner, ticket)
       app_core::HostEffect::Edit(owner, ticket, text) => self.edit(owner, ticket, text)
-      app_core::HostEffect::OpenLink(url) => self.open_link(url)
+      app_core::HostEffect::OpenLink(url) => {
+        if !self.open_link(url) {
+          self.app.workbench.notice("远程/无界面环境无法自动打开浏览器，已复制链接到剪贴板（OSC 52）。")
+        }
+      }
       app_core::HostEffect::Clipboard(text) => {
-        if text.length() <= 100000 {
-          self.write("\x1b]52;c;" + base64::encode(text.to_bytes()) + "\x1b\\")
-        } else { self.app.workbench.status("Clipboard text is too large. Use the external editor to copy it.") }
+        let _ = self.copy_clipboard(text)
       }
       app_core::HostEffect::Notify(text) => {
         let safe = StringBuilder::new()
@@ -184,7 +187,12 @@ fn Host::dispatch(self : Host) -> Unit {
       app_core::HostEffect::BeginAuth => {
         tui_host::begin_auth(fn(reply) {
           match reply {
-            Ok(url) => { self.app.workbench.auth_link(url, tui_host::auth_fd() >= 0); self.open_link(url) }
+            Ok(url) => {
+              self.app.workbench.auth_link(url, tui_host::auth_fd() >= 0)
+              if !self.open_link(url) {
+                self.app.workbench.notice("SSH/无界面环境已尝试复制授权链接（OSC 52），可直接点击或复制下方链接在本地浏览器打开。")
+              }
+            }
             Err(error) => self.app.workbench.status(wire_error(error))
           }
         })
@@ -203,8 +211,29 @@ fn Host::write(self : Host, text : String) -> Unit {
   if !tty::write(text) { self.failed = true }
 }
 
-fn Host::open_link(self : Host, url : String) -> Unit {
-  if !(url.starts_with("https://") || url.starts_with("http://")) { return }
-  for i in 0..<url.length() { if url.code_unit_at(i) <= 32 || url.code_unit_at(i) >= 127 { return } }
-  let _ = c_open_link(str_data_ptr(url), url.length())
+fn Host::sync_mouse(self : Host) -> Unit {
+  if self.passthrough { return }
+  let want = !self.app.auth_link_visible()
+  if want != self.mouse_on {
+    self.mouse_on = want
+    if !tty::set_mouse(want) { self.failed = true }
+  }
+}
+
+fn Host::copy_clipboard(self : Host, text : String) -> Bool {
+  if text.length() <= 100000 {
+    self.write("\x1b]52;c;" + base64::encode(text.to_bytes()) + "\x1b\\")
+    true
+  } else {
+    self.app.workbench.status("Clipboard text is too large. Use the external editor to copy it.")
+    false
+  }
+}
+
+fn Host::open_link(self : Host, url : String) -> Bool {
+  if !(url.starts_with("https://") || url.starts_with("http://")) { return false }
+  for i in 0..<url.length() { if url.code_unit_at(i) <= 32 || url.code_unit_at(i) >= 127 { return false } }
+  if c_open_link(str_data_ptr(url), url.length()) == 0 { return true }
+  let _ = self.copy_clipboard(url)
+  false
 }

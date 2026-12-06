@@ -3,6 +3,7 @@ extern "C" fn tui_tty_restore() -> Unit
 extern "C" fn tui_tty_suspend() -> Unit
 extern "C" fn tui_tty_activate(kitty : Int, grapheme : Int) -> Int
 extern "C" fn tui_tty_activate_mode(kitty : Int, grapheme : Int, inline : Int) -> Int
+extern "C" fn tui_tty_set_mouse(enabled : Int) -> Int
 extern "C" fn tui_tty_now() -> Int64
 extern "C" fn tui_tty_wait(deadline : Int64) -> Int
 extern "C" fn tui_tty_wait_fds(deadline : Int64, core_fd : Int, aux_fd : Int) -> Int
@@ -25,6 +26,10 @@ pub fn suspend() -> Unit { tui_tty_suspend() }
 
 pub fn activate(kitty : Bool, grapheme : Bool) -> Bool {
   tui_tty_activate(if kitty { 1 } else { 0 }, if grapheme { 1 } else { 0 }) == 0
+}
+
+pub fn set_mouse(enabled : Bool) -> Bool {
+  tui_tty_set_mouse(if enabled { 1 } else { 0 }) == 0
 }
 
 pub fn now_ms() -> Int64 { tui_tty_now() }

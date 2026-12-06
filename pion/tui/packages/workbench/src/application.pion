@@ -13,7 +13,20 @@ pub fn Workbench::thread_id(self : Workbench) -> Int64 {
   else if self.target is Some(target) { target.thread }
   else { 0L }
 }
-pub fn Workbench::status(self : Workbench, message : String) -> Unit { self.result = message }
+pub fn Workbench::status(self : Workbench, message : String) -> Unit {
+  self.result = message
+  self.result_error = true
+}
+
+pub fn Workbench::notice(self : Workbench, message : String) -> Unit {
+  self.result = message
+  self.result_error = false
+}
+
+pub fn Workbench::auth_link_visible(self : Workbench) -> Bool {
+  self.mode is Mode::Auth && self.auth_url != ""
+}
+
 pub fn Workbench::run_command(self : Workbench, id : String) -> Array[Action] { self.command(id) }
 
 pub fn Workbench::copies_login_code(self : Workbench) -> Bool {
