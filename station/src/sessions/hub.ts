@@ -27,7 +27,8 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Clock, Effect, Fiber } from "effect";
 import { liveClock, wall, within } from "../ops/fibers.ts";
-import { askOf, chooseTier, decisionTransport } from "./model-tiers.ts";
+import { askOf, decisionTransport, firstDecisionModel } from "./model-tiers.ts";
+import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeKind } from "../agents/runtime.ts";
@@ -78,7 +79,7 @@ import { threadCommand, type Args } from "./args.ts";
 import type { CardPage } from "../logins/index.ts";
 import type { ChatEvent, ChatSurface, InboundFile, InboundMessage, ModelChoice, Person, ThreadRef } from "./chat.ts";
 import { toolStatus } from "./chat.ts";
-import { type Connect, type HubConfig, type Profile, allowedIn, profilesFor, runtimeNamed, runtimeTitle } from "./config.ts";
+import { type AutoBind, type Connect, type DefaultVisibility, type HubConfig, type Profile, allowedIn, profilesFor, runtimeNamed, runtimeTitle } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
 import { FEW_MOST, USED_WITHIN_MS, candidates as modelsRun, few } from "./model-choice.ts";
 import { CHAT_KEY, INTERNAL_CONNECT, type InternalChat, nextTsAt, sessionRoomDirOf } from "./internal.ts";
@@ -1807,9 +1808,11 @@ export class Hub {
       restored = true;
     }
     const createdBy = `slack:${connect.id}:${message.user}`;
+    // (a new session's: whether its connect keeps it out of the lists, visibility.ts)
+    let madeHidden: boolean | Promise<boolean> = false;
     if (wanted && !exists) {
       try {
-        if (!single) await this.createSession(config, key, connect, "thread", message, null, createdBy);
+        if (!single) madeHidden = (await this.createSession(config, key, connect, "thread", message, null, createdBy, existing !== null)).hidden;
         else {
           // A single-session connect's one session, made once: messages of two channels at once (each its own
           // thread's turn) find the one the first made and bound.
@@ -1817,7 +1820,7 @@ export class Hub {
           key = await this.oneSingle(connect.id, async () => {
             const now = this.store.binding(connect.id);
             if (now !== null && this.store.getSession(now) !== null) return now;
-            await this.createSession(config, making, connect, "all", message, null, createdBy);
+            madeHidden = (await this.createSession(config, making, connect, "all", message, null, createdBy, existing !== null)).hidden;
             this.store.setBinding(connect.id, making);
             return making;
           });
@@ -1841,6 +1844,19 @@ export class Hub {
     }
     const thread = existing ?? (await this.openSlackThread(chat, surface, message, createdBy, key));
     if (wanted) this.store.joinThread(thread.id, key, connect.id);
+    // (only a conversation this message began: one joined in a thread already there keeps its listing)
+    if (existing === null && madeHidden !== false) {
+      const hide = (hidden: boolean) => {
+        if (!hidden) return;
+        try {
+          this.store.hideNew(thread.id);
+        } catch (error) {
+          log.warn("hub", "new session not kept out of the lists", { session: key, error: (error as Error).message });
+        }
+      };
+      if (madeHidden === true) hide(true);
+      else void madeHidden.then(hide);
+    }
     // Platform files are recorded as deferred metadata and downloaded on demand by the agent (`chat_history {to, fetch}`),
     // never eagerly downloaded during message ingestion. Quoted messages still bring in their blockquote text when an
     // active agent is present (their files are deferred alongside the message's own files).
@@ -3002,11 +3018,28 @@ export class Hub {
   /// A session for a connect: the connect's own profile when it keeps to one (and it still can run it); else any of its
   /// runtime, the model's first (pool.ts). A message sent to a model (`model`) starts one on that model instead, on any
   /// profile of the connect's workspace that runs it.
-  async createSession(config: HubConfig, key: string, given: Connect, scope: "thread" | "all", message: InboundMessage | null, title: string | null, createdBy: string | null): Promise<void> {
+  /// Whether it is kept out of the lists (visibility.ts): decided as it is made where it waits for its tier anyway, else
+  /// after, the session not waiting for it; false for one made by a person (no first message) or one joining a chat
+  /// already there (`joins`), whose listing is never asked.
+  async createSession(config: HubConfig, key: string, given: Connect, scope: "thread" | "all", message: InboundMessage | null, title: string | null, createdBy: string | null, joins = false): Promise<{ hidden: boolean | Promise<boolean> }> {
     const home = this.workspaces()[0] ?? null;
     const chosen = message?.model ?? null;
-    // (an automatic run's: the tier its first message is, the connect's own run otherwise)
-    const connect = chosen === null && message !== null && given.bind.auto !== undefined ? await this.tiered(key, given, message.text) : given;
+    const visibility = message === null || joins ? "show" : visibilityOf(given, false);
+    // (an automatic run's: the tier its first message is, the connect's own run otherwise; its listing asked with it)
+    const tiering = chosen === null && message !== null && given.bind.auto !== undefined;
+    let hidden: boolean | Promise<boolean> = visibility === "hide";
+    let connect = given;
+    if (tiering) {
+      const choice = await this.choseNew(key, { connect: given.id, ws: given.workspace ?? null, auto: given.bind.auto }, message!.text, true, visibility);
+      connect = { ...given, bind: given.bind.auto!.tiers[choice.tier!.tier] };
+      hidden = choice.hidden;
+    } else if (visibility === "auto") {
+      // (never failing: one left behind by a session not made after all is let be)
+      hidden = this.choseNew(key, { connect: given.id, ws: given.workspace ?? null }, message!.text, false, visibility).then((c) => c.hidden, (error) => {
+        log.warn("hub", "new session's listing not decided", { session: key, error: (error as Error).message });
+        return false;
+      });
+    }
     const runtime = chosen === null ? connect.bind.runtime : runtimeNamed(chosen.runtime);
     if (runtime === null) throw new PermanentSessionError(`unknown runtime ${chosen?.runtime}`);
     const model = chosen === null ? (connect.bind.model ?? null) : chosen.model;
@@ -3030,7 +3063,7 @@ export class Hub {
     const workspace = join(roomDir, "workspace");
     await Promise.all([mkdir(workspace, { recursive: true }), mkdir(join(config.dataDir, "repos"), { recursive: true })]);
     // (made meanwhile by what was waiting on the same key: as it is)
-    if (this.store.getSession(key) !== null) return;
+    if (this.store.getSession(key) !== null) return { hidden: false };
     const now = this.now();
     this.store.insertSession({
       key,
@@ -3059,6 +3092,8 @@ export class Hub {
     if (boundFits.length !== 1 && billedPerUse(profile) && pool.some((p) => !billedPerUse(p))) {
       this.noteBilledFallback({ session: key, workspace: connect.workspace ?? null, runtime, profile });
     }
+    // (wrapped: an async function's promise would wait for one given back bare)
+    return { hidden };
   }
 
   /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
@@ -3068,14 +3103,34 @@ export class Hub {
     return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
   }
 
-  /// The connect as a new session of it runs: its automatic run's tier for the first message `text` (model-tiers.ts),
-  /// `medium` where no decision model answers in time.
-  async tiered(key: string, connect: Connect, text: string): Promise<Connect> {
-    const auto = connect.bind.auto!;
-    const choice = await chooseTier(text, askOf(this.decisionTransport(auto.decisionModel, connect.workspace ?? null)), this.clock);
-    log.info("hub", "automatic run's tier chosen", { session: key, connect: connect.id, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
-    return { ...connect, bind: auto.tiers[choice.tier] };
+  /// A new session's tier (`tier`: its connect runs by tiers) and listing from its first message `text`, one request of
+  /// one decision model (visibility.ts `chooseNew`): its automatic run's, else the first its workspace's profiles have
+  /// verified now. `medium` and shown where none answers in time.
+  async choseNew(key: string, of: { connect: string; ws: string | null; auto?: AutoBind }, text: string, tier: boolean, visibility: DefaultVisibility): Promise<NewChoice> {
+    let ask: ReturnType<typeof askOf>;
+    try {
+      const model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
+      ask = model === undefined ? undefined : askOf(this.decisionTransport(model, of.ws));
+    } catch (error) {
+      log.warn("hub", "no decision model for a new session", { session: key, error: (error as Error).message });
+      ask = undefined;
+    }
+    const choice = await chooseNew(text, { tier, visibility }, ask, this.clock);
+    log.info("hub", "new session decided", {
+      session: key,
+      connect: of.connect,
+      ...(choice.tier ? { tier: choice.tier.tier, ...(choice.tier.decided ? {} : { fallback: choice.tier.why }) } : {}),
+      ...(choice.listed ? { hidden: choice.hidden, ...(choice.listed.decided ? {} : { listedFallback: choice.listed.why ?? "" }) } : {}),
+    });
+    return choice;
   }
+
+  /// The first decision model a profile workspace `ws` may use, usable now, has verified (model-tiers.ts).
+  firstDecisionModel(ws: string | null): string | undefined {
+    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
+    return firstDecisionModel(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined);
+  }
+
 
   /// Reports an automatic fallback to a billed-per-use profile unless the session was handed over.
   noteBilledFallback(info: BilledFallback): void {
@@ -3608,6 +3663,8 @@ export class Hub {
       },
       settled: (key, state, words) => {
         if (state === "all_done" || state === "need_human") this.accounts.toolsReached(key);
+        // (a chat its connect hid, asking a person now: shown again, never missed in 待处理)
+        if (state === "need_human") this.store.surfaceAsked(key);
         return settled(this, key, state, words);
       },
       toolStatus,

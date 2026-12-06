@@ -240,3 +240,15 @@ pub fn connect_auto(connect : base_codec::Json) -> Option[base_codec::Json] {
   match worker { Some(r) => fs.push(("worker", r)); None => () }
   Some(base_codec::json_obj(fs))
 }
+
+/// `views.ts` `connectVisibility`: whether a connect's new conversations show in the lists (ConnectView
+/// `defaultVisibility`, station sessions/visibility.ts); none where its station says none (one from before, which has
+/// no such setting).
+pub fn connect_visibility(connect : base_codec::Json) -> Option[String] {
+  match cj_string(connect, "defaultVisibility") {
+    Some("show") => Some("show")
+    Some("hide") => Some("hide")
+    Some("auto") => Some("auto")
+    _ => None
+  }
+}

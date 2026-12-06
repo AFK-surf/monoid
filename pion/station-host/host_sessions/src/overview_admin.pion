@@ -171,13 +171,29 @@ fn build_overview_fields(
       for c in host_connects::build_connects_overview(w, data, h, counts_map) {
         if !seen_connects.contains(field(c, "id")) { continue }
         let mut at = ""
-        for e in connects_of(cfg) { if field(e, "id") == field(c, "id") { at = field(e, "workspace"); break } }
+        // (whether its new conversations show in the lists, default_hidden.pion: api/overview.ts `defaultVisibility`)
+        let mut visibility = "show"
+        for e in connects_of(cfg) {
+          if field(e, "id") == field(c, "id") {
+            at = field(e, "workspace")
+            let v = field(e, "defaultVisibility")
+            if v == "hide" || v == "auto" { visibility = v }
+            break
+          }
+        }
         if !auto_models.contains(at) {
           let ms : Array[base_codec::Json] = []
           for m in dec_models_list(w, db, data, ws=Some(optional(at))) { ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))])) }
           auto_models.set(at, ms)
         }
-        match c { Obj(fs) => { base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([]))); connects_arr.push(base_codec::json_obj(fs)) }; _ => connects_arr.push(c) }
+        match c {
+          Obj(fs) => {
+            base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([])))
+            base_codec::json_obj_set(fs, "defaultVisibility", base_codec::json_str(visibility))
+            connects_arr.push(base_codec::json_obj(fs))
+          }
+          _ => connects_arr.push(c)
+        }
       }
     }
     None => ()

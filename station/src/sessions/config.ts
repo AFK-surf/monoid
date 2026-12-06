@@ -89,9 +89,15 @@ export type Connect = {
   workerBind?: ConnectBind;
   /// The workspace it was added in, whose chats its sessions are; absent: the home one.
   workspace?: string;
+  /// Whether its new conversations show in the lists (visibility.ts): absent, `show`; `hide` keeps each out of them
+  /// (their 「已隐藏」 view) and `auto` asks a decision model of the first message. A Comma connect's Workers' alone.
+  defaultVisibility?: DefaultVisibility;
   /// One of another station whose chats run here (connects/remote.ts), not config.json's.
   remote?: true;
 };
+
+export type DefaultVisibility = "show" | "hide" | "auto";
+export const defaultVisibilityOf = (v: unknown): DefaultVisibility | undefined => (v === "hide" || v === "auto" ? v : undefined);
 
 /// decision.rs `DecisionRule`: the completion review after all_done, and the model it asks.
 export type DecisionRule = { enabled: boolean; model: string | null };
@@ -339,6 +345,7 @@ export function hubConfig(
       bind: connectBindOf(c.bind ?? {}),
       ...(workerBind !== undefined ? { workerBind } : {}),
       ...(nonEmpty(c.workspace) !== undefined ? { workspace: nonEmpty(c.workspace) } : {}),
+      ...(defaultVisibilityOf(c.defaultVisibility) !== undefined ? { defaultVisibility: defaultVisibilityOf(c.defaultVisibility) } : {}),
     };
   });
   const completion = raw?.automaticDecisions?.completion ?? {};

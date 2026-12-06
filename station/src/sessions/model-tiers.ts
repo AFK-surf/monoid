@@ -7,7 +7,7 @@
 import type { Clock } from "effect";
 import { within } from "../ops/fibers.ts";
 import type { ChoiceQuestion, ChoiceResult, DecisionConfig, Questions } from "./decision.ts";
-import { decideMany, resolvedModel, type Capability } from "./decision.ts";
+import { byDecisionPriority, decideMany, resolvedModel, type Capability } from "./decision.ts";
 import type { Profile, Tier } from "./config.ts";
 
 export { type AutoBind, type Tier, TIERS } from "./config.ts";
@@ -68,6 +68,21 @@ export function decisionTransport(profiles: readonly Profile[], capabilityOf: (p
     if (config) return config;
   }
   return undefined;
+}
+
+/// The first decision model by name that a profile of `profiles` has verified now (accounts' `decisionModels` order): the
+/// one a connect's new conversations' visibility asks where its run is not automatic (visibility.ts).
+export function firstDecisionModel(profiles: readonly Profile[], capabilityOf: (profile: Profile) => Capability | undefined): string | undefined {
+  let first: string | undefined;
+  for (const profile of profiles) {
+    if (profile.enabled === false) continue;
+    const capability = capabilityOf(profile);
+    if (!capability) continue;
+    for (const model of [...(capability.models ?? []), ...(capability.model ? [capability.model] : [])]) {
+      if (resolvedModel(profile, capability, model) && (first === undefined || byDecisionPriority(model, first) < 0)) first = model;
+    }
+  }
+  return first;
 }
 
 /// `ask` for `chooseTier` over a decision model's transport, its requests bounded by TIER_DECISION_MS too.
