@@ -1,5 +1,6 @@
 // An individual message as shown, kept on its subscribed page (views.ts shownMessage).
 import "base_codec"
+import "i18n"
 
 struct ShownMessage {
   source : base_codec::Json
@@ -11,6 +12,7 @@ struct ShownMessage {
   mine : Bool
   waiting : Bool
   outgoing : Option[String]
+  agent : Option[(String, String, Option[String])]
   md_key : String
   markdown : Option[String]
   value : base_codec::Json
@@ -107,13 +109,14 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
   }
   let ob_at = match j_opt_int64(item, "createdAt") { Some(v) => v; None => now_ms }
   let words = j_str(item, "text")
+  let state = j_opt_str(item, "state").unwrap_or("sending")
+  let attachments = outgoing_files_shown(item, sanitize_attachments(item))
   let ob_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(ob_id)),
     ("text", base_codec::json_str(words)),
-    ("attachments", base_codec::json_arr(outgoing_files_shown(item, sanitize_attachments(item)))),
     ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
     ("createdAt", base_codec::json_int64(ob_at)),
-    ("state", base_codec::json_str(match j_opt_str(item, "state") { Some(s) => s; None => "sending" })),
+    ("state", base_codec::json_str(state)),
     (
       "time",
       base_codec::json_obj([
@@ -140,6 +143,64 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
     _ => j_opt_str(item, "error")
   }
   push_opt_str(ob_fields, "error", error)
+  push_opt_int64(ob_fields, "seq", j_opt_int64(item, "seq"))
+  push_opt_bool(ob_fields, "final", j_opt_bool(item, "final"))
+  let cards : Array[base_codec::Json] = []
+  let inline = j_opt_str(item, "inlineUpload")
+  let mut count = 0
+  let mut size = 0.0
+  let mut sent = 0.0
+  let mut all_told = true
+  for upload in j_arr(item, "uploads") {
+    let key = j_opt_str(upload, "id")
+    let name = j_opt_str(upload, "name")
+    match (key, name) {
+      (Some(id), Some(label)) if Some(id) != inline => {
+        count += 1
+        let bytes = j_opt_int64(upload, "size").unwrap_or(0L)
+        size += bytes.to_double()
+        match j_opt_int64(upload, "sent") {
+          Some(at) if at >= 0L => sent += at.to_double()
+          _ => all_told = false
+        }
+        let fields = [("name", base_codec::json_str(label)), ("size", base_codec::json_int64(bytes))]
+        let width = j_opt_int64(upload, "width")
+        let height = j_opt_int64(upload, "height")
+        if is_image_name(label) || is_video_name(label) {
+          fields.push(("path", base_codec::json_str("upload:" + id)))
+          fields.push(("upload", base_codec::json_str(id)))
+          if width.unwrap_or(0L) > 0L && height.unwrap_or(0L) > 0L {
+            push_opt_int64(fields, "width", width)
+            push_opt_int64(fields, "height", height)
+          }
+          attachments.push(base_codec::json_obj(fields))
+        } else {
+          fields.push(("id", base_codec::json_str(id)))
+          push_opt_int64(fields, "sent", j_opt_int64(upload, "sent"))
+          push_opt_str(fields, "error", j_opt_str(upload, "error"))
+          push_opt_bool(fields, "waits", j_opt_bool(upload, "waits"))
+          if state == "sending" { cards.push(base_codec::json_obj(fields)) }
+        }
+      }
+      _ => ()
+    }
+  }
+  let wait = j_opt_str(item, "waits")
+  match wait {
+    Some(words) => ob_fields.push(("waits", base_codec::json_str(words)))
+    None if state == "sending" && count > 0 => {
+      let words = if all_told && size > 0.0 {
+        let progress = if sent >= size { 1.0 } else { sent / size }
+        ob_fields.push(("progress", base_codec::json_num(progress)))
+        if progress >= 1.0 { i18n::tr(lang, "common.uploadConfirming") }
+        else { i18n::tr(lang, "core-views.outbox.uploading", args=[("percent", (progress * 100.0).floor().to_int().to_string())]) }
+      } else { i18n::tr(lang, "common.uploading") }
+      ob_fields.push(("waits", base_codec::json_str(words)))
+    }
+    None => ()
+  }
+  if cards.length() > 0 { ob_fields.push(("uploads", base_codec::json_arr(cards))) }
+  ob_fields.push(("attachments", base_codec::json_arr(attachments)))
   base_codec::json_obj(ob_fields)
 }
 

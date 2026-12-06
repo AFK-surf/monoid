@@ -130,6 +130,7 @@ int monoid_tui_edit(const char *data, int len) {
 
 int monoid_tui_open_link(const char *text, int len) {
     if (len <= 0 || memchr(text, 0, (size_t)len)) return -1;
+    if (getenv("SSH_CONNECTION") || getenv("SSH_TTY") || getenv("SSH_CLIENT")) return -2;
 #ifndef __APPLE__
     if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return -1;
     const char *program = "xdg-open";

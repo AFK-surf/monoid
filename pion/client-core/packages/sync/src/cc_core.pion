@@ -333,6 +333,7 @@ pub struct ClientCore {
   build_said : BuildSaid
   pub mut device_phone : Bool
   pub mut utc_offset_min : Int
+  pub mut utc_offset_at : Option[(Int64) -> Int]
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
   pub mut run_epoch : Int64
@@ -621,6 +622,7 @@ pub fn ClientCore::new(
     build_said: build_said,
     device_phone: false,
     utc_offset_min: 0,
+    utc_offset_at: None,
     db_account_sub: None,
     account_epoch: 1L,
     run_epoch: 1L,

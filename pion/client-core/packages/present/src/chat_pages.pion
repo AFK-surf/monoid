@@ -323,6 +323,60 @@ fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> 
   cj_with(card, "assigneeText", base_codec::json_str(text))
 }
 
+/// The name and source chat of a letter sent by an agent outside the chat.
+pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> Array[(String, String)], members : () -> Array[base_codec::Json], lang : String) -> Option[(String, base_codec::Json, Bool)] {
+  match sent_head(text) {
+    Some((raw, link, rest, opened)) => Some((rest, base_codec::json_obj([
+      ("name", base_codec::json_str(clean_letter_title(raw, bots(), members()))),
+      ("from", base_codec::json_str(link)),
+      ("maker", cp_maker(cj_text(cj_at(message, "agentIdentity"), "model"), lang)),
+    ]), opened))
+    None => None
+  }
+}
+
+/// A person's workspace name and their Slack picture, falling back to their workspace picture.
+pub fn person_message_by(message : base_codec::Json, members : Array[base_codec::Json], lang : String) -> base_codec::Json {
+  let author = cj_text(message, "author").unwrap_or("")
+  let said_name = match cj_text(message, "authorName") { Some(s) if s.length() > 0 => Some(s); _ => None }
+  let name = match member_name(members, author) {
+    Some(n) => n
+    None => match said_name {
+      Some(s) => s
+      None => if author == "local" { i18n::tr(lang, "core-views.local_author") } else { author }
+    }
+  }
+  let mut picture : Option[String] = None
+  match cj_text(message, "authorPicture") {
+    Some(s) => if s.length() > 0 {
+      picture = Some(s)
+    }
+    None => ()
+  }
+  if picture.is_none() {
+    for x in members {
+      match cj_text(x, "email") {
+        Some(e) => if mn_lower(e) == mn_lower(author) {
+          match cj_text(x, "picture") {
+            Some(pic) => if pic.length() > 0 {
+              picture = Some(pic)
+            }
+            None => ()
+          }
+          break
+        }
+        None => ()
+      }
+    }
+  }
+  let by = [("name", base_codec::json_str(name))]
+  match picture {
+    Some(pic) => by.push(("picture", base_codec::json_str(pic)))
+    None => ()
+  }
+  base_codec::json_obj(by)
+}
+
 /// A message as a chat's page shows it (`shownMessage`): whether it is the viewer's, still.fail's own, who said it,
 /// mentions named. A card is the chat's page's, not these pages'.
 pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], p : PagePeople, lang : String, brand : String) -> base_codec::Json {
@@ -348,17 +402,13 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
     let identity = cj_at(m, "agentIdentity")
     let model = cj_text(identity, "model")
     let sent = match agent {
-      None => sent_from(match cj_text(m, "text") { Some(t) => t; None => "" })
+      None => sent_message_by(m, cj_text(m, "text").unwrap_or(""), fn() { p.bots }, fn() { p.members }, lang)
       Some(_) => None
     }
     match sent {
-      Some((raw, link, rest)) => {
+      Some((rest, by, _)) => {
         m = cj_with(m, "text", base_codec::json_str(rest))
-        m = cj_with(m, "by", base_codec::json_obj([
-          ("name", base_codec::json_str(clean_letter_title(raw, p.bots, p.members))),
-          ("from", base_codec::json_str(link)),
-          ("maker", cp_maker(model, lang)),
-        ]))
+        m = cj_with(m, "by", by)
       }
       None => {
         let said = cj_text(m, "authorModel")
@@ -406,40 +456,8 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
     m = cj_with(m, "by", base_codec::json_obj([("name", base_codec::json_str(i18n::product_of(brand).name))]))
     m = cj_without(m, "change")
   } else {
-    let name = match member_name(p.members, author) {
-      Some(n) => n
-      None => match said_name {
-        Some(s) => s
-        None => if author == "local" { i18n::tr(lang, "core-views.local_author") } else { author }
-      }
-    }
-    let mut picture : Option[String] = None
-    match cj_text(m, "authorPicture") {
-      Some(s) => if s.length() > 0 {
-        picture = Some(s)
-      }
-      None => ()
-    }
-    if picture.is_none() {
-      for x in p.members {
-        match cj_text(x, "email") {
-          Some(e) => if mn_lower(e) == mn_lower(author) {
-            match cj_text(x, "picture") {
-              Some(pic) => if pic.length() > 0 {
-                picture = Some(pic)
-              }
-              None => ()
-            }
-            break
-          }
-          None => ()
-        }
-      }
-    }
-    m = cj_with(m, "by", base_codec::json_obj([
-      ("name", base_codec::json_str(name)),
-      ("picture", match picture { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
-    ]))
+    let by = person_message_by(m, p.members, lang)
+    m = cj_with(m, "by", if cj_get(by, "picture").is_some() { by } else { cj_with(by, "picture", base_codec::Json::Null) })
   }
   if kind == "person" || kind == "agent" {
     m = cj_with(m, "text", base_codec::json_str(mentions(match cj_text(m, "text") { Some(t) => t; None => "" }, p.bots, p.members)))

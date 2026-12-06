@@ -20,7 +20,8 @@ fn cdir_core(rt : effect::Runtime, st1 : ChStation, role : String) -> ClientCore
   cdir_claim("h1", "hub", 9, "Hub", "") + "," + cdir_claim("hh", "st3", 2, "Hosted", ",\"hubHosted\":true") + "," +
   cdir_claim("g1", "st3", 1, "Group bot", ",\"kind\":\"group\"") + "]"
   ch_overview(core, "st1", "{\"profiles\":[{\"id\":\"p1\"}],\"connects\":[" + bt_connect("live", "Live", "slack", "multi-session", "null") + "],\"connectDirectory\":" + dir1 + "}")
-  ch_overview(core, "st2", "{\"profiles\":[],\"connects\":[],\"connectDirectory\":[" + cdir_claim("c1", "st3", 2, "Old name", "") + "]}")
+  ch_overview(core, "st2", "{\"profiles\":[],\"connects\":[],\"connectDirectory\":[" + cdir_claim("c1", "st3", 2, "Old name", "") + "," +
+    cdir_claim("c2", "st3", 3, "Other origin", ",\"origin\":\"z\",\"local\":\"c2@z\"") + "]}")
   core
 }
 
@@ -37,6 +38,7 @@ test "connect directory: a down station's connect shows in the list and on its p
   ch_must(page.contains("\"offline\":true") && page.contains("\"origin\":\"st3\"") && page.contains("\"directoryId\":\"c1\"") && page.contains("\"canTakeover\":true"), "its page: " + page)
   ch_must(page.contains("\"targets\":[{\"station\":\"" + ch_st("st1") + "\",\"stationName\":\"Maple\"}]"), "full stations up alone: " + page)
   // (it goes by the id its holder names it, whoever told of it; a group connect no station takes over)
+  ch_must(list.contains("\"id\":\"c2@z\"") && list.contains("Other origin"), "another origin keeps its qualified id: " + list)
   ch_must(list.contains("\"id\":\"c1\"") && !list.contains("\"id\":\"c1@st3\""), "its holder's id: " + list)
   let by_id = bc_s(ch_topic(core, 4, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1\"}"))
   ch_must(by_id.contains("\"directoryId\":\"c1\"") && by_id.contains("\"canTakeover\":true"), "by its holder's id: " + by_id)

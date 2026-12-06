@@ -219,7 +219,7 @@ fn ClientCore::with_local_search_messages(
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
     let chat = views::search_message_chat(
       brief, briefs.length() > 1, hit.chat_id, hit.thread, search_decode(hit.chat_json), hit.last_active,
-      self.viewer_marks, self.lang, now_ms=self.rt.now(), pinned_at=hit.pinned_at, unread=hit.unread,
+      self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
     )
     let fields = search_marked(hit.text, words)
     fields.push(("station", base_codec::json_str(hit.station)))

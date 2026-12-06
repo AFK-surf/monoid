@@ -1602,6 +1602,11 @@ pub fn open_page(p : Page) -> Unit {
   if window_front(p) {
     return
   }
+  // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
+  match p {
+    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page(p) }) => return
+    _ => ()
+  }
   full_page_noted(p)
   history_act(fn() { (shell.v.open)(p) })
   first_window_front()
@@ -1609,10 +1614,13 @@ pub fn open_page(p : Page) -> Unit {
 
 ///|
 /// Asked from a window of this run beside the first (a chat's window of its own: a link, a popover's way to a page),
-/// what it opened is the first window's: that window to the front, never a page changed behind it unseen.
+/// what it opened is the first window's (or the workspace's own window it was opened from, window_shell.pion): that
+/// window to the front, never a page changed behind it unseen.
 pub fn first_window_front() -> Unit {
-  if ui::current_window_id() > 0 {
-    ui::window_front_here(0) |> ignore
+  // (the window that is the app whole for this shell: the first, or a workspace's own; never another that is)
+  let sid = current_shell()
+  if ui::current_window_id() != sid {
+    ui::window_front_here(sid) |> ignore
   }
 }
 
@@ -1645,6 +1653,11 @@ pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, mbt_c
 pub fn open_page_over(p : Page) -> Unit {
   if window_front(p) {
     return
+  }
+  // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
+  match p {
+    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_over(p) }) => return
+    _ => ()
   }
   history_act(fn() { (shell.v.open_over)(p) })
   first_window_front()

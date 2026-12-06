@@ -595,7 +595,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         }
       }
       let mut overview_written = false
-      let mut origin_changed = false
+      let changed : Array[String] = []
       for i in 0..<pending_events.length() {
         match pending_events[i] {
           CoreEvent::EntryAdded(_, th, entry, _) => {
@@ -603,7 +603,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
           }
           CoreEvent::OverviewChanged(_, cols) => {
             overview_written = true
-            for col in cols { if col == "origin" { origin_changed = true } }
+            for col in cols { if !changed.contains(col) { changed.push(col) } }
           }
           _ => ()
         }
@@ -611,7 +611,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       if overview_written {
         let cb = self.on_overview_written
-        cb(self.station, origin_changed, batch_updates)
+        cb(self.station, changed, batch_updates)
       }
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])

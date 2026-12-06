@@ -396,11 +396,15 @@ pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (base_code
     }
     None => (base_codec::Json::Null, false)
   }
-  let way = match self.station_host.ways.get(st) {
-    Some(w) => present::present_way(w, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang)
-    None => base_codec::Json::Null
+  (host, unreadable, self.station_way_shown(st).unwrap_or(base_codec::Json::Null))
+}
+
+/// The held path in words, with a null reading distinguished from a path not yet sampled.
+fn ClientCore::station_way_shown(self : ClientCore, st : String) -> Option[base_codec::Json] {
+  match self.station_host.ways.get(st) {
+    Some(w) => Some(present::present_way(w, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang))
+    None => None
   }
-  (host, unreadable, way)
 }
 
 /// `#stationsOf`'s silence: a station up with no reading for `SILENT_MS` (the cloud says it is up, nothing answers);
@@ -497,6 +501,14 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
   match self.station_host.ways.get(st) {
     Some(w) => Some(protocol::CoreEvent::Value(id, w, None))
     None => Some(protocol::CoreEvent::Waiting(id))
+  }
+}
+
+/// The list reads only the host fields it displays, under the same station gate as the row.
+fn ClientCore::station_row_host(self : ClientCore, st : String) -> base_codec::Json {
+  match self.host_value(st) {
+    Some(raw) => present::host_row(present::host_shaped(raw, self.lang, self.host_brand()))
+    None => base_codec::Json::Null
   }
 }
 

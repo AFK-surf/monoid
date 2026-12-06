@@ -31,13 +31,15 @@ fn settle_outbox(items : Array[base_codec::Json], mine : Map[String, Array[Int]]
   let mut past = 0
   let mut changed = false
   for item in items {
-    if j_bool(item, "queued") || j_arr(item, "uploads").length() > 0 {
-      kept.push(item)
-      continue
-    }
     let ck = j_opt_str(item, "clientKey").unwrap_or(j_str(item, "id"))
     let seq = j_opt_int(item, "seq")
     let mut found = exact.get(ck)
+    // An exact echo or an acknowledged sequence takes precedence over an older queue marker.
+    let queued = j_bool(item, "queued") && found.is_none() && seq.is_none()
+    if queued || j_arr(item, "uploads").length() > 0 {
+      kept.push(item)
+      continue
+    }
     let mut next = item
     match seq {
       Some(s) => {

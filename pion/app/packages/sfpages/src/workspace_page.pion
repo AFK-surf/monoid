@@ -472,9 +472,10 @@ fn ws_row_action_node(e : view::View, words : String, core : settings::Core, cal
 /// 已登录的账号均无法访问此 workspace as the cloud let it go, until the list dropped it.)
 fn ws_gone(core : settings::Core, ws : String, what : String, call : String, params : mbt_compat::MbtJson, done : String) -> Unit {
   let (all, _, _) = sfbase::workspaces_of((core.topic)("workspaces", mbt_compat::ordered_map_new()).get().value)
-  match mbt_compat::arr_iter(all).find_first(fn(w) { w.id != ws }) {
+  // (one no other window shows live: sfbase's window_workspace.pion)
+  match mbt_compat::arr_iter(all).find_first(fn(w) { w.id != ws && signals::untracked(fn() { sfbase::workspace_shown_elsewhere(w.id) }) is None }) {
     Some(o) => {
-      sfbase::window_workspace_to(o.id, fn(ws) { (core.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), sfbase::answer_unread) })
+      sfbase::window_workspace_to(o.id, fn(ws) { (core.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), sfbase::answer_unread) }) |> ignore
     }
     None => ()
   }

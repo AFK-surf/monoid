@@ -616,6 +616,11 @@ test("stdio managed MCP server reaps exit code and stderr on EPIPE instead of re
   await run(root, "mcp-stdio-epipe", root);
 });
 
+test("legacy HTTP+SSE managed MCP server handshake, tool calls, header refresh, errors, and drop", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-sse", root);
+});
+
 test("update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json", async (t) => {
   const root = await sandbox(t);
   await run(root, "config-durable", root);

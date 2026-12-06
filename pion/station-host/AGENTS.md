@@ -28,8 +28,9 @@ reader's language, `Said`), each change telling the sessions actor to publish it
 by station_cli's `plan_update`/`take_delta` and the installer the running release carries (run/update.started, .step,
 .exit, .log, followed by whichever process runs then), back to an earlier release by host_upkeep's `install_back`.
 Runtimes are installed, updated and removed the way they were installed (POSIX and Windows PATH rules; their latest read
-from the registry npm is told to use, `npm_config_registry`), including Codex repair (`repair_codex`) and the Windows
-scheduled-task station installer (`start_installer_windows`). Not yet here: a Node of the station's own for npm.
+from the registry npm is told to use, `npm_config_registry`), including Codex repair (`repair_codex`), the Windows
+scheduled-task station installer (`start_installer_windows`), and a station-owned Node (`updates_own_node.pion`) unpacked
+under `<data>/node/<dist>` after `SHASUMS256.txt` verification when the machine has no npm.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
@@ -195,7 +196,7 @@ session `channel:c:<connect>:<thread>` on the connect's bind (a Worker's `worker
 target's fingerprint kept in `meta_json` as Node writes it, and puts Cue's message in with what Cue said of the session
 (`cloud_channel_sessions`, `cloud_channel_inbound`, by its id once) in one write. An `mcp_only` session is host-isolated
 (its owner's instructions alone, none of the host's chat tools). Its own MCP servers, only on the connect's origin, are
-spoken to over Streamable HTTP on the connect pool (`cmft_mcp.pion`: a legacy SSE server is refused with the reason),
+spoken to over Streamable HTTP or legacy HTTP+SSE (`host_upkeep` `mcp_sse.pion`) on the connect pool (`cmft_mcp.pion`),
 its turn held until they answer or five seconds pass, each call carrying the turn's `source_message_ids`. Its turn's
 `cmft.draft` and `cmft.usage` go over the connect's socket (host_connects `comma_notices.pion`: a usage report the
 socket could not take is kept, 256 at most, and sent again first).
@@ -269,7 +270,7 @@ The sessions actor replays the results after it owns the run lock, using the cur
 lookup wait in `signin_save_pending`; the same bounded `signin-save` builder used by Node advances one batch at a time.
 
 Managed MCP servers (station/src/tools/managed-mcp*.ts) are host_upkeep's `ManagedMcp` actor (`managed_mcp*.pion`,
-`mcp_client.pion`: stdio and streamable HTTP; a legacy `type: "sse"` server is refused by name), restarted with a backoff
+`mcp_client.pion`, `mcp_sse.pion`: stdio, streamable HTTP, and legacy HTTP+SSE), restarted with a backoff
 and given up after five short crashes, served to the workspace's stations as `mcp.list`/`mcp.call` and listed and called
 from theirs (`<6 hex of the station>_<server>`); members' `GET/PUT /mcp-servers`, `POST /mcp-servers/reload` and
 `/mcp-servers/:name/reload` and the `mcp_servers` tool are host_sessions' `managed_mcp_door.pion`, a call or list that

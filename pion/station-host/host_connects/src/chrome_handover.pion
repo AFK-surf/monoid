@@ -5,6 +5,7 @@ import "station_sys"
 
 extern "C" fn host_proc_has_arg(pid : Int, wanted : Ptr) -> Int
 extern "C" fn host_proc_is_live(pid : Int) -> Int
+extern "C" fn host_win_cmdline_has_arg(cmdline : Ptr, wanted : Ptr) -> Int
 
 let CHROME_STATE : String = "browser/state.json"
 
@@ -23,19 +24,25 @@ fn ChromeProcess::same_process(self : ChromeProcess) -> Bool {
   }
 }
 
-fn ChromeProcess::owns_profile(self : ChromeProcess) -> Bool {
+fn ChromeProcess::owns_profile_with(self : ChromeProcess, os_name : String, has_arg : (Int,String) -> Bool) -> Bool {
   if !self.same_process() { return false }
   // Chromium can replace argv on Linux with one flattened process title.
   // Its profile singleton still names the exact local browser PID.
-  if station_sys::os_name() == "linux" {
+  if os_name == "linux" {
     let host = station_sys::hostname()
     let lock = station_sys::readlink(self.profile+"/SingletonLock")
     return host != "" && lock == Some(host+"-"+self.pid.to_string())
   }
   let arg = "--user-data-dir="+self.profile
-  let found = host_proc_has_arg(self.pid,arg.as_cstr()) == 1
-  let _ = arg.length()
-  found
+  has_arg(self.pid,arg)
+}
+
+fn ChromeProcess::owns_profile(self : ChromeProcess) -> Bool {
+  self.owns_profile_with(station_sys::os_name(),fn(pid : Int, arg : String) -> Bool {
+    let found = host_proc_has_arg(pid,arg.as_cstr()) == 1
+    let _ = arg.length()
+    found
+  })
 }
 
 fn ChromeHost::find_inherited(self : ChromeHost, w : World) -> Result[Option[ChromeProcess],String] {
@@ -49,7 +56,7 @@ fn ChromeHost::find_inherited(self : ChromeHost, w : World) -> Result[Option[Chr
   let origin = "ws://"+host
   if !ws.starts_with(origin+"/") || chrome_port_file(port.to_string()+"\n"+ws.slice(origin.length(),ws.length())).is_none() { return Ok(None) }
   let p = ChromeProcess::{ws,http:"http://"+host,binary:tab_string(info,"binary"),headless:station_common::json_bool_field(info,"headless").unwrap_or(true),
-    stop:host_runtime::CancelToken::new(),pid,started,profile:self.data+"/browser/profile",child:None}
+    stop:host_runtime::CancelToken::new(),pid,started,profile:chrome_profile_path(self.data,station_sys::os_name()),child:None}
   if !p.owns_profile() { return Ok(None) }
   if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data,"browser/profile/DevToolsActivePort",4096L) {
     if chrome_port_file(raw.to_string()) != Some((port,ws.slice(origin.length(),ws.length()))) { return Err("the station's previous Chrome changed its DevTools address") }

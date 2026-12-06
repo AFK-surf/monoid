@@ -171,6 +171,17 @@ fn rail_menu_node(v : view::View, src : sfbase::Source) -> Unit {
 /// the rail and not its last; 自定义侧边条; 侧边条恢复默认 where the rail was changed. Chosen, `close`d first, then each
 /// does its own; 自定义侧边条, and a place's ＋, put the adder in the menu's place (`replaced`).
 fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, replaced : signals::Signal[Bool], close : () -> Unit) -> Array[(Option[sf::MenuItem], Option[sf::MenuEnd])] {
+  // (a workspace's key right clicked: its own ways, where it has any here)
+  match rail_workspace_of(place) {
+    Some(ws) => {
+      let own = rail_workspace_items(src, ws)
+      if !own.is_empty() {
+        return mbt_compat::arr_map(own, fn(m) { (Some(m), Option::None) })
+      }
+      return rail_menu_items(src, w, "", replaced, close)
+    }
+    None => ()
+  }
   let kept = rail_items(src, w.id)
   let extra = rail_in_view(src, w)
   let away = mbt_compat::arr_filter(rail_places(src), fn(i) { !kept.contains(i) && i != "attention" && i != extra })
@@ -292,4 +303,39 @@ fn rail_adder_kinds(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
     }
   }
   out
+}
+
+///|
+/// The rail's menu's place for a workspace's key right clicked (rail_menu's first), never a place's name.
+fn rail_workspace_place(ws : String) -> String {
+  "\u{5}" + ws
+}
+
+///|
+/// The workspace whose key the rail's menu was asked on (rail_workspace_place), None for a place or the rail itself.
+fn rail_workspace_of(place : String) -> Option[String] {
+  guard place.starts_with("\u{5}") else { return None }
+  Some(mbt_compat::str_exact_view(place, start=1))
+}
+
+///|
+/// What workspace `ws`'s key right clicked offers of its windows (sfbase's window_workspace.pion), as it is now: in a
+/// window of its own another than this, 跳转到窗口 and 移回主窗口; this window its own, 移回主窗口; else, where it can
+/// go to one, 在新窗口打开. None where windows of this run open not.
+fn rail_workspace_items(src : sfbase::Source, ws : String) -> Array[sf::MenuItem] {
+  let here = sfbase::current_shell()
+  match signals::untracked(fn() { sfbase::workspace_window_of(ws) }) {
+    Some(wid) if wid != here =>
+    [
+      sf::menu_item_of(sf::t("web-pages.window.jump"), fn() { sfbase::workspace_window_front(ws) |> ignore }, icon="external"),
+      sf::menu_item_of(sf::t("web-pages.window.backToMain"), fn() { sfbase::workspace_window_take_back(src, ws) |> ignore }, icon="window-dock"),
+    ]
+    Some(_) => [sf::menu_item_of(sf::t("web-pages.window.backToMain"), fn() { sfbase::workspace_window_take_back(src, ws) |> ignore }, icon="window-dock")]
+    None =>
+    if sfbase::workspace_window_opens(ws) {
+      [sf::menu_item_of(sf::t("web-pages.screen.window"), fn() { sfbase::workspace_window_open(ws) |> ignore }, icon="external")]
+    } else {
+      []
+    }
+  }
 }

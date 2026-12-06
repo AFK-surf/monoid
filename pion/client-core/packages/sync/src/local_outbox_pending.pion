@@ -384,12 +384,14 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
     match self.remove_queued_pending(item.station, item.client_key) {
       Some(op) => {
         if item.thread > 0 {
+          self.remember_made_here(item.station, item.thread, item.session, item.client_key)
           op.made = Some((item.session, item.thread))
         }
         op.queue = []
       }
       None => ()
     }
+    if item.transferred.length() > 0 { self.remember_made_here(item.station, item.thread, item.session, item.client_key) }
     let mut added_any = false
     for j in 0..<item.transferred.length() {
       let msg = item.transferred[j]
@@ -800,6 +802,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
   }
   match (session, thread) {
     (Some(s), Some(th)) => {
+      self.remember_made_here(op.station, th, s, op.client_key)
       op.made = Some((s, th))
       op.failed = None
       op.failed_code = None
@@ -1271,6 +1274,40 @@ fn is_legacy_credential_change(kind : String, path : String, body : Option[base_
     return false
   }
   is_credential_changing_op(kind) || is_credential_changing_path(path)
+}
+
+/// A new chat's station can list it first and delete its pending row. Keep a bounded
+/// history of threads made here so the board's subsequent send still counts as its first.
+fn LocalOutbox::remember_made_here(self : LocalOutbox, station : String, thread : Int, session : String, key : String) -> Unit {
+  let rows = self.made_here.get(station).unwrap_or([])
+  for row in rows { if row.0 == thread && row.1 == session && row.2 == key { return } }
+  let kept : Array[(Int, String, String)] = []
+  for i in (if rows.length() == 64 { 1 } else { 0 })..<rows.length() { kept.push(rows[i]) }
+  kept.push((thread, session, key))
+  self.made_here.set(station, kept)
+}
+
+fn LocalOutbox::made_here_target(self : LocalOutbox, station : String, key : String) -> Option[(String, Int)] {
+  for row in self.made_here.get(station).unwrap_or([]) {
+    if row.2 == key { return Some((row.1, row.0)) }
+  }
+  None
+}
+
+fn LocalOutbox::going_firsts(self : LocalOutbox) -> Map[String, Map[Int, Bool]] {
+  let going : Map[String, Map[Int, Bool]] = Map::new()
+  for message in self.queued_messages {
+    if message.state == "failed" { continue }
+    for row in self.made_here.get(message.station).unwrap_or([]) {
+      if row.0 == message.thread {
+        let threads = going.get(message.station).unwrap_or(Map::new())
+        threads.set(message.thread, true)
+        going.set(message.station, threads)
+        break
+      }
+    }
+  }
+  going
 }
 
 fn LocalOutbox::give_up_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {

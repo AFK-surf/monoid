@@ -4053,7 +4053,6 @@ pub let notice_state : NoticeState = NoticeState::{
   from_switch: false,
   synced: false,
   token: "",
-  cancelled: "",
   src: Option::None,
 }
 
@@ -7892,6 +7891,11 @@ let shell_enter_first : () -> (() -> Unit) = fn() { shell_enter(0) }
 
 let window_ws_pin : signals::Ref[String] = mbt_compat::ref_new("")
 
+// (each open shell's life, by its id, and the count they are numbered by: window_shell_begin)
+let shell_gens : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+
+let shell_gen_count : signals::Ref[Int] = mbt_compat::ref_new(0)
+
 let first_shell_gone : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 let tab_ws_keep : signals::Ref[Option[TabWorkspace]] = mbt_compat::ref_new(Option::None)
@@ -7899,6 +7903,30 @@ let tab_ws_keep : signals::Ref[Option[TabWorkspace]] = mbt_compat::ref_new(Optio
 let tab_ws_signed_in : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 let process_host : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+// window_workspace.pion: the workspaces in windows of their own, by the window's id (in the order they opened), told as
+// they change; the workspace the first window shows; whether the prefs' were opened again this run; whether the first
+// window is drawn as a workspace's own (sffilm's)
+let ws_windows : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+
+let ws_windows_told : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+let main_workspace : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+
+let ws_windows_restored : signals::Ref[Bool] = mbt_compat::ref_new(false)
+
+// (what the prefs' `workspaceWindows` said as they were opened again, or last written since: workspace_windows_said)
+let ws_windows_kept : signals::Ref[Array[String]] = mbt_compat::ref_new([])
+
+let ws_window_drawn : signals::Ref[Bool] = mbt_compat::ref_new(false)
+
+// (what waits for a workspace's own window opened but not made yet, by its id: in_workspace_window, its tree's
+// workspace_window_ready)
+let ws_window_waiting : collections::OrderedMap[Int, Array[() -> Unit]] = mbt_compat::ordered_map_new()
+
+// notices.pion's: the chat on top whose notification each window that is the app whole took off last, by its id
+// (notices_window_frame)
+let notice_cancelled_by : collections::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
 
 let __mbt_init_window_shell : Unit = {
   // (the shell in place follows the window in place, and a computation's run its own shell: window_shell.pion)

@@ -41,7 +41,7 @@ pub fn project_pending_chat(
   }
   let out : Array[(String, base_codec::Json)] = [
     ("archived", base_codec::json_bool(false)),
-    ("me", base_codec::json_obj([("email", base_codec::json_str(viewer_email))])),
+    ("me", chat_viewer(viewer_email)),
     ("title", base_codec::json_str(i18n::tr(lang, "core-views.new_chat"))),
     ("cc", base_codec::json_arr([])),
     ("people", base_codec::json_arr([])),

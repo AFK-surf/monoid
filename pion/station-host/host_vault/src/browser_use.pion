@@ -52,7 +52,11 @@ fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, req
   let grant = if field(decision,"vault") == "plain" {
     claim_plain(db,caller,home,request,"browser",now,fn() -> Bool { plain_allowed(workspace) },browser_resume=resume)
   } else if resume {
-    return Ok(None)
+    match self.actor.claim_locked(caller,home,request,"browser",now,browser_resume=true) {
+      Ok(grant) => Ok(grant)
+      Err(Refused(403,_)) => return Ok(None)
+      Err(e) => Err(e)
+    }
   } else {
     self.actor.claim_locked(caller,home,request,"browser",now)
   }
