@@ -29,11 +29,11 @@
     },
     {
       "ts_file": "station/test/state-default-card-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part1_test.pion", "test": "domain(state-default-card-reader): ordering, missing ts, options fallback, closed/answered, and unprepared index recovery"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Default card ordering, missing timestamps, single-snapshot pending/answer checks, and Readers card_posts preparation"],
-      "notes": "Requires multi-connection snapshot proxy and Readers default-card orchestration."
+      "missing_assertions": [],
+      "notes": "readops_core::state_pending_card ordering, missing ts, options fallback, closed/answered filtering, CARD_POSTS_PENDING on dropped index, and builders_core::card_posts_step recovery verified on real SQLite."
     },
     {
       "ts_file": "station/test/state-question-reader.test.ts",

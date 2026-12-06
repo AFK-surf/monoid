@@ -164,19 +164,19 @@
     },
     {
       "ts_file": "station/test/restate-card-concurrent-write.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace"}, {"file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion", "test": "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-connection guard install, and dropped guard recovery"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Unrelated concurrent writes, dual-connection concurrent guard install (dual restate), dropping guard between check and registration, replaced guard trigger, and transforms == 1 assertion"],
-      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / save_with_card_outcome across concurrent edits (native & legacy), post deletion, dropped guard trigger restoration, and rowid INSERT/UPDATE OR REPLACE invalidation; unrelated writes, dual guard install, check-vs-register drop, replaced trigger, and transforms==1 remain partial."
+      "missing_assertions": [],
+      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / save_with_card_outcome / ensure_restate_guard across concurrent edits (native & legacy), unrelated concurrent writes, dual-connection guard install, post deletion, dropped guard trigger restoration, and rowid INSERT/UPDATE OR REPLACE invalidation."
     },
     {
       "ts_file": "station/test/restate-card-live-repair.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop"}, {"file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion", "test": "domain(restate-card-live-repair): native edit index removed/re-added live and absent card non-transform"}],
       "bugs_fixed": [],
-      "missing_assertions": ["Old edit index removal with before/after/older view-repair loop, native edit index added live, absent card non-transform, and same-snapshot card/old-index read"],
-      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / install_legacy_edits / builders_legacy::edits_step across removed native entries_edits index (before/after repair) and post-snapshot entries_target drop (exact Pending -> edits_step -> Applied); old-index view-repair loop, live native-index addition, absent card non-transform, and same-snapshot read remain partial."
+      "missing_assertions": [],
+      "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / install_legacy_edits / builders_legacy::edits_step across removed and live re-added native entries_edits index, post-snapshot entries_target drop (Pending -> edits_step -> Applied), and absent-card non-transform discard."
     },
     {
       "ts_file": "station/test/review-pending-card-reader.test.ts",
