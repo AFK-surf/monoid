@@ -9,7 +9,7 @@ import { ScopeSync } from "./scope-sync.ts";
 import { RelayEnrollment } from "./enrollment.ts";
 import { EnrollmentDoor, ENROLLMENT_ALPN, workspaceScope } from "./enrollment-door.ts";
 import { closePeerRelays } from "./peer-relays.ts";
-import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
+import { Cause, Clock, Effect, Exit, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
 import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
@@ -75,6 +75,11 @@ export const MeshLive = Layer.effectDiscard(
       if (!process.env.STILLFAIL_MESH_FRONT && Number(process.env.STILLFAIL_MESH_BIND_ADDR?.split(":").at(-1)) > 0) {
         yield* Effect.promise(() => previous.gone);
       }
+      // (the devices' builds kept in the store, made before binding the endpoint so a busy-write retry on first start
+      //  never tears down a live UDP socket whose graceful close can outlive a short shutdown cap)
+      deviceBuildsOf(cloud.state, store);
+      // (and the members' devices seen, read before the first hello, not as it comes)
+      seenDevicesOf(cloud.state);
       // The order is the one the endpoint prefers: a station asking for web requests offers the station transport's
       // protocol after it (to tell a station from before it), and is to be answered in the first (peer-http.ts).
       const bound = wantedRelays(cloud.state);
@@ -93,8 +98,15 @@ export const MeshLive = Layer.effectDiscard(
       const acquire = Effect.acquireRelease(
         bind,
         // iroh closes gracefully, waiting on every connection (the keepers' too): up to ~12 s. A station stopping or
-        // handing over doesn't wait that long: a second, then it is gone (clients reconnect, as they do anyway).
-        (endpoint) => Effect.ignore(Effect.timeoutOption(Effect.promise(() => endpoint.close()), "1 second")),
+        // handing over doesn't wait that long: a second, then it is gone (clients reconnect, as they do anyway). When
+        // an attempt fails inside a live station (not interrupted), wait for close up to 15 s so keptRunning does not
+        // re-bind a fixed UDP port while the abandoned endpoint still holds it.
+        (endpoint, exit) => Effect.ignore(
+          Effect.timeoutOption(
+            Effect.promise(() => endpoint.close()),
+            Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? "1 second" : "15 seconds",
+          ),
+        ),
       );
       let endpoint = yield* acquire.pipe(Effect.catch((error) => {
         // A front introduced during this handover has no endpoint yet: the old Node may still hold its fixed port.
@@ -268,10 +280,6 @@ export const MeshLive = Layer.effectDiscard(
       if (traces.enabled) traces.exportTo((spans) => Effect.runPromise(plane.traces(spans)));
       // The station's log, waiting since it started (ops/log-export.ts).
       stationLog.sendWith((body) => Effect.runPromise(plane.logs(body)));
-      // (the devices' builds kept in the store, made before the first request asks for them)
-      deviceBuildsOf(cloud.state, store);
-      // (and the members' devices seen, read before the first hello, not as it comes)
-      seenDevicesOf(cloud.state);
       const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
       // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.
