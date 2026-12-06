@@ -54,7 +54,8 @@ fn eub_counts_same(a : Array[station_store::EffortCount], b : Array[station_stor
 }
 
 test "parity(efforts-upgrade-bounded): opening an older database does not build sessions_efforts in one unbounded write" {
-  for count in [40, 400] {
+  let vm_by_count : Array[Int] = []
+  for count in [40, 400, 1000] {
     let store = match station_store::Store::open(":memory:") {
       Ok(s) => s
       Err(e) => panic("open: " + e.message)
@@ -64,15 +65,28 @@ test "parity(efforts-upgrade-bounded): opening an older database does not build 
       let s = eub_new_session("s" + i.to_string(), "person", Some("model"), Some("high"), i.to_int64())
       eub_assert(store.insert_session(s).is_ok(), "insert session")
     }
+    let mut obs_vm = 0
+    let mut saw_create = false
+    store.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      obs_vm += vm
+      if sql.contains("CREATE INDEX") && sql.contains("sessions_efforts") {
+        saw_create = true
+      }
+    }))
     eub_assert(station_store::add_effort_index(store.db).is_ok(), "add_effort_index")
+    store.db.set_query_observer(None)
+    eub_assert(obs_vm > 0 && obs_vm <= 8192, "add_effort_index vm_steps out of (0,8192] for count=" + count.to_string() + ": " + obs_vm.to_string())
+    vm_by_count.push(obs_vm)
     let has_idx = store.db.has_schema("index", "sessions_efforts").unwrap_or(false)
     if count <= 64 {
-      eub_assert(has_idx, "small store (" + count.to_string() + ") installs sessions_efforts")
+      eub_assert(has_idx && saw_create, "small store (" + count.to_string() + ") installs sessions_efforts")
     } else {
-      eub_assert(!has_idx, "large store (" + count.to_string() + ") skips unbounded sessions_efforts build")
+      eub_assert(!has_idx && !saw_create, "large store (" + count.to_string() + ") skips unbounded sessions_efforts build")
     }
     store.close()
   }
+  eub_assert(vm_by_count[1] <= 2500 && vm_by_count[1] < vm_by_count[0], "400-row skip probe stays strictly bounded and below 40-row create: " + vm_by_count[1].to_string() + " vs " + vm_by_count[0].to_string())
+  eub_assert(vm_by_count[1] == vm_by_count[2], "skip probe vm_steps must stay invariant across 400 vs 1000 rows: " + vm_by_count[1].to_string() + " vs " + vm_by_count[2].to_string())
 }
 
 test "parity(efforts-upgrade-bounded): an old large store answers effort choices while another connection changes sessions" {
@@ -218,6 +232,35 @@ test "parity(efforts-upgrade-bounded): fallback and installed effort index agree
     }
   }
   eub_assert(uses_efforts_idx, "indexed EXPLAIN QUERY PLAN must use sessions_efforts")
+
+  // Verify fallback does not visit older or other-person sessions across 40 vs 400 rows (Db::set_query_observer vm_steps invariance).
+  let fb_vm : Array[Int] = []
+  for count in [40, 400] {
+    let s2 = match station_store::Store::open(":memory:") {
+      Ok(s) => s
+      Err(e) => panic("open fb: " + e.message)
+    }
+    eub_assert(s2.insert_session(eub_new_session("mine", "person", Some("m"), Some("max"), 100L)).is_ok(), "insert mine")
+    for i in 0..<count {
+      eub_assert(s2.insert_session(eub_new_session("other-" + i.to_string(), "other", Some("m"), Some("max"), 100L)).is_ok(), "insert other")
+      eub_assert(s2.insert_session(eub_new_session("old-" + i.to_string(), "person", Some("m"), Some("max"), 1L)).is_ok(), "insert old")
+    }
+    let mut obs_vm = 0
+    let mut obs_calls = 0
+    s2.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      if sql == station_store::EFFORTS_USED_BY_BEFORE_INDEX {
+        obs_calls += 1
+        obs_vm += vm
+      }
+    }))
+    let res = station_store::efforts_used_by_db(s2.db, false, "person", "codex", Some("m"), 100L).unwrap_or([])
+    s2.db.set_query_observer(None)
+    eub_assert(res.length() == 1 && res[0].effort == "max" && res[0].n == 1L, "fallback returns only mine")
+    eub_assert(obs_calls == 1 && obs_vm > 0 && obs_vm <= 512, "fallback vm_steps out of (0,512]: " + obs_vm.to_string())
+    fb_vm.push(obs_vm)
+    s2.close()
+  }
+  eub_assert(fb_vm[0] == fb_vm[1], "fallback vm_steps must stay invariant across 40 vs 400 unrelated sessions: " + fb_vm[0].to_string() + " vs " + fb_vm[1].to_string())
 
   // Verify usual_effort production helper wires into efforts_used_by_db
   let ue = usual_effort(store.db, "person", "codex", None, 20L).unwrap_or(None)
