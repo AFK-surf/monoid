@@ -644,6 +644,10 @@ fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got
 }
 
 fn Sharing::slot_claim_answered(self : Sharing, w : World, tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> Unit {
+  match self.slots.pending_claims.get(tok) {
+    Some(x) => self.note_host_reachability(x.host, unreached && result.is_err())
+    None => ()
+  }
   match result {
     Ok(a) => { self.slot_claim_answered_ok(clock_now_ms(w), tok, a.json()); return }
     Err(_) => ()

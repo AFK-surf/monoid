@@ -409,3 +409,52 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "parity(tools-reach): legacy Claude argv --mcp-config recovery via adopt_turn::left_turn_tools_lost, runner args, and proc_said(pid, 2)" {
+  let here = "http://127.0.0.1:4100/mcp"
+  let there = "http://127.0.0.1:12671/mcp"
+  let mk_cfg = fn(name : String, url : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("mcpServers", base_codec::json_obj([
+        (name, base_codec::json_obj([
+          ("type", base_codec::json_str("http")),
+          ("url", base_codec::json_str(url)),
+          ("headers", base_codec::json_obj([])),
+        ])),
+      ])),
+    ]))
+  }
+  let argv_there = Some(["-p", "--mcp-config", mk_cfg("stillfail", there)])
+  let argv_here = Some(["-p", "--mcp-config", mk_cfg("stillfail", here)])
+  let argv_other = Some(["-p", "--mcp-config", mk_cfg("github", there)])
+  debug_assert(tools_moved("", None, here, argv=argv_there), "legacy Claude argv with moved port is detected as tools_moved")
+  debug_assert(!tools_moved("", None, here, argv=argv_here), "legacy Claude argv with matching port is not tools_moved")
+  debug_assert(!tools_moved("", None, here, argv=argv_other), "non-stillfail server in --mcp-config is ignored")
+  debug_assert(!tools_moved("", None, here, argv=Some(["-p"])), "missing --mcp-config is not tools_moved")
+  debug_assert(!tools_moved("", None, here, argv=Some(["--mcp-config", "{not json"])), "malformed --mcp-config JSON is not tools_moved")
+  let snap_here = base_codec::json_stringify(base_codec::json_obj([("tools", base_codec::json_str(here))]))
+  debug_assert(!tools_moved(snap_here, None, here, argv=argv_there), "snapshot tools takes precedence over legacy argv")
+
+  // Penetrate adopt_turn.pion production entry (`left_turn_tools_lost`) reading runner-persisted `args` from `<id>.json` (all OSes).
+  let runners = station_sys::tmpdir() + "/sf-tools-reach-runners-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let runner_doc = base_codec::json_obj([
+    ("id", base_codec::json_str("claude-s1")),
+    ("pid", base_codec::json_int(99999999)),
+    ("args", base_codec::json_arr([
+      base_codec::json_str("-p"),
+      base_codec::json_str("--mcp-config"),
+      base_codec::json_str(mk_cfg("stillfail", there)),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(runners + "/claude-s1.json", base_codec::json_stringify(runner_doc).to_bytes()), "write runner json")
+  debug_assert(left_turn_tools_lost(runners, "claude-s1", "", 4100), "adopt_turn detects moved port from runner-persisted args")
+  debug_assert(!left_turn_tools_lost(runners, "claude-s1", "", 12671), "adopt_turn accepts matching port from runner-persisted args")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
+
+  // Real OS /proc/<pid>/cmdline (Linux) / KERN_PROCARGS2 (macOS) fallback via host_proc_said(pid, 2); Windows uses runner-persisted `args`.
+  if station_sys::os_name() != "win32" {
+    let self_raw = proc_said(host_shim::pid(), 2)
+    debug_assert(self_raw is Some(s) && s.length() > 0, "proc_said(pid, 2) reads own process cmdline")
+  }
+}

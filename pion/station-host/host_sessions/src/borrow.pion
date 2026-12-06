@@ -190,6 +190,10 @@ fn Borrowing::remote_cap(self : Borrowing, w : World, data : String, profile_id 
   match self.share { Some(sh) => sh.remote_cap(w, data, profile_id); None => None }
 }
 
+fn Borrowing::is_host_unreachable(self : Borrowing, host : String) -> Bool {
+  match self.share { Some(sh) => sh.is_host_unreachable(host); None => false }
+}
+
 // The lent login a process on `profile` starts with (a Claude token; None for a Codex login, in its home, and for a
 // profile of this station's own), taken once.
 fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Result[Option[String],String] {
