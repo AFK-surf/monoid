@@ -973,7 +973,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
           sfbase::tab_workspace_shown(said.1, said.2, want)
         }
         2 => sfbase::tab_workspace_signed_out()
-        3 => if said.2 { sfbase::tab_workspace_none() }
+        3 => {
+          sfbase::tab_workspace_saw_signed_in()
+          if said.2 {
+            sfbase::tab_workspace_none()
+          }
+        }
         4 => sfbase::tab_workspace_saw_signed_in()
         _ => ()
       }
