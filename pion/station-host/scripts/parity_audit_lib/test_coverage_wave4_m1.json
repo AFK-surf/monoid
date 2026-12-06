@@ -20,7 +20,7 @@
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/checkpoint_actions_parity_test.pion",
@@ -29,13 +29,15 @@
         {
           "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
           "test": "links say which kind of preview they are"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/link_preview_test.pion",
+          "test": "parity(actions-run): run and attempt URLs, multi-page job counts/ordering, and unavailable-jobs fallback"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "End-to-end multi-page actions_run() aggregation and jobs-API failure fallback with stubbed gh/GitHub API responses"
-      ],
-      "notes": "actions_run_of URL parsing, run_group classification, job_line step/anchor formatting, and iso_ms elapsed math verified in host_sessions."
+      "missing_assertions": [],
+      "notes": "All 3 tests of station/test/actions-run.test.ts ported against production actions_run_of and actions_run_with (called by actions_run): run/attempt URL parsing, multi-page job aggregation with failed-before-running ordering, and ended-attempt fallback when jobs fail."
     },
     {
       "ts_file": "station/test/actor-afresh-source.test.ts",
@@ -54,13 +56,17 @@
         {
           "file": "pion/station-host/host_sessions/src/actor_card_state_parity_test.pion",
           "test": "parity(actor-card-state-reader): ended/pending/closed/legacy-options/invalid cards, zero merged SQL, missing ts, and real Reader"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
+          "test": "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Concurrent writer interleaving during single-snapshot read and handover reader cancellation sharing"
+        "station/test/actor-card-state-reader.test.ts:183 Handover reader cancellation sharing across concurrent readers"
       ],
-      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts empty-string preservation, and real reader_data::Reader deliveryCardState dispatch verified."
+      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts preservation, real Reader deliveryCardState dispatch, and concurrent-writer single-snapshot isolation verified; handover reader cancellation sharing (line 183) remains partial."
     },
     {
       "ts_file": "station/test/admin-cli.test.ts",
@@ -447,7 +453,24 @@
     {
       "ts_file": "station/test/cli-lock-code.test.ts",
       "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion", "test": "cross-verified Node vectors: short_code, entry_hash, genesis, apply, lock_chain, person_fold, ws_tag"}, {"file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion", "test": "parity(cli-lock-code): short_code matches app and sfpages test vectors"}, {"file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion", "test": "parity(cli-lock-code): lock status and status format off rig, pending rig/whole, pinned, and removed stations"}, {"file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion", "test": "parity(cli-lock-code): lock status on moved workspace reports effective counts while on and off+code after off"}],
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion",
+          "test": "cross-verified Node vectors: short_code, entry_hash, genesis, apply, lock_chain, person_fold, ws_tag"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion",
+          "test": "parity(cli-lock-code): short_code matches app and sfpages test vectors"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion",
+          "test": "parity(cli-lock-code): lock status and status format off rig, pending rig/whole, pinned, and removed stations"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion",
+          "test": "parity(cli-lock-code): lock status on moved workspace reports effective counts while on and off+code after off"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Full short_code vectors, lock status/status formatting across off-rig/pending/pinned/removed, and moved-workspace effective counts verified in station_cli."
@@ -467,18 +490,20 @@
     },
     {
       "ts_file": "station/test/cli-status.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_ops/src/cli_ops_parity_test.pion",
           "test": "parity(cli-status): health_of strict validation and working_of state precedence"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/cli_status_parity_test.pion",
+          "test": "parity(cli-status): stopped, normal, offline/limited, front reconnecting, silent>60s, stale pid/null health, key conflict, and health_of/working_of"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "End-to-end `stillfail status` CLI text rendering from <data>/run/{station,presence,health}.json files"
-      ],
-      "notes": "All health_of validation cases and all working_of precedence/edge cases (60s boundary, dead pid, relayConflict, unresponsive > conflict) ported and verified."
+      "missing_assertions": [],
+      "notes": "All 8 tests of station/test/cli-status.test.ts ported against production station_cli::dispatch_cli(['status', ...]) and station_ops::{health_of, working_of}."
     },
     {
       "ts_file": "station/test/clone.test.ts",

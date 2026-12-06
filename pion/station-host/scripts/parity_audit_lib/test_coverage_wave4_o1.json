@@ -379,13 +379,17 @@
         {
           "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
           "test": "parity(media-size): JPEG dimensions respect EXIF orientation 6 (LE) and 8 (BE) and reject plain text"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/media_size_parity_test.pion",
+          "test": "parity(media-size): pictures and films are measured as shown including >64KB APP1 thumb and MP4/MOV rotation/v1/sound/large"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "MP4/MOV container dimension, rotation (90/270), duration (ms), and frame-count header parsing (shownFacts) and >64KB APP1 thumbnail JPEG"
+        "station/test/media-size.test.ts:29-31 Client-side in-memory mediaSize() cross-check against station file read"
       ],
-      "notes": "JPEG + EXIF LE/BE orientation swap verified via station_sessions::parse_image_size; MP4/MOV shownFacts is not yet ported."
+      "notes": "All 17 station-side file-read cases of station/test/media-size.test.ts ported against production base_codec::media_facts_read via station_sys::file_open_ro_under_nofollow; client-side in-memory mediaSize() cross-check (lines 29-31) remains partial."
     },
     {
       "ts_file": "station/test/message-page-read.test.ts",
