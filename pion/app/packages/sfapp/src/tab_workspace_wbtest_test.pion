@@ -47,18 +47,19 @@ fn fake_tab_given(tab : FakeTab) -> Unit {
 
 ///|
 /// What another tab, or the account, changes in the one core: the workspaces the account has no more (`gone`), whether
-/// they are read with an error (`failing`: `loaded: false`, the core's cloud.ts on a network's failure), whether it is
+/// they are not answered yet (`unanswered`), whether they are read with an error (`failing`: `loaded: false`, the core's cloud.ts on a network's failure), whether it is
 /// signed out; what the share sheet asked of which workspace (`shared_in`: its `shareIn` scopes).
 struct Elsewhere {
   gone : Array[String]
   mut failing : Bool
+  mut unanswered : Bool
   mut signed_out : Bool
   shared_in : Array[String]
 }
 
 ///|
 fn elsewhere() -> Elsewhere {
-  Elsewhere::{ gone: [], failing: false, signed_out: false, shared_in: [] }
+  Elsewhere::{ gone: [], failing: false, unanswered: false, signed_out: false, shared_in: [] }
 }
 
 ///|
@@ -77,6 +78,7 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
       }
       match (name, got.value) {
         ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("workspaces", Some(_)) if away.unanswered => sfbase::Topic::{ ..got, value: None }
         ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
         ("workspaces", Some(.Array(accounts))) if !away.gone.is_empty() || away.failing => {
           let kept = mbt_compat::arr_map(accounts, fn(a) {
@@ -323,4 +325,42 @@ test "a browser's tab over another app (the extension's window): the sheet's cha
   settings::fixture_changed()
   t.run_for(ui::move_most_ms)
   if tab.kept != "" || sfbase::app.picked.untracked() != "" { panic("signed out over another app, still kept (\{tab.kept})") }
+}
+
+///|
+test "a browser's tab signed out before its workspaces came: all it kept forgotten, a link's among it; a new tab whose prefs' workspace a failed read leaves out anchors nothing till it is read" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    // opened on a link, signed in, signed out before the workspaces answered: a real sign-out
+    new_run()
+    let tab = fake_tab("ws2", link="ws2")
+    fake_tab_given(tab)
+    let away = elsewhere()
+    away.unanswered = true
+    let src = tab_src(sffixture::fixture("home"), away, [])
+    let t = tab_tester(src, fps)
+    if tab_in_view(src) != "" { panic("\{at}: a workspace shown before the workspaces answered (\{tab_in_view(src)})") }
+    away.signed_out = true
+    settings::fixture_changed()
+    t.run_for(ui::move_most_ms)
+    if tab.kept != "" || tab.link != "" || sfbase::app.picked.untracked() != "" { panic("\{at}: signed out after signing in, still kept (kept \{tab.kept}, link \{tab.link}, anchored \{sfbase::app.picked.untracked()})") }
+    // a new tab (nothing kept), the prefs' workspace left out by a failed read: the first shown, nothing anchored
+    new_run()
+    let tab = fake_tab("")
+    fake_tab_given(tab)
+    let away = elsewhere()
+    let src = tab_src(sffixture::fixture("home"), away, [])
+    let want = tab_prefs_ws(src)
+    if want == "" { panic("\{at}: the fixture's prefs say no workspace: the test proves nothing") }
+    away.gone.push(want)
+    away.failing = true
+    let t = tab_tester(src, fps)
+    if tab_in_view(src) == "" || tab_in_view(src) == want { panic("\{at}: not the first shown meanwhile (\{tab_in_view(src)})") }
+    if tab.kept != "" || sfbase::app.picked.untracked() != "" { panic("\{at}: a failed read's stand-in anchored (kept \{tab.kept}, anchored \{sfbase::app.picked.untracked()})") }
+    away.gone.clear()
+    away.failing = false
+    settings::fixture_changed()
+    t.run_for(ui::move_most_ms)
+    if tab_in_view(src) != want || tab.kept != want || sfbase::app.picked.untracked() != want { panic("\{at}: read again, not on the prefs' \{want} (\{tab_in_view(src)}, kept \{tab.kept})") }
+  }
 }

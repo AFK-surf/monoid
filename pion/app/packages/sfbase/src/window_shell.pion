@@ -444,17 +444,27 @@ pub fn workspaces_read_whole(src : Source) -> Bool {
 ///|
 /// Workspace `ws` the one this tab shows signed in (sfapp's, as the workspace in view resolves: the prefs' on its first
 /// load, the tab's own kept, the person's switch, or the first of the account's in place of one gone), `whole` whether
-/// every account's workspaces were read whole (workspaces_read_whole): anchored to the tab, so the prefs another tab
-/// writes never move it, and kept by the tab for its next load. Another than the one anchored while a read failed (the
-/// one anchored left out for now) is shown meanwhile, the anchor kept: it comes back as the read does.
-pub fn tab_workspace_shown(ws : String, whole : Bool) -> Unit {
+/// every account's workspaces were read whole (workspaces_read_whole), `want` the prefs' (where a tab with none of its
+/// own opens): anchored to the tab, so the prefs another tab writes never move it, and kept by the tab for its next
+/// load. Another than the one it would show (the one anchored, else `want`) while a read failed (that one left out for
+/// now) is shown meanwhile, nothing anchored nor kept: it comes back as the read does.
+pub fn tab_workspace_shown(ws : String, whole : Bool, want : String) -> Unit {
   guard tab_keeps_workspace() && ws != "" else { return }
+  tab_ws_signed_in.v = true
   let anchored = app.picked.untracked()
-  if anchored != "" && anchored != ws && !whole {
+  let target = if anchored != "" { anchored } else { want }
+  if target != "" && target != ws && !whole {
     return
   }
-  tab_ws_signed_in.v = true
   tab_workspace_put(ws)
+}
+
+///|
+/// The tab signed in, the workspace it shows not known yet: signed out from here, all it kept is forgotten (a link's
+/// workspace among it), as after any sign-in.
+pub fn tab_workspace_saw_signed_in() -> Unit {
+  guard tab_keeps_workspace() else { return }
+  tab_ws_signed_in.v = true
 }
 
 ///|
