@@ -21,18 +21,12 @@ fn quantize_owner_active_ms(at_ms : Int64) -> Option[Int64] {
   if bucket > 0L { Some(bucket) } else { None }
 }
 
-// Builds `capabilities.stillfail_workspace` object `{ id, name, station, emoji?, icon?, stations }`
-// aligned 1:1 with `workspaceMetaOf` in `station/src/comma/surface.ts:214-248`.
-fn comma_workspace_meta_json(w : World, data : String, connect_ws : String) -> Option[base_codec::Json] {
-  let cloud = match disk_json(w, data + "/mesh/cloud.json") {
-    Ok(j) => j
-    Err(_) => return None
-  }
+// Pure workspace metadata builder from parsed cloud.json (shared by `comma_workspace_meta_json` and tests).
+fn comma_workspace_meta_from_cloud(cloud : base_codec::Json, connect_ws : String, fallback_host : String) -> Option[base_codec::Json] {
   let home = field(cloud, "workspace").trim()
   if home == "" || !matches_null(prop(cloud, "removed_at")) { return None }
   let target_ws = if connect_ws != "" { connect_ws } else { home }
   let self_id = field(cloud, "station").trim()
-  let fallback_host = station_sys::hostname()
   let mut ws_obj = cloud
   if target_ws != home {
     let mut found = false
@@ -101,6 +95,16 @@ fn comma_workspace_meta_json(w : World, data : String, connect_ws : String) -> O
   if ws_icon != "" { fields.push(("icon", base_codec::json_str(ws_icon))) }
   fields.push(("stations", base_codec::json_arr(final_stations)))
   Some(base_codec::json_obj(fields))
+}
+
+// Builds `capabilities.stillfail_workspace` object `{ id, name, station, emoji?, icon?, stations }`
+// aligned 1:1 with `workspaceMetaOf` in `station/src/comma/surface.ts:214-248`.
+fn comma_workspace_meta_json(w : World, data : String, connect_ws : String) -> Option[base_codec::Json] {
+  let cloud = match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  comma_workspace_meta_from_cloud(cloud, connect_ws, station_sys::hostname())
 }
 
 fn parse_chat_ref(ref_str : String) -> Option[(Int64, Option[String])] {

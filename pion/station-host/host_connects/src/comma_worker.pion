@@ -710,7 +710,12 @@ pub fn run_comma_worker(
       } else if mtype == "close" {
         break
       } else if (mtype == "response" || mtype == "error") && index_answered(bridge, eff_ws, cfg.id, follows, mtype, msg, clock_now_ms(w)) {
-        ()
+        for f in follows {
+          if f.last_refusal != "" {
+            io_eprintln(w, "comma: an index was not sent connect=" + cfg.id + " method=" + f.method + " error=" + f.last_refusal)
+            f.last_refusal = ""
+          }
+        }
       } else if mtype == "response" || mtype == "error" {
         let (nid, close_ws) = handle_pending_reply(w, ws, pending, posting, next_req_id, mtype, msg)
         next_req_id = nid

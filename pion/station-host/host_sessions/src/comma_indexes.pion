@@ -202,6 +202,29 @@ fn comma_collect_peer_results[T](ids : Array[String], results : Map[Int, Result[
   (ok_rows, unread)
 }
 
+fn comma_apply_rows(
+  idb : sql_db::Db,
+  stations : Array[StationRows],
+  unread : Array[String],
+  from_day : String,
+  usage : Bool,
+) -> Result[(Int, Int), String] {
+  let stats_rows : Array[(String, String, String)] = []
+  let task_rows : Array[(String, String, String)] = []
+  for s in stations {
+    for r in comma_stats_rows_of(s, from_day) { stats_rows.push(r) }
+    for r in comma_task_rows_of(s) { task_rows.push(r) }
+  }
+  let stats = RevIndex::open(idb, "stats_index")?
+  let tasks = RevIndex::open(idb, "task_index")?
+  let read = fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
+  idb.tx_err(fn(_t : sql_db::Db) -> Result[(Int, Int), String] {
+    let sc = if usage { stats.write(stats_rows, fn(row : base_codec::Json) -> Bool { match prop(row, "day") { Str(d) => d >= from_day && read(row); _ => false } })? } else { stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false)? }
+    let tc = tasks.write(task_rows, read)?
+    Ok((sc, tc))
+  }, index_db_err)
+}
+
 // A build of workspace `ws` (`CommaStats.build` + `#apply`): this station's rows and those of each other station that
 // answers, read with bounded-2 parallelism while preserving roster order; (stations unread, Stats rows changed, Task rows changed).
 fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64) -> Result[(Int, Int, Int), String] {
@@ -291,22 +314,9 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
     None => ()
   }
   let from_day = comma_day_of(from)
-  let stats_rows : Array[(String, String, String)] = []
-  let task_rows : Array[(String, String, String)] = []
-  for s in stations {
-    for r in comma_stats_rows_of(s, from_day) { stats_rows.push(r) }
-    for r in comma_task_rows_of(s) { task_rows.push(r) }
-  }
   comma_indexes_dir(data)
   let idb = ix(sql_db::Db::create(comma_index_path(data, ws), wait_ms=5000))?
-  let stats = RevIndex::open(idb, "stats_index")?
-  let tasks = RevIndex::open(idb, "task_index")?
-  let read = fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
-  let changed = idb.tx_err(fn(_t : sql_db::Db) -> Result[(Int, Int), String] {
-    let sc = if usage { stats.write(stats_rows, fn(row : base_codec::Json) -> Bool { match prop(row, "day") { Str(d) => d >= from_day && read(row); _ => false } })? } else { stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false)? }
-    let tc = tasks.write(task_rows, read)?
-    Ok((sc, tc))
-  }, index_db_err)
+  let changed = comma_apply_rows(idb, stations, unread, from_day, usage)
   idb.close()
   let (sc, tc) = changed?
   Ok((unread.length(), sc, tc))
