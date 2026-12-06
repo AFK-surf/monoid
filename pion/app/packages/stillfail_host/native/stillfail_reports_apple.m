@@ -18,8 +18,8 @@
 // (the settings' 「发送使用统计和错误报告」, this device's own, in reports.json beside the kept ones): everything goes
 // by `sf_send`, which looks first.
 //
-// SF_REPORTS_PURE (scripts/ios-reports-test.sh) leaves only what turns a kept report into its event: Foundation's, run
-// on a Mac by the test.
+// SF_REPORTS_PURE (`stillfail_reports_apple_test.m`) leaves only the pure Foundation formatting and state-machine
+// logic so macOS unit tests can exercise it without AppKit/MetricKit/Metal.
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #include <string.h>
@@ -591,15 +591,40 @@ __attribute__((unused)) static NSDictionary *sf_memory_runaway_event(
                                         jsHot, account, here, atMs, uuid, nil, nil);
 }
 
+/// Truncates `s` to at most `maxChars` UTF-16 units without splitting a composed character sequence or surrogate pair.
+static NSString *sf_cap_text(NSString *s, NSUInteger maxChars) {
+  if (!s || s.length <= maxChars) return s ?: @"";
+  if (maxChars <= 3) return [s substringToIndex:maxChars];
+  NSUInteger cut = [s rangeOfComposedCharacterSequenceAtIndex:maxChars - 3].location;
+  return [[s substringToIndex:cut] stringByAppendingString:@"..."];
+}
+
+/// Truncates a Hermes `name@line:col` key to `maxChars` while preserving a short trailing `@line:col` suffix when
+/// present so a single long symbol name cannot crowd out the rest of the `js=` segment.
+static NSString *sf_cap_js_fn(NSString *fnKey, NSUInteger maxChars) {
+  if (!fnKey || fnKey.length <= maxChars) return fnKey ?: @"";
+  NSRange at = [fnKey rangeOfString:@"@" options:NSBackwardsSearch];
+  if (at.location != NSNotFound && at.location > 0) {
+    NSString *suffix = [fnKey substringFromIndex:at.location];
+    if (suffix.length <= 16 && maxChars > suffix.length + 4) {
+      return [sf_cap_text([fnKey substringToIndex:at.location], maxChars - suffix.length)
+          stringByAppendingString:suffix];
+    }
+  }
+  return sf_cap_text(fnKey, maxChars);
+}
+
 /// Compact, PII-free single-line breakdown of a macOS `memory_runaway` trigger for GCP Cloud Trace (`client.error`
-/// `message`, capped at 900 chars). Only carries numeric sizes/rates, known Mach VM tag names, shell op names, and
-/// Hermes `name@line:col` short names.
+/// `message`, capped at 900 chars). Only carries an optional short dedup `runId`, numeric sizes/rates, known Mach VM
+/// tag names, shell op names, and capped Hermes `name@line:col` short names.
 __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
-    uint64_t footprintBeforeBytes, uint64_t footprintAfterBytes, int64_t windowMs,
+    NSString *runId, uint64_t footprintBeforeBytes, uint64_t footprintAfterBytes, int64_t windowMs,
     NSDictionary *statsBefore, NSDictionary *statsAfter, NSDictionary *jsHot,
     NSDictionary *nativeBefore, NSDictionary *nativeAfter) {
   static const NSUInteger kMaxChars = 900;
+  static const NSUInteger kMaxJsFnChars = 64;
   NSMutableArray<NSString *> *parts = [NSMutableArray array];
+  if (runId.length > 0) [parts addObject:[@"id=" stringByAppendingString:sf_cap_text(runId, 16)]];
   int64_t fpBeforeMb = (int64_t)(footprintBeforeBytes / (1024ULL * 1024ULL));
   int64_t fpAfterMb = (int64_t)(footprintAfterBytes / (1024ULL * 1024ULL));
   if (windowMs <= 0) {
@@ -686,7 +711,7 @@ __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
     }];
     NSMutableArray<NSString *> *fnItems = [NSMutableArray array];
     for (NSUInteger i = 0; i < fnKeys.count && i < 2; i++) {
-      [fnItems addObject:[NSString stringWithFormat:@"%@(%@%%)", fnKeys[i], fns[fnKeys[i]]]];
+      [fnItems addObject:[NSString stringWithFormat:@"%@(%@%%)", sf_cap_js_fn(fnKeys[i], kMaxJsFnChars), fns[fnKeys[i]]]];
     }
     if (busy || fnItems.count) {
       NSString *jsStr = busy ? [NSString stringWithFormat:@"js=%@%%", busy] : @"js=";
@@ -695,11 +720,100 @@ __attribute__((unused)) static NSString *sf_memory_runaway_trace_summary(
     }
   }
   NSString *out = [parts componentsJoinedByString:@"; "];
-  if (out.length > kMaxChars) {
-    NSUInteger cut = [out rangeOfComposedCharacterSequenceAtIndex:kMaxChars - 3].location;
-    out = [[out substringToIndex:cut] stringByAppendingString:@"..."];
+  return sf_cap_text(out, kMaxChars);
+}
+
+/// Pure Foundation state machine for persisting and delivering macOS MemoryRunaway Cloud Trace details across both
+/// in-process live delivery and next-launch crash_pending delivery. Callers hold `state_lock`.
+@interface SFMemRunawayTracker : NSObject {
+ @public
+  BOOL triggeredThisRun;
+  BOOL prevRunSaved;
+  BOOL prevRunPending;
+  NSString *prevRunDetail;
+  NSString *launchDetail;
+  NSString *liveDetail;
+  uint64_t liveGen;
+}
+@end
+@implementation SFMemRunawayTracker
+@end
+
+/// Marks `memory_runaway_pending` immediately upon crossing `SF_MEM_LIMIT` (before the Mach VM walk). If
+/// `crashPendingAlreadyRead` is NO (late sign-in after this run triggered), preserves any previous run's pending state
+/// in memory so it is neither overwritten nor confused with this run's trigger snapshot.
+__attribute__((unused)) static void sf_mem_runaway_begin(
+    SFMemRunawayTracker *t, NSMutableDictionary *state, BOOL crashPendingAlreadyRead) {
+  if (!crashPendingAlreadyRead && !t->triggeredThisRun) {
+    t->prevRunPending = [state[@"memory_runaway_pending"] boolValue];
+    t->prevRunDetail = t->prevRunPending ? sf_string(state[@"memory_runaway_detail"]) : nil;
+    t->prevRunSaved = YES;
   }
+  t->triggeredThisRun = YES;
+  state[@"memory_runaway_pending"] = @YES;
+  [state removeObjectForKey:@"memory_runaway_detail"];
+}
+
+/// Persists the immediate `(trigger)` native memory snapshot right after `sf_native_mem_snapshot()`.
+__attribute__((unused)) static void sf_mem_runaway_save_trigger(
+    SFMemRunawayTracker *t, NSMutableDictionary *state, NSString *detail) {
+  (void)t;
+  state[@"memory_runaway_pending"] = @YES;
+  if (detail.length > 0) state[@"memory_runaway_detail"] = detail;
+}
+
+/// Persists the full 15s delta summary and stages it for non-blocking live trace delivery.
+__attribute__((unused)) static void sf_mem_runaway_save_full(
+    SFMemRunawayTracker *t, NSMutableDictionary *state, NSString *detail) {
+  if (detail.length == 0) return;
+  state[@"memory_runaway_pending"] = @YES;
+  state[@"memory_runaway_detail"] = detail;
+  t->liveDetail = detail;
+  t->liveGen++;
+}
+
+/// Consumes any previous run's pending MemoryRunaway marker for `crash_pending`. When this run has already triggered
+/// (late sign-in), reads only the preserved previous-run state without touching this run's persisted marker.
+__attribute__((unused)) static BOOL sf_mem_runaway_consume_launch(
+    SFMemRunawayTracker *t, NSMutableDictionary *state) {
+  if (t->triggeredThisRun) {
+    if (!t->prevRunSaved || !t->prevRunPending) return NO;
+    t->launchDetail = t->prevRunDetail;
+    t->prevRunPending = NO;
+    t->prevRunDetail = nil;
+    return YES;
+  }
+  if (![state[@"memory_runaway_pending"] boolValue]) return NO;
+  t->launchDetail = sf_string(state[@"memory_runaway_detail"]);
+  [state removeObjectForKey:@"memory_runaway_pending"];
+  [state removeObjectForKey:@"memory_runaway_detail"];
+  return YES;
+}
+
+/// Pops the previous run's launch detail once (`host_detail("memory_runaway")`).
+__attribute__((unused)) static NSString *sf_mem_runaway_take_launch_detail(SFMemRunawayTracker *t) {
+  NSString *out = t->launchDetail;
+  t->launchDetail = nil;
   return out;
+}
+
+/// Pops the current run's live 15s detail once without disk I/O (`host_detail("memory_runaway_live")`).
+__attribute__((unused)) static NSString *sf_mem_runaway_take_live_detail(
+    SFMemRunawayTracker *t, uint64_t *outGen) {
+  if (t->liveDetail.length == 0) return nil;
+  NSString *out = t->liveDetail;
+  t->liveDetail = nil;
+  if (outGen) *outGen = t->liveGen;
+  return out;
+}
+
+/// Off-thread deferred clear run after the 3s trace export window so an OOM kill right after live pop still falls back
+/// to next-launch delivery, while surviving processes do not double-report on normal restart.
+__attribute__((unused)) static void sf_mem_runaway_finish_live_clear(
+    SFMemRunawayTracker *t, NSMutableDictionary *state, uint64_t gen) {
+  if (t->liveGen != gen || t->liveDetail != nil) return;
+  [state removeObjectForKey:@"memory_runaway_pending"];
+  [state removeObjectForKey:@"memory_runaway_detail"];
 }
 
 static const int64_t SF_MIB = 1024LL * 1024LL;
@@ -1334,8 +1448,12 @@ static NSString *sf_kept_dir(void) { return [sf_files_dir() stringByAppendingPat
 /// own, not NSUserDefaults (one of Apple's required-reason APIs); read and changed under state_lock, from the UI's
 /// thread too (the settings' switch), never behind reports_queue (a send waits there).
 static NSObject *state_lock;
-static NSString *sf_launch_mem_detail;
-static NSString *sf_live_mem_detail;
+static SFMemRunawayTracker *mem_tracker;
+static _Atomic int sf_crash_pending_read = 0;
+/// Delay before clearing persisted `memory_runaway_pending` after live Cloud Trace pop: longer than core-ts's
+/// `TRACE_EXPORT_MS` (3s) so an OOM kill during export still falls back to next-launch reporting, while surviving
+/// processes clear the marker off-thread and do not double-report on normal restart.
+static const int64_t SF_MEM_LIVE_CLEAR_DELAY_SEC = 10;
 
 static NSMutableDictionary *state_read(void) {
   @synchronized(state_lock) {
@@ -1698,12 +1816,18 @@ static void sf_mem_watch_start(void) {
     dispatch_source_cancel(mem_watch_timer);
     mem_watch_timer = nil;
     if (!sf_reporting()) return;
+    // Persist `memory_runaway_pending` immediately before walking Mach VM regions / malloc zones so an OOM kill
+    // mid-snapshot still leaves the launch marker on disk, while preserving any un-reported previous-run state.
+    NSString *runId = [[NSUUID.UUID.UUIDString.lowercaseString substringToIndex:8] copy];
+    BOOL alreadyRead = atomic_load(&sf_crash_pending_read) != 0;
+    state_change(^(NSMutableDictionary *state) {
+      sf_mem_runaway_begin(mem_tracker, state, alreadyRead);
+    });
     NSDictionary *nativeBefore = sf_native_mem_snapshot();
     NSString *triggerDetail = sf_memory_runaway_trace_summary(
-        fpBefore, fpBefore, 0, nil, nil, nil, nil, nativeBefore);
+        runId, fpBefore, fpBefore, 0, nil, nil, nil, nil, nativeBefore);
     state_change(^(NSMutableDictionary *state) {
-      state[@"memory_runaway_pending"] = @YES;
-      if (triggerDetail.length) state[@"memory_runaway_detail"] = triggerDetail;
+      sf_mem_runaway_save_trigger(mem_tracker, state, triggerDetail);
     });
     NSDictionary *statsBefore = sf_shell_stats_dict();
     int64_t t0 = sf_monotonic_ms();
@@ -1724,12 +1848,10 @@ static void sf_mem_watch_start(void) {
     }
     [NSFileManager.defaultManager removeItemAtPath:tmpPath error:nil];
     NSString *fullDetail = sf_memory_runaway_trace_summary(
-        fpBefore, fpAfter, ms, statsBefore, statsAfter, jsHot, nativeBefore, nativeAfter);
+        runId, fpBefore, fpAfter, ms, statsBefore, statsAfter, jsHot, nativeBefore, nativeAfter);
     if (fullDetail.length) {
       state_change(^(NSMutableDictionary *state) {
-        state[@"memory_runaway_pending"] = @YES;
-        state[@"memory_runaway_detail"] = fullDetail;
-        sf_live_mem_detail = fullDetail;
+        sf_mem_runaway_save_full(mem_tracker, state, fullDetail);
       });
     }
     double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
@@ -1754,6 +1876,10 @@ __attribute__((constructor)) static void reports_start(void) {
   posthog_key = sf_string(info[@"StillfailPosthogKey"]) ?: @"";
   reports_queue = dispatch_queue_create("stillfail-reports", DISPATCH_QUEUE_SERIAL);
   state_lock = [NSObject new];
+  mem_tracker = [SFMemRunawayTracker new];
+  // Shipped macOS/iOS app bundles carry `StillfailPosthogKey` so `sf_mem_watch_start` and `sf_scan_crash_pending_mask`
+  // stay active, while bare Mach-O tests (`host_parity_test.pion`) omit the key and rely on this guard to stay silent.
+  // If `StillfailPosthogKey` is ever removed from release Info.plist, decouple mem watch + crash_pending here.
   if (!sf_has_key()) return;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (@available(macOS 12.0, iOS 14.0, *)) {
@@ -1839,8 +1965,6 @@ static void sf_hang(NSString *json, NSString *name) {
   });
 }
 
-static _Atomic int sf_crash_pending_read = 0;
-
 /// Scans kept crash/watchdog/MetricKit hang files (read-only, without touching PostHog delivery) and any persisted
 /// MemoryRunaway marker, returning a bitmask once per process: 1=crash, 2=watchdog_hang, 4=memory_runaway, 8=metric_hang.
 static int32_t sf_scan_crash_pending_mask(void) {
@@ -1860,24 +1984,24 @@ static int32_t sf_scan_crash_pending_mask(void) {
     else if ([kind isEqual:@"memory_runaway"]) mask |= 4;
     else if ([kind isEqual:@"hang"]) mask |= 8;
   }
-  if ([state_read()[@"memory_runaway_pending"] boolValue]) {
-    __block BOOL pendingMem = NO;
-    __block NSString *pendingDetail = nil;
-    state_change(^(NSMutableDictionary *state) {
-      if ([state[@"memory_runaway_pending"] boolValue]) {
-        pendingMem = YES;
-        pendingDetail = sf_string(state[@"memory_runaway_detail"]);
-        [state removeObjectForKey:@"memory_runaway_pending"];
-        [state removeObjectForKey:@"memory_runaway_detail"];
-      }
-    });
-    if (pendingMem) {
-      mask |= 4;
-      @synchronized(state_lock) {
-        sf_launch_mem_detail = pendingDetail;
-      }
+  BOOL triggered = NO;
+  BOOL hadPending = NO;
+  @synchronized(state_lock) {
+    triggered = mem_tracker->triggeredThisRun;
+    if (triggered) {
+      hadPending = sf_mem_runaway_consume_launch(mem_tracker, nil);
+    } else {
+      hadPending = [state_read()[@"memory_runaway_pending"] boolValue];
     }
   }
+  if (!triggered && hadPending) {
+    __block BOOL consumed = NO;
+    state_change(^(NSMutableDictionary *state) {
+      consumed = sf_mem_runaway_consume_launch(mem_tracker, state);
+    });
+    hadPending = consumed;
+  }
+  if (hadPending) mask |= 4;
   return mask;
 }
 
@@ -1967,24 +2091,29 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
 static NSString *sf_take_detail(NSString *what) {
   if ([what isEqual:@"memory_runaway"]) {
     @synchronized(state_lock) {
-      NSString *out = sf_launch_mem_detail;
-      sf_launch_mem_detail = nil;
-      return out;
+      return sf_mem_runaway_take_launch_detail(mem_tracker);
     }
   }
   if ([what isEqual:@"memory_runaway_live"]) {
+    NSString *out = nil;
+    uint64_t gen = 0;
     @synchronized(state_lock) {
-      if (!sf_live_mem_detail.length) return nil;
+      out = sf_mem_runaway_take_live_detail(mem_tracker, &gen);
     }
-    __block NSString *out = nil;
-    state_change(^(NSMutableDictionary *state) {
-      if (sf_live_mem_detail.length) {
-        out = sf_live_mem_detail;
-        sf_live_mem_detail = nil;
-        [state removeObjectForKey:@"memory_runaway_pending"];
-        [state removeObjectForKey:@"memory_runaway_detail"];
-      }
-    });
+    if (out.length > 0) {
+      // Never block the render thread with reports.json disk I/O, and defer clearing until after core-ts's 3s trace
+      // batch export window so an immediate OOM kill still falls back to next-launch reporting.
+      dispatch_queue_t q = nil;
+#if !TARGET_OS_IPHONE
+      q = mem_watch_queue;
+#endif
+      if (!q) q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SF_MEM_LIVE_CLEAR_DELAY_SEC * NSEC_PER_SEC), q, ^{
+        state_change(^(NSMutableDictionary *state) {
+          sf_mem_runaway_finish_live_clear(mem_tracker, state, gen);
+        });
+      });
+    }
     return out;
   }
   return nil;
