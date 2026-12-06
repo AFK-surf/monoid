@@ -1235,7 +1235,35 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.mbt:1253:5-1265:6@stillfail")
     sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.mbt:1267:5-1267:40@stillfail")
-    sf::window_keys_node(root, line=fn() { .Bar }, loc="src/sfapp/app.mbt:1268:5-1268:50@stillfail")
+    sf::window_keys_node(root, line=fn() { .Bar }, dock=lone_dock(root, wid), loc="src/sfapp/app.mbt:1268:5-1268:50@stillfail")
+  }
+}
+
+///|
+/// What takes the page window `wid` shows back to the first window (移回主窗口), for the window's own buttons where they
+/// are the app's (sf's window_keys_node's `dock`: `[移回主窗口 | − | □ | ×]`), the page's bar holding none then: a drive
+/// file's (sfpages' drive_window_back), a web service's or a visualization's (service_window_back), a station's screen's
+/// or a terminal's (screen_window_back), a chat's file from the whole window's viewer (back there, sfbase's
+/// viewer_window_back, the window closed). None in the first window or one run alone, nor for a tab from the panel (its
+/// 移到侧边 its bar's).
+fn lone_dock(root : view::View, wid : Int) -> () -> Option[() -> Unit] {
+  fn() {
+    guard wid > 0 else { return Option::None }
+    match sfbase::lone_page.v {
+      Some(p) =>
+      match p {
+        .DriveRead(_) | .DrivePlay(_) => Some(fn() { sfpages::drive_window_back(p) })
+        .Service(_, _) | .PreviewFile(_, _, _, _) => Some(fn() { sfpages::service_window_back(p) })
+        .Screen(_) | .Terminal(_) => Some(sfpages::screen_window_back)
+        .SideTab(f) if sfbase::window_tab_viewing(f) =>
+        Some(fn() {
+          sfbase::viewer_window_back(f)
+          lone_closed(root)
+        })
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
   }
 }
 

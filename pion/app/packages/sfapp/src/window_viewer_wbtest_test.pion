@@ -9,9 +9,11 @@ import "ui"
 // again with the same player; the window closed by its own close, let go of.
 
 ///|
-/// beside_tester's at 1440 × 900 on a Mac whose app opens windows of its run, frames `fps` a second.
-fn wv_tester(fps : Double) -> ui::Tester {
-  let t = beside_tester(mode="chat-download", w=1440.0, h=900.0)
+/// beside_tester's at 1440 × 900 on a Mac (`platform` 3: on Windows, its own buttons the app's) whose app opens windows
+/// of its run, frames `fps` a second.
+fn wv_tester(fps : Double, platform? : Int) -> ui::Tester {
+  let platform = platform.unwrap_or(0)
+  let t = beside_tester(mode="chat-download", w=1440.0, h=900.0, platform=platform, inset=platform == 3, corner=if platform == 3 { 8.0 } else { 0.0 })
   t.set_frame_period(1000.0 / fps)
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -188,13 +190,23 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     let wid = t.windows_beside()[0].0
     let closes = fn() { mbt_compat::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length() }
     let closed = closes()
-    // (on Windows, its own buttons in its top row: 移回主窗口 clear of them, no way back at the bar's start)
+    // (on Windows, its own buttons in its top row: one 移回主窗口, first of them ([移回主窗口 | − | □ | ×]), no way back at
+    // the bar's start)
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
-    let faults = mbt_compat::ref_new(([], false))
-    t.in_window(wid, fn() { faults.v = (t.window_keys_faults(), t.query(.Button, label=sf::t("common.back")) is Some(_)) })
+    let faults = mbt_compat::ref_new(([], false, 0, -1.0))
+    t.in_window(wid, fn() {
+      let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
+      let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
+        Some(m) if docks.length() == 1 => m.rect.0 - docks[0].rect.0
+        _ => -1.0
+      }
+      faults.v = (t.window_keys_faults(), t.query(.Button, label=sf::t("common.back")) is Some(_), docks.length(), before_min)
+    })
     if faults.v.0 != [] { panic("\{mode}: window keys faults") }
     if faults.v.1 { panic("\{mode}: a way back in a window of its own") }
+    if faults.v.2 != 1 { panic("\{mode}: \{faults.v.2} 移回主窗口") }
+    if faults.v.3 != sf::bar_key_side + 2.0 { panic("\{mode}: 移回主窗口 not first of the window's own buttons (\{faults.v.3})") }
     let pressed = mbt_compat::ref_new(false)
     t.in_window(wid, fn() {
       t.move_to(600.0, 300.0)
@@ -214,4 +226,44 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     if sfbase::app.nav.top() != page { panic("\{mode}: not back on top") }
     if closes() != closed { panic("\{mode}: a view closed coming back") }
   }
+}
+
+///|
+test "大屏 on Windows: the whole window's picture in a window of its own has one 移回主窗口, first of the window's own buttons ([移回主窗口 | − | □ | ×]); pressed, back in the whole window's viewer, the window closed" {
+  let t = wv_tester(60.0, platform=3)
+  let (x, y) = chat_picture(t)
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  let got = mbt_compat::ref_new((0, -1.0, []))
+  t.in_window(wid, fn() {
+    let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
+    let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
+      Some(m) if docks.length() == 1 => m.rect.0 - docks[0].rect.0
+      _ => -1.0
+    }
+    got.v = (docks.length(), before_min, t.window_keys_faults())
+  })
+  if got.v.0 != 1 { panic("\{got.v.0} 移回主窗口") }
+  if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
+  if got.v.2 != [] { panic("window keys faults") }
+  if !wv_has(t, wid, sf::t("web-pages.window.backToMain")) { panic("none") }
+  let pressed = mbt_compat::ref_new(false)
+  t.in_window(wid, fn() {
+    match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
+      Some(b) => {
+        pressed.v = true
+        t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
+      }
+      None => ()
+    }
+  })
+  if !pressed.v { panic("not pressed") }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("the window still open") }
+  if sfbase::viewer.get() is None { panic("not back in the whole window's viewer") }
 }

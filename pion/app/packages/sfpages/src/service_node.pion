@@ -931,7 +931,8 @@ fn station_label(src : sfbase::Source, station : String) -> String {
 /// A page's compact bar in `parent` (the phone's service_bar): 对话 back in the accent (`on_back`), the page's name and
 /// its station on one line, from `top` above it down (the status bar's height as it is).
 fn service_page_top_node(parent : view::View, src : sfbase::Source, station : String, name : () -> String, on_back : () -> Unit, top : () -> Double, back_label : Option[() -> String], window : Option[() -> Option[() -> Unit]], back_to_main : Option[() -> Unit]) -> Unit {
-  // (in a window of its own beside the app's: no way back at its start, 移回主窗口 at its end)
+  // (in a window of its own beside the app's: no way back at its start, 移回主窗口 at its end; none where the window's own
+  // buttons are the app's: it is among them, sf's window_keys_node's `dock`)
   let back_label = if back_to_main is Some(_) { Some(fn() { "" }) } else { back_label }
   let back_label = match back_label { Some(l) => l, None => fn() { sfbase::svc("android-chat.preview.back") } }
   let window = match window { Some(w) => w, None => fn() { Option::None } }
@@ -942,7 +943,7 @@ fn service_page_top_node(parent : view::View, src : sfbase::Source, station : St
     } else {
       name() + " · " + s
     }
-  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) || back_to_main is Some(_) }, trailing=fn(e) {
+  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) || (back_to_main is Some(_) && !ui::window_keys_own_now()) }, trailing=fn(e) {
     match back_to_main {
       Some(f) => {
         sf::round_key_node(e, "window-dock", fn() { sf::t("web-pages.window.backToMain") }, f, icon_size=18.0)
@@ -1114,15 +1115,20 @@ pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Pa
 }
 
 ///|
+/// A web service's page or a visualization's (`p`) in the window of its own this is taken back to where it was (移回主窗口):
+/// on top of its stack there, its site view as it is, the window closed (sfbase's window_take_back).
+pub fn service_window_back(p : sfbase::Page) -> Unit {
+  if sfbase::window_take_back(p) {
+    sfbase::window_page_on_top(p)
+  }
+}
+
+///|
 /// A web service's page or a visualization's (`p`) in a window of its own, in `v` (all of it: sfapp's lone_tree): its
 /// page and site view handed over as they were, its bar under the window's top (`top`), its back 移回主窗口 (taken back
 /// to where it was, the window closed: sfbase's window_take_back).
 pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page, top : () -> Double) -> Unit {
-  let back = fn() {
-    if sfbase::window_take_back(p) {
-      sfbase::window_page_on_top(p)
-    }
-  }
+  let back = fn() { service_window_back(p) }
   let wid = ui::current_window_id()
   match p {
     .Service(station, job) => {

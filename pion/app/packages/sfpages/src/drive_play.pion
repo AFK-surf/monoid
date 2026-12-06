@@ -83,7 +83,7 @@ pub fn drive_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page)
 ///|
 /// Page `p` in a window of its own taken back to the first window (移回主窗口): where it is on its stack still, shown there
 /// again; else put on top of it there.
-fn drive_window_back(p : sfbase::Page) -> Unit {
+pub fn drive_window_back(p : sfbase::Page) -> Unit {
   let page = sfbase::lone_page.v.unwrap_or(p)
   if !sfbase::window_take_back(page) {
     return

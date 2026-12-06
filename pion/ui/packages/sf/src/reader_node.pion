@@ -714,8 +714,12 @@ fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_
     }
     tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/reader_node.mbt:831:7-838:8@ui")
     |> ignore
+    // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
     match back_to_main {
-      Some(f) => tool_node(row, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, f, tip=tips) |> ignore
+      Some(f) =>
+      row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(b) {
+        tool_node(b, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, f, tip=tips) |> ignore
+      })
       Option::None => ()
     }
   }, back, tips, loc="src/controls/reader_node.mbt:775:3-843:4@ui")

@@ -653,11 +653,14 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         }, loc="src/sfpages/screen_bars_node.mbt:662:9-666:11@stillfail")
         r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.mbt:667:9-667:119@stillfail")
         // (alone in a window of this run beside the first: 移回主窗口, the screen back on top there, its view as it is)
+        // (none where the window's own buttons are the app's: it is among them, sf's window_keys_node's `dock`)
         if pg.lone && wid > 0 {
-          sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, fn() {
-            screen_window_back()
-          }, tip=pg.tips)
-          |> ignore
+          r.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(k) {
+            sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, fn() {
+              screen_window_back()
+            }, tip=pg.tips)
+            |> ignore
+          })
         }
       }, fn() { (pg.close)() }, pg.tips, middle=fn(m) {
         m.pick(at_once=true, sim_wide, fn(slot, is_sim) {

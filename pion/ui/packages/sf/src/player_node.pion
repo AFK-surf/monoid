@@ -1898,8 +1898,13 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
           }, tip=tips, loc="src/controls/player_node.mbt:2074:15-2086:16@ui"))
         }, loc="src/controls/player_node.mbt:2071:11-2088:13@ui")
         pn.watch_focus(tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, bar_ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/player_node.mbt:2090:13-2097:14@ui"))
+        // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
         match back_to_main {
-          Some(f) => pn.watch_focus(tool_node(row, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, bar_ink, corner, f, tip=tips))
+          Some(f) =>
+          row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(r) {
+            r.row(.Is(true)) |> ignore
+            pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, bar_ink, corner, f, tip=tips))
+          })
           Option::None => ()
         }
       }, fn() { pn.leave(on_back) }, tips, loc="src/controls/player_node.mbt:2040:7-2102:8@ui")

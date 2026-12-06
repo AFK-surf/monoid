@@ -256,6 +256,44 @@ test "小屏 on a desktop: a web service's page of its own sent to a window of i
 }
 
 ///|
+test "小屏 on Windows: a web service's page in a window of its own has one 移回主窗口, first of the window's own buttons ([移回主窗口 | − | □ | ×]), its bar's end bare; pressed, the page back here with its one site view" {
+  sfapp::new_run()
+  let src = sffixture::fixture("service")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=3, window_inset=true, window_corner=8.0)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 1120.0, 800.0)
+  t.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(sfbase::Page::Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let site = wd_site_of("j-web")
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  let got = mbt_compat::ref_new((0, -1.0, [], []))
+  t.in_window(wid, fn() {
+    let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
+    let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
+      Some(m) if docks.length() == 1 => m.rect.0 - docks[0].rect.0
+      _ => -1.0
+    }
+    got.v = (docks.length(), before_min, t.audit(), t.window_keys_faults())
+  })
+  if got.v.0 != 1 { panic("\{got.v.0} 移回主窗口") }
+  if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
+  if got.v.2 != [] { panic("audit \{wd_listed(got.v.2)}") }
+  if got.v.3 != [] { panic("window keys \{wd_listed(got.v.3)}") }
+  if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) { panic("移回主窗口 not pressed") }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("the window still open") }
+  if !(sfbase::app.nav.top() is .Service(_, _)) || wd_site_of("j-web") != site || t.views().contains("close \{site}") { panic("not back with its site view") }
+}
+
+///|
 test "大屏: a drive's film in a window of its own goes to the next of its folder there: the window shows the next, the first window's page follows it held, never playing it a second time; 移回主窗口 brings the next back" {
   let t = wd_desk_drive("player-video", 60.0)
   guard sfbase::app.nav.top() is .DrivePlay(first) else { panic("not the player") }
@@ -320,7 +358,7 @@ test "大屏: a drive's film in a window of its own, another page put over its o
 }
 
 ///|
-test "大屏 on a Mac and on Windows: a drive's text read and its film played in a window of their own have no way back at their bar's start, 移回主窗口 at its end, clear of Windows' own buttons; nothing the audit finds" {
+test "大屏 on a Mac and on Windows: a drive's text read and its film played in a window of their own have no way back at their bar's start, one 移回主窗口: at the bar's end on a Mac, first of Windows' own buttons there ([移回主窗口 | − | □ | ×]), the bar's none; nothing the audit finds" {
   for platform in [0, 3] {
     for mode in ["reader", "player-video"] {
       let at = "\{mode} on platform \{platform}"
@@ -331,19 +369,33 @@ test "大屏 on a Mac and on Windows: a drive's text read and its film played in
       t.set_window_inset_of(wid, platform == 3)
       t.run_for(ui::move_most_ms)
       wd_reveal(t, wid)
-      let got = mbt_compat::ref_new((false, false, [], []))
+      let got = mbt_compat::ref_new((0, false, [], [], 0.0))
       t.in_window(wid, fn() {
-        got.v = (
-          t.query(.Button, label=sf::t("web-pages.window.backToMain")) is Some(_),
-          t.query(.Button, label=sf::t("common.back")) is Some(_),
-          t.audit(),
-          t.window_keys_faults(),
-        )
+        let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
+        // (where it stands from the window's minimize: one key and the gap between them before it on Windows)
+        let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
+          Some(m) if docks.length() == 1 => m.rect.0 - docks[0].rect.0
+          _ => -1.0
+        }
+        got.v = (docks.length(), t.query(.Button, label=sf::t("common.back")) is Some(_), t.audit(), t.window_keys_faults(), before_min)
       })
-      if !got.v.0 { panic("\{at}: no 移回主窗口") }
+      if got.v.0 != 1 { panic("\{at}: \{got.v.0} 移回主窗口") }
       if got.v.1 { panic("\{at}: a way back in a window of its own") }
       if got.v.2 != [] { panic("\{at}: audit \{wd_listed(got.v.2)}") }
       if got.v.3 != [] { panic("\{at}: window keys \{wd_listed(got.v.3)}") }
+      if platform == 3 && got.v.4 != sf::bar_key_side + 2.0 { panic("\{at}: 移回主窗口 not first of the window's own buttons (\{got.v.4})") }
+      if platform == 0 && got.v.4 != -1.0 { panic("\{at}: window keys on a Mac") }
+      // (its own buttons the system's again: 移回主窗口 back at the bar's end, still one)
+      if platform == 3 {
+        t.set_window_inset_of(wid, false)
+        t.run_for(ui::move_most_ms)
+        wd_reveal(t, wid)
+        let n = mbt_compat::ref_new(0)
+        t.in_window(wid, fn() { n.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length() })
+        if n.v != 1 { panic("\{at}: \{n.v} 移回主窗口 with the system's buttons") }
+        t.set_window_inset_of(wid, true)
+        t.run_for(ui::move_most_ms)
+      }
       if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) { panic("\{at}: 移回主窗口 not pressed") }
       t.run_for(ui::move_most_ms)
       if t.windows_beside() != [] { panic("\{at}: the window still open") }
