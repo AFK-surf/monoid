@@ -321,6 +321,7 @@ test "connect inbound explicit_runtime and explicit_model bypass automatic tier 
   let cfg_live = host_connects::LiveConnectConfig::{
     id: "sl",
     name: "Slack",
+    bot_name: "",
     kind: "slack",
     workspace: "ws1",
     enabled: true,

@@ -323,6 +323,7 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
+  refresh_connect_bots(owner, data, connects)
   let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(j) => j
     NotReady | Err(_) => return

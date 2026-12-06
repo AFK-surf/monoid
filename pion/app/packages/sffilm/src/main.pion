@@ -7,6 +7,7 @@ import "hostapi"
 import "mbt_compat"
 import "sf_assets_native"
 import "sfapp"
+import "sfbase"
 import "sfapp_assets_native"
 import "ui"
 import "view"
@@ -138,14 +139,35 @@ fn main() -> Unit {
       }
     }
     // (MBUI_FILM_WINDOWS_HERE=1: a desktop whose windows open in this run, as a Mac's: what offers a window of its
-    // own shown, one opened (a chat sent to one by the drive) registered as window 1 beside the first)
+    // own shown, one opened (a chat sent to one by the drive) registered as window 1 beside the first, the next 2, …)
     if native_env("MBUI_FILM_WINDOWS_HERE") == "1" {
       h.window_opens = fn() { true }
       h.windows_in_process = fn() { true }
-      h.window_open_id = fn(_) { 1 }
+      // (each window opened its own id, from 1)
+      let opened = mbt_compat::ref_new(0)
+      h.window_open_id = fn(_) {
+        opened.v += 1
+        opened.v
+      }
       h.window_front_id = fn(_) { true }
     }
-    (sfapp::app_tree(src_fn()))(root)
+    // (MBUI_FILM_WORKSPACE=<ws>: the first window drawn as a workspace's own window for it, its 移回主窗口 shown; a
+    // window beside the first is not drawn here)
+    // (after the source is made: making it starts the run anew)
+    let src = src_fn()
+    let own = native_env("MBUI_FILM_WORKSPACE")
+    if own != "" {
+      sfbase::workspace_window_drawn(own)
+    }
+    (sfapp::app_tree(src))(root)
+    // (MBUI_FILM_DETACHED=<ws>: with MBUI_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run
+    // begins: what the first window shows of it, its rail's mark and, all of them so, its card)
+    let detached = native_env("MBUI_FILM_DETACHED")
+    if detached != "" {
+      for ws in detached.split(",") {
+        sfbase::workspace_window_open(ws.to_string()) |> ignore
+      }
+    }
   }
 
   let (w, h) = parse_win(arg("MBUI_WIN"))

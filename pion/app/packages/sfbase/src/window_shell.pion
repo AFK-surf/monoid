@@ -182,7 +182,21 @@ pub fn window_shell_begin(wid : Int) -> Unit {
   guard wid > 0 else { return }
   window_shells.set(wid, wid)
   shells_open.set(wid, true)
+  // (this shell's life its own: an answer asked by one closed before in a window of the same id never comes here)
+  shell_gen_count.v += 1
+  shell_gens.set(wid, shell_gen_count.v)
   shell_use(wid)
+}
+
+///|
+/// Which life of shell `sid` it is now (window_shell_begin's: a window's id may be another window's again once that
+/// one closed); the first window's, 0, always. -1: none open.
+fn shell_gen_of(sid : Int) -> Int {
+  if sid == 0 {
+    0
+  } else {
+    mbt_compat::ordered_map_get_mapkey(shell_gens, sid).unwrap_or(-1)
+  }
 }
 
 ///|
@@ -215,13 +229,24 @@ fn window_shell_gone(wid : Int) -> Unit {
       for w in orphans {
         window_shells.remove(w)
       }
+      shell_gens.remove(sid)
       if process_host.untracked() == sid {
         process_host_hand_on(sid)
+      }
+      // (the first hidden as it closed, none other the app whole left: shown again where no app runs on with no window
+      // of it (Windows, Linux: a run there ends with its last window, never one left with none to come back by); a
+      // Mac's keeps it in the Dock, brought back from there)
+      if first_shell_gone.v && shells_open.is_empty() && !first_window_kept_hidden() {
+        first_window_back()
       }
     }
     _ => ()
   }
   window_shells.remove(wid)
+  // (the workspace it showed, or was opened for and never drew, the first window's to show again, what waited for it
+  // let go of: window_workspace.pion; the chat whose notice it took off forgotten: notices.pion)
+  workspace_window_gone(wid)
+  notices_window_gone(wid)
 }
 
 ///|
@@ -247,6 +272,44 @@ pub fn window_shell_first_closed() -> Unit {
 }
 
 ///|
+/// The first window back (shown again from the Dock, the taskbar or a window's 移回主窗口): the process's host its
+/// shell again, its loops going on there from what they read now.
+pub fn window_shell_first_back() -> Unit {
+  guard first_shell_gone.v else { return }
+  first_shell_gone.v = false
+  process_host.set(0)
+}
+
+///|
+/// Whether a first window hidden as it closed stays so with no window of the app shown: a Mac's, in its Dock (a run on
+/// Windows or Linux ends with its last window, never one left with none to come back by).
+fn first_window_kept_hidden() -> Bool {
+  match ui::keys_system() {
+    0 | 1 => true
+    _ => false
+  }
+}
+
+///|
+/// Whether the first window was closed (hidden) while another window is the app whole (window_shell_first_closed), not
+/// back since.
+pub fn window_shell_first_gone() -> Bool {
+  first_shell_gone.v
+}
+
+///|
+/// The first window closing (its close button, ⌘W, the system's: @hostapi.set_window_close, sf's window_keys_node
+/// `close`) while a window of the run beside it is the app whole (a workspace's own window): the first is to be hidden,
+/// not closed (a Mac's host hides it; else its caller), the process's loops handed to that window's shell
+/// (window_shell_first_closed) till it comes back (window_shell_first_back). Whether it is to be hidden so; false: it
+/// closes as it would, the run ending with it.
+pub fn first_window_closing() -> Bool {
+  guard !shells_open.is_empty() else { return false }
+  window_shell_first_closed()
+  true
+}
+
+///|
 /// `f` done in shell `sid` (one open; else in the shell in place): what a window's own act left to be done later (an
 /// answer of the core's) done in the window that asked it, whichever window is in place as it comes.
 pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
@@ -261,10 +324,16 @@ pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
 
 ///|
 /// `f` to be called later (an answer of the core's, a stream's value) done in the shell in place now, the one that asks.
-/// An answer nobody reads stays as it is (unread_answer).
+/// An answer nobody reads stays as it is (unread_answer); one that comes after the shell that asked it closed is let be
+/// (its window gone: what it would open or move is that window's, never the one in place's), even where another window
+/// of the same id is a shell now (shell_gen_of).
 pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
   let sid = shell_in.v
+  let gen = shell_gen_of(sid)
   fn(x) {
+    // (asked by a shell closed since, even one whose window's id another window has now: its window gone, nobody reads
+    // it; never done in the shell in place, which did not ask it: a page it opens, a stack it moves, the first window's)
+    guard gen >= 0 && shell_gen_of(sid) == gen else { return }
     if shell_in.v == sid {
       f(x)
     } else {
@@ -303,11 +372,13 @@ pub fn window_shells_reset() -> Unit {
   shell_slots.clear()
   shell_enters.clear()
   shell_leaves.clear()
+  shell_gens.clear()
   window_ws_pin.v = ""
   tab_ws_keep.v = Option::None
   tab_ws_signed_in.v = false
   first_shell_gone.v = false
   process_host.set(0)
+  workspace_windows_reset()
 }
 
 ///|
@@ -344,14 +415,22 @@ pub fn window_writes_workspace() -> Bool {
 ///|
 /// Workspace `ws` the one in view in this shell's window: its own (app.picked, the pin of a pinned window moving with
 /// it), and, where this shell writes the workspace (window_writes_workspace), the prefs' `workspace` through `write`
-/// (the core's `prefs.set`): where the app opens next. A pinned window's switch never moves where the first opens.
-pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Unit {
+/// (the core's `prefs.set`): where the app opens next. A pinned window's switch never moves where the first opens. One
+/// another window shows live (window_workspace.pion's one live view of each): that window to the front, nothing changed
+/// here; whether it is in view here now (false: what was to follow it is that window's: in_workspace_window).
+pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Bool {
+  if workspace_window_front(ws) {
+    return false
+  }
   app.picked.set(ws)
   if window_writes_workspace() {
     write(ws)
   } else if ws != "" {
     window_ws_pin.v = ws
+    // (a workspace's own window shows that one from now on: window_workspace.pion)
+    workspace_window_moved(shell_in.v, ws)
   }
+  true
 }
 
 ///|

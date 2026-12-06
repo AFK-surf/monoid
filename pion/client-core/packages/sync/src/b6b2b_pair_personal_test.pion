@@ -119,6 +119,7 @@ test "b6b2b pair find: personal-only approval begins from another workspace" {
     lw_must(w.fresh.pair_waiting_in(lw_pub_hex(keys.n_base)).0.length() == 0, "there are no ordinary workspaces to pair")
     pt_call(w.fresh, 949, "lock.pair", pt_ws_param(PT_WS2))
     pt_settle(w.rt)
+    lw_must(w.dials.length() == 0 && pt_answer(w.fresh, 949).is_none(), "personal-only pairing refreshes its chain before dialling")
     if !pinned {
       let other = pp_genesis(lw_seed(975), keys.b_base, keys.b_sign)
       let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([[person], [other]]))
@@ -127,6 +128,21 @@ test "b6b2b pair find: personal-only approval begins from another workspace" {
     lw_must(pt_ok(pt_answer(w.fresh, 949)) && w.ends.length() == 1 && pt_pair_state(w.fresh, PT_WS) == "code", "the other workspace starts a personal-only code exchange")
     lw_must(credentials.length() == 0, "personal-only pairing never requests a workspace credential")
   }
+}
+
+test "b6b2b pair find: an empty credential list settles the search" {
+  let keys = pt_keys()
+  let chain = pt_genesis(keys, PT_WS, [])
+  let w = pt_world("b6b2b-credentials-empty", "u-alice", "alice@example.com", "owner", [chain], keys)
+  let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+  w.fresh.set_pair_host(PairHost::new(fn(_, _) -> Unit { () }, host.dial_k))
+  pt_call(w.fresh, 953, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  let y = match w.fresh.pair.trying { Some(t) => t; None => panic("no pairing attempt") }
+  lw_must(y.state == "finding" && w.dials.length() == 0, "the credential read is pending")
+  y.workspaces.clear()
+  w.fresh.pair_credentials_k(y, host, 0, w.fresh.device_sign_key, None)
+  lw_must(y.state == "failed" && w.dials.length() == 0, "an empty credential list ends the attempt")
 }
 
 test "b6b2b pair find: several candidate roots remain in a combined request" {
@@ -150,13 +166,13 @@ test "b6b2b pair find: several candidate roots remain in a combined request" {
 
   let fresh_id = lw_pub_hex(keys.n_base)
   let other_id = lw_pub_hex(keys.b_base)
-  let candidate_station = LwStation::new(w.rt)
   let candidate = pt_core(w.rt, "b6b2b-candidate-approver", "u-alice", "alice@example.com", "owner",
-    w.fresh.lock_kept_entries(), keys.b_base, Some(keys.b_sign), candidate_station)
+    w.fresh.lock_kept_entries(), keys.b_base, Some(keys.b_sign), LwStation::new(w.rt))
   let candidate_host = PlHost::new(other_seed)
   candidate_host.id = Some(ed25519_key_id(other_seed))
   candidate.set_personal_host(candidate_host.host())
   pl_pin(candidate, [other])
+  candidate.set_on_person_lock_pinned(fn(_s, _e, done) -> Unit { done(true) })
   let cloud = LwCloud::new(w.rt)
   cloud.wire(candidate)
   let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
@@ -192,10 +208,12 @@ test "b6b2b pair find: several candidate roots remain in a combined request" {
   lw_must(cloud.waiting() == 1, "the proved approver signs for its own root")
   cloud.reply(200, base_codec::json_obj([]))
   pp_cloud_says(w, candidate.personal_pinned())
-  lw_must(w.fresh.personal_root() == Some(lw_hash(other)) && w.fresh.personal_standing() == "member",
-    "the proved approver's signed chain is pinned: " + pt_err(pt_answer(w.fresh, 952)) + " / " +
-    pt_pair_state(w.fresh, PT_WS) + " / " + candidate_station.seen.join(" | ") + " / " +
-    candidate.personal_root().unwrap_or("") + " / " + w.fresh.personal_root().unwrap_or(""))
+  let result = pt_answer(w.fresh, 952)
+  lw_must(pt_ok(result) && w.fresh.personal_root() == Some(lw_hash(other)) && w.fresh.personal_standing() == "member",
+    "the proved approver's signed chain is pinned: " + pt_err(result))
+  let approved = base_codec::json_get(result.unwrap_or(base_codec::json_null()), "ok").unwrap_or(base_codec::json_null())
+  lw_must(mv_strings(base_codec::json_get(approved, "workspaces")) == ["person:u-alice"],
+    "a personal-only approver confirms only its own scope")
 }
 
 // lock-pair-find.test.ts:871, :900 and :934. The station suggests another root, then the device proves its code.

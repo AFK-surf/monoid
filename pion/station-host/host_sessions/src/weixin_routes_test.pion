@@ -491,6 +491,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
   let cfg = host_connects::LiveConnectConfig::{
     id: "wx-1",
     name: "Bot",
+    bot_name: "Bot",
     kind: "weixin",
     workspace: "ws1",
     enabled: true,

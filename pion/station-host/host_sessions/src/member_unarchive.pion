@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
+import "station_sys"
 
 // Chats shown again and archived on a member's pages (api/routes/hub.ts `DELETE /sessions/:key/archive`, `POST|DELETE
 // /threads/:id/archive`; sessions/lifecycle.ts `archiveBy`, `archiveChat`): the store written on the sessions actor at
@@ -82,18 +83,52 @@ fn thread_ids_json(ids : Array[Int64]) -> Array[base_codec::Json] {
   out
 }
 
+fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders : Array[String]) -> Array[base_codec::Json] {
+  let out = thread_ids_json(threads)
+  let seen : Map[String, Bool] = Map::new()
+  for k in sessions {
+    if k != "" && !seen.contains(k) {
+      seen.set(k, true)
+      out.push(base_codec::json_obj([("type",base_codec::json_str("session")),("key",base_codec::json_str(k))]))
+    }
+  }
+  for l in leaders {
+    if l != "" && !seen.contains(l) {
+      seen.set(l, true)
+      out.push(base_codec::json_obj([("type",base_codec::json_str("session")),("key",base_codec::json_str(l))]))
+    }
+  }
+  out
+}
+
+// Whether an unarchived session has cold-storage artifacts or an in-flight room hold that needs background restore.
+// Warm sessions that were never packed skip spawning `begin_restore` so they do not acquire a transient restore lease
+// that races with immediate follow-up operations (such as `DELETE /sessions/:key`).
+fn session_needs_restore(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if owner.rooms.held(key) { return true }
+  if station_sys::lstat_raw(owner.data + "/archive/transcripts/" + key + ".jsonl.zst").is_some() { return true }
+  let ws = match db.first("SELECT workspace FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r,"workspace")
+    _ => ""
+  }
+  match host_upkeep::session_room(owner.data,ws) {
+    Some(room) => host_upkeep::room_cold(room)
+    None => false
+  }
+}
+
 // A session shown again by hand (lifecycle.ts `archiveBy(key, false)`): the store at once, its conversation's chats told
 // changed to the streams, each member's files brought back (a failure before said again, cleared: asked anew).
 fn show_again(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, key : String) -> Result[Unit,String] {
   let shown = match host_upkeep::show_session(db,key,clock_now_ms(w)) { Ok(v) => v; Err(e) => return Err(e.message) }
   for k in shown.sessions { told_session(owner,k) }
   for k in shown.leaders { told_session(owner,k) }
-  events.changed(thread_ids_json(shown.threads))
+  events.changed(archive_change_rows(shown.threads,shown.sessions,shown.leaders))
   for m in host_upkeep::conversation_members(db,key) {
     let held = RESTORES.lock()
     match held.get(m) { Some(e) if e != "" => { let _ = held.remove(m) }; _ => () }
     RESTORES.unlock()
-    begin_restore(w,s,owner,m)
+    if session_needs_restore(db,owner,m) { begin_restore(w,s,owner,m) }
   }
   Ok(())
 }

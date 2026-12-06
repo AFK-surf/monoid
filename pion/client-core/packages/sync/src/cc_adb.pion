@@ -571,7 +571,7 @@ fn ClientCore::adb_devices_of(self : ClientCore, sub : String) -> Option[form::O
   if pinned.length() == 0 {
     return None
   }
-  personal_check(pinned, sub)
+  personal_check(pinned, sub, c=self.verified_person_crypto())
 }
 
 /// Whether any of `items` took a grant off this phone; those the lock here cannot check yet held (`#applyRevokes`).
@@ -605,7 +605,7 @@ fn ClientCore::adb_apply_revokes(self : ClientCore, sub : String, items : Array[
       Some(d) => d
       None => continue
     }
-    match adb_revoke_holds(signed, sub, ds, now) {
+    match adb_revoke_holds(signed, sub, ds, now, cache=Some(self.lock_writes.verified)) {
       Some((request, exp)) => {
         let had = match self.adb.revoked.get(request) { Some(x) => x; None => 0L }
         if had >= exp {
@@ -692,7 +692,7 @@ fn ClientCore::adb_holds(self : ClientCore, g : base_codec::Json) -> Option[Int6
     None => return None
   }
   match self.adb_devices_of(sub) {
-    Some(ds) => adb_grant_holds(g, st, sub, ds, self.rt.now() / 1000L)
+    Some(ds) => adb_grant_holds(g, st, sub, ds, self.rt.now() / 1000L, cache=Some(self.lock_writes.verified))
     None => None
   }
 }
@@ -1234,13 +1234,18 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
         continue
       }
       seen_ids.push(ds[i].id)
-      let low = ascii_lower_trim(ds[i].label)
-      let kind = if low.starts_with("android ") || low.starts_with("ios ") { "phone" } else { "computer" }
+      let label = ds[i].label
+      let lower = ascii_lower(label)
+      let (name, named_phone) = match views::lock_named_device_parts(label, self.lang, self.cloud_origin) {
+        Some((_, app, machine, phone)) => (machine + " · " + app, phone)
+        None => (self.lock_device_text("app", label, false), false)
+      }
+      let kind = if named_phone || lower.starts_with("android ") || lower.starts_with("ios ") { "phone" } else { "computer" }
       approvers.push(base_codec::json_obj([
         ("id", base_codec::json_str(ds[i].id)),
         ("showing", base_codec::json_bool(showing_ids.contains(ds[i].id))),
         ("kind", base_codec::json_str(kind)),
-        ("nameText", base_codec::json_str(self.lock_device_text("app", ds[i].label, false))),
+        ("nameText", base_codec::json_str(name)),
       ]))
     }
   }
