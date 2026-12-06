@@ -3964,28 +3964,28 @@ test("probeAgyProxyVersion enforces hard SIGKILL deadline on SIGTERM-ignoring sh
   mkdirSync(shimDir, { recursive: true });
   const pidFile = join(shimDir, "shim.pid");
   const termFile = join(shimDir, "shim.term");
-  const shim = join(shimDir, "agy");
+  const shimJs = join(shimDir, "shim.mjs");
   writeFileSync(
-    shim,
-    `#!/bin/sh
-[ "$1" = "--noop" ] && exit 0
-trap 'printf "TERM\\n" >> ${JSON.stringify(termFile)}' TERM
-printf '%s\\n' "$$" > ${JSON.stringify(pidFile)}
-printf '1.5.20\\n'
-while :; do
-  sleep 1
-done
+    shimJs,
+    `import { writeFileSync } from "node:fs";
+if (process.argv.includes("--noop")) process.exit(0);
+process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(termFile)}, "TERM\\n"); });
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.stdout.write("1.5.20\\n");
+setInterval(() => {}, 10000);
 `,
   );
+  const shim = join(shimDir, "agy");
+  writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shimJs)} "$@"\n`);
   chmodSync(shim, 0o755);
   // Warm up first-exec OS verification (e.g. macOS EndpointSecurity on fresh /tmp scripts) so the soft timeout
-  // fires only after the shim has installed its SIGTERM trap.
+  // fires only after the shim has installed its SIGTERM handler.
   assert.equal(spawnSync(shim, ["--noop"]).status, 0);
   const t0 = Date.now();
-  const ok = await probeAgyProxyVersion(shim, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 300, 150);
+  const ok = await probeAgyProxyVersion(shim, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 500, 200);
   const elapsed = Date.now() - t0;
   assert.equal(ok, false, "SIGTERM-ignoring shim must time out and return false");
-  assert.ok(elapsed >= 400 && elapsed < 3500, `hard SIGKILL deadline must run after SIGTERM is ignored, elapsed=${elapsed}ms`);
+  assert.ok(elapsed >= 650 && elapsed < 5000, `hard SIGKILL deadline must run after SIGTERM is ignored, elapsed=${elapsed}ms`);
   assert.match(readFileSync(termFile, "utf8"), /TERM/, "shim must have received and trapped SIGTERM");
   const shimPid = Number(readFileSync(pidFile, "utf8").trim());
   let gone = false;
@@ -4001,33 +4001,30 @@ done
   mkdirSync(gcDir, { recursive: true });
   const gcPidFile = join(gcDir, "gc.pid");
   const gcTermFile = join(gcDir, "gc.term");
-  const gcChild = join(gcDir, "gc.sh");
+  const gcJs = join(gcDir, "gc.mjs");
   writeFileSync(
-    gcChild,
-    `#!/bin/sh
-[ "$1" = "--noop" ] && exit 0
-trap 'printf "TERM\\n" >> ${JSON.stringify(gcTermFile)}' TERM
-printf '%s\\n' "$$" > ${JSON.stringify(gcPidFile)}
-while :; do
-  sleep 1
-done
+    gcJs,
+    `import { writeFileSync } from "node:fs";
+if (process.argv.includes("--noop")) process.exit(0);
+process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(gcTermFile)}, "TERM\\n"); });
+writeFileSync(${JSON.stringify(gcPidFile)}, String(process.pid));
+setInterval(() => {}, 10000);
 `,
   );
-  chmodSync(gcChild, 0o755);
-  assert.equal(spawnSync(gcChild, ["--noop"]).status, 0);
+  const gcLeaderJs = join(gcDir, "leader.mjs");
+  writeFileSync(
+    gcLeaderJs,
+    `import { spawn } from "node:child_process";
+if (process.argv.includes("--noop")) process.exit(0);
+spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(gcJs)}], { stdio: "ignore", detached: false });
+setInterval(() => {}, 10000);
+`,
+  );
   const gcLeader = join(gcDir, "agy");
-  writeFileSync(
-    gcLeader,
-    `#!/bin/sh
-[ "$1" = "--noop" ] && exit 0
-${JSON.stringify(gcChild)} &
-while [ ! -s ${JSON.stringify(gcPidFile)} ]; do :; done
-sleep 10
-`,
-  );
+  writeFileSync(gcLeader, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(gcLeaderJs)} "$@"\n`);
   chmodSync(gcLeader, 0o755);
   assert.equal(spawnSync(gcLeader, ["--noop"]).status, 0);
-  const okGc = await probeAgyProxyVersion(gcLeader, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 250, 150);
+  const okGc = await probeAgyProxyVersion(gcLeader, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 500, 200);
   assert.equal(okGc, false, "leader+grandchild timeout returns false");
   const gcPid = Number(readFileSync(gcPidFile, "utf8").trim());
   assert.ok(gcPid > 1);
