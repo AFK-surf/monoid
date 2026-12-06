@@ -1,5 +1,6 @@
 // lock-person-asked.test.ts: drive the public station and account refresh paths with a virtual clock.
 
+import "base_codec"
 import "effect"
 import "protocol"
 
@@ -141,6 +142,36 @@ test "personal station read: a newer 304 also advances the conditional cache" {
   personal_station_late_reply(world, 200, Some("outdated"))
   personal_station_read(world)
   pr_must(personal_station_requests(world)[3] == "GET /lock/person inm=current", "a late full response cannot undo the latest 304")
+}
+
+test "personal station read: the first late reply preserves the stored keepers" {
+  let seed = lw_seed(246)
+  let world = pr_world("psr-late-keepers", seed, true)
+  let genesis = pl_genesis(seed, None)
+  let root = lw_hash(genesis)
+  let next = pr_device(seed, "u-alice", 1, root, lw_seed(247), 248)
+  world.rt.advance(10000)
+  world.h.kv.set(personal_keepers_key("u-alice"), "{\"root\":\"" + root + "\",\"at\":{\"" + LW_ST2 + "\":8},\"over\":9}")
+  pl_pin(world.core, [genesis])
+
+  let replies : Array[Result[Option[LockRead], protocol::CoreError]] = []
+  world.core.personal_refresh_with_pin_k(world.core.personal_fence(), Some(LW_WS + "/" + LW_ST), fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    replies.push(r)
+  })
+  let _ = world.rt.run_ready()
+  pr_must(replies.length() == 0 && world.s1.count("GET /lock/person") == 1, "the foreground waits for the station")
+  world.rt.advance(LOCK_ASKED_MS)
+  pr_must(replies.length() == 1 && replies[0] is Ok(None), "the foreground returns at its deadline")
+  pr_must(world.core.personal_pinned().length() == 1, "the persisted pin stands until the station replies")
+
+  world.rt.advance(5000 - LOCK_ASKED_MS)
+  world.s1.answer("GET /lock/person", 200, pr_chains([[genesis, next]]))
+  pr_must(lock_same_hash_seq(world.core.personal_pinned(), [genesis, next], native_lock_crypto()), "the late same-root reply advances the pin")
+  let record = ad_json(personal_keeper_storage(world))
+  let at = base_codec::json_get(record, "at").unwrap_or(base_codec::json_null())
+  pr_must(vj_num(at, LW_ST) == 15L, "the late keeper is written at the reply time")
+  pr_must(vj_num(at, LW_ST2) == 8L, "the persisted offline keeper timestamp survives the late reply")
+  pr_must(vj_num(record, "over") == 9L, "the persisted overflow timestamp survives the late reply")
 }
 
 test "personal startup read: the saved key and records share one wait for both callers" {

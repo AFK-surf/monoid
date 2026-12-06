@@ -641,7 +641,7 @@ fn ClientCore::personal_late_read(
     }
     self.personal_kept_word(address, reply, number)
     let from = PersonalHeardFrom::{ chains: Some(chains), n: self.personal_next_heard(), no: None }
-    self.personal_heard_now_k(fence, chain, more, from, done, fn(_) { () })
+    self.personal_heard_in_turn_k(fence, chain, more, from, done)
   })
 }
 
