@@ -139,3 +139,41 @@ test "personal fork: the rules choose the same station branch in all three arriv
     }
   }
 }
+
+test "personal fork replay: signing for a rig restores a displaced entry with the same prompt" {
+  let rt = effect::Runtime::new()
+  let station = LwStation::new(rt)
+  let seed = lw_seed(83)
+  let (core, host, _) = rg_core(rt, "personal-replay-rig", seed, station)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let c = pr_chain(seed)
+  let restored = lw_seed(84)
+  let key = ed25519_key_id(restored)
+  let lost = pr_device(seed, "u-alice", 2, lw_hash(c.dz), restored, 85)
+  pl_pin(core, [c.g, c.dz, c.oth])
+  host.kv.set(personal_aside_key("u-alice"), base_codec::json_stringify(lw_codec([lost])))
+  let _ = lw_call(core, 687, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"rig-1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(station, [c.g, c.dz, c.oth])
+  pr_must(host.asked.length() == 1 && rg_posts(cloud) == 1, "the rig operation asks once and starts by replaying the lost entry")
+  let entry = pl_last_post(cloud)[0]
+  pr_must(lock_entry_prev(entry) == Some(lw_hash(c.oth)) && base_codec::json_stringify(form_to_codec(entry)).contains(key), "the replay adds the same device after the winning head")
+  let lane = "POST /rigs/requests/rig-1/decide"
+  pr_must(rg_held(station, lane) == 0, "the grant waits for the replay")
+  cloud.reply(200, base_codec::json_obj([]))
+  while rg_held(station, "POST /lock/person") > 0 {
+    let _ = rg_answer(station, "POST /lock/person", 200, "{}")
+  }
+  if cloud.waiting() > 0 {
+    pr_must(!cloud.asked[cloud.asked.length() - 1].3.contains(key), "the signer restate does not re-add the replayed device")
+    cloud.reply(200, base_codec::json_obj([]))
+    while rg_held(station, "POST /lock/person") > 0 {
+      let _ = rg_answer(station, "POST /lock/person", 200, "{}")
+    }
+  }
+  let request = rg_answer(station, lane, 200, "{}")
+  let signed = rg_at(rg_body(request, "/rigs/requests/rig-1/decide"), "signed")
+  pr_must(base_codec::json_get(signed, "sig").is_some(), "the rig receives a signed decision")
+  pr_must(lw_ok(lw_frame(lw_frames(core), 687)) && host.asked.length() == 1, "signing and replay succeed with one prompt")
+}

@@ -1,6 +1,7 @@
 // personal-lock-elsewhere.test.ts: a refused genesis uses verified station evidence first.
 
 import "base_codec"
+import "form"
 
 test "personal lock conflict: station evidence decides first, then verified Cloud fallback" {
   for fallback in ["station", "cloud", "broken", "empty"] {
@@ -41,5 +42,83 @@ test "personal lock conflict: station evidence decides first, then verified Clou
     } else {
       pr_must(approvers.length() == 0, "unknown roots offer nobody for approval")
     }
+  }
+}
+
+test "personal lock: several verified station roots offer every device for unverified pairing" {
+  let w = pr_world("personal-unpinned-station-roots", lw_seed(114), true)
+  let a = pp_genesis(lw_seed(115), lw_seed(116), lw_seed(117))
+  let b = pp_genesis(lw_seed(118), lw_seed(119), lw_seed(120))
+  let c = lw_entry(lw_seed(118), "person:u-alice", 1, Some(lw_hash(b)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(121)))), ("id", lw_s(lw_pub_hex(lw_seed(122)))), ("label", lw_s("Tablet")),
+  ]))
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[a]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[b, c]])))
+  let dialled : Array[String] = []
+  w.core.set_pair_host(PairHost::new(
+    fn(_ws : String, done : (Result[String, PairCredError]) -> Unit) -> Unit { done(Err(PairCredError::{ message: "unavailable", final_: true })) },
+    fn(id : String, _wss : Array[String], done : (Result[PairDuplex, String]) -> Unit) -> Unit {
+      dialled.push(id)
+      done(Err("offline"))
+    },
+  ))
+  let _ = lw_call(w.core, 731, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pt_settle(w.rt)
+  pr_must(w.core.personal_root().is_none(), "reading multiple roots pins none")
+  let people = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
+  pr_must(people.length() == 1 && proto_str(people[0], "standing") == Some("outside"), "the new device is outside")
+  pr_must(proto_str(people[0], "approversUnverifiedText").is_some(), "the topic marks the devices as unverified")
+  let approvers = vj_arr(base_codec::json_get(people[0], "approvers"))
+  pr_must(approvers.length() == 3, "the topic lists devices on both roots")
+  let ids = [lw_pub_hex(lw_seed(116)), lw_pub_hex(lw_seed(119)), lw_pub_hex(lw_seed(122))]
+  pr_must(dialled.length() == 3, "only the three listed devices are dialled")
+  for id in ids {
+    pr_must(dialled.contains(id), "a trusted device from the station evidence is dialled")
+  }
+  let _ = lw_call(w.core, 732, "adb.personalCancel", "{}")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[b, c]])))
+  w.core.personal_read_soon(None, join=false)
+  let _ = w.rt.run_ready()
+  let after = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
+  pr_must(vj_arr(base_codec::json_get(after[0], "approvers")).length() == 2 && proto_str(after[0], "approversUnverifiedText").is_none(), "once stations agree, only the current root's approvers remain")
+}
+
+test "personal lock: a lost approval is recovered from the station root of the device whose code was typed" {
+  let keys = pt_keys()
+  let seed = lw_seed(133)
+  let genesis = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+  let another = pp_genesis(lw_seed(134), keys.a2_base, keys.a2_sign)
+  let (w, _, _) = pp_world("personal-recover-among-station-roots", [genesis], seed, lw_seed(135), safe=false)
+  let station = PrStation::new(w.rt)
+  let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Workspace\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
+  let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+  w.fresh.attach_station_transport(PT_WS + "/" + PT_ST, station.transport(), workspace=PT_WS)
+  station.routes.set("GET /lock/person", (200, pr_chains([[genesis], [another]])))
+  pt_call(w.fresh, 733, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pt_settle(w.rt)
+  pr_must(w.fresh.personal_root().is_none(), "neither discovered root is pinned before approval")
+  pt_call(w.fresh, 734, "adb.personalCode", "{\"code\":\"" + pt_code(w.trusted) + "\"}")
+  pt_settle(w.rt)
+  pr_must(w.t_cloud.waiting() == 1 && w.ends.length() == 1, "the trusted device has sent its approval to Cloud")
+  let (new_side, _) = w.ends[0]
+  new_side.closed = true
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  pt_settle(w.rt)
+  let accepted = w.trusted.personal_pinned()
+  pr_must(accepted.length() == 2, "the trusted device committed the new device before its reply was lost")
+  station.routes.set("GET /lock/person", (200, pr_chains([accepted, [another]])))
+  for _ in 0..<20 {
+    w.rt.advance(1000)
+    pt_settle(w.rt)
+    while w.n_cloud.waiting() > 0 {
+      w.n_cloud.reply(503, base_codec::json_obj([]))
+      pt_settle(w.rt)
+    }
+  }
+  let reply = pt_answer(w.fresh, 734)
+  pr_must(pt_ok(reply), "a retry finds the signed approval in a station read: " + pt_err(reply))
+  pr_must(w.fresh.personal_root() == Some(lw_hash(genesis)) && w.fresh.personal_standing() == "member", "only the chosen approver's root becomes the pin")
+  for request in w.n_cloud.asked {
+    pr_must(!request.2.starts_with(PERSONAL_LOCK_PATH), "the recovery used station evidence")
   }
 }

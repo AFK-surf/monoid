@@ -66,6 +66,20 @@ test "personal station read: a previous empty round cannot start a quiet lock du
   pr_must(world.cloud.asked.length() == 0 && world.h.id.is_none() && world.core.personal_standing() == "none", "the old read neither makes a key nor publishes a genesis")
 }
 
+test "personal station read: a newer scoped empty does not discard the initial full read's root" {
+  let world = pr_world("personal-initial-full-then-scoped", lw_seed(244), true)
+  let root = lw_person_genesis(lw_seed(245), "u-alice")
+  world.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  world.core.personal_read_soon(None, join=false)
+  let _ = world.rt.run_ready()
+  world.core.personal_read_soon(Some(LW_WS + "/" + LW_ST2), join=false)
+  let _ = world.rt.run_ready()
+  pr_must(world.s2.count("GET /lock/person") == 2 && world.core.personal_standing() == "none", "the scoped empty read answers before the first station")
+  world.s1.answer("GET /lock/person", 200, pr_chains([[root]]))
+  pr_must(world.core.personal_standing() == "outside" && world.core.personal_root().is_none(), "the initial round still discovers the root without pinning it")
+  pr_must(world.core.personal_approvers().length() == 1, "the discovered root supplies an approver")
+}
+
 test "personal station read: concurrent reads share the next request, then a new read gets the changed tag" {
   let world = personal_station_read_world("psr-coalesce")
   personal_station_read(world)

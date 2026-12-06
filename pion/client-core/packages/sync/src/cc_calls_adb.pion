@@ -182,19 +182,11 @@ fn ClientCore::adb_mounted(self : ClientCore, sub : String) -> Bool {
 
 // ── signing on the person's own lock ──
 
-/// Whether this device may sign as its person now, and what refuses it (`signGrant`, `signGrants`, `signRevokes`):
-/// `begins` where a lock not there yet would be begun (a grant's), which this core does not do on a read.
-fn ClientCore::adb_sign_refused(self : ClientCore, begins : Bool) -> Option[protocol::CoreError] {
+/// Whether this device may sign on its pinned personal lock (`signGrant`, `signGrants`, `signRevokes`).
+fn ClientCore::adb_sign_refused(self : ClientCore) -> Option[protocol::CoreError] {
   match self.personal_standing() {
     "member" => None
     "replaced" => Some(personal_err("personal_replaced", i18n::tr(self.lang, "core-misc.personal.replaced")))
-    "none" =>
-    if begins {
-      // (none known here is not none: the person's stations are not read for their lock here yet, `heardNone`)
-      Some(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown")))
-    } else {
-      Some(self.personal_outside_err())
-    }
     _ => Some(self.personal_outside_err())
   }
 }
@@ -208,6 +200,7 @@ fn ClientCore::adb_sign_k(
   reason : String,
   k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
   may : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
+  begin_on : Option[Int] = None,
 ) -> Unit {
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -217,11 +210,11 @@ fn ClientCore::adb_sign_k(
     }
   }
   let fence = self.personal_fence()
-  self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
+  let sign_with = fn(u : Result[Int, protocol::CoreError]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {
-        k(Err(self.personal_key_refused(e)))
+        k(Err(e))
         return
       }
     }
@@ -266,7 +259,7 @@ fn ClientCore::adb_sign_k(
             return
           }
           // (taken off the lock, or the lock begun anew elsewhere, while the person was asked: nothing signed)
-          match self.adb_sign_refused(false) {
+          match self.adb_sign_refused() {
             Some(e) => {
               finish(Err(e))
               return
@@ -312,7 +305,16 @@ fn ClientCore::adb_sign_k(
           }
           finish(Ok(out))
         }) }) })
-  })
+  }
+  match begin_on {
+    Some(read) => self.personal_begin_with_k(fence, reason, read, sign_with, still=fn() -> Bool { may().is_none() })
+    None => self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
+      match u {
+        Ok(h) => sign_with(Ok(h))
+        Err(e) => sign_with(Err(self.personal_key_refused(e)))
+      }
+    })
+  }
 }
 
 /// A grant's body as signed for it (`station, request, session, chat, scope, exp`), the grant's own session and chat.
@@ -345,7 +347,7 @@ fn ClientCore::adb_signed_grant_k(
     return
   }
   let may = fn() -> Option[protocol::CoreError] { self.adb_cap_error(st, cap) }
-  let go = fn() -> Unit {
+  let sign = fn(read : Option[LockRead]) -> Unit {
     match may() {
       Some(e) => { k(Err(e)); return }
       None => ()
@@ -357,19 +359,41 @@ fn ClientCore::adb_signed_grant_k(
         return
       }
     }
-    match self.adb_sign_refused(true) {
-      Some(e) => {
-        k(Err(e))
+    let begin_on = if self.personal_standing() == "none" {
+      if !self.personal_heard_none(false, read) {
+        k(Err(self.personal_not_known_none(read)))
         return
       }
-      None => ()
+      Some(match read { Some(r) => r.no; None => self.lock_writes.personal.read.read_no })
+    } else {
+      match self.adb_sign_refused() {
+        Some(e) => { k(Err(e)); return }
+        None => ()
+      }
+      None
     }
     let secs = match adb_scope_seconds(sc) { Some(s) => s; None => 0L }
     let exp = self.rt.now() / 1000L + secs
-    self.adb_sign_k(ADB_GRANT_TAG, [adb_grant_body(st, request, g, sc, exp)], i18n::tr(self.lang, "core-misc.personal.reason.grant"), may=may, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    self.adb_sign_k(ADB_GRANT_TAG, [adb_grant_body(st, request, g, sc, exp)], i18n::tr(self.lang, "core-misc.personal.reason.grant"), may=may, begin_on=begin_on, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
       match r {
         Ok(list) => k(Ok(list[0]))
         Err(e) => k(Err(e))
+      }
+    })
+  }
+  let go = fn() -> Unit {
+    match may() {
+      Some(e) => { k(Err(e)); return }
+      None => ()
+    }
+    if self.adb_grant_of(st, request).is_none() || self.personal_standing() == "member" {
+      sign(None)
+      return
+    }
+    self.personal_refresh_k(self.personal_fence(), None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      match r {
+        Ok(read) => sign(read)
+        Err(e) => if self.personal_standing() == "none" { k(Err(e)) } else { sign(None) }
       }
     })
   }
@@ -498,7 +522,7 @@ fn ClientCore::adb_revoke_k(self : ClientCore, st : String, request : String, k 
     after([])
     return
   }
-  match self.adb_sign_refused(false) {
+  match self.adb_sign_refused() {
     Some(e) => {
       k(Err(e))
       return
@@ -695,7 +719,7 @@ fn ClientCore::adb_confirm_k(self : ClientCore, k : (Result[Unit, protocol::Core
     k(Ok(()))
     return
   }
-  match self.adb_sign_refused(false) {
+  match self.adb_sign_refused() {
     Some(e) => {
       k(Err(e))
       return

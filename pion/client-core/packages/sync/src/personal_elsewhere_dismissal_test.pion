@@ -45,6 +45,92 @@ fn pe_read(world : PrWorld, others : Array[Array[form::Json]]) -> Unit {
   let _ = world.rt.run_ready()
 }
 
+fn pe_dials(world : PrWorld) -> Array[String] {
+  let dials : Array[String] = []
+  world.core.set_pair_host(PairHost::new(
+    fn(_ws : String, done : (Result[String, PairCredError]) -> Unit) -> Unit { done(Err(PairCredError::{ message: "unavailable", final_: true })) },
+    fn(id : String, _wss : Array[String], done : (Result[PairDuplex, String]) -> Unit) -> Unit {
+      dials.push(id)
+      done(Err("offline"))
+    },
+  ))
+  dials
+}
+
+test "personal elsewhere: a notice join stops if its read finds the device off its lock" {
+  let world = pe_world("elsewhere-join-standing-changes")
+  let remote = pp_genesis(lw_seed(614), lw_seed(615), lw_seed(616))
+  pe_read(world, [[remote]])
+  pr_must(world.core.personal_standing() == "member" && world.core.personal_elsewhere_roots() == [lw_hash(remote)], "the joining device starts as a member with an elsewhere notice")
+  let dials = pe_dials(world)
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[remote]])))
+  let _ = lw_call(world.core, 642, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+  let _ = world.rt.run_ready()
+  pr_must(world.core.personal_standing() == "replaced", "the join read sees that both stations replaced the lock")
+  pr_must(lw_err(lw_frame(lw_frames(world.core), 642)) == "personal_elsewhere_changed", "the outdated notice returns the changed error")
+  pr_must(dials.length() == 0, "the changed request dials no approver")
+}
+
+test "personal elsewhere: the notice dials only the current remote devices and stops when the root is gone" {
+  let world = pe_world("elsewhere-join-folded-chain")
+  let own = world.core.personal_pinned()
+  let seed = lw_seed(624)
+  let remote = pp_genesis(seed, lw_seed(625), lw_seed(626))
+  let removed = lw_seed(627)
+  let then = pr_device(seed, "u-alice", 1, lw_hash(remote), removed, 628)
+  let current = pr_device_entry(seed, 2, lw_hash(then), "device.remove", removed)
+  let dials = pe_dials(world)
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[remote, then]])))
+  world.s2.routes.set("GET /lock/person", (200, pr_chains([own, [remote, then, current]])))
+  let _ = lw_call(world.core, 645, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+  pt_settle(world.rt)
+  pr_must(dials == [lw_pub_hex(lw_seed(625))], "only the remote approver still on the lock is dialled")
+  pr_must(world.core.personal_root() == Some(lw_hash(own[0])), "a join request leaves its original pin in place")
+  let _ = lw_call(world.core, 646, "adb.personalCancel", "{}")
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([own])))
+  world.s2.routes.set("GET /lock/person", (200, pr_chains([own])))
+  let _ = lw_call(world.core, 647, "adb.personalJoin", "{\"sub\":\"u-alice\",\"elsewhere\":true}")
+  let _ = world.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(world.core), 647)) == "personal_elsewhere_unknown", "a vanished notice has its own refusal")
+  pr_must(dials.length() == 1, "the stale request does not start a dial to its own lock")
+}
+
+test "personal elsewhere: a dismissed root can prove replacement without offering its devices" {
+  let world = pe_world("elsewhere-dismissed-root-replaces")
+  let remote = pp_genesis(lw_seed(617), lw_seed(618), lw_seed(619))
+  pe_read(world, [[remote]])
+  pe_dismiss(world, 643, [lw_hash(remote)])
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[remote]])))
+  pe_read(world, [[remote]])
+  let people = vj_arr(base_codec::json_get(pt_topic(world.core, "adbShare", ""), "personal"))
+  pr_must(people.length() == 1 && proto_str(people[0], "standing") == Some("replaced"), "the dismissed root remains evidence of replacement")
+  pr_must(vj_arr(base_codec::json_get(people[0], "approvers")).length() == 0, "the replacement offers no approver from a dismissed root")
+  pr_must(world.core.personal_approvers().length() == 0, "there are no devices to dial from the dismissed root")
+}
+
+test "personal elsewhere: both addresses of a station can report different roots" {
+  let world = pe_world("elsewhere-shared-station-addresses")
+  let a = pp_genesis(lw_seed(620), lw_seed(621), lw_seed(622))
+  let b = lw_person_genesis(lw_seed(623), "u-alice")
+  let own = world.core.personal_pinned()
+  let ws = "workspace-two"
+  world.core.membership.set_role(ws, "owner")
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"role\":\"owner\"},{\"id\":\"" + ws + "\",\"role\":\"owner\"}]}"
+  let _ = world.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1001L)])
+  personal_keeper_view(world, ws, [(LW_ST, 0.0)])
+  world.core.personal_heard_refused(ws, LW_ST, base_codec::json_arr([base_codec::json_obj([("entries", lw_codec([b]))])]))
+  let _ = world.rt.run_ready()
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[a]])))
+  pe_read(world, [own])
+  pr_must(world.core.personal_standing() == "member", "the original root is still kept by a station")
+  let view = pt_topic(world.core, "vaults", LW_WS)
+  let roots = vj_arr(base_codec::json_get(view, "elsewhereRoots"))
+  let both = base_codec::json_stringify(base_codec::json_arr(roots))
+  pr_must(roots.length() == 2 && both.contains(lw_hash(a)) && both.contains(lw_hash(b)), "the notice includes the roots told at both addresses")
+  let candidates = world.core.personal_elsewhere_devices(None)
+  pr_must(candidates.length() == 2, "both roots contribute a pairing candidate")
+}
+
 test "personal elsewhere: two batches of 32 roots leave the separate setup refusal in place" {
   let world = pe_world("elsewhere-two-batches")
   let others : Array[Array[form::Json]] = []
