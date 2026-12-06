@@ -695,7 +695,15 @@ pub fn main(w : World) -> Int {
   }
   if args.length() >= 2 && args[1] == "--screen-stream" {
     match test_screen_stream_release_parity(w) {
-      Ok(_) => { io_println(w, "PASS: screen_stream_release_parity"); return 0 }
+      Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
+      Err(e) => return fail(w, e)
+    }
+    match test_screen_curtain_handed_while_watching(w) {
+      Ok(_) => io_println(w, "PASS: screen_curtain_handed_while_watching")
+      Err(e) => return fail(w, e)
+    }
+    match test_screen_curtain_down_before_first_round(w) {
+      Ok(_) => { io_println(w, "PASS: screen_curtain_down_before_first_round"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
@@ -828,6 +836,14 @@ pub fn main(w : World) -> Int {
   }
   match test_screen_stream_release_parity(w) {
     Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
+    Err(e) => return fail(w, e)
+  }
+  match test_screen_curtain_handed_while_watching(w) {
+    Ok(_) => io_println(w, "PASS: screen_curtain_handed_while_watching")
+    Err(e) => return fail(w, e)
+  }
+  match test_screen_curtain_down_before_first_round(w) {
+    Ok(_) => io_println(w, "PASS: screen_curtain_down_before_first_round")
     Err(e) => return fail(w, e)
   }
   match test_win_frames_cancel_blocked_write(w) {

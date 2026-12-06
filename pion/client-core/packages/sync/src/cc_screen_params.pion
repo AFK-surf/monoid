@@ -490,12 +490,32 @@ pub fn check_screen_input(lang : String, input : Option[base_codec::Json]) -> Re
   if t == "resolution" {
     let px = fn(v : Option[Double]) -> Option[Int] {
       match v {
-        Some(x) => if is_int_d(x) && x >= 640.0 && x <= 16384.0 { Some(x.to_int()) } else { None }
+        Some(x) => if is_int_d(x) && x >= 360.0 && x <= 16384.0 { Some(x.to_int()) } else { None }
         None => None
       }
     }
-    return match (px(n("width")), px(n("height"))) {
-      (Some(w), Some(h)) => Ok(obj(t, [("width", base_codec::json_int(w)), ("height", base_codec::json_int(h))]))
+    // (on a Mac a size of a display of its helper's own, an upright phone's too, at the rate asked: 60 or 120)
+    let hz = match base_codec::json_get(i, "hz") {
+      None => Ok(None)
+      Some(base_codec::Json::Num(v, _)) => if v == 60.0 || v == 120.0 { Ok(Some(v.to_int())) } else { Err(()) }
+      Some(_) => Err(())
+    }
+    return match (px(n("width")), px(n("height")), hz) {
+      (Some(w), Some(h), Ok(r)) => {
+        let f : Array[(String, base_codec::Json)] = [("width", base_codec::json_int(w)), ("height", base_codec::json_int(h))]
+        match r {
+          Some(v) => f.push(("hz", base_codec::json_int(v)))
+          None => ()
+        }
+        Ok(obj(t, f))
+      }
+      _ => Err(bad)
+    }
+  }
+  // The privacy curtain up or down (a Mac driven from afar).
+  if t == "curtain" {
+    return match base_codec::json_get(i, "on") {
+      Some(base_codec::Json::Bool(on)) => Ok(obj(t, [("on", base_codec::json_bool(on))]))
       _ => Err(bad)
     }
   }

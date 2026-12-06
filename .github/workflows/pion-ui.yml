@@ -574,6 +574,7 @@ jobs:
             --include-file screen_wbtest_test.pion \
             --include-file screen_keyboard_fit_wbtest_test.pion \
             --include-file screen_gestures_wbtest_test.pion \
+            --include-file screen_autofit_curtain_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfpages motion (60+120fps): $(( $(date +%s) - T0 ))s"
 

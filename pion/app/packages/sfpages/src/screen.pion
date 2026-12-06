@@ -126,6 +126,10 @@ struct ScreenSess {
   pad_set : signals::Signal[Option[Bool]]
   gamepad_mouse_set : signals::Signal[Option[Bool]]
   hold_menu_set : signals::Signal[Option[Bool]]
+  auto_fit_set : signals::Signal[Option[Bool]]
+  mut fit_held : Bool
+  mut fit_asked : Option[(Int, Int, Int)]
+  mut fit_was : Option[(Int, Int)]
   mut fit : Option[(Double, Double, Double)]
   mut call : Int
   mut acked : Double
@@ -289,6 +293,10 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         pad_set: signals::signal(Option::None),
         gamepad_mouse_set: signals::signal(Option::None),
         hold_menu_set: signals::signal(Option::None),
+        auto_fit_set: signals::signal(Option::None),
+        fit_held: false,
+        fit_asked: Option::None,
+        fit_was: Option::None,
         fit: Option::None,
         call: 0,
         acked: -1.0,
@@ -953,6 +961,10 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   self.looked = ""
   // (input waits for the view opened again to say it is live: the state before is the last one's)
   self.heard = false
+  // (自动匹配本机屏幕 of this connection: asked anew, a hand's choice no longer holding it off; what the display was
+  // before it was first fitted kept, the display still at what was asked till the station puts it back)
+  self.fit_held = false
+  self.fit_asked = Option::None
   // Flush any prior H.264 decoder state on reopen so a transient failure breaker resets cleanly
   // while preserving the last displayed picture.
   match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
@@ -1341,6 +1353,14 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
         } else {
           sf::t("android-misc.screen.takenBy", args=[("names", by)])
         })
+      }
+      // the Mac's own person ended its curtain (Esc twice: this view only looks): said once
+      if settings::number(Some(s), "curtainEnded") > settings::number(self.state, "curtainEnded") {
+        sfbase::toast_later(sf::t("web-pages.screen.curtainEscaped"))
+      }
+      // its helper would not put it up (an app taking secure input…): said once, what to do with it
+      if settings::number(Some(s), "curtainRefused") > settings::number(self.state, "curtainRefused") {
+        sfbase::toast_later(sf::t("web-pages.screen.curtainRefused"))
       }
       if settings::number(Some(s), "took") > settings::number(self.state, "took") {
         sfbase::toast_later(sf::t("android-misc.screen.took", args=[("names", names("tookFrom"))]))

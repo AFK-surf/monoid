@@ -70,6 +70,10 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     if sf::soft_keyboard() {
       ts.push("gestures")
     }
+    // (driving a Mac whose helper has it: 隐私幕布, lit while up)
+    if s.curtain() is Some(_) {
+      ts.push("curtain")
+    }
     if window {
       ts.push("window")
     }
@@ -129,6 +133,10 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
                 pad_chosen(s, u, on)
               })
             }
+            "curtain" =>
+            quick_tile_node(row, fn() { sf::t("web-pages.screen.curtain") }, fn() { "shield-check" }, fn() {
+              s.curtain_now() == Some(true)
+            }, fn() { curtain_toggled(s) })
             "gestures" =>
             quick_tile_node(row, fn() { sf::t("web-pages.screen.gestures") }, fn() { "info" }, fn() { false }, fn() {
               done()
@@ -297,6 +305,16 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     s.said.get() |> ignore
     s.state
   }
+  // 自动匹配本机屏幕 (a touch screen's, where the display says its resolution): a switch alone, what it does said under it the panel's
+  // width (a note beside a switch leaves a hole under it)
+  v.show(fn() { state() |> ignore; sf::soft_keyboard() && s.resolution() is Some(_) }, fn(f) {
+    sf::panel_group_node(f, fn() { "" }, fn(g) {
+      sf::panel_switch_row_node(g, fn() { sf::t("web-pages.screen.autoFit") }, fn() { s.auto_fit() }, fn(on) { auto_fit_chosen(s, on) }, loc="src/sfpages/screen_center_node.pion:auto-fit")
+      sf::panel_note_node(g, fn() { sf::t("web-pages.screen.autoFitNote") }, loc="src/sfpages/screen_center_node.pion:auto-fit-note")
+      // (apart from what the display's own choices say under it)
+      sf::panel_rule_node(g, loc="src/sfpages/screen_center_node.pion:auto-fit-rule")
+    }, loc="src/sfpages/screen_center_node.pion:auto-fit-group")
+  }, loc="src/sfpages/screen_center_node.pion:auto-fit-show")
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     sf::panel_note_node(g, fn() { sf::t("web-pages.screen.hostDisplayNote") }, loc="src/sfpages/screen_center_node.mbt:370:5-370:79@stillfail")
     let resolution = fn() {
@@ -345,6 +363,9 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
           match collections::arr_search_by(modes, fn(m) { "\{m.0}x\{m.1}" == k }) {
             Some(i) => {
               let (w, h) = modes[i]
+              // (chosen by hand: 自动匹配本机屏幕 asks nothing more of this view's display, nor asks it back as turned off)
+              s.fit_held = true
+              s.fit_was = Option::None
               s.input(src, codec::Json::Object(collections::ordered_map_from_array([("t", codec::Json::String("resolution")), ("width", codec::Json::Number(w.to_double(), Option::None)), ("height", codec::Json::Number(h.to_double(), Option::None))])))
             }
             None => ()
