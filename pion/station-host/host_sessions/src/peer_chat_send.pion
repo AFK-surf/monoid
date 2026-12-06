@@ -98,8 +98,32 @@ fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud :
 }
 
 fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
+  create_peer_chat_with(
+    call,
+    cloud,
+    ws,
+    args,
+    fn(named : String) -> Result[String,String] { workspace_station(Some(plane),Some(ws),named) },
+    fn(preset : String) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) },
+    fn(station : String, body : base_codec::Json) -> Result[base_codec::Json,String] { Ok(plane.ask(Some(ws),station,body,None)?.json()) },
+    fn(there : PeerChatTarget, from : base_codec::Json, workdir : String) -> Result[Unit,String] { let _ = send_peer_message(plane,there,call.session,from,workdir,args,true)?; Ok(()) },
+    clock_now_ms(w),
+  )
+}
+
+fn create_peer_chat_with(
+  call : StationTool,
+  cloud : base_codec::Json,
+  ws : String,
+  args : base_codec::Json,
+  resolve_station : (String) -> Result[String,String],
+  load_preset : (String) -> Option[base_codec::Json],
+  ask_peer : (String, base_codec::Json) -> Result[base_codec::Json,String],
+  send_first : (PeerChatTarget, base_codec::Json, String) -> Result[Unit,String],
+  now_ms : Int64,
+) -> Result[String,String] {
   let named = field(args,"station").trim()
-  let station = workspace_station(Some(plane),Some(ws),named)?
+  let station = resolve_station(named)?
   if station=="" { return Err("leave station empty to open a chat here") }
   let mode = field(args,"for")
   if mode!="person" && mode!="me" { return Err("for must be me or person") }
@@ -119,7 +143,7 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
   let opener_by = resolved_opener?
   let preset = field(args,"preset").trim()
   let copy = if preset=="" { base_codec::json_null() } else {
-    match find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) { Some(p) => peer_preset_copy(p,field(cloud,"station")); None => return Err("unknown preset: "+preset) }
+    match load_preset(preset) { Some(p) => peer_preset_copy(p,field(cloud,"station")); None => return Err("unknown preset: "+preset) }
   }
   let speed = field(args,"speed")
   let method = if copy is Null {
@@ -141,20 +165,20 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
     match base_codec::json_get(args,k) { Some(v) => settings.push((k,v)); None => () }
   }
   if !(copy is Null) { settings.push(("presetCopy",copy)) }
-  let got = plane.ask(Some(ws),station,base_codec::json_obj(settings),None)?.json()
+  let got = ask_peer(station,base_codec::json_obj(settings))?
   let child = field(got,"session")
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
   let local = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let stored = local.run("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
-    prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(clock_now_ms(w)),
+    prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
   ])
   local.close()
   match stored { Err(e) => return Err(e.message); _ => () }
   if !(prop(got,"said") is Bool(true)) {
     let there = PeerChatTarget::{workspace:ws,station:station,key:child,as_ws:ws,xshare:None}
-    match send_peer_message(plane,there,call.session,from,text_column(row,"workspace"),args,true) {
+    match send_first(there,from,text_column(row,"workspace")) {
       Ok(_) => ()
       Err(e) => return Err("opened "+optional(link).unwrap_or(child)+", but its first message was not sent: "+e+". Call chat_create again with the same key.")
     }
