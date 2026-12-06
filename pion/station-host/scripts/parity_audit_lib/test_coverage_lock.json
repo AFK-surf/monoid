@@ -103,13 +103,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-forks parity: two-station randomized fork-exchange convergence over competing branches"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_forks_head_aside_parity_test.pion",
+        "test": "lock-forks: head-only device/plane intake, parted plane lock.put keep dedup, and aside preservation on head advance"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full lock-fork-choice-model.ts randomized two-station world runner (station/test/lock-forks.test.ts:1-200)"
+      "independent keeper model batched delivery full-chain comparison (station/test/lock-forks.test.ts:273-308)"
     ],
-    "notes": "Equal-weight removal-beats-add branch switch, GET /lock?after=0/1/99, ASIDE_MOST (256) cap eviction, owner disable fork race, and 20-seed two-station competing-branch fork-exchange convergence all ported."
+    "notes": "Owner-over-admin & equal-weight removal-beats-add branch switch, restart persistence, GET /lock?after=N, ASIDE_MOST (256) cap eviction, owner disable fork race, 20-seed two-station fork-exchange convergence, head-only device/plane intake (409 not on the head, nothing kept aside), parted control-plane lock.put keep dedup with exact ordered entry hashes, and aside preservation across memory/lock.json/lock.kept on head advance are covered; independent keeper model batched delivery full-chain comparison (:273-308) remains partial."
   },
   {
     "ts_file": "station/test/lock-heads.test.ts",
@@ -467,7 +471,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "randomized M1/M3/M4 multi-station model runner (station/test/lock-roster4.test.ts:152)"
+      "randomized M1/M3/M4 multi-station model runner (station/test/lock-roster4.test.ts:85,140,152)"
     ],
     "notes": "M1 delayed/reordered/withheld bodies, M2 body commitment refusals, M3 single person spanning two workspaces with strict isolation, M5 web devices, M6 on/off, and bind/rootOut rules all ported."
   },
