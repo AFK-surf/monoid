@@ -139,3 +139,17 @@ test "stationDiag: the public topic includes the attached mesh's dial attempts" 
   core.detach_station_transport(station)
   sdg_must(sdg_text(sdg_value(core, 92), "waysKind") == "", "detached transport's diagnostics gone")
 }
+
+test "R2 stationDiag: an open diagnostic page receives the newly sampled route and RTT" {
+  let rt = effect::Runtime::new()
+  let core = sdg_core(rt, HeldStation::new())
+  let station = OPS_WS + "/st1"
+  let _ = sdg_value(core, 93)
+  let _ = ops_frames(core)
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] {
+    Some(base_codec::json_obj([("path", base_codec::json_str("relay")), ("relay", base_codec::json_str("near.example.test")), ("rttMs", base_codec::json_int(42))]))
+  })
+  core.net_sample(station)
+  let changed = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
+  sdg_must(changed.contains("lastNetText") && changed.contains("42 ms"), "new sample pushed to the existing subscription: " + changed)
+}

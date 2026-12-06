@@ -7,6 +7,7 @@ import "base_codec"
 import "mesh"
 import "i18n"
 import "protocol"
+import "present"
 import "sql"
 import "store"
 import "views"
@@ -227,6 +228,17 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     Some(n) if n > 0.0 => Some(n.to_int64())
     _ => None
   }
+  let relay_name = fn(h : String) -> Option[String] { self.relay_name(h) }
+  let net = match self.net_last_value(st) {
+    Some(v) => {
+      let shown = present::present_net(v, relay_name, self.lang)
+      match cj_string(shown, "path") {
+        Some(path) => Some((path, cj_string(present::cj_at(shown, "rtt"), "text")))
+        None => None
+      }
+    }
+    None => None
+  }
   let input = views::StationDiagInput::{
     id: sid,
     name: match cj_string(listed, "name") { Some(n) => if n != "" { n } else { sid }; None => sid },
@@ -235,13 +247,13 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     link: views::DiagLink::{ state: seen.state, cause: seen.cause, message: seen.message, last: seen.last },
     link_diag: Some(views::LinkDiag::{ misses: seen.misses, slow_backoff: false, retry_at: seen.retry_at, last_end: None, cloud_down: false }),
     peer_diag: None,
-    net: None,
+    net,
     cloud_down: false,
     now_ms: self.choose_now(),
     utc_offset_min: self.utc_offset_min,
     brand: i18n::product_of(self.cloud_origin).name,
     lang: self.lang,
-    relay_name: fn(_h : String) -> Option[String] { None },
+    relay_name,
   }
   let with_routes = views::StationDiagInput::{ ..input, peer_diag: self.station_peer_diag(st) }
   Some(protocol::CoreEvent::Value(id, views::project_station_diag(with_routes), None))

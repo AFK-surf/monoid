@@ -50,14 +50,40 @@ fn Mesh::start_dial_round(self : Mesh, place : Place) -> DialRound {
   round
 }
 
-fn Mesh::note_dial_attempt(self : Mesh, place : Place, round : Option[DialRound], attempt : DialAttempt) -> Unit {
+fn Mesh::note_dial_attempt(
+  self : Mesh,
+  place : Place,
+  round : Option[DialRound],
+  attempt : DialAttempt,
+) -> Int {
   match (round, self.ways_of.get(place.map_key())) {
     (Some(opening), Some(ways)) => {
       let history = ways.dial_history
-      if history.active == opening.uid && opening.attempts.length() < diag_most {
-        opening.attempts.push(attempt)
-        history.shown = Some(opening)
+      if history.active == opening.uid {
+        let at = opening.attempts.length()
+        if at < diag_most {
+          opening.attempts.push(attempt)
+          history.shown = Some(opening)
+          return at
+        }
       }
+    }
+    _ => ()
+  }
+  -1
+}
+
+fn Mesh::note_admission_refusal(
+  self : Mesh,
+  place : Place,
+  round : Option[DialRound],
+  index : Int,
+  attempt : DialAttempt,
+) -> Unit {
+  match (round, self.ways_of.get(place.map_key())) {
+    (Some(opening), Some(ways)) =>
+    if ways.dial_history.active == opening.uid && index >= 0 {
+      opening.attempts[index] = attempt
     }
     _ => ()
   }
@@ -70,11 +96,11 @@ fn attempt_via(on : Option[(String, base_codec::Json)], has_ips : Bool) -> Strin
   }
 }
 
-fn dial_stage(stages : Stages) -> String {
+fn dial_stage(stages : Stages, cred_failed : Bool) -> String {
   if stages.sent >= 0 { "hello" }
   else if stages.open_bi >= 0 { "send" }
   else if stages.dialled >= 0 && stages.credential >= 0 { "open_bi" }
-  else if stages.dialled >= 0 { "credential" }
+  else if stages.dialled >= 0 || cred_failed { "credential" }
   else if stages.onto < 0 { "onto" }
   else { "dial" }
 }
@@ -82,10 +108,11 @@ fn dial_stage(stages : Stages) -> String {
 fn attempt_outcome(e : effect::EffectError) -> String {
   if opening_timeout_of(e).is_some() {
     "no_answer"
-  } else if code_of(e) == "credential_refused" || code_of(e) == "lock_unconfirmed" || code_of(e) == "lock_station" {
-    "refused"
   } else {
-    "error"
+    match mesh_error_of(e) {
+      Some(error) if error.refused => "refused"
+      _ => "error"
+    }
   }
 }
 

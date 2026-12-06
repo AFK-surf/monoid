@@ -137,6 +137,7 @@ struct Opening {
   mut dials : Int
   mut failure : Option[effect::EffectError]
   mut span : Option[Span]
+  mut round : Option[DialRound]
 }
 
 fn Opening::new(
@@ -156,6 +157,7 @@ fn Opening::new(
     dials: 0,
     failure: None,
     span: None,
+    round: None,
   }
 }
 
@@ -637,6 +639,7 @@ fn Mesh::dial(
     None => ()
   }
   let opening = Opening::new(place, credentials, fresh)
+  opening.round = Some(self.start_dial_round(place))
   let parent_tp : Option[String] = if traceparent != "" { Some(traceparent) } else { None }
   let sp = self.span("mesh.connect", place.peer, parent=parent_tp)
   let own = sp.own_fn
@@ -673,7 +676,7 @@ fn Mesh::dial(
             }
           }
         },
-        traceparent=tp,
+        traceparent=tp, existing_round=opening.round,
       )
     }),
   )
@@ -779,7 +782,7 @@ fn Mesh::dial_again(self : Mesh, place : Place, opening : Opening) -> Unit {
             fk(effect::Exit::Succeeded(()))
           }
         }
-      })
+      }, existing_round=opening.round)
     }),
   )
 }

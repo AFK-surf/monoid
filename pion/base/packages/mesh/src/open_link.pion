@@ -70,16 +70,23 @@ fn Mesh::open_prepared_k(
       prepare(place.key(), endpoint, trace, fn(pex : effect::Exit[Option[String]]) -> Unit {
         match pex {
           effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started, round, began, n, trace)
-          effect::Exit::Failed(e) => {
-            self.note_dial_attempt(place, round, DialAttempt::{
-              via: attempt_via(on, false), outcome: attempt_outcome(e), stage: "onto", total_ms: 0L, error: Some(said_short(text_of(e))),
-            })
+          other => {
+            let (outcome, error, recorded) = match other {
+              effect::Exit::Failed(e) => (attempt_outcome(e), Some(said_short(text_of(e))), outcome_of(e))
+              _ => ("interrupted", None, "interrupted")
+            }
+            let total_ms = self.sh.rt.now() - began
+            let via = attempt_via(on, false)
+            let stage = if self.on_a_relay(endpoint) { "dial" } else { "onto" }
+            let _ = self.note_dial_attempt(place, round, DialAttempt::{ via, outcome, stage, total_ms, error })
             self.record("conn dial", fn() -> String {
-              dial_line(n, place, attempt_via(on, false), Stages::new(), (self.sh.rt.now() - began).to_int(), outcome_of(e), trace)
+              dial_line(n, place, via, Stages::new(), total_ms.to_int(), recorded, trace)
             })
-            k(effect::Exit::Failed(e))
+            match other {
+              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+              _ => k(effect::Exit::Interrupted)
+            }
           }
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         }
       })
     }
@@ -104,6 +111,7 @@ fn Mesh::open_in_k(
   let peer = place.peer
   let since = fn() -> Int { (self.sh.rt.now() - began).to_int() }
   let stages = Stages::new()
+  let cred_failed = [false]
   self.record_dht(0)
   if !is_id(peer) {
     k(
@@ -155,9 +163,9 @@ fn Mesh::open_in_k(
   }
   let addr = base_codec::json_obj(addr_fields)
   let via = attempt_via(on, ips.length() > 0)
-  let note_attempt = fn(outcome : String, error : Option[String]) -> Unit {
+  let note_attempt = fn(outcome : String, error : Option[String]) -> Int {
     self.note_dial_attempt(place, round, DialAttempt::{
-      via, outcome, stage: if outcome == "ok" { "done" } else { dial_stage(stages) }, total_ms: since().to_int64(), error,
+      via, outcome, stage: if outcome == "ok" { "done" } else { dial_stage(stages, cred_failed[0]) }, total_ms: since().to_int64(), error,
     })
   }
   let record_dial = fn(outcome : String) -> Unit {
@@ -222,7 +230,10 @@ fn Mesh::open_in_k(
       credentials(self.id, fresh, fn(cex : effect::Exit[Presented]) -> Unit {
         match cex {
           effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+          effect::Exit::Failed(e) => {
+            cred_failed[0] = true
+            rk(effect::Exit::Failed(e))
+          }
           effect::Exit::Succeeded(presented) => {
             stages.credential = since()
             dialled.wait_k(fn(dex : effect::Exit[base_codec::Json]) -> Unit {
@@ -343,7 +354,7 @@ fn Mesh::open_in_k(
       match rex {
         effect::Exit::Succeeded(link) => {
           record_dial("ok")
-          note_attempt("ok", None)
+          let diag_index = note_attempt("ok", None)
           self.live.push(link)
           let _ = self.fibers.fork_named("mesh closed", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
             sh.call_k("conn.closed", base_codec::json_obj([("id", link.conn)]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
@@ -391,6 +402,15 @@ fn Mesh::open_in_k(
                     fk(effect::Exit::Succeeded(()))
                   }
                   effect::Exit::Failed(e) => {
+                    // A program-owned refusal keeps the error supplied by its hook.
+                    if link.control.named || attempt_outcome(e) == "refused" {
+                      let text = text_of(e)
+                      let newline = text.index_of("\n")
+                      let reason = if newline < 0 { text } else { text.slice(0, newline) }
+                      self.note_admission_refusal(place, round, diag_index, DialAttempt::{
+                        via, outcome: "refused", stage: "hello", total_ms: since().to_int64(), error: Some(said_short(reason)),
+                      })
+                    }
                     link.renewal_failed = true
                     link.refused = Some(e)
                     sh.tell(
@@ -436,12 +456,12 @@ fn Mesh::open_in_k(
           match other {
             effect::Exit::Failed(e) => {
               record_dial(outcome_of(e))
-              note_attempt(attempt_outcome(e), Some(said_short(text_of(e))))
+              let _ = note_attempt(attempt_outcome(e), Some(said_short(text_of(e))))
               k(effect::Exit::Failed(e))
             }
             _ => {
               record_dial("interrupted")
-              note_attempt("interrupted", None)
+              let _ = note_attempt("interrupted", None)
               k(effect::Exit::Interrupted)
             }
           }

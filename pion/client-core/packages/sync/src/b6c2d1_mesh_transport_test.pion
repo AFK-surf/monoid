@@ -60,3 +60,89 @@ test "bulk transport: real mesh opens different connections and takes the first 
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
   net.settle()
 }
+
+fn bulk_fixture(relays : Array[String]) -> (LfNet, MeshStationTransport, mesh::Mesh, mesh::Link) {
+  let net = lf_net(relays=relays)
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, relays, fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded("member"))
+  }, link_scope=LF_WS, off=Some(["direct"]), relay_only=true)
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  let link = match lf_connect(net, ctrl) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("bulk fixture did not connect")
+  }
+  let m = match ctrl.mesh_inst { Some(current) => current; None => panic("mesh not attached") }
+  (net, ctrl, m, link)
+}
+
+fn bulk_fetch(net : LfNet, ctrl : MeshStationTransport, seen : Array[String]) -> effect::Fiber[Unit] {
+  let streams = ctrl.streams()
+  net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)("GET", "/sessions/k1/parts?offset=0", [(BULK_HEADER, "1")], Bytes::new(0),
+      fn(_status : Int, _headers : Array[(String, String)]) -> Unit {},
+      fn(piece : Bytes) -> Unit { seen.push(bytes_to_str(piece)) }, k)
+  })
+}
+
+test "R2 bulk transport: a lone request preserves its own early and late mesh errors" {
+  let (net, ctrl, m, link) = bulk_fixture(["https://only.example.test/"])
+  let seen : Array[String] = []
+  for after in [0, m.hedge_after(link) + 300] {
+    let f = bulk_fetch(net, ctrl, seen)
+    let _ = net.rt.run_ready()
+    let requests = bulk_mesh_requests(net)
+    lf_must(requests.length() > 0, "primary request opened")
+    net.settle(ms=after)
+    lf_must(f.poll().is_none(), "response is pending")
+    net.end(requests[requests.length() - 1].sid)
+    let _ = net.rt.run_ready()
+    match f.poll() {
+      Some(effect::Exit::Failed(e)) => lf_must(mesh::code_of(e) == "mesh", "retained primary error: " + mesh::said(e))
+      _ => panic("a primary failure did not settle immediately")
+    }
+  }
+  lf_must(bulk_mesh_requests(net).length() == 2, "only one request per read without standby")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}
+
+test "R2 bulk transport: a late head takes a newly eligible standby at the next 250 ms check" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let (net, ctrl, m, link) = bulk_fixture([a, b])
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 20000)
+  let seen : Array[String] = []
+  let f = bulk_fetch(net, ctrl, seen)
+  let _ = net.rt.run_ready()
+  let first = bulk_mesh_requests(net)[0]
+  net.settle(ms=m.hedge_after(link) + 100)
+  lf_must(bulk_mesh_requests(net).length() == 1, "slow standby was ineligible at the first check")
+  m.note_speed(LF_B, b, 1048576, 800)
+  net.settle(ms=160)
+  let requests = bulk_mesh_requests(net)
+  lf_must(requests.length() == 2, "eligible standby got a request at the second check")
+  lf_must(net.conn_of.get(first.sid) != net.conn_of.get(requests[1].sid), "on the other link")
+  net.answer(requests[1], 200, "standby")
+  let _ = net.rt.run_ready()
+  lf_must(f.poll().is_some() && seen.join(",") == "standby" && net.ended.contains(first.sid), "standby answered and primary was reset")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}
+
+test "R2 bulk transport: a request whose link dies reopens the request on a new connection" {
+  let (net, ctrl, _, link) = bulk_fixture(["https://only.example.test/"])
+  let seen : Array[String] = []
+  let f = bulk_fetch(net, ctrl, seen)
+  let _ = net.rt.run_ready()
+  let first = bulk_mesh_requests(net)[0]
+  link.close()
+  net.settle(ms=100)
+  let requests = bulk_mesh_requests(net)
+  lf_must(requests.length() == 2 && net.conn_of.get(first.sid) != net.conn_of.get(requests[1].sid), "request retried on a fresh connection before the hedge timer")
+  net.answer(requests[1], 200, "reconnected")
+  let _ = net.rt.run_ready()
+  lf_must(f.poll().is_some() && seen.join(",") == "reconnected", "new connection supplied the response")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}

@@ -552,6 +552,7 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
   }
   self.station_cards.touch("stationNet")
   self.station_cards.touch("net")
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationDiag" && topic_text(t, "station") == st })
 }
 
 /// `packetsSince`: the packets sent and lost on the same path since the last reading.

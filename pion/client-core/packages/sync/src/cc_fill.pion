@@ -82,7 +82,7 @@ struct Fill {
   /// Stopped as it came: let go once its part has stopped.
   stopping : Map[String, Bool]
   /// What stops the part out now.
-  mut stop : Option[() -> Unit]
+  mut stop : Option[(Bool) -> Unit]
   told : Map[String, FillTold]
   flows : Map[String, Flow]
 }
@@ -308,7 +308,7 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
       }
       if !still {
         match f.stop {
-          Some(s) => s()
+          Some(s) => s(true)
           None => ()
         }
       }
@@ -519,12 +519,13 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
   // `Ok(Some(total))`: read through, the station saying the file is `total` long; `Ok(None)`: stopped or given way
   // (what tells it a request waited on began: let go as it ends whichever way)
   let begun : Array[Int] = []
-  let finish = fn(r : Result[Option[Int64], FileFail]) -> Unit {
+  let finish = fn(r : Result[Option[Int64], FileFail], keep : Bool) -> Unit {
     if over[0] {
       return
     }
     over[0] = true
-    for reader in held { reader.stop(keep_partial=true) }
+    let keep_partial = keep && self.fill_stands(g, epoch, authgen, st)
+    for reader in held { reader.stop(keep_partial=keep_partial) }
     for i in 0..<begun.length() {
       self.status.waited.off_begun(begun[i])
     }
@@ -536,15 +537,15 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
     self.fill_ended(g, u, p, epoch, authgen, r)
     self.fill_soon(g)
   }
-  let stopped = fn() -> Unit { finish(Ok(None)) }
+  let stopped = fn(keep : Bool) -> Unit { finish(Ok(None), keep) }
   f.stop = Some(stopped)
   if !u.wanted {
     // (one under way as it would go: given way at once; one begun as it goes: given way then)
     if self.status.waited.count() > 0 {
-      finish(Ok(None))
+      finish(Ok(None), true)
       return
     }
-    begun.push(self.status.waited.on_begun(fn() -> Unit { finish(Ok(None)) }))
+    begun.push(self.status.waited.on_begun(fn() -> Unit { finish(Ok(None), true) }))
   }
   let left = [ranges.length()]
   let loaded = [u.have]
@@ -563,14 +564,14 @@ fn ClientCore::fill_part(self : ClientCore, g : Int, u : Unfinished, p : FillPar
         }
         left[0] -= 1
         if left[0] == 0 || (p.chat && head.total != u.size) {
-          finish(Ok(Some(head.total)))
+          finish(Ok(Some(head.total)), !p.chat || head.total == u.size)
         }
       }
-      Err(e) => finish(Err(e))
+      Err(e) => finish(Err(e), true)
     }
   }
   if ranges.length() == 0 {
-    finish(Ok(Some(u.size)))
+    finish(Ok(Some(u.size)), true)
     return
   }
   for i in 0..<ranges.length() {
@@ -723,7 +724,7 @@ pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> 
       Some(g) => if g.id == id {
         f.stopping.set(id, true)
         match f.stop {
-          Some(s) => s()
+          Some(s) => s(true)
           None => ()
         }
       }
@@ -754,7 +755,7 @@ pub fn ClientCore::fill_drop_stations(self : ClientCore, stations : Array[String
     Some(g) => if stations.contains(fill_station_of(g.id)) {
       f.stopping.set(g.id, true)
       match f.stop {
-        Some(s) => s()
+        Some(s) => s(false)
         None => ()
       }
     }
@@ -784,7 +785,7 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
   let f = self.fill
   f.gen += 1
   match f.stop {
-    Some(s) => s()
+    Some(s) => s(false)
     None => ()
   }
   f.started = false

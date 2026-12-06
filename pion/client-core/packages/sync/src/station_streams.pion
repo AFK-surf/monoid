@@ -388,12 +388,12 @@ fn held_duplex_k(release : () -> Unit, k : (effect::Exit[StationDuplex]) -> Unit
   }
 }
 
-/// How many times a screen's view is asked again on the next link where the one it went on was lost (`mesh-wire.ts`
+/// How many times a request is asked again on the next link where the one it went on was lost (`mesh-wire.ts`
 /// `LOST_TRIES`).
-let SCREEN_LOST_TRIES : Int = 3
+let STATION_LOST_TRIES : Int = 3
 
-/// Whether a screen's ask failed as its link did (the mesh's own error, `mesh-wire.ts`' `failure.code === "mesh"`).
-fn screen_lost(e : effect::EffectError) -> Bool {
+/// Whether a request failed as its link did (the mesh's own error, `mesh-wire.ts`' `failure.code === "mesh"`).
+fn mesh_lost(e : effect::EffectError) -> Bool {
   match mesh::mesh_error_of(e) {
     Some(me) => me.code == "mesh"
     None => false
@@ -403,7 +403,7 @@ fn screen_lost(e : effect::EffectError) -> Bool {
 /// A screen's view's stream opened on the station's current link (`mesh-wire.ts` `screen`): raced against that link's
 /// replacement (its pings went unanswered and another answered beside it), the ask then sent again on the new one
 /// rather than waiting out `SOCKET_OPEN_MS` on the old; one lost with its link asked again on the next, up to
-/// `SCREEN_LOST_TRIES` times while the link it went on was closed; the stream it opened told of its link's replacement
+/// `STATION_LOST_TRIES` times while the link it went on was closed; the stream it opened told of its link's replacement
 /// (`replaced_k`).
 fn MeshStationTransport::screen_open_k(
   self : MeshStationTransport,
@@ -449,7 +449,7 @@ fn MeshStationTransport::screen_open_k(
         match ex {
           effect::Exit::Succeeded(sock) => k(effect::Exit::Succeeded(with_replaced(sock)))
           effect::Exit::Failed(e) =>
-          if screen_lost(e) && link.ended().is_some() && tries < SCREEN_LOST_TRIES {
+          if mesh_lost(e) && link.ended().is_some() && tries < STATION_LOST_TRIES {
             self.screen_open_k(path, headers, peek, ask_of, tries + 1, k)
           } else {
             k(effect::Exit::Failed(e))
@@ -483,7 +483,7 @@ fn MeshStationTransport::screen_open_k(
           // (replaced while it opened, or lost with its link: asked on the next link at once)
           effect::Exit::Succeeded(None) => self.screen_open_k(path, headers, peek, ask_of, 1, k)
           effect::Exit::Failed(e) =>
-          if screen_lost(e) {
+          if mesh_lost(e) {
             self.screen_open_k(path, headers, peek, ask_of, 1, k)
           } else {
             k(effect::Exit::Failed(e))

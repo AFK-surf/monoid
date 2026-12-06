@@ -224,7 +224,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
   slot.lock.with_permit_k(
     fn(pk : (effect::Exit[LeafStep]) -> Unit) -> Unit {
       slot.lock_holder = "prepare:" + leaf_short(target)
-      match trace { Some(t) => t.lock_ms = (self.sh.rt.now() - locked_at).to_int(); None => () }
+      leaf_note_lock(trace, (self.sh.rt.now() - locked_at).to_int())
       self.prepare_step(slot, state, target, ingress, deadline, owned, trace, fn(ex : effect::Exit[LeafStep]) -> Unit {
         slot.lock_holder = ""
         pk(ex)
@@ -235,8 +235,10 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
         effect::Exit::Succeeded(LeafStep::Done(d)) => finish(effect::Exit::Succeeded(d), false)
         effect::Exit::Succeeded(LeafStep::Retry) => finish(effect::Exit::Succeeded(None), true)
         effect::Exit::Succeeded(LeafStep::Join(entry, epoch_abort)) => {
+          let waiting_at = self.sh.rt.now()
           leaf_trace_stage(trace, "post-head")
-          self.await_in_flight_k(state, entry, epoch_abort, deadline, fn(jex : effect::Exit[PostEnd]) -> Unit {
+          self.await_in_flight_k(state, entry, epoch_abort, deadline, trace, fn(jex : effect::Exit[PostEnd]) -> Unit {
+            match trace { Some(t) => t.post_head_ms = (self.sh.rt.now() - waiting_at).to_int(); None => () }
             match jex {
               effect::Exit::Succeeded(PostEnd::Scope(s)) => {
                 leaf_trace_done(trace, "done")
@@ -413,10 +415,12 @@ fn LeafLinks::await_in_flight_k(
   entry : InFlightPost,
   epoch_abort : effect::Deferred[Unit],
   deadline : Int64,
+  trace : Option[mesh::PrepareTrace],
   k : (effect::Exit[PostEnd]) -> Unit,
 ) -> Unit {
   let remaining = deadline - self.sh.rt.now()
   if remaining <= 0L {
+    leaf_trace_stage(trace, "post-timeout")
     k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
     return
   }
@@ -436,6 +440,10 @@ fn LeafLinks::await_in_flight_k(
     fn(ex : effect::Exit[LeafPostWait]) -> Unit {
       match ex {
         effect::Exit::Succeeded(LeafPostWait::Ended(done)) => k(done)
+        effect::Exit::Succeeded(LeafPostWait::Timeout) => {
+          leaf_trace_stage(trace, "post-timeout")
+          k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+        }
         effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(PostEnd::Retry))
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -584,8 +592,17 @@ fn LeafLinks::post_and_commit_k(
             return
           }
           let att = attachment.unwrap_or(base_codec::json_null())
+          let locked_at = self.sh.rt.now()
+          match trace {
+            Some(t) => {
+              t.stage = "lock"
+              t.held_by = slot.lock_holder
+            }
+            None => ()
+          }
           slot.lock.with_permit_k(
             fn(pk : (effect::Exit[PostEnd]) -> Unit) -> Unit {
+              leaf_note_lock(trace, (self.sh.rt.now() - locked_at).to_int())
               slot.lock_holder = "use:" + leaf_short(target)
               let done = fn(r : effect::Exit[PostEnd]) -> Unit {
                 slot.lock_holder = ""
@@ -636,6 +653,18 @@ fn LeafLinks::post_and_commit_k(
       }
     },
   )
+}
+
+fn leaf_note_lock(trace : Option[mesh::PrepareTrace], waited : Int) -> Unit {
+  match trace {
+    Some(t) => {
+      if t.lock_ms < 0 {
+        t.lock_ms = 0
+      }
+      t.lock_ms += waited
+    }
+    None => ()
+  }
 }
 
 fn leaf_trace_stage(trace : Option[mesh::PrepareTrace], stage : String) -> Unit {

@@ -50,6 +50,12 @@ pub fn Mesh::wake(
   }
   if network {
     self.forget_speeds()
+    for key in self.ways_of.keys() {
+      match self.ways_of.get(key) {
+        Some(ways) => ways.bulk_explored_at = None
+        None => ()
+      }
+    }
   }
   if self.rebinding {
     return
@@ -197,7 +203,7 @@ fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = fals
           }
         },
         traceparent=tp,
-        wake=wake,
+        wake=wake, existing_round=opening.round,
       )
     }),
   )

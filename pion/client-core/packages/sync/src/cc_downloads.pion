@@ -623,19 +623,23 @@ fn ClientCore::download_batch_part(self : ClientCore, batch : DownloadBatch, at 
       }
       match result {
         Err(failure) => {
-          batch.settled = true
-          download_stop_reads(d)
           if chat && at == 0L && failure.error.code == "unsupported" && batch.size <= DOWNLOAD_WHOLE_MAX {
-            self.download_whole(d, batch.run, batch.fid, batch.done)
+            self.download_replace_batch(batch, fn() -> Unit {
+              self.download_whole(d, batch.run, batch.fid, batch.done)
+            })
           } else if d.kind == "zip" && !batch.zipped && failure.status == 404 {
-            self.drive_kept.forget_k(batch.fid, fn() -> Unit {
-              if self.download_current(d, batch.run) {
-                d.made = None
-                self.download_note(d)
-                self.download_fetch_all(d, batch.run, batch.done)
-              }
+            self.download_replace_batch(batch, fn() -> Unit {
+              self.drive_kept.forget_k(batch.fid, fn() -> Unit {
+                if self.download_current(d, batch.run) {
+                  d.made = None
+                  self.download_note(d)
+                  self.download_fetch_all(d, batch.run, batch.done)
+                }
+              })
             })
           } else {
+            batch.settled = true
+            download_stop_reads(d)
             (batch.done)(Err(failure))
           }
         }
@@ -687,13 +691,17 @@ fn ClientCore::download_keep_part(self : ClientCore, batch : DownloadBatch, kind
 }
 
 fn ClientCore::download_batch_changed(self : ClientCore, batch : DownloadBatch, head : PartHead, at : Int64, bytes : Bytes) -> Unit {
-  let d = batch.d
+  self.download_replace_batch(batch, fn() -> Unit { self.download_restart_changed(batch, head, at, bytes) })
+}
+
+/// Stop obsolete readers before waiting for writes that already started against the old file.
+fn ClientCore::download_replace_batch(self : ClientCore, batch : DownloadBatch, replace : () -> Unit) -> Unit {
   batch.settled = true
   batch.obsolete = true
-  download_stop_reads(d)
+  download_stop_reads(batch.d)
   let restart = fn() -> Unit {
-    if self.download_current(d, batch.run) {
-      self.download_restart_changed(batch, head, at, bytes)
+    if self.download_current(batch.d, batch.run) {
+      replace()
     }
   }
   if batch.writes == 0 {

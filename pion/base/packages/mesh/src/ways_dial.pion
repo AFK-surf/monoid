@@ -369,8 +369,12 @@ fn Mesh::dial_all_k(
   traceparent : String = "",
   wake : Bool = false,
   suspect : Option[Suspect] = None,
+  existing_round : Option[DialRound] = None,
 ) -> Unit {
-  let round = Some(self.start_dial_round(place))
+  let round = match existing_round {
+    Some(_) => existing_round
+    None => Some(self.start_dial_round(place))
+  }
   let ws = self.ways_at(place)
   let now = self.now_ms()
   ws.explored_at = Some(now)
