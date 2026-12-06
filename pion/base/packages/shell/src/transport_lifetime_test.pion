@@ -51,30 +51,57 @@ test "shell relay access follows each endpoint's selected entrance on demand" {
       ("access", base_codec::json_str(entrances[index[0]])),
     ])]))
   }, fn(n) { Bytes::new(n) })
-  let key_of = fn(s : String) -> String { if s == "https://relay.test" { s + "/" } else { s } }
   let relay = "https://relay.test"
-  let direct = sh.relay_access(1L, [None], key_of)
+  let direct = sh.relay_access(1L, [None])
   if direct != [None] || read.length() != 0 { panic("direct paths must not read relay status") }
-  let first = sh.relay_access(1L, [None, Some(relay), Some(relay)], key_of)
+  let first = sh.relay_access(1L, [None, Some(relay), Some(relay)])
   if first != [None, Some(entrances[0]), Some(entrances[0])] || read != [1L] { panic("one read resolves the first path set") }
   index[0] = 1
   rt.advance(999)
-  if sh.relay_access(1L, [Some(relay)], key_of) != [Some(entrances[0])] || read != [1L] {
+  if sh.relay_access(1L, [Some(relay)]) != [Some(entrances[0])] || read != [1L] {
     panic("connections share their endpoint's fresh cache")
   }
   rt.advance(1)
-  if sh.relay_access(1L, [Some(relay)], key_of) != [Some(entrances[1])] || read != [1L, 1L] {
+  if sh.relay_access(1L, [Some(relay)]) != [Some(entrances[1])] || read != [1L, 1L] {
     panic("the next read follows a later entrance switch")
   }
-  let unknown = sh.relay_access(1L, [Some("missing-1"), Some("missing-2")], key_of)
+  let unknown = sh.relay_access(1L, [Some("missing-1"), Some("missing-2")])
   if unknown != [Some("missing-1"), Some("missing-2")] || read != [1L, 1L, 1L] {
     panic("unknown relays cause at most one status read")
   }
-  let _ = sh.relay_access(2L, [Some(relay)], key_of)
+  let _ = sh.relay_access(2L, [Some(relay)])
   sh.tell("iroh.networkChange", base_codec::json_obj([("id", base_codec::json_int(1))]))
-  let _ = sh.relay_access(2L, [Some(relay)], key_of)
-  let _ = sh.relay_access(1L, [Some(relay)], key_of)
+  let _ = sh.relay_access(2L, [Some(relay)])
+  let _ = sh.relay_access(1L, [Some(relay)])
   if read != [1L, 1L, 1L, 2L, 1L] { panic("network change expires only the named endpoint") }
+}
+
+test "shell relay status refresh preserves each caller spelling without an entrance" {
+  let rt = effect::Runtime::new()
+  let called : Array[Int64] = []
+  let reads = [0]
+  let sh = Shell::stood_in(rt, fn(id, _, _, _) { called.push(id) }, fn(_, _) {
+    reads[0] += 1
+    AskResult::Ok(base_codec::json_arr([]))
+  }, fn(n) { Bytes::new(n) })
+  let request = rt.fork_quiet(fn(k : (effect::Exit[Answer]) -> Unit) {
+    sh.call_k("iroh.relayStatus", base_codec::json_obj([("id", base_codec::json_int(1))]), k)
+  })
+  let _ = rt.run_ready()
+  sh.answer(called[0], base_codec::json_arr([
+    base_codec::json_obj([("url", base_codec::json_str("https://RELAY.test:443/"))]),
+    base_codec::json_obj([("url", base_codec::json_str("https://null.test/")), ("access", base_codec::Json::Null)]),
+    base_codec::json_obj([
+      ("url", base_codec::json_str("https://logical.test/")),
+      ("access", base_codec::json_str("https://entrance.test/")),
+    ]),
+  ]))
+  let _ = rt.run_ready()
+  if !request.is_done() { panic("explicit relay status request did not finish") }
+  let actual = sh.relay_access(1L, [Some("https://relay.test"), Some("https://null.test"), Some("https://logical.test")])
+  if actual != [Some("https://relay.test"), Some("https://null.test"), Some("https://entrance.test/")] || reads[0] != 0 {
+    panic("read cache did not preserve caller spelling or return the selected entrance")
+  }
 }
 
 test "shell binary WebSocket send propagates a delayed host error" {

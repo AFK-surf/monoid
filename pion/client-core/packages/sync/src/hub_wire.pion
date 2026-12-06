@@ -23,6 +23,7 @@ pub struct HubClientPool {
   links : Map[String, SharedHubLink]
   mut draining : Array[SharedHubLink]
   probes : Map[String, HubProbe]
+  probe_auth_gens : Map[String, Int]
   mut routes : Map[String, String]
   cold_events : effect::Semaphore
   mut connector_changed : (String, Bool) -> Unit
@@ -79,6 +80,7 @@ pub fn HubClientPool::new(
     links: Map::new(),
     draining: [],
     probes: Map::new(),
+    probe_auth_gens: Map::new(),
     routes: Map::new(),
     cold_events: effect::Semaphore::new(8),
     connector_changed: fn(_, _) {},
@@ -101,6 +103,9 @@ fn hub_workspaces(routes : Map[String, String], url : String) -> Array[String] {
 }
 
 pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, String]) -> Unit {
+  for ws in self.probe_auth_gens.keys() {
+    if routes.get(ws) != self.routes.get(ws) { self.probe_auth_gens.remove(ws) }
+  }
   for url in self.probes.keys() {
     if hub_workspaces(routes, url) != hub_workspaces(self.routes, url) { self.clear_probe(url) }
   }
@@ -667,8 +672,12 @@ fn HubClientPool::retry_probe(self : HubClientPool, url : String) -> Unit {
   }))
 }
 
-pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String) -> Unit {
+pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String, auth_gen : Int = 0) -> Unit {
   guard self.routes.get(workspace) is Some(url) else { return }
+  if self.probe_auth_gens.get(workspace) is Some(previous) && previous != auth_gen {
+    self.clear_probe(url)
+  }
+  self.probe_auth_gens.set(workspace, auth_gen)
   match self.probes.get(url) {
     Some(probe) if probe.retry.is_some() => ()
     _ => { let _ = self.link(workspace) }

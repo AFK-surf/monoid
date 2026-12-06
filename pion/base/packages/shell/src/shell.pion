@@ -165,13 +165,19 @@ pub fn Shell::call_k(
   f(id, op, args, bytes)
   let releases_handle = op == "iroh.bind" || op == "conn.openBi" || op == "conn.openUni" || op == "conn.acceptBi"
   let changes_relay_access = relay_access_changed(op)
-  if !releases_handle && !changes_relay_access && seen.is_none() {
+  let reads_relay_access = op == "iroh.relayStatus"
+  if !releases_handle && !changes_relay_access && !reads_relay_access && seen.is_none() {
     done.wait_k(k)
     return
   }
   done.wait_k(fn(ex : effect::Exit[Answer]) -> Unit {
     if changes_relay_access { self.clear_relay_access(args) }
     match ex {
+      effect::Exit::Succeeded(ans) if reads_relay_access => {
+        if field_opt_int64(args, "id") is Some(endpoint) && ans.json is base_codec::Json::Arr(rows) {
+          let _ = self.remember_relay_access(endpoint, rows)
+        }
+      }
       effect::Exit::Interrupted if releases_handle => {
         match done.poll() {
           Some(effect::Exit::Succeeded(ans)) => self.discard_open(op, ans.json)

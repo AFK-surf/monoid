@@ -124,13 +124,13 @@ fn ws_duplex_incoming_bounds_count_frames_and_utf8_bytes() {
         (1024, Message::binary(Vec::new()), Message::text("overflow")),
         (
             16,
-            Message::text("π".repeat(256 * 1024)),
+            Message::text("π".repeat(512 * 1024)),
             Message::text("overflow"),
         ),
         (
             0,
             Message::binary(Vec::new()),
-            Message::binary(vec![0; (8 * 1024 * 1024) + 1]),
+            Message::binary(vec![0; (16 * 1024 * 1024) + 1]),
         ),
     ] {
         let listener = rt
@@ -143,6 +143,14 @@ fn ws_duplex_incoming_bounds_count_frames_and_utf8_bytes() {
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
             for _ in 0..accepted {
                 ws.send(frame.clone()).await.unwrap();
+            }
+            if accepted == 0 {
+                // The decoder can reject the header while this peer is still writing the payload.
+                // Check the exact terminal error on the shell even if TCP drops the unread bytes.
+                if ws.send(overflow).await.is_ok() {
+                    let _ = tokio::time::timeout(Duration::from_secs(3), ws.next()).await;
+                }
+                return;
             }
             ws.send(overflow).await.unwrap();
             match tokio::time::timeout(Duration::from_secs(3), ws.next()).await {

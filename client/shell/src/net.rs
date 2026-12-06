@@ -102,7 +102,7 @@ pub(crate) const DEFAULT_WS_BOUNDS: WsBounds = WsBounds {
 
 const DUPLEX_WS_INCOMING: WsBounds = WsBounds {
     max_frames: 1024,
-    max_bytes: 8 * 1024 * 1024,
+    ..DEFAULT_WS_BOUNDS
 };
 const WS_INCOMING_OVERFLOW: &str = "websocket incoming queue overflow";
 
@@ -1328,24 +1328,7 @@ impl Inner {
                 if pending_in.is_some() {
                     match try_push_incoming(&incoming_tx, &in_bytes_task, incoming_bounds.max_bytes, &mut pending_in) {
                         Ok(true) => {}
-                        Ok(false) if duplex => {
-                            drop(outgoing_rx);
-                            // timer: bound the peer's close handshake before draining local frames.
-                            let _ = tokio::time::timeout(WS_CLOSE_WITHIN, socket.close(None)).await;
-                            drop(socket);
-                            deliver_terminal(
-                                &incoming_tx,
-                                &in_bytes_task,
-                                incoming_bounds.max_bytes,
-                                &in_space_task,
-                                &close_task,
-                                Err(WS_INCOMING_OVERFLOW.into()),
-                                #[cfg(test)]
-                                parked.as_deref(),
-                            )
-                            .await;
-                            return;
-                        }
+                        Ok(false) if duplex => break,
                         Ok(false) => {}
                         Err(()) => {
                             drain_outgoing_and_close(&mut socket, &mut outgoing_rx, &out_bytes_task).await;
@@ -1525,6 +1508,7 @@ impl Inner {
                             Some(Err(WsError::ConnectionClosed | WsError::AlreadyClosed)) | None => {
                                 return;
                             }
+                            Some(Err(WsError::Capacity(_))) if duplex => break,
                             Some(Ok(_)) => {}
                             Some(Err(e)) => {
                                 drop(outgoing_rx);
@@ -1546,6 +1530,21 @@ impl Inner {
                     }
                 }
             }
+            drop(outgoing_rx);
+            // timer: bound the peer's close handshake before draining local frames.
+            let _ = tokio::time::timeout(WS_CLOSE_WITHIN, socket.close(None)).await;
+            drop(socket);
+            deliver_terminal(
+                &incoming_tx,
+                &in_bytes_task,
+                incoming_bounds.max_bytes,
+                &in_space_task,
+                &close_task,
+                Err(WS_INCOMING_OVERFLOW.into()),
+                #[cfg(test)]
+                parked.as_deref(),
+            )
+            .await;
         });
         let id = self.keep(Handle::Ws {
             incoming: Arc::new(tokio::sync::Mutex::new(incoming)),

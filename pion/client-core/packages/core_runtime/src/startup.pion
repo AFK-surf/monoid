@@ -603,6 +603,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   })
   wire_pair_hooks(sess)
   core.set_on_workspace_lock_changed(fn(ws : String) -> Unit {
+    refresh_hub_workspace(sess, ws)
     // (a try to be approved face to face follows the lock as it moves: `pairs.moved`)
     if ws.length() > 0 {
       sess.core.pair_lock_moved(ws)

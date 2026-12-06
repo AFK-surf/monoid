@@ -396,14 +396,7 @@ fn Mesh::open_in_k(
                   effect::Exit::Failed(e) => {
                     link.renewal_failed = true
                     link.refused = Some(e)
-                    sh.tell(
-                      "conn.close",
-                      base_codec::json_obj([
-                        ("id", link.conn),
-                        ("code", base_codec::json_int(0)),
-                        ("reason", base_codec::json_str("credential refused")),
-                      ]),
-                    )
+                    link.close(reason="credential refused")
                     let _ = link.answered.succeed(())
                     self.said(link)
                     fk(effect::Exit::Succeeded(()))

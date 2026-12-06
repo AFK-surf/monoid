@@ -919,6 +919,43 @@ test "Hub connector probes again after failure and disconnect with no station on
   h.stop()
 }
 
+test "Hub connector authorization changes cut short the pending probe backoff" {
+  let h = FakeHub::new()
+  h.pool.probe_connectors("a", auth_gen=1)
+  h.drain()
+  hub_must(h.opened == 1, "initial probe")
+  for step in [(1, 2000), (2, 5000)] {
+    let (count, delay) = step
+    let failed = h.receive
+    h.receive = 0L
+    h.sh.refuse(failed, "offline")
+    h.drain()
+    h.rt.advance(delay - 1)
+    h.drain()
+    hub_must(h.opened == count, "probe waits for the backoff")
+    h.rt.advance(1)
+    h.drain()
+    hub_must(h.opened == count + 1, "probe retries on the old authorization")
+  }
+  let failed = h.receive
+  h.receive = 0L
+  h.sh.refuse(failed, "offline")
+  h.drain()
+  h.pool.probe_connectors("a", auth_gen=1)
+  h.drain()
+  hub_must(h.opened == 3, "unchanged authorization leaves the retry pending")
+  h.pool.probe_connectors("a", auth_gen=2)
+  h.drain()
+  hub_must(h.opened == 4, "new authorization starts a probe immediately")
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  h.rt.advance(30000)
+  h.drain()
+  hub_must(h.opened == 4, "old authorization does not cause a later retry")
+  h.stop()
+}
+
 test "Hub connector verify and reconnect answer null through ClientCore" {
   let h = FakeHub::new(workspace=CH_WS)
   let core = ch_core(h.rt, ChStation::new())

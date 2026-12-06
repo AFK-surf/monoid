@@ -533,7 +533,7 @@ pub fn Link::net(self : Link) -> LinkNet {
         }
       }
       let relay_h = match relay {
-        Some(r) => Some(relay_host(self.relay_entrance(r)))
+        Some(r) => Some(relay_host(r))
         None => None
       }
       let sent = match json_get_num(path, "txPackets") {

@@ -1276,10 +1276,22 @@ pub fn Link::usable(self : Link) -> Bool {
 }
 
 pub fn Link::paths(self : Link) -> Array[base_codec::Json] {
-  match self.sh.ask("conn.paths", base_codec::json_obj([("id", self.conn)])) {
-    shell::AskResult::Ok(base_codec::Json::Arr(paths)) => paths
-    _ => []
+  guard self.sh.ask("conn.paths", base_codec::json_obj([("id", self.conn)])) is
+  shell::AskResult::Ok(base_codec::Json::Arr(paths)) else { return [] }
+  guard self.endpoint is base_codec::Json::Num(_, _) else { return paths }
+  let relays : Array[Option[String]] = []
+  for path in paths { relays.push(json_get_str(path, "relay")) }
+  let access = self.sh.relay_access(int_of(Some(self.endpoint)), relays)
+  if access == relays { return paths }
+  let mapped = paths.copy()
+  for i in 0..<paths.length() {
+    if access[i] != relays[i] && access[i] is Some(url) && paths[i] is base_codec::Json::Obj(fields) {
+      let fields = fields.copy()
+      base_codec::json_obj_set(fields, "relay", base_codec::json_str(url))
+      mapped[i] = base_codec::json_obj(fields)
+    }
   }
+  mapped
 }
 
 pub fn Link::path(self : Link) -> Option[String] {
@@ -1437,13 +1449,6 @@ fn Link::chosen_path(self : Link) -> Option[base_codec::Json] {
   if ps.length() == 1 || pinned_direct || all_direct { Some(ps[0]) } else { None }
 }
 
-fn Link::relay_entrance(self : Link, relay : String) -> String {
-  match self.endpoint {
-    base_codec::Json::Num(_, _) => self.sh.relay_access(int_of(Some(self.endpoint)), [Some(relay)], relay_key)[0].unwrap_or(relay)
-    _ => relay
-  }
-}
-
 /// How this link reaches its peer now, without its counts (`Link.way` of the TypeScript mesh): its path (`relay`,
 /// `direct`, or `tailnet` for a link pinned to the tailnet; none before iroh chose one and the link is pinned to no
 /// direct way) and the relay's host where it goes by one.
@@ -1459,10 +1464,7 @@ pub fn Link::way(self : Link) -> (Option[String], Option[String]) {
     None => (pinned_path, None)
     Some(p) =>
     match json_get_str(p, "relay") {
-      Some(r) => {
-        let entrance = self.relay_entrance(r)
-        (Some("relay"), if entrance != "" { Some(url_host(entrance).unwrap_or(entrance)) } else { None })
-      }
+      Some(r) => (Some("relay"), if r != "" { Some(url_host(r).unwrap_or(r)) } else { None })
       None => (Some(if self.pin == Some(tailnet_name) { tailnet_name } else { direct_name }), None)
     }
   }
